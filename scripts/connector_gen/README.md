@@ -46,7 +46,13 @@ curl -sSL https://docs.goshippo.com/spec/shippoapi/public-api.yaml | grep "opera
 
 **3. Create the crate.** Copy `crates/agents/runtara-agent-shippo/` to
 `runtara-agent-<id>/`, keep `Cargo.toml` (renamed), `src/lib.rs` and
-`src/kit.rs`, and write `connector.yaml`:
+`src/kit.rs`, and write `connector.yaml`. Part of Shippo's `kit.rs` is
+Shippo's: what an unknown outcome means (a shipment created, a label bought),
+the `object_id` it reads from an accepted write whose answer it cannot parse,
+and that only a GET is retried after a 5xx or no answer. Rewrite those for the
+new vendor. It also lacks `query_object` and `query_object_opt`, which a
+free-form `deepObject` query parameter needs (see below); take them from
+`runtara-agent-woocommerce`'s copy.
 
 ```yaml
 agent:
@@ -55,8 +61,9 @@ agent:
   description: Shippo — multi-carrier rates, labels, tracking, refunds, orders and address validation.
   integration_id: shippo_api_token   # connection type the agent binds to (or a list)
   error_prefix: SHIPPO               # error codes: SHIPPO_RATE_LIMITED, …
-  rate_limited: true                 # optional: the vendor limits request rates, so a step
-                                     # of any capability is retried 5 times by default, not 3
+  # rate_limited: true               # optional, not set for Shippo: the vendor limits request
+                                     # rates, so a step of any capability is retried 5 times
+                                     # by default, not 3
 spec:
   url: https://docs.goshippo.com/spec/shippoapi/public-api.yaml
   sha256: bf951753d9d9d8e61348afbb02bd4fb619bccfc7194d7433b7de21b2213f0010
@@ -142,6 +149,12 @@ Run `fetch` and `generate` again and review `git diff`: new capabilities
 `get-customs-declaration`. Capabilities are
 grouped by the operation's (first) tag, then ordered by operationId, whatever
 the order of the list.
+
+**The vendor changed the spec.** `fetch` stops with
+`… changed: sha256 is <new>, connector.yaml pins <old>`. Put the new hash in
+`connector.yaml`, run `fetch` and `generate`, and review the diff of
+`spec.slice.json` and `src/generated.rs`: it is exactly the vendor's change to
+the operations you use.
 
 **Before committing**, confirm everything derived from the spec is current:
 

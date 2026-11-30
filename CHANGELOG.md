@@ -2057,9 +2057,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   type.** The `pipedrive` agent is no longer built into runtara, and neither
   is its connection type, with its sealing policy and its default rate limit.
   A workflow step that uses the agent fails until an agent with that id is
-  installed again in the server's components directory. A stored
+  installed again in the server's components directory, and until the step
+  names a connection of a type that agent takes. A stored
   `pipedrive_api_token` connection no longer resolves; its token cannot be
-  carried over to another connection type and has to be entered again.
+  carried over to another connection type, so it is entered again in a new
+  connection and each step is pointed at that one.
 
 - **BREAKING: the `chat` and `sessions` routes.** `POST
   /api/runtime/workflows/{id}/chat`, `…/chat/start`, `…/sessions`, and
