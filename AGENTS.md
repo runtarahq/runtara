@@ -30,8 +30,20 @@ scoped README files, examples.
   package generator. Do not add WIT anywhere else.
 - `crates/runtara-component-host` loads and invokes WASM components.
 - Workflow agents are standalone component crates under
-  `crates/agents/runtara-agent-*`. To add or change an integration agent or a
-  connection type, follow `docs/adding-an-agent.md`.
+  `crates/agents/runtara-agent-*`. Generate an integration agent from the
+  vendor's spec with `scripts/connector_gen` (its `README.md`). Register every
+  crate under `crates/agents/` in `runtara-agent-bundle-emit` in the same
+  change, or the server fails at boot.
+- A connection type is compiled into the host: its `ConnectionParams` struct
+  and extractor in `runtara-agents`' `extractors/connection_types.rs`, listed
+  in `HTTP_EXTRACTORS` and `static_registry.rs`; its base URL and the headers
+  that are no secret in `runtara-connections`' `auth/provider_auth.rs`; each
+  secret's one destination in `sealed::policy` (and `SEALABLE_TYPES`); and a
+  default in `util/rate_limit_defaults.rs`, or, only where the vendor's
+  limits are unknowable, an entry in `RATE_LIMIT_OPT_OUT`. Tests fail for a
+  secret with no policy and for a type with neither. Refresh the connection
+  form snapshots afterwards (`UPDATE_CONNECTION_FORM_SNAPSHOTS=1 cargo test
+  -p runtara-connections --test form_definition_snapshots`).
 - A chat with a workflow is a conversation (`docs/native-chat.md`): found by
   a key, kept by the engine (`api/services/conversations.rs`), carried by
   one run after another, and answered with the built-in `conversation`
