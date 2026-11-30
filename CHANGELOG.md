@@ -2053,6 +2053,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **BREAKING: the Pipedrive agent and the `pipedrive_api_token` connection
+  type.** The `pipedrive` agent is no longer built into runtara, and neither
+  is its connection type, with its sealing policy and its default rate limit.
+  A workflow step that uses the agent fails until an agent with that id is
+  installed again in the server's components directory. A stored
+  `pipedrive_api_token` connection no longer resolves; its token cannot be
+  carried over to another connection type and has to be entered again.
+
 - **BREAKING: the `chat` and `sessions` routes.** `POST
   /api/runtime/workflows/{id}/chat`, `…/chat/start`, `…/sessions`, and
   everything under `/api/runtime/sessions/{sessionId}` (events, pending

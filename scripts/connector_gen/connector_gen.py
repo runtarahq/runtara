@@ -5,7 +5,7 @@ from the REST index a WordPress site serves (`wordpress_source.py`).
 
 Every generated agent crate carries a `connector.yaml` (see README.md). Commands,
 where CRATE is an agent crate directory such as
-`crates/agents/runtara-agent-pipedrive`:
+`crates/agents/runtara-agent-shippo`:
 
     fetch CRATE       download the spec (or specs, or the GraphQL schema), verify
                       each sha256, and write `spec.slice.json` plus

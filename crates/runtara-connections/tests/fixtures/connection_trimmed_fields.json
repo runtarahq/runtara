@@ -166,13 +166,6 @@
     ]
   },
   {
-    "integrationId": "pipedrive_api_token",
-    "trimmedByTheServer": [],
-    "trimmedFields": [
-      "api_token"
-    ]
-  },
-  {
     "integrationId": "postgres",
     "trimmedByTheServer": [],
     "trimmedFields": []

@@ -1329,11 +1329,6 @@ fn secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
         ),
         "hubspot_access_token" => one("access_token", "https://api.hubapi.com", bearer()),
         "stripe_api_key" => one("secret_key", "https://api.stripe.com", bearer()),
-        "pipedrive_api_token" => one(
-            "api_token",
-            "https://api.pipedrive.com",
-            header("x-api-token", "{}"),
-        ),
         "shippo_api_token" => one(
             "api_token",
             SHIPPO_API_BASE_URL,
@@ -1781,7 +1776,6 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "shopify_access_token",
     "hubspot_access_token",
     "stripe_api_key",
-    "pipedrive_api_token",
     "shippo_api_token",
     "bigcommerce_api_token",
     "magento_access_token",
@@ -2083,13 +2077,6 @@ mod tests {
                 "secret_key",
                 json!({"scheme": "https", "host": "api.stripe.com"}),
                 json!({"header": {"name": "Authorization", "format": "Bearer {}"}}),
-            ),
-            (
-                "pipedrive_api_token",
-                json!({"api_token": "s"}),
-                "api_token",
-                json!({"scheme": "https", "host": "api.pipedrive.com"}),
-                json!({"header": {"name": "x-api-token", "format": "{}"}}),
             ),
             (
                 "shippo_api_token",

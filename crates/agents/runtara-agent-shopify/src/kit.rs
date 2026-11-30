@@ -6,8 +6,8 @@
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
 //! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents carry. Trimmed from `runtara-agent-pipedrive`'s copy to what GraphQL
-//! operations use, with Shopify's GraphQL answers added:
+//! agents carry. Trimmed from the copy REST-generated agents carry to what
+//! GraphQL operations use, with Shopify's GraphQL answers added:
 //!
 //! - Shopify answers most failures with HTTP 200: `errors` for a request it
 //!   refused or could not run (`THROTTLED` among them), and the mutation's

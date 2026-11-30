@@ -27,56 +27,60 @@ The venv is git-ignored. `connector_gen.py` uses
 `scripts/connector_gen/.venv/bin/openapi-generator-cli` when it exists,
 otherwise `$OPENAPI_GENERATOR_CLI` or `openapi-generator-cli` on `PATH`.
 
-## Walkthrough: Pipedrive
+## Walkthrough: Shippo
 
-`crates/agents/runtara-agent-pipedrive` was produced with these steps.
+`crates/agents/runtara-agent-shippo` was produced with these steps.
 
 **1. Pin the spec.** Find the vendor's OpenAPI 3 spec URL and its sha256:
 
 ```bash
-curl -sSL https://developers.pipedrive.com/docs/api/v1/openapi-v2.yaml | shasum -a 256
+curl -sSL https://docs.goshippo.com/spec/shippoapi/public-api.yaml | shasum -a 256
 ```
 
 **2. Pick the operations.** List the spec's operationIds and choose the ones
 users need; a spec can have hundreds.
 
 ```bash
-curl -sSL https://developers.pipedrive.com/docs/api/v1/openapi-v2.yaml | grep "operationId:"
+curl -sSL https://docs.goshippo.com/spec/shippoapi/public-api.yaml | grep "operationId:"
 ```
 
-**3. Create the crate.** Copy `crates/agents/runtara-agent-pipedrive/` to
+**3. Create the crate.** Copy `crates/agents/runtara-agent-shippo/` to
 `runtara-agent-<id>/`, keep `Cargo.toml` (renamed), `src/lib.rs` and
 `src/kit.rs`, and write `connector.yaml`:
 
 ```yaml
 agent:
-  id: pipedrive                      # agent id and capability module
-  name: Pipedrive
-  description: Pipedrive CRM — deals.
-  integration_id: pipedrive_api_token  # connection type the agent binds to (or a list)
-  error_prefix: PIPEDRIVE            # error codes: PIPEDRIVE_RATE_LIMITED, …
+  id: shippo                         # agent id and capability module
+  name: Shippo
+  description: Shippo — multi-carrier rates, labels, tracking, refunds, orders and address validation.
+  integration_id: shippo_api_token   # connection type the agent binds to (or a list)
+  error_prefix: SHIPPO               # error codes: SHIPPO_RATE_LIMITED, …
   rate_limited: true                 # optional: the vendor limits request rates, so a step
                                      # of any capability is retried 5 times by default, not 3
 spec:
-  url: https://developers.pipedrive.com/docs/api/v1/openapi-v2.yaml
-  sha256: 2b0fb0de3cad7a37158528034f85942e6b22a0a0649d9c811e0676e7c040955d
+  url: https://docs.goshippo.com/spec/shippoapi/public-api.yaml
+  sha256: bf951753d9d9d8e61348afbb02bd4fb619bccfc7194d7433b7de21b2213f0010
+connection_headers:                  # optional: headers the connection sends, so no input
+  - SHIPPO-API-VERSION
 labels:                              # optional: field name -> label shown in the step editor
-  org_id: Organization
+  SHIPPO-ACCOUNT-ID: Shippo Account ID
 operations:                          # operationIds to generate
-  - getDeals
-  - getDeal
-  - addDeal
-  - updateDeal
-  - deleteDeal
+  - CreateAddress
+  - ValidateAddress
+  - CreateShipment
+  - ListShipmentRates
+  - CreateTransaction
+  - GetTrack
+  # … 19 in all
 ```
 
 **4. Fetch.** Downloads the spec, refuses to continue if its sha256 differs from
 the pin, and keeps the listed operations plus every component they reference.
 Writes `spec.slice.json` and `tests/fixtures/<operationId>.json` (the spec's own
-2xx response examples).
+2xx response examples; Shippo's spec has none, so its tests write theirs).
 
 ```bash
-scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py fetch crates/agents/runtara-agent-pipedrive
+scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py fetch crates/agents/runtara-agent-shippo
 ```
 
 **5. Generate.** Renders `src/generated.rs`, formatted with the repository's
@@ -84,69 +88,65 @@ scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py fe
 give the same file.
 
 ```bash
-scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py generate crates/agents/runtara-agent-pipedrive
+scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py generate crates/agents/runtara-agent-shippo
 ```
 
-For Pipedrive this gives five capabilities: `get-deals` and `get-deal` (reads;
-inputs such as `id`, `include_fields`, `limit`, `cursor`), and `add-deal`,
-`update-deal`, `delete-deal` (side effects; `add-deal` takes the deal's fields
-`title`, `value`, `currency`, `person_id`, … as inputs). Outputs are typed, e.g.
-`get-deal` returns `data` with the deal's fields.
+For Shippo this gives nineteen capabilities, among them `create-shipment`
+(inputs `address_from`, `address_to`, `parcels`, …), `list-shipment-rates`,
+`create-transaction` (buys a label for a `rate`), `get-track` and
+`create-refund`. Reads such as `get-shipment` have no side effects; creates do.
+Outputs are typed, e.g. `create-transaction` returns the label's
+`tracking_number` and `label_url`.
 
 **6. Register the agent** in `crates/runtara-agent-bundle-emit`: a path
 dependency in `Cargo.toml` and an `agents()` entry in `src/main.rs`. Without it
 `scripts/build-agent-components.sh` fails and the server will not boot.
 
 ```toml
-runtara-agent-pipedrive = { path = "../agents/runtara-agent-pipedrive" }
+runtara-agent-shippo = { path = "../agents/runtara-agent-shippo" }
 ```
 
 ```rust
-("pipedrive", runtara_agent_pipedrive::agent_info()),
+("shippo", runtara_agent_shippo::agent_info()),
 ```
 
-**7. Test and verify.** Add tests like `runtara-agent-pipedrive/tests/examples.rs`
-(the response examples round-trip; the metadata lists the expected
-capabilities and inputs), then:
+**7. Test and verify.** Add tests like `runtara-agent-shippo/tests/examples.rs`
+(response examples round-trip through the output types; each input builds the
+exact request its capability sends), then:
 
 ```bash
-cargo test -p runtara-agent-pipedrive
-cargo clippy -p runtara-agent-pipedrive --all-targets -- -D warnings
-cargo build -p runtara-agent-pipedrive --target wasm32-wasip2 --release
+cargo test -p runtara-agent-shippo
+cargo clippy -p runtara-agent-shippo --all-targets -- -D warnings
+cargo build -p runtara-agent-shippo --target wasm32-wasip2 --release
 ```
 
 A step can only use the agent through a connection of its `integration_id`.
-Pipedrive's is `pipedrive_api_token` (an API token sent as `x-api-token` to
-`https://api.pipedrive.com`); a new vendor needs one too, see
+Shippo's is `shippo_api_token` (an API token sent as
+`Authorization: ShippoToken <token>` to `https://api.goshippo.com`, with the API
+version pinned); a new vendor needs one too, see
 [docs/adding-an-agent.md](../../docs/adding-an-agent.md#connection-type).
 
 ## Everyday changes
 
-**Add operations.** Append operationIds to `connector.yaml`, e.g. Pipedrive
-persons:
+**Add operations.** Append operationIds to `connector.yaml`, e.g. Shippo
+customs declarations:
 
 ```yaml
-  - getPersons
-  - getPerson
-  - addPerson
-  - updatePerson
+  - ListCustomsDeclarations
+  - CreateCustomsDeclaration
+  - GetCustomsDeclaration
 ```
 
 Run `fetch` and `generate` again and review `git diff`: new capabilities
-`get-persons`, `get-person`, `add-person`, `update-person`. Capabilities are
+`list-customs-declarations`, `create-customs-declaration`,
+`get-customs-declaration`. Capabilities are
 grouped by the operation's (first) tag, then ordered by operationId, whatever
 the order of the list.
-
-**The vendor changed the spec.** `fetch` stops with
-`… changed: sha256 is <new>, connector.yaml pins <old>`. Put the new hash in
-`connector.yaml`, run `fetch` and `generate`, and review the diff of
-`spec.slice.json` and `src/generated.rs`: it is exactly the vendor's change to
-the operations you use.
 
 **Before committing**, confirm everything derived from the spec is current:
 
 ```bash
-scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py check crates/agents/runtara-agent-pipedrive
+scripts/connector_gen/.venv/bin/python scripts/connector_gen/connector_gen.py check crates/agents/runtara-agent-shippo
 ```
 
 `check` takes several crates at once and fails when `src/generated.rs` is stale
@@ -272,7 +272,7 @@ parameters:
 **A query parameter's keys are the caller's to choose**, such as a filter on custom
 fields. Declare a `deepObject` with `additionalProperties`. It stays one input, an
 object sent as `filter[Colour]=red` and `filter[Size][0]=S`. Its generated code
-calls `kit.rs`'s `query_object`, which `runtara-agent-pipedrive`'s copy has; an
+calls `kit.rs`'s `query_object`, which `runtara-agent-woocommerce`'s copy has; an
 agent with an older copy needs those methods added.
 
 ```yaml

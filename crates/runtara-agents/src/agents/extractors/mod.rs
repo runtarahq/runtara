@@ -67,7 +67,6 @@ static HTTP_EXTRACTORS: &[&dyn HttpConnectionExtractor] = &[
     &connection_types::ZohoCrmOAuthExtractor,
     &connection_types::EbayOAuthExtractor,
     &connection_types::StripeExtractor,
-    &connection_types::PipedriveExtractor,
     &connection_types::ShippoExtractor,
     &connection_types::BigCommerceExtractor,
     &connection_types::MagentoExtractor,

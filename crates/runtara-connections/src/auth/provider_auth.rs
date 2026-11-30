@@ -228,12 +228,6 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
-        "pipedrive_api_token" => ConnectionAuthDescriptor {
-            base_url: Some("https://api.pipedrive.com".into()),
-            aws_signing: None,
-            azure_signing: None,
-            deferred_auth: None,
-        },
         // Shippo: the token picks test or live on the one host. Every request pins
         // the API version the agent's generated types describe.
         "shippo_api_token" => {
@@ -1283,24 +1277,6 @@ mod tests {
         assert_eq!(
             descriptor.base_url.as_deref(),
             Some("https://generativelanguage.googleapis.com/v1beta")
-        );
-    }
-
-    #[test]
-    fn pipedrive_pins_the_api_host() {
-        let mut headers = HashMap::new();
-        let descriptor = describe_connection_auth(
-            "conn-1",
-            "pipedrive_api_token",
-            &json!({ "api_token": "token-value" }),
-            &mut headers,
-        );
-        // The credential is seal's to attach.
-        assert!(!headers.contains_key("x-api-token"));
-        assert!(!headers.contains_key("Authorization"));
-        assert_eq!(
-            descriptor.base_url.as_deref(),
-            Some("https://api.pipedrive.com")
         );
     }
 

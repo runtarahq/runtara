@@ -161,16 +161,6 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
-        // Pipedrive: API-token requests are limited per token over a 2-second
-        // window, from 20 per window on the Essential plan up to 120 on Enterprise.
-        // 5 req/s with burst 10 can never exceed 20 in any 2-second window.
-        "pipedrive_api_token" => Some(RateLimitConfigDto {
-            requests_per_second: 5,
-            burst_size: 10,
-            retry_on_limit: true,
-            max_retries: 3,
-            max_wait_ms: 60000,
-        }),
         // Zendesk Support API: limited per account per minute, from 200 requests
         // on the Team plan up to 2500 on Enterprise Plus (legacy Essential
         // accounts get 10 and need a lower limit on the connection). 3 req/s with
@@ -329,13 +319,6 @@ mod tests {
         let config = get_default_rate_limit_config("gemini_api_key").unwrap();
         assert_eq!(config.requests_per_second, 2);
         assert_eq!(config.burst_size, 5);
-    }
-
-    #[test]
-    fn test_pipedrive_defaults() {
-        let config = get_default_rate_limit_config("pipedrive_api_token").unwrap();
-        assert_eq!(config.requests_per_second, 5);
-        assert_eq!(config.burst_size, 10);
     }
 
     #[test]

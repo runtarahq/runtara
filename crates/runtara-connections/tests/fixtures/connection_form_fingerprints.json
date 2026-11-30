@@ -126,12 +126,6 @@
     "fnv1a64": "89052a5cf9d7ba86"
   },
   {
-    "integrationId": "pipedrive_api_token",
-    "fieldCount": 1,
-    "serializedBytes": 470,
-    "fnv1a64": "6f1075e3aca1b94f"
-  },
-  {
     "integrationId": "postgres",
     "fieldCount": 1,
     "serializedBytes": 538,

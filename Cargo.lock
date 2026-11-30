@@ -4886,7 +4886,6 @@ dependencies = [
  "runtara-agent-object-model",
  "runtara-agent-openai",
  "runtara-agent-paypal",
- "runtara-agent-pipedrive",
  "runtara-agent-quickbooks",
  "runtara-agent-s3-storage",
  "runtara-agent-sharepoint",
@@ -5150,18 +5149,6 @@ dependencies = [
 
 [[package]]
 name = "runtara-agent-paypal"
-version = "12.0.0"
-dependencies = [
- "runtara-agent-macro",
- "runtara-dsl",
- "runtara-http",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-pipedrive"
 version = "12.0.0"
 dependencies = [
  "runtara-agent-macro",
