@@ -14,7 +14,12 @@
 //! Nothing is copied and nothing is checked here: an option that is missing
 //! is `None`, and one that is written wrongly is whatever was written.
 
+// A diagnostic is the language's, and is large: it is returned as it is, as
+// the language returns it.
+#![allow(clippy::result_large_err)]
+
 pub mod model;
+pub mod read;
 
 use runtara_lisp::Spanned;
 use runtara_lisp::ast::{EffectCallExpr, Expr};

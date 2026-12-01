@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use runtara_lisp::Spanned;
-use serde::{Deserialize, Serialize};
 use runtara_lisp::ast::{Expr, LispSchemaField};
+use serde::{Deserialize, Serialize};
 
 use crate::{ErrorCategory, ErrorSeverity, WaitForInstancesMode};
 
