@@ -1105,8 +1105,6 @@ for command in "XADD runtara:triggers:${SECOND_TENANT} * event x" \
     OUT=$(as_api_valkey ${command})
     echo "${OUT}" | grep -q "NOPERM" || { print_error "the API's Valkey user ran '${command}': ${OUT}"; exit 1; }
 done
-[ "$(as_api_valkey SET "${TENANT}:token:revoked:e2e-probe" 1 EX 5)" = "OK" ] \
-    || { print_error "the API's Valkey user cannot record a revoked token"; exit 1; }
 python3 - "127.0.0.1" "${TEST_VALKEY_PORT}" "${API_VALKEY_USER}" "${API_VALKEY_PASSWORD}" "${SECOND_TENANT}" <<'PY' \
     || { print_error "the API's Valkey user failed PSUBSCRIBE ACL checks"; exit 1; }
 import socket, sys

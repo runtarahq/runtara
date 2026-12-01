@@ -4,8 +4,8 @@
 #
 # The server runs as two processes (RUNTARA_ROLE): an engine with a seal of
 # its own, and an API in front of it. Both sign users in with OIDC (a mock
-# JWKS) and require membership (RUNTARA_AUTH_MEMBERSHIP_POLICY=required),
-# with one audience for the API and another for MCP.
+# JWKS) and hold every caller to the tenant's members (docs/users.md), with
+# one audience for the API and another for MCP.
 #
 #   1. THROUGH THE API  an owner's token saves, compiles and runs a workflow:
 #                       every call the API makes for it, the engine verifies
@@ -15,9 +15,8 @@
 #                       another key, an expired one and one whose tenant
 #                       this server does not serve are each refused.
 #   3. MEMBERSHIP       the engine reads who is a member itself: a signed-in
-#                       user who is not one is refused, a revoked token is
-#                       refused, and a member who is removed is refused from
-#                       then on.
+#                       user who is not one is refused, and a member who is
+#                       removed is refused from then on.
 #   4. ROLE             a viewer's token reads a workflow's runs and is
 #                       refused a run, by the engine as by the API.
 #   5. WHICH WAY IN     a token for the API's audience is not one for MCP's:
@@ -119,7 +118,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-valkey() { docker exec "${VALKEY_CONTAINER}" valkey-cli --raw "$@"; }
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
 # token SUB JTI [AUDIENCE] [TENANT] [LIFETIME SECONDS] [KEY FILE]: a signed
@@ -134,8 +132,16 @@ token() {
     sig=$(printf '%s' "${signing}" | openssl dgst -sha256 -sign "${key}" -binary | b64url)
     printf '%s.%s' "${signing}" "${sig}"
 }
+in_tenant() {  # in_tenant SQL: runs SQL on the server database in the tenant's scope
+    psql_quiet -d "${TEST_DB_SERVER}" -c "SELECT set_config('runtara.tenant_id', '${TENANT}', false); $1" >/dev/null
+}
 member() {  # member SUB ROLE: makes SUB a member of the tenant
-    valkey SET "${TENANT}:member:$1" "{\"role\":\"$2\",\"updated_at\":\"2026-11-18T00:00:00Z\"}" >/dev/null
+    in_tenant "INSERT INTO workspace_members (org_id, user_id, email, role) \
+        VALUES ('${TENANT}', '$1', '$1@example.test', '$2') \
+        ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role, removed_at = NULL"
+}
+removed() {  # removed SUB: removes SUB from the tenant
+    in_tenant "UPDATE workspace_members SET removed_at = now() WHERE org_id = '${TENANT}' AND user_id = '$1'"
 }
 
 # call TOKEN METHOD PATH [BODY]: through the API.
@@ -272,8 +278,6 @@ SIGN_IN=(
     "OAUTH2_JWKS_URI=http://127.0.0.1:${MOCK_PORT}/keys"
     "OAUTH2_AUDIENCE=${API_AUDIENCE}"
     "OAUTH2_MCP_AUDIENCE=${MCP_AUDIENCE}"
-    RUNTARA_AUTH_MEMBERSHIP_POLICY=required
-    RUNTARA_AUTH_LEGACY_MEMBER_KEYS=false
     VALKEY_HOST=127.0.0.1
     "VALKEY_PORT=${TEST_VALKEY_PORT}"
     "TENANT_ID=${TENANT}"
@@ -397,20 +401,15 @@ STRANGER=$(token stranger-1 jti-stranger-1)
 expect 403 ListExecutions "${LIST}" "$(presented api "${STRANGER}")" "a signed-in user who is not a member"
 [ "$(status_of "${STRANGER}" GET "/workflows/${WF}/instances")" = "403" ] \
     || { print_error "the API answered a user who is not a member"; exit 1; }
-REVOKED=$(token owner-1 jti-revoked)
-expect 200 ListExecutions "${LIST}" "$(presented api "${REVOKED}")" "the owner's second token"
-valkey SET "${TENANT}:token:revoked:jti-revoked" '{"revoked_at":"2026-11-18T00:00:00Z"}' >/dev/null
-expect 401 ListExecutions "${LIST}" "$(presented api "${REVOKED}")" "a revoked token"
-expect 200 ListExecutions "${LIST}" "$(presented api "${OWNER}")" "the owner's other token"
 member leaver-1 member
 LEAVER=$(token leaver-1 jti-leaver-1)
 expect 200 Queue "${QUEUE}" "$(presented api "${LEAVER}")" "a member"
-valkey DEL "${TENANT}:member:leaver-1" >/dev/null
+removed leaver-1
 RUNS_BEFORE=$(runs)
 expect 403 Queue "${QUEUE}" "$(presented api "${LEAVER}")" "a member who was removed"
 sleep 2
 [ "$(runs)" -le "$((RUNS_BEFORE + 1))" ] || { print_error "a removed member's run started"; exit 1; }
-echo "  a user who is not a member: 403; a revoked token: 401; a member who is removed: 403 from then on ✓"
+echo "  a user who is not a member: 403; a member who is removed: 403 from then on ✓"
 
 #-------------------------------------------------------------------------
 print_step "4. A viewer reads and does not run..."

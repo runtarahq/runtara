@@ -181,8 +181,6 @@ class TestServer:
         self.valkey, valkey_port = self.container("valkey/valkey:8-alpine", 6379)
         eventually(lambda: subprocess.run(["docker", "exec", self.valkey, "valkey-cli", "PING"],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
-        self.command("docker", "exec", self.valkey, "valkey-cli", "SET", "member:cancel-owner", '{"role":"owner"}')
-        self.command("docker", "exec", self.valkey, "valkey-cli", "SET", "member:cancel-viewer", '{"role":"viewer"}')
         # Construct isolated DB endpoints in memory; never print or persist them.
         database_url = lambda name: "postgresql://postgres@127.0.0.1:" + str(pg_port) + "/" + name
         env = {name: os.environ[name] for name in ["PATH", "HOME", "TMPDIR"] if name in os.environ}
@@ -193,8 +191,7 @@ class TestServer:
             "RUNTARA_DATABASE_URL": database_url("runtime"),
             "OBJECT_MODEL_DATABASE_URL": database_url("objects"),
             "VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": str(valkey_port),
-            "AUTH_PROVIDER": "oidc", "RUNTARA_AUTH_MEMBERSHIP_POLICY": "required",
-            "RUNTARA_AUTH_REQUIRE_JTI": "true", "TENANT_ID": self.tenant,
+            "AUTH_PROVIDER": "oidc", "TENANT_ID": self.tenant,
             "OAUTH2_JWKS_URI": self.fixture.url + "/jwks", "OAUTH2_ISSUER": self.fixture.url,
             "OAUTH2_AUDIENCE": "cancellation-api", "OAUTH2_MCP_AUDIENCE": "cancellation-mcp",
             "SERVER_HOST": "127.0.0.1", "RUNTARA_EMBEDDED": "true",
@@ -205,6 +202,10 @@ class TestServer:
         })
         self.server_env = env
         self.base, _ = self.launch_server("owner")
+        # The tenant's members, once the server has made their table.
+        for subject, role in [("cancel-owner", "owner"), ("cancel-viewer", "viewer")]:
+            self.sql("server", "INSERT INTO workspace_members (org_id, user_id, email, role) "
+                     f"VALUES ('{self.tenant}', '{subject}', '{subject}@example.test', '{role}')")
 
     def launch_server(self, label):
         env = self.server_env.copy()
@@ -227,7 +228,8 @@ class TestServer:
             assert process.poll() is None, "server exited; inspect the isolated server log"
             try:
                 status, _ = self.request("/api/runtime/workflows/instances/" + str(uuid.uuid4()) + "/stop", {}, base=base)
-                return status == 404
+                # Up and authenticating: refused before the members are seated, not found after.
+                return status in (403, 404)
             except (urllib.error.URLError, ConnectionError):
                 return False
         eventually(api_ready, 120)

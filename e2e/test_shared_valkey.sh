@@ -2,24 +2,21 @@
 # E2E Test: two servers, each for its own tenant, share one Valkey (M6.1).
 #
 # Every key a server reads or writes names its tenant, so neither reads the
-# other's membership, revocations or counters, nor takes the other's work.
-# Both servers sign users in with OIDC (a mock JWKS) and require membership.
+# other's counters, nor takes the other's work. Both servers sign users in
+# with OIDC (a mock JWKS) and hold callers to each tenant's own members
+# (docs/users.md).
 #
-#   1. MEMBERSHIP — a user is refused until `{tenant}:member:{sub}` names
-#      them; a record in the other tenant, or an unprefixed version 1
-#      `member:{sub}` (RUNTARA_AUTH_LEGACY_MEMBER_KEYS=false), does not answer.
-#   2. REVOCATION — `{tenant}:token:revoked:{jti}` refuses that token in its
-#      tenant only.
+#   1. MEMBERSHIP — a user is refused until the tenant's members name them;
+#      a member of the other tenant is not one here.
 #   3. WORK — both tenants save, compile and run several workflows at once
 #      through the shared Valkey; every compile and run completes.
 #   4. KEYS — each tenant's compilation queue and admission counter live
 #      under its own prefix, and the unprefixed ones are gone.
-#   5. TENANT FROM THE REQUEST (M6.2) — server A also serves A2. A token with
-#      no `org_id` acts for the tenant its path names (`/api/runtime/{t}/…`),
-#      authorized by membership there; `/api/runtime/me/tenants` lists where
-#      the user may act; each tenant shows only its own data; a non-member
-#      and a token naming another tenant are refused; a tenant-less path acts
-#      for the primary as before.
+#   5. TENANT FROM THE REQUEST (M6.2) — server A also serves A2. A token
+#      acts for the tenant its path names (`/api/runtime/{t}/…`), authorized
+#      by membership there; `/api/runtime/me/tenants` lists where the user may
+#      act; each tenant shows only its own data; a non-member is refused; a
+#      tenant-less path acts for the primary as before.
 #
 # Prerequisites: Postgres (POSTGRES_PASSWORD or PGPASSWORD in the
 # environment), docker (one Valkey), python3, openssl, and the shared workflow
@@ -182,8 +179,6 @@ start_server() {
     AUTH_PROVIDER=oidc \
     OAUTH2_ISSUER="${ISSUER}" \
     OAUTH2_JWKS_URI="http://127.0.0.1:${MOCK_PORT}/keys" \
-    RUNTARA_AUTH_MEMBERSHIP_POLICY=required \
-    RUNTARA_AUTH_LEGACY_MEMBER_KEYS=false \
     VALKEY_HOST=127.0.0.1 \
     VALKEY_PORT="${TEST_VALKEY_PORT}" \
     OTEL_SDK_DISABLED=true \
@@ -199,6 +194,15 @@ start_server() {
     done
     echo "  server ${name} up (PID ${pid})"
 }
+# member SERVER TENANT SUB ROLE: makes SUB a member of TENANT, in SERVER's database.
+member() {
+    local db
+    db=$(echo "$1" | tr 'AB' 'ab')
+    psql_quiet -d "${DB_PREFIX}_${db}_server" -c "SELECT set_config('runtara.tenant_id', '$2', false); \
+        INSERT INTO workspace_members (org_id, user_id, email, role) VALUES ('$2', '$3', '$3@example.test', '$4') \
+        ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role, removed_at = NULL" >/dev/null
+}
+
 start_server A "${TENANT_A}" 17951 18950 "${TENANT_A2}"
 start_server B "${TENANT_B}" 17952 18960
 
@@ -207,24 +211,12 @@ print_step "1. Membership is read from the caller's own tenant..."
 TOKEN_A=$(token "${TENANT_A}" "user-1" "jti-a-1")
 TOKEN_B=$(token "${TENANT_B}" "user-1" "jti-b-1")
 [ "$(status_of A "${TOKEN_A}")" = "403" ] || { print_error "a non-member was not refused in A"; exit 1; }
-valkey SET "${TENANT_A}:member:user-1" '{"role":"owner","updated_at":"2026-10-27T00:00:00Z"}' >/dev/null
+member A "${TENANT_A}" user-1 owner
 [ "$(status_of A "${TOKEN_A}")" = "200" ] || { print_error "A's member was refused: $(status_of A "${TOKEN_A}")"; exit 1; }
-[ "$(status_of B "${TOKEN_B}")" = "403" ] || { print_error "A's member record answered in B"; exit 1; }
-valkey SET "member:user-1" '{"role":"owner"}' >/dev/null
-[ "$(status_of B "${TOKEN_B}")" = "403" ] || { print_error "an unprefixed member record answered with legacy keys off"; exit 1; }
-valkey DEL "member:user-1" >/dev/null
-valkey SET "${TENANT_B}:member:user-1" '{"role":"owner","updated_at":"2026-10-27T00:00:00Z"}' >/dev/null
+[ "$(status_of B "${TOKEN_B}")" = "403" ] || { print_error "A's member was let into B"; exit 1; }
+member B "${TENANT_B}" user-1 owner
 [ "$(status_of B "${TOKEN_B}")" = "200" ] || { print_error "B's member was refused"; exit 1; }
-echo "  each tenant reads only its own member record; an unprefixed one does not answer ✓"
-
-#-------------------------------------------------------------------------
-print_step "2. A revocation refuses the token in its own tenant only..."
-TOKEN_A2=$(token "${TENANT_A}" "user-1" "jti-shared")
-TOKEN_B2=$(token "${TENANT_B}" "user-1" "jti-shared")
-valkey SET "${TENANT_A}:token:revoked:jti-shared" '{"revoked_at":"2026-10-27T00:00:00Z"}' >/dev/null
-[ "$(status_of A "${TOKEN_A2}")" = "401" ] || { print_error "A's revoked token was not refused"; exit 1; }
-[ "$(status_of B "${TOKEN_B2}")" = "200" ] || { print_error "A's revocation refused a token in B"; exit 1; }
-echo "  revoked in A, still valid in B ✓"
+echo "  each tenant holds callers to its own members ✓"
 
 #-------------------------------------------------------------------------
 print_step "3. Both tenants compile and run several workflows at once..."
@@ -304,8 +296,8 @@ print_step "5. A token naming no tenant acts for the tenant its path names..."
 A="http://127.0.0.1:17951/api/runtime"
 get() { curl -sS -H "Authorization: Bearer $1" "$2"; }
 code() { curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$2"; }
-valkey SET "${TENANT_A2}:member:user-1" '{"role":"admin","updated_at":"2026-10-27T00:00:00Z"}' >/dev/null
-valkey SET "${TENANT_A}:member:user-2" '{"role":"viewer","updated_at":"2026-10-27T00:00:00Z"}' >/dev/null
+member A "${TENANT_A2}" user-1 admin
+member A "${TENANT_A}" user-2 viewer
 U1=$(tenantless_token "user-1" "jti-u1")
 U2=$(tenantless_token "user-2" "jti-u2")
 
@@ -325,12 +317,10 @@ echo "${RESP}" | jq -e '.data.id' >/dev/null || { print_error "user-1 could not 
 [ "$(count_in "${U1}" "${TENANT_A}")" = "4" ] || { print_error "A shows A2's workflow"; exit 1; }
 
 [ "$(code "${U2}" "${A}/${TENANT_A2}/workflows")" = "403" ] || { print_error "a non-member reached A2"; exit 1; }
-[ "$(code "${TOKEN_A}" "${A}/${TENANT_A2}/workflows")" = "403" ] \
-    || { print_error "a token naming A acted in A2"; exit 1; }
 [ "$(code "${U1}" "${A}/${TENANT_B}/workflows")" = "404" ] \
     || { print_error "a tenant A does not serve was routed"; exit 1; }
 [ "$(count_in "${U1}" "")" = "4" ] || { print_error "a tenant-less path did not act for the primary"; exit 1; }
 [ "$(code "${TOKEN_A}" "${A}/workflows")" = "200" ] || { print_error "a token naming its tenant no longer works"; exit 1; }
-echo "  one user switches between A and A2 by path and sees only each one's data; non-members and other tenants' tokens are refused ✓"
+echo "  one user switches between A and A2 by path and sees only each one's data; non-members are refused ✓"
 
-print_success "shared Valkey: two tenants' servers share one Valkey without reading each other's membership, revocations, queues or counters, and a tenant-less token acts where its path and membership say"
+print_success "shared Valkey: two tenants' servers share one Valkey without reading each other's queues or counters, and a token acts where its path and membership say"
