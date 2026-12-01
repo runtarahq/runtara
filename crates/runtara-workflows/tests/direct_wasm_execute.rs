@@ -36,6 +36,8 @@ mod cooperative_workflow_cancellation;
 mod direct_managed_inputs;
 #[path = "../../runtara-component-host/tests/support/object_model.rs"]
 mod sql_fixture;
+#[path = "support/test_components.rs"]
+mod test_components;
 mod wait_for_instances;
 mod wasm_performance_baseline;
 
@@ -673,7 +675,7 @@ fn shared_components_dir() -> PathBuf {
         }),
         "required shared workflow stdlib is stale: {stdlib_wasm:?}; run scripts/build-agent-components.sh"
     );
-    dir
+    test_components::with_testkit(dir)
 }
 
 /// Every agent in the staged bundle composes under the import allowlist. A

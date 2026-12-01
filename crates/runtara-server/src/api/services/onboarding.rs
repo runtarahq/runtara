@@ -839,7 +839,7 @@ async fn patch_setup_with_store(
 
     let invitations_next = if let Some(invs) = patch.invitations {
         let mut seen = HashSet::new();
-        let mut normalized = Vec::with_capacity(invs.len());
+        let mut normalized = Vec::new();
         for inv in invs {
             let raw_email = inv.email.unwrap_or_default();
             let email = raw_email.trim().to_lowercase();

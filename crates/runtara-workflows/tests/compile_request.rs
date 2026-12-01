@@ -18,12 +18,17 @@ use runtara_workflows::compile_request::{
 };
 use runtara_workflows::{CompilationInput, DirectWorkflowCompileOptions, compile_workflow_direct};
 
+#[path = "support/test_components.rs"]
+mod test_components;
+
 fn components_dir() -> PathBuf {
-    std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
-        })
+    test_components::with_testkit(
+        std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
+            }),
+    )
 }
 
 fn input(graph: serde_json::Value) -> CompilationInput {

@@ -465,7 +465,7 @@ pub async fn put_client_topics(
         .map(|Extension(p)| p)
         .unwrap_or_else(crate::auth::membership_policy);
 
-    let mut parsed_topics = Vec::with_capacity(req.topics.len());
+    let mut parsed_topics = Vec::new();
     let mut needs_space_tree = false;
     for raw in &req.topics {
         if let Some(parsed) = parse_topic(raw) {

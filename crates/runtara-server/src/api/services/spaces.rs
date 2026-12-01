@@ -5935,7 +5935,7 @@ async fn apply_grouping_with_store(
     }
 
     let mut seen_names = HashSet::new();
-    let mut prepared_groups = Vec::with_capacity(req.groups.len());
+    let mut prepared_groups = Vec::new();
     for g in req.groups {
         let name = g.name.trim().to_string();
         if name.is_empty() || name.chars().count() > 60 {

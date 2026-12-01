@@ -31,15 +31,16 @@ class ComponentStagingTests(unittest.TestCase):
 
     def test_stale_removed_agent_is_excluded_and_source_is_preserved(self):
         module.stage(self.root, self.source, self.destination)
-        # The agent and the shared components (stdlib and the workflow API's),
-        # each a .wasm and a .meta.json, and the compiler; nothing else.
+        # The agent and the shared components (stdlib, the workflow API's and
+        # the dry-run mock), each a .wasm and a .meta.json, and the compiler and
+        # validator; nothing else.
         expected = {
             f"{name}.{extension}"
             for name in module.component_names(self.root)
             for extension in ("wasm", "meta.json")
         } | set(module.TOOLS)
         self.assertEqual({path.name for path in self.destination.iterdir()}, expected)
-        self.assertEqual(len(expected), 11)
+        self.assertEqual(len(expected), 13)
         self.assertFalse((self.destination / "runtara_agent_sftp.wasm").exists())
         self.assertTrue((self.source / "runtara_agent_sftp.wasm").exists())
 
