@@ -144,7 +144,7 @@ pub struct ExecuteWorkflowWaitParams {
 /// when asked, a suspended one.
 fn wait_is_over(status: &str, return_when_waiting: bool) -> bool {
     matches!(status, "completed" | "failed" | "timeout" | "cancelled")
-        || (return_when_waiting && status == "suspended")
+        || (return_when_waiting && matches!(status, "suspended" | "paused"))
 }
 
 // ===== Tool Implementations =====
@@ -279,6 +279,16 @@ pub async fn get_step_events(
     server: &SmoMcpServer,
     params: GetStepEventsParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
+    let workflow_id = params.workflow_id.clone();
+    let instance_id = params.instance_id.clone();
+    let result = get_step_events_records(server, params).await?;
+    Ok(with_step_sources(server, &workflow_id, &instance_id, result).await)
+}
+
+async fn get_step_events_records(
+    server: &SmoMcpServer,
+    params: GetStepEventsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", &params.workflow_id)?;
     validate_path_param("instance_id", &params.instance_id)?;
     let mut query = Vec::new();
@@ -311,6 +321,16 @@ pub async fn get_step_events(
 }
 
 pub async fn get_step_summaries(
+    server: &SmoMcpServer,
+    params: GetStepSummariesParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let workflow_id = params.workflow_id.clone();
+    let instance_id = params.instance_id.clone();
+    let result = get_step_summaries_records(server, params).await?;
+    Ok(with_step_sources(server, &workflow_id, &instance_id, result).await)
+}
+
+async fn get_step_summaries_records(
     server: &SmoMcpServer,
     params: GetStepSummariesParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
@@ -434,19 +454,6 @@ pub struct InspectStepParams {
     pub instance_id: String,
     #[schemars(description = "Step ID to inspect")]
     pub step_id: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct TraceReferenceParams {
-    #[schemars(description = "Workflow ID")]
-    pub workflow_id: String,
-    #[schemars(description = "Execution instance UUID")]
-    pub instance_id: String,
-    #[schemars(
-        description = "Reference path to resolve (e.g., 'steps.getVariant.outputs.price', 'data.orderId', 'variables.counter', 'workflow.inputs.data.orderId', 'steps.__error.message'). loop/iteration/item references need a step's scope; use inspect_step for those."
-    )]
-    pub reference: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -717,83 +724,6 @@ fn resolve_json_path(value: &serde_json::Value, segments: &[String]) -> Option<s
         };
     }
     Some(current.clone())
-}
-
-/// Explain why the `tail` path segments failed to resolve against `value`,
-/// telling the one *shape mismatch* the runtime rejects — a named key indexed
-/// into an array, the reporter's `steps.split.outputs.result` — apart from the
-/// misses it lets through: a missing field, an out-of-range index, or a
-/// segment reaching into a scalar or `null`. Mirrors the workflow runtime's
-/// `descend`: only the array case fails the run (unless the reference declares
-/// a `default`); every other miss quietly resolves to `null` or the default.
-///
-/// Returns `None` when the path fully resolves (to any value, including a
-/// genuine `null`) — a real null leaf is not a mismatch and gets no reason.
-/// `base` is the human prefix the tail hangs off (e.g. `steps.split_users`).
-fn explain_unresolved_path(
-    value: &serde_json::Value,
-    base: &str,
-    tail: &[String],
-) -> Option<String> {
-    use serde_json::Value;
-    let mut current = value;
-    let mut walked = base.to_string();
-    for segment in tail {
-        let segment = segment.as_str();
-        match current {
-            Value::Object(map) => match map.get(segment) {
-                Some(child) => current = child,
-                None => {
-                    let fields: Vec<&str> = map.keys().map(String::as_str).collect();
-                    return Some(format!(
-                        "'{walked}' has no field '{segment}' (available: {})",
-                        if fields.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            fields.join(", ")
-                        }
-                    ));
-                }
-            },
-            Value::Array(items) if is_array_index_token(segment) => {
-                match array_index(segment, items.len()).and_then(|index| items.get(index)) {
-                    Some(child) => current = child,
-                    None => {
-                        return Some(format!(
-                            "'{walked}' is an array of length {} — index {segment} is out of range",
-                            items.len()
-                        ));
-                    }
-                }
-            }
-            Value::Array(_) => {
-                return Some(format!(
-                    "'{walked}' is an array, so '{segment}' is not a valid field — address \
-                     elements by numeric index (e.g. '{walked}.0'), or reference '{walked}' \
-                     itself for the whole array"
-                ));
-            }
-            scalar => {
-                let kind = match scalar {
-                    Value::String(_) => "a string",
-                    Value::Number(_) => "a number",
-                    Value::Bool(_) => "a boolean",
-                    Value::Null => "null",
-                    _ => "a scalar",
-                };
-                return Some(format!(
-                    "'{walked}' is {kind}, so '{segment}' resolves to null (or the \
-                     reference's default) at run time — the runtime does not \
-                     traverse into scalars or null"
-                ));
-            }
-        }
-        if !walked.is_empty() {
-            walked.push('.');
-        }
-        walked.push_str(segment);
-    }
-    None
 }
 
 /// Helper: recursively replace large strings with an explicit truncation envelope.
@@ -1113,16 +1043,6 @@ fn resolve_reference(
         Some((root, rest)) => resolve_root(root, rest, summaries, execution, scope),
         None => Resolution::Missing(None),
     }
-}
-
-/// The value [`resolve_reference`] finds, if it finds one.
-fn resolve_reference_value(
-    ref_path: &str,
-    summaries: &serde_json::Value,
-    execution: &serde_json::Value,
-    scope: &StepScope,
-) -> Option<serde_json::Value> {
-    resolve_reference(ref_path, summaries, execution, scope).found()
 }
 
 /// The per-root half of [`resolve_reference`], over already-tokenized
@@ -2076,6 +1996,16 @@ pub async fn inspect_step(
     server: &SmoMcpServer,
     params: InspectStepParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
+    let workflow_id = params.workflow_id.clone();
+    let instance_id = params.instance_id.clone();
+    let result = inspect_step_records(server, params).await?;
+    Ok(with_step_sources(server, &workflow_id, &instance_id, result).await)
+}
+
+async fn inspect_step_records(
+    server: &SmoMcpServer,
+    params: InspectStepParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", &params.workflow_id)?;
     validate_path_param("instance_id", &params.instance_id)?;
 
@@ -2193,87 +2123,6 @@ pub async fn inspect_step(
     json_result(response)
 }
 
-/// Build the `trace_reference` response for a `variables.*` reference from a
-/// fetched instance execution record (already through
-/// [`with_runtime_variables`]). Split out of the tool arm so the resolution
-/// semantics stay unit-testable: the value must come from the instance's
-/// runtime variable state via the shared resolver — its stored values over
-/// the declared defaults, as at runtime — never from the defaults alone.
-fn trace_variables_response(reference: &str, execution: &serde_json::Value) -> serde_json::Value {
-    let resolution = resolve_reference(
-        reference,
-        &synthetic_summaries(Vec::new()),
-        execution,
-        &StepScope::default(),
-    );
-
-    // Same lookup as the resolver's variables arm, surfaced whole for context
-    // alongside the resolved value.
-    let variables = instance_variables(execution).cloned().unwrap_or(json!({}));
-
-    trace_response(
-        reference,
-        resolution,
-        json!({
-            "type": "variable",
-            "allVariables": variables,
-            "note": "allVariables is the instance's variables as a top-level step sees them: \
-                     the declared defaults, the values the run was started with, and the \
-                     _instance_id, _tenant_id and _workflow_id the runtime adds. Variables the \
-                     runtime keeps for its own bookkeeping (e.g. _durable_key_version, \
-                     _loop_path, _manifest_graph_path) are never stored and are not shown.",
-        }),
-    )
-}
-
-/// A `trace_reference` response for `resolution`: the value when there is one,
-/// and `runtimeOnly` + the reason, or just the reason, when there isn't.
-fn trace_response(
-    reference: &str,
-    resolution: Resolution,
-    source: serde_json::Value,
-) -> serde_json::Value {
-    let mut response = json!({
-        "reference": reference,
-        "resolved": false,
-        "value": null,
-        "source": source,
-    });
-    match resolution {
-        Resolution::Found(value) => {
-            response["resolved"] = json!(!value.is_null());
-            response["value"] = value;
-        }
-        Resolution::Missing(reason) => {
-            if let Some(reason) = reason {
-                response["reason"] = json!(reason);
-            }
-        }
-        Resolution::RuntimeOnly(reason) => {
-            response["runtimeOnly"] = json!(true);
-            response["reason"] = json!(reason);
-        }
-    }
-    response
-}
-
-/// The `trace_reference` response for a `loop`/`iteration`/`item` reference.
-/// These resolve per loop iteration and `trace_reference` has no step to place
-/// them in, so nothing is fetched: the response points at `inspect_step`,
-/// which resolves them for a given step (or says why it can't).
-fn trace_iteration_response(reference: &str, root: &str) -> serde_json::Value {
-    json!({
-        "reference": reference,
-        "resolved": false,
-        "value": null,
-        "source": {
-            "type": if root == "loop" { "loop_context" } else { "iteration" },
-        },
-        "reason": "loop, iteration and item resolve per loop iteration, and trace_reference \
-                   has no step to place them in. Use inspect_step on a step inside the loop.",
-    })
-}
-
 /// Fetch an instance record. `full` asks for large inputs unelided: a
 /// reference may point into one (the MCP response is re-truncated
 /// downstream, so the wire stays bounded).
@@ -2329,214 +2178,17 @@ async fn fetch_execution_for_references(
     Ok((execution, workflow))
 }
 
-/// Trace an onError reference — `steps.__error.*` or its bare `__error.*` /
-/// `error.*` alias. Not a real step: the runtime injects the captured onError
-/// envelope under this synthetic id (see `error_steps` in
-/// runtara-workflow-stdlib). It resolves to the newest failed step's error
-/// envelope, so only that one record is fetched. `alias` is the `__error` /
-/// `error` segment as written.
-async fn trace_error_context(
-    server: &SmoMcpServer,
-    params: &TraceReferenceParams,
-    alias: &str,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    let failed_page = fetch_step_summaries(
-        server,
-        &params.workflow_id,
-        &params.instance_id,
-        &StepSummariesFetch {
-            step_ids: &[],
-            status: Some("failed"),
-            scope_id: None,
-            limit: 1,
-        },
-    )
-    .await?;
-    let summaries = synthetic_summaries(steps_from_summaries(&failed_page));
-    let resolution = resolve_reference(
-        &params.reference,
-        &summaries,
-        &serde_json::Value::Null,
-        &StepScope::default(),
-    );
-
-    json_result(trace_response(
-        &params.reference,
-        resolution,
-        json!({
-            "type": "error_context",
-            "stepId": alias,
-        }),
-    ))
-}
-
-pub async fn trace_reference(
-    server: &SmoMcpServer,
-    params: TraceReferenceParams,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    validate_path_param("workflow_id", &params.workflow_id)?;
-    validate_path_param("instance_id", &params.instance_id)?;
-
-    // Tokenized exactly as the runtime reads the path, so a bracketed spelling
-    // (`steps['fetch'].outputs.q`, `data["a.b"]`) traces like the dotted one.
-    let segments = reference_segments(&params.reference);
-    let Some((root, rest)) = segments.split_first() else {
-        return Err(rmcp::ErrorData::invalid_params(
-            "Reference path must not be empty".to_string(),
-            None,
-        ));
-    };
-
-    match root.as_str() {
-        "steps" => {
-            let Some((step_id, tail)) = rest.split_first() else {
-                return Err(rmcp::ErrorData::invalid_params(
-                    "Step reference must be 'steps.<stepId>[.outputs.<field>]'".to_string(),
-                    None,
-                ));
-            };
-            let step_id = step_id.as_str();
-
-            if is_error_alias(step_id) {
-                return trace_error_context(server, &params, step_id).await;
-            }
-
-            // Only the referenced step's newest record is needed to resolve
-            // the path — fetching it alone keeps this bounded on loop-heavy
-            // instances.
-            let step_page = fetch_step_summaries(
-                server,
-                &params.workflow_id,
-                &params.instance_id,
-                &StepSummariesFetch {
-                    step_ids: &[step_id.to_string()],
-                    status: None,
-                    scope_id: None,
-                    limit: 1,
-                },
-            )
-            .await?;
-            let summaries = synthetic_summaries(steps_from_summaries(&step_page));
-
-            let step = find_step_in_summaries(&summaries, step_id).ok_or_else(|| {
-                rmcp::ErrorData::internal_error(
-                    format!(
-                        "Source step '{}' not found in execution {}",
-                        step_id, params.instance_id
-                    ),
-                    None,
-                )
-            })?;
-
-            // Resolve through the shared resolver (the single source of truth that
-            // mirrors the runtime); `fullOutputs` still exposes the raw step
-            // envelope for context.
-            let outputs = step.get("outputs").cloned().unwrap_or(json!(null));
-            let resolved = resolve_reference_value(
-                &params.reference,
-                &summaries,
-                &serde_json::Value::Null,
-                &StepScope::default(),
-            )
-            .unwrap_or(json!(null));
-
-            let mut response = json!({
-                "reference": params.reference,
-                "resolved": !resolved.is_null(),
-                "value": resolved,
-                "source": {
-                    "type": "step_output",
-                    "stepId": step_id,
-                    "stepStatus": step.get("status"),
-                    "fullOutputs": outputs,
-                }
-            });
-            // When the path didn't resolve, say WHY instead of just `null`: a
-            // named key indexed into an array (e.g. `steps.split.outputs.result`)
-            // is a shape mismatch that fails the run (and preflight), so the
-            // diagnostic must not imply the value is simply absent; a missing
-            // field, an out-of-range index or a scalar traversal resolves to
-            // null (or the default) at run time, and the reason says so.
-            // `tail` is the path after `steps.<id>`.
-            if resolved.is_null()
-                && !tail.is_empty()
-                && let Some(reason) =
-                    explain_unresolved_path(&outputs, &format!("steps.{step_id}"), tail)
-            {
-                response["reason"] = json!(reason);
-            }
-            json_result(response)
-        }
-        // The bare onError aliases read the same envelope as `steps.__error`.
-        "__error" | "error" => trace_error_context(server, &params, root).await,
-        // These resolve per loop iteration, and `trace_reference` has no
-        // step_id param to place one in: point at inspect_step, which
-        // resolves them for a given step, instead of rejecting the root.
-        "loop" | "iteration" | "item" => {
-            json_result(trace_iteration_response(&params.reference, root))
-        }
-        "data" => {
-            let execution = fetch_instance(server, &params.instance_id, true).await?;
-
-            let inputs = instance_data(&execution).cloned().unwrap_or(json!(null));
-
-            let resolved = resolve_json_path(&inputs, rest).unwrap_or(json!(null));
-
-            json_result(json!({
-                "reference": params.reference,
-                "resolved": !resolved.is_null(),
-                "value": resolved,
-                "source": {
-                    "type": "workflow_input",
-                    "fullInputs": inputs,
-                }
-            }))
-        }
-        "variables" => {
-            // Workflow variables are per-instance runtime state, not the
-            // static defaults in the definition graph — an instance launched
-            // with variable overrides diverges from the definition
-            // immediately. Resolve against the instance record through the
-            // shared resolver so this can never disagree with inspect_step or
-            // the runtime (see resolve_reference).
-            let (execution, _) =
-                fetch_execution_for_references(server, &params.workflow_id, &params.instance_id)
-                    .await?;
-
-            json_result(trace_variables_response(&params.reference, &execution))
-        }
-        "workflow" => {
-            // `workflow.inputs.data` / `.variables` are the same values as the
-            // `data` / `variables` roots; the shared resolver hands them to
-            // those arms.
-            let (execution, _) =
-                fetch_execution_for_references(server, &params.workflow_id, &params.instance_id)
-                    .await?;
-            let resolution = resolve_reference(
-                &params.reference,
-                &synthetic_summaries(Vec::new()),
-                &execution,
-                &StepScope::default(),
-            );
-
-            json_result(trace_response(
-                &params.reference,
-                resolution,
-                json!({ "type": "workflow_input" }),
-            ))
-        }
-        _ => Err(rmcp::ErrorData::invalid_params(
-            format!(
-                "Unknown reference root '{root}'. Must be 'steps', 'data', 'variables', \
-                 'workflow', 'loop', 'iteration', 'item', or the onError alias '__error' / \
-                 'error'."
-            ),
-            None,
-        )),
-    }
-}
-
 pub async fn why_execution_failed(
+    server: &SmoMcpServer,
+    params: WhyExecutionFailedParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let workflow_id = params.workflow_id.clone();
+    let instance_id = params.instance_id.clone();
+    let result = why_execution_failed_records(server, params).await?;
+    Ok(with_step_sources(server, &workflow_id, &instance_id, result).await)
+}
+
+async fn why_execution_failed_records(
     server: &SmoMcpServer,
     params: WhyExecutionFailedParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
@@ -2755,9 +2407,12 @@ mod tests {
         for terminal in ["completed", "failed", "timeout", "cancelled"] {
             assert!(super::wait_is_over(terminal, false));
         }
-        assert!(!super::wait_is_over("suspended", false));
-        assert!(super::wait_is_over("suspended", true));
+        for waiting in ["suspended", "paused"] {
+            assert!(!super::wait_is_over(waiting, false));
+            assert!(super::wait_is_over(waiting, true));
+        }
         assert!(!super::wait_is_over("running", true));
+        assert!(!super::wait_is_over("retrying", true));
     }
 
     use super::*;
@@ -2824,56 +2479,6 @@ mod tests {
         );
         assert_eq!(resolve_json_path(&value, &segments("items.-4")), None);
         assert_eq!(resolve_json_path(&value, &segments("items.5")), None);
-    }
-
-    /// trace_reference must explain a shape mismatch (the reporter's
-    /// `steps.split.outputs.result`) instead of implying the value is absent.
-    #[test]
-    fn explain_unresolved_path_distinguishes_mismatch_from_missing() {
-        // A Split step envelope: `outputs` is the collected array.
-        let envelope = json!({
-            "stepId": "split_users",
-            "stepType": "Split",
-            "outputs": [{"id": 1}, {"id": 2}],
-        });
-
-        // Named key into the array -> shape mismatch, with a numeric-index hint.
-        let reason =
-            explain_unresolved_path(&envelope, "steps.split_users", &segments("outputs.result"))
-                .expect("named key into array must produce a reason");
-        assert!(
-            reason.contains("is an array")
-                && reason.contains("'result'")
-                && reason.contains("numeric index"),
-            "unhelpful reason: {reason}"
-        );
-
-        // Unknown top-level field -> missing (not a mismatch), lists available.
-        let reason = explain_unresolved_path(&envelope, "steps.split_users", &segments("bogus"))
-            .expect("missing field must produce a reason");
-        assert!(reason.contains("has no field 'bogus'"), "reason: {reason}");
-
-        // Traversing into a scalar -> not a failure: the runtime's `descend`
-        // treats it as an absent value, so the reason must say it resolves to
-        // null rather than claim the run fails.
-        let reason =
-            explain_unresolved_path(&envelope, "steps.split_users", &segments("stepType.first"))
-                .expect("scalar traversal must produce a reason");
-        assert!(
-            reason.contains("is a string") && reason.contains("resolves to null"),
-            "reason: {reason}"
-        );
-        assert!(!reason.contains("cannot be traversed"), "reason: {reason}");
-
-        // A path that fully resolves (to the array, or into an element) yields no
-        // reason — a real value, including a genuine null leaf, is not a mismatch.
-        assert!(
-            explain_unresolved_path(&envelope, "steps.split_users", &segments("outputs")).is_none()
-        );
-        assert!(
-            explain_unresolved_path(&envelope, "steps.split_users", &segments("outputs.0.id"))
-                .is_none()
-        );
     }
 
     /// The referenced-id walk decides which steps' payloads are fetched at
@@ -3265,83 +2870,6 @@ mod tests {
         assert_eq!(resolved["customer_id"]["sourceStatus"], json!("completed"));
     }
 
-    #[test]
-    fn reference_resolves_bare_step_and_outputs_envelope() {
-        // `steps.<id>` resolves to the runtime envelope and `steps.<id>.outputs` to
-        // the actual output — matching what the workflow runtime exposes.
-        let resolved_bare =
-            resolve_reference_value("steps.build", &summaries(), &execution(), &top());
-        assert_eq!(
-            resolved_bare.and_then(|v| v.get("stepType").cloned()),
-            Some(json!("Agent"))
-        );
-
-        let resolved_outputs =
-            resolve_reference_value("steps.build.outputs", &summaries(), &execution(), &top());
-        assert_eq!(
-            resolved_outputs,
-            Some(json!({ "status": "active", "nested": { "name": "from-step" } }))
-        );
-    }
-
-    /// A summaries fixture with one additional failed step, for `steps.__error.*`
-    /// coverage — the runtime injects the captured envelope from whichever step
-    /// failed, so tests need at least one failed step present.
-    fn summaries_with_failed_step() -> serde_json::Value {
-        let mut summaries = summaries();
-        summaries["data"]["steps"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-                "stepId": "notify",
-                "status": "failed",
-                "error": {
-                    "message": "Delivery failed",
-                    "code": "SMTP_TIMEOUT",
-                    "category": "transient",
-                    "severity": "error",
-                    "stepId": "notify"
-                }
-            }));
-        summaries
-    }
-
-    #[test]
-    fn input_mapping_step_value_matches_shared_resolver() {
-        // Drift guard: resolve_input_mappings (inspect_step / why_execution_failed)
-        // must resolve step-output references to the same value as the shared
-        // resolve_reference_value. If a future change touches one resolver and not
-        // the other, this fails instead of silently returning null like the
-        // original bug.
-        let summaries = summaries_with_failed_step();
-        let execution = execution();
-        let in_while = in_loops("sc_whileStep_3", &[("whileStep", false)], &["field"]);
-        for (path, scope) in [
-            ("steps.build.outputs.nested.name", top()),
-            ("steps.build.outputs.status", top()),
-            ("steps.build.outputs", top()),
-            ("steps.embed.outputs.embeddings.0", top()),
-            ("steps.missing.outputs.x", top()),
-            ("steps.__error.message", top()),
-            ("variables.limit", top()),
-            ("loop.index", in_while.clone()),
-            ("steps.build.outputs", in_while),
-        ] {
-            let mapping = json!({ "field": { "valueType": "reference", "value": path } });
-            let resolved = resolve_input_mappings(&mapping, &summaries, &execution, &scope);
-            let via_input_mapping = resolved["field"]
-                .get("resolvedValue")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-            let via_shared = resolve_reference_value(path, &summaries, &execution, &scope)
-                .unwrap_or(json!(null));
-            assert_eq!(
-                via_input_mapping, via_shared,
-                "resolve_input_mappings diverged from resolve_reference_value for {path}"
-            );
-        }
-    }
-
     /// `loop` is the innermost enclosing While's context — a Split keeps its
     /// parent's — and `iteration` the innermost loop's, Split or While. Both
     /// indices come from the scope id, read against the known loop ids.
@@ -3419,166 +2947,6 @@ mod tests {
     }
 
     #[test]
-    fn loop_reference_without_scope_is_unresolved() {
-        // No step context (e.g. trace_reference has no step_id param) means no
-        // scope to resolve the iteration index against.
-        assert_eq!(
-            resolve_reference_value("loop.index", &summaries(), &execution(), &top()),
-            None
-        );
-    }
-
-    #[test]
-    fn trace_variables_resolves_from_instance_state() {
-        // The variables arm must report the running instance's value (an
-        // instance launched with overrides diverges from the definition
-        // immediately), never the static default from the definition graph —
-        // reading the definition is exactly what made this arm disagree with
-        // inspect_step for the same reference.
-        let response = trace_variables_response("variables.limit", &execution());
-        assert_eq!(response["resolved"], json!(true));
-        assert_eq!(response["value"], json!(10));
-        assert_eq!(response["source"]["allVariables"], json!({ "limit": 10 }));
-    }
-
-    #[test]
-    fn trace_variables_matches_shared_resolver() {
-        // Drift guard: the tool arm routes through resolve_reference_value, so
-        // the two can never report different values for the same reference.
-        let execution = execution();
-        for path in ["variables.limit", "variables.missing"] {
-            let via_tool = trace_variables_response(path, &execution)["value"].clone();
-            let via_shared =
-                resolve_reference_value(path, &synthetic_summaries(Vec::new()), &execution, &top())
-                    .unwrap_or(json!(null));
-            assert_eq!(
-                via_tool, via_shared,
-                "trace_reference variables arm diverged from resolve_reference_value for {path}"
-            );
-        }
-    }
-
-    #[test]
-    fn trace_variables_unknown_name_is_unresolved() {
-        let response = trace_variables_response("variables.missing", &execution());
-        assert_eq!(response["resolved"], json!(false));
-        assert_eq!(response["value"], json!(null));
-    }
-
-    #[test]
-    fn steps_dunder_error_resolves_to_first_failed_steps_envelope() {
-        // SYN-467: `steps.__error.*` (and its `steps.error.*` alias) aren't a real
-        // step — the runtime injects the onError envelope under this synthetic
-        // id. The MCP tools only see historical summaries, so this resolves to
-        // the first failed step's error, mirroring why_execution_failed's
-        // "primary failure" convention.
-        let summaries = summaries_with_failed_step();
-        assert_eq!(
-            resolve_reference_value("steps.__error.message", &summaries, &execution(), &top()),
-            Some(json!("Delivery failed"))
-        );
-        assert_eq!(
-            resolve_reference_value("steps.error.category", &summaries, &execution(), &top()),
-            Some(json!("transient"))
-        );
-    }
-
-    #[test]
-    fn steps_dunder_error_resolves_flat_error_step_outputs() {
-        // SYN-467: verified against a live server — an `Error`-step-type failure
-        // has no nested `outputs.error` object at all; the structured fields
-        // (`category`/`code`/`message`/`severity`) sit flat on `outputs`
-        // alongside `_error`, and the top-level `error` field collapses to the
-        // generic "Output reported _error=true" string. Must still recover
-        // the real fields from `outputs` directly.
-        let summaries = json!({
-            "data": {
-                "steps": [{
-                    "stepId": "boom",
-                    "stepType": "Error",
-                    "status": "failed",
-                    "error": "Output reported _error=true",
-                    "outputs": {
-                        "_error": true,
-                        "category": "transient",
-                        "code": "SMTP_TIMEOUT",
-                        "message": "Delivery failed",
-                        "severity": "error"
-                    }
-                }]
-            }
-        });
-
-        assert_eq!(
-            resolve_reference_value("steps.__error.message", &summaries, &execution(), &top()),
-            Some(json!("Delivery failed"))
-        );
-        assert_eq!(
-            resolve_reference_value("steps.__error.code", &summaries, &execution(), &top()),
-            Some(json!("SMTP_TIMEOUT"))
-        );
-    }
-
-    #[test]
-    fn steps_dunder_error_recovers_wrapped_agent_failure_string() {
-        // SYN-467: verified against a live server — an Agent capability failure
-        // persists `outputs.error` (and the top-level `error` field) as a raw
-        // string wrapping a JSON envelope after a `Step <id> failed: Agent
-        // <a>::<c>: ` prefix, not a JSON object. Must recover the embedded JSON
-        // rather than treating the whole string as unresolvable.
-        let summaries = json!({
-            "data": {
-                "steps": [{
-                    "stepId": "call",
-                    "stepType": "Agent",
-                    "status": "failed",
-                    "error": "Step call failed: Agent http::http-request: {\"attributes\":{\"url\":\"http://127.0.0.1:1/\"},\"category\":\"transient\",\"code\":\"NETWORK_ERROR\",\"message\":\"request to http://127.0.0.1:1/ failed: Transport error: HTTP error: ErrorCode::ConnectionRefused\",\"retryable\":true,\"severity\":\"warning\"}",
-                    "outputs": {
-                        "_error": true,
-                        "error": "Step call failed: Agent http::http-request: {\"attributes\":{\"url\":\"http://127.0.0.1:1/\"},\"category\":\"transient\",\"code\":\"NETWORK_ERROR\",\"message\":\"request to http://127.0.0.1:1/ failed: Transport error: HTTP error: ErrorCode::ConnectionRefused\",\"retryable\":true,\"severity\":\"warning\"}"
-                    }
-                }]
-            }
-        });
-
-        assert_eq!(
-            resolve_reference_value("steps.__error.category", &summaries, &execution(), &top()),
-            Some(json!("transient"))
-        );
-        assert_eq!(
-            resolve_reference_value("steps.__error.code", &summaries, &execution(), &top()),
-            Some(json!("NETWORK_ERROR"))
-        );
-        assert_eq!(
-            resolve_reference_value("steps.__error.message", &summaries, &execution(), &top()),
-            Some(json!(
-                "request to http://127.0.0.1:1/ failed: Transport error: HTTP error: ErrorCode::ConnectionRefused"
-            ))
-        );
-    }
-
-    #[test]
-    fn error_envelope_recovery_falls_back_to_wrapping_unparseable_text() {
-        // SYN-467: a raw error string with no embedded JSON at all (e.g. the
-        // generic "_error" fallback text) still yields a `.message` instead of
-        // resolving to nothing.
-        let summaries = json!({
-            "data": {
-                "steps": [{
-                    "stepId": "weird",
-                    "status": "failed",
-                    "error": "totally unstructured failure text"
-                }]
-            }
-        });
-
-        assert_eq!(
-            resolve_reference_value("steps.__error.message", &summaries, &execution(), &top()),
-            Some(json!("totally unstructured failure text"))
-        );
-    }
-
-    #[test]
     fn variables_reference_now_sets_resolved_value() {
         // SYN-467: this arm used to only set `source`/`variableName` metadata and
         // never called the resolver, so inspect_step always reported
@@ -3636,59 +3004,6 @@ mod tests {
 
         assert_eq!(effective_step_status(&step), Some("completed"));
         assert_eq!(step_error(&step), serde_json::Value::Null);
-    }
-
-    /// The debugging tools read a reference path with the runtime's tokenizer,
-    /// so every spelling of the same path shows the same value. Splitting on
-    /// `.` left every bracketed spelling unresolved.
-    #[test]
-    fn bracket_spellings_resolve_like_dotted_ones() {
-        let summaries = summaries_with_failed_step();
-        for (dotted, bracketed) in [
-            (
-                "steps.build.outputs.status",
-                r#"steps["build"].outputs.status"#,
-            ),
-            (
-                "steps.build.outputs.nested.name",
-                r#"steps['build']["outputs"]["nested"].name"#,
-            ),
-            (
-                "steps.embed.outputs.embeddings.0.1",
-                "steps.embed.outputs.embeddings[0][1]",
-            ),
-            ("steps.__error.message", r#"steps["__error"].message"#),
-            ("data.customer.name", r#"data["customer"]['name']"#),
-            ("variables.limit", "variables['limit']"),
-        ] {
-            let expected = resolve_reference_value(dotted, &summaries, &execution(), &top());
-            assert!(expected.is_some(), "fixture must resolve {dotted}");
-            assert_eq!(
-                resolve_reference_value(bracketed, &summaries, &execution(), &top()),
-                expected,
-                "{bracketed} must resolve like {dotted}"
-            );
-        }
-    }
-
-    /// A bracket-quoted body is one key, dots included — the runtime looks up
-    /// `a.b` itself, never `a` then `b`.
-    #[test]
-    fn bracket_quoted_dotted_key_resolves_as_one_key() {
-        let execution = json!({
-            "data": { "inputs": { "data": {
-                "a.b": "literal dotted key",
-                "a": { "b": "nested" }
-            }}}
-        });
-        assert_eq!(
-            resolve_reference_value(r#"data["a.b"]"#, &summaries(), &execution, &top()),
-            Some(json!("literal dotted key"))
-        );
-        assert_eq!(
-            resolve_reference_value("data.a.b", &summaries(), &execution, &top()),
-            Some(json!("nested"))
-        );
     }
 
     /// Segments are walked the way the runtime's `descend` walks them: an
@@ -3782,137 +3097,6 @@ mod tests {
         assert_eq!(resolved["name"]["resolvedValue"], json!("Ada"));
         assert_eq!(resolved["limit"]["variableName"], json!("limit"));
         assert_eq!(resolved["limit"]["resolvedValue"], json!(10));
-    }
-
-    /// A bare `data` / `variables` is the whole object at runtime, so both
-    /// `trace_reference` (via `resolve_reference_value`) and `inspect_step`
-    /// (via `resolve_input_mappings`) show it whole rather than nothing.
-    #[test]
-    fn bare_data_and_variables_resolve_to_the_whole_object() {
-        let data = json!({"customer": {"name": "Ada"}, "threshold": 7});
-        let variables = json!({"limit": 10});
-        assert_eq!(
-            resolve_reference_value("data", &summaries(), &execution(), &top()),
-            Some(data.clone())
-        );
-        assert_eq!(
-            resolve_reference_value("variables", &summaries(), &execution(), &top()),
-            Some(variables.clone())
-        );
-
-        let resolved = resolve_input_mappings(
-            &json!({
-                "all_data": { "valueType": "reference", "value": "data" },
-                "all_vars": { "valueType": "reference", "value": "variables" },
-            }),
-            &summaries(),
-            &execution(),
-            &top(),
-        );
-        assert_eq!(resolved["all_data"]["resolvedValue"], data);
-        assert_eq!(resolved["all_data"]["source"], json!("workflow_input"));
-        assert_eq!(resolved["all_vars"]["resolvedValue"], variables);
-        assert_eq!(resolved["all_vars"]["source"], json!("variable"));
-        assert!(resolved["all_vars"].get("variableName").is_none());
-    }
-
-    #[test]
-    fn explain_unresolved_path_reads_a_bracketed_tail() {
-        let envelope = json!({ "stepType": "Split", "outputs": [{"id": 1}] });
-        let reason = explain_unresolved_path(
-            &envelope,
-            "steps.split_users",
-            &segments(r#"["outputs"]["result"]"#),
-        )
-        .expect("named key into array must produce a reason");
-        assert!(
-            reason.contains("is an array") && reason.contains("'result'"),
-            "reason: {reason}"
-        );
-    }
-
-    /// `build_source` sets `workflow` to `{inputs: {data, variables}}` from the
-    /// same values as the `data` / `variables` roots, so every spelling of the
-    /// same field must resolve to the same value.
-    #[test]
-    fn workflow_inputs_resolve_like_the_data_and_variables_roots() {
-        let resolve =
-            |path: &str| resolve_reference_value(path, &summaries(), &execution(), &top());
-
-        for (workflow_path, root_path) in [
-            ("workflow.inputs.data.customer.name", "data.customer.name"),
-            (r#"workflow["inputs"]['data'].threshold"#, "data.threshold"),
-            ("workflow.inputs.data", "data"),
-            ("workflow.inputs.variables.limit", "variables.limit"),
-            ("workflow.inputs.variables", "variables"),
-        ] {
-            assert!(resolve(root_path).is_some(), "{root_path} must resolve");
-            assert_eq!(
-                resolve(workflow_path),
-                resolve(root_path),
-                "{workflow_path}"
-            );
-        }
-
-        let inputs = json!({
-            "data": resolve("data").unwrap(),
-            "variables": resolve("variables").unwrap(),
-        });
-        assert_eq!(resolve("workflow.inputs"), Some(inputs.clone()));
-        assert_eq!(resolve("workflow"), Some(json!({ "inputs": inputs })));
-        assert_eq!(resolve("workflow.inputs.data.missing"), None);
-        assert_eq!(resolve("workflow.outputs"), None);
-
-        let resolved = resolve_input_mappings(
-            &json!({
-                "name": { "valueType": "reference", "value": "workflow.inputs.data.customer.name" },
-            }),
-            &summaries(),
-            &execution(),
-            &top(),
-        );
-        assert_eq!(resolved["name"]["resolvedValue"], json!("Ada"));
-        assert_eq!(resolved["name"]["source"], json!("workflow_input"));
-    }
-
-    /// The bare onError aliases are a mirror of `steps.__error`, so they read
-    /// the same envelope — and ask inspect_step to fetch the failed step.
-    #[test]
-    fn bare_error_aliases_resolve_like_steps_dunder_error() {
-        let failed = summaries_with_failed_step();
-        for (bare, qualified) in [
-            ("__error.message", "steps.__error.message"),
-            ("error.category", "steps.error.category"),
-            ("__error['code']", "steps.__error.code"),
-            ("__error", "steps.__error"),
-        ] {
-            let via_bare = resolve_reference_value(bare, &failed, &execution(), &top());
-            assert!(via_bare.is_some(), "{bare} must resolve");
-            assert_eq!(
-                via_bare,
-                resolve_reference_value(qualified, &failed, &execution(), &top()),
-                "{bare}"
-            );
-        }
-        // No failed step, no envelope.
-        assert_eq!(
-            resolve_reference_value("__error.message", &summaries(), &execution(), &top()),
-            None
-        );
-
-        let mapping = json!({
-            "reason": { "valueType": "reference", "value": "__error.message" },
-        });
-        let (ids, wants_error) = referenced_step_ids(&mapping);
-        assert!(ids.is_empty());
-        assert!(wants_error);
-
-        let resolved = resolve_input_mappings(&mapping, &failed, &execution(), &top());
-        assert_eq!(
-            resolved["reason"]["resolvedValue"],
-            json!("Delivery failed")
-        );
-        assert_eq!(resolved["reason"]["source"], json!("error_context"));
     }
 
     /// A Split binds `data` to its current element and `item` to the same; a
@@ -4155,157 +3339,6 @@ mod tests {
             resolve("data.threshold", &on_wait),
             Resolution::Found(json!(7))
         );
-    }
-
-    fn execution_with_stored_variables(variables: serde_json::Value) -> serde_json::Value {
-        json!({
-            "data": {
-                "id": "inst-1",
-                "workflowId": "wf-from-record",
-                "inputs": { "data": { "x": 1 }, "variables": variables },
-            }
-        })
-    }
-
-    fn definition_declaring(variables: serde_json::Value) -> serde_json::Value {
-        json!({ "data": { "definition": { "executionGraph": { "variables": variables } } } })
-    }
-
-    /// The runtime's top-level `variables`: the declared defaults, the stored
-    /// input over them minus `_`-prefixed input (bar `_cache_key_prefix`),
-    /// and the identity the runtime injects itself.
-    #[test]
-    fn with_runtime_variables_matches_the_runtime_variable_set() {
-        let definition = definition_declaring(json!({
-            "limit": { "type": "number", "value": 5 },
-            "region": { "type": "string", "value": "eu" },
-            "plain": true,
-        }));
-        let execution = with_runtime_variables(
-            execution_with_stored_variables(json!({
-                "limit": 10,
-                "_instance_id": "forged",
-                "_loop_path": ["forged"],
-                "_cache_key_prefix": "ns",
-            })),
-            Some(&definition),
-            "inst-1",
-            "wf-from-param",
-            "tenant-a",
-        );
-
-        let resolve = |path: &str| resolve_reference_value(path, &summaries(), &execution, &top());
-        assert_eq!(
-            resolve("variables"),
-            Some(json!({
-                "limit": 10,
-                "region": "eu",
-                "plain": true,
-                "_cache_key_prefix": "ns",
-                "_instance_id": "inst-1",
-                "_tenant_id": "tenant-a",
-                "_workflow_id": "wf-from-record",
-            }))
-        );
-        assert_eq!(resolve("variables.region"), Some(json!("eu")));
-        assert_eq!(resolve("variables._instance_id"), Some(json!("inst-1")));
-        assert_eq!(resolve("variables._loop_path"), None);
-        assert_eq!(
-            resolve("workflow.inputs.variables._tenant_id"),
-            Some(json!("tenant-a"))
-        );
-        // `data` is untouched.
-        assert_eq!(resolve("data"), Some(json!({ "x": 1 })));
-
-        // No definition, no stored variables, no workflow id on the record.
-        let bare = with_runtime_variables(
-            json!({ "data": { "inputs": { "data": {} } } }),
-            None,
-            "inst-2",
-            "wf-from-param",
-            "tenant-a",
-        );
-        assert_eq!(
-            instance_variables(&bare),
-            Some(&json!({
-                "_instance_id": "inst-2",
-                "_tenant_id": "tenant-a",
-                "_workflow_id": "wf-from-param",
-            }))
-        );
-    }
-
-    #[test]
-    fn trace_variables_shows_runtime_identity_and_marks_runtime_only() {
-        let execution = with_runtime_variables(
-            execution_with_stored_variables(json!({ "limit": 10 })),
-            Some(&definition_declaring(
-                json!({ "region": { "type": "string", "value": "eu" } }),
-            )),
-            "inst-1",
-            "wf",
-            "tenant-a",
-        );
-
-        let response = trace_variables_response("variables", &execution);
-        assert_eq!(response["resolved"], json!(true));
-        assert_eq!(response["value"]["_instance_id"], json!("inst-1"));
-        assert_eq!(response["value"]["_tenant_id"], json!("tenant-a"));
-        assert_eq!(response["value"]["_workflow_id"], json!("wf-from-record"));
-        assert_eq!(response["value"]["region"], json!("eu"));
-        assert_eq!(response["source"]["allVariables"], response["value"]);
-        assert!(response.get("runtimeOnly").is_none());
-
-        let response = trace_variables_response("variables._loop_path", &execution);
-        assert_eq!(response["resolved"], json!(false));
-        assert_eq!(response["runtimeOnly"], json!(true));
-        assert_eq!(response["reason"], json!(INTERNAL_VARIABLE));
-
-        let response = trace_variables_response("variables.missing", &execution);
-        assert_eq!(response["resolved"], json!(false));
-        assert!(response.get("runtimeOnly").is_none());
-        assert!(response.get("reason").is_none());
-    }
-
-    #[test]
-    fn trace_response_reports_each_resolution() {
-        let source = json!({ "type": "workflow_input" });
-        let response = trace_response("x", Resolution::Found(json!(1)), source.clone());
-        assert_eq!(
-            (response["resolved"].clone(), response["value"].clone()),
-            (json!(true), json!(1))
-        );
-        let response = trace_response(
-            "x",
-            Resolution::RuntimeOnly(INTERNAL_VARIABLE),
-            source.clone(),
-        );
-        assert_eq!(response["runtimeOnly"], json!(true));
-        assert_eq!(response["reason"], json!(INTERNAL_VARIABLE));
-        let response = trace_response("x", Resolution::Missing(None), source);
-        assert_eq!(response["resolved"], json!(false));
-        assert!(response.get("reason").is_none());
-    }
-
-    #[test]
-    fn trace_iteration_response_points_at_inspect_step() {
-        for (reference, root, kind) in [
-            ("item.sku", "item", "iteration"),
-            ("iteration.index", "iteration", "iteration"),
-            ("loop.index", "loop", "loop_context"),
-        ] {
-            let response = trace_iteration_response(reference, root);
-            assert_eq!(response["resolved"], json!(false));
-            assert_eq!(response["source"]["type"], json!(kind));
-            assert!(response.get("runtimeOnly").is_none());
-            assert!(
-                response["reason"]
-                    .as_str()
-                    .is_some_and(|reason| reason.contains("inspect_step")),
-                "reason: {}",
-                response["reason"]
-            );
-        }
     }
 
     /// `item.*` inside an fn call under a Split is a workflow reference the
@@ -4607,5 +3640,127 @@ mod tests {
             resolved["outer"]["resolutionNote"],
             json!(STEP_OUTSIDE_GRAPH)
         );
+    }
+}
+
+/// Where each step of the version a run ran is in that version's source:
+/// runtime step id → span (`runtara_dsl::lisp::step_source_map`). `None`
+/// when the run, its version or its source cannot be read or parsed.
+async fn step_positions_for_run(
+    server: &SmoMcpServer,
+    workflow_id: &str,
+    instance_id: &str,
+) -> Option<StepSources> {
+    validate_path_param("workflow_id", workflow_id).ok()?;
+    let execution = fetch_instance(server, instance_id, false).await.ok()?;
+    let version = execution
+        .pointer("/data/usedVersion")
+        .and_then(|v| v.as_i64())
+        .filter(|v| *v > 0);
+    let path = match version {
+        Some(v) => format!("/api/runtime/workflows/{workflow_id}/source?version={v}"),
+        None => format!("/api/runtime/workflows/{workflow_id}/source"),
+    };
+    let stored = api_get(server, &path).await.ok()?;
+    let source = stored.pointer("/data/source")?.as_str()?;
+    let wf = runtara_dsl::lisp::parse_workflow(source).ok()?;
+    Some(StepSources {
+        spans: runtara_dsl::lisp::step_source_map(source, &wf),
+        notes: runtara_dsl::lisp::step_notes(source, &wf),
+    })
+}
+
+/// Each step's position and note in the source of the version a run ran.
+struct StepSources {
+    spans: std::collections::BTreeMap<String, runtara_dsl::lisp::SourceSpanView>,
+    notes: std::collections::BTreeMap<String, String>,
+}
+
+/// Give every object of `value` that names a `stepId` the step's `source`
+/// position, when the map has it.
+fn annotate_step_sources(value: &mut serde_json::Value, positions: &StepSources) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let id = map
+                .get("stepId")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let span = id.as_deref().and_then(|id| positions.spans.get(id));
+            if let Some(note) = id.as_deref().and_then(|id| positions.notes.get(id))
+                && !map.contains_key("note")
+            {
+                map.insert("note".to_string(), json!(note));
+            }
+            if let Some(span) = span
+                && !map.contains_key("source")
+            {
+                map.insert(
+                    "source".to_string(),
+                    json!({
+                        "line": span.start_line,
+                        "col": span.start_col,
+                        "endLine": span.end_line,
+                        "endCol": span.end_col,
+                    }),
+                );
+            }
+            for child in map.values_mut() {
+                annotate_step_sources(child, positions);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                annotate_step_sources(item, positions);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A step tool's answer with each step's `source` position in the version
+/// the run ran. The answer is unchanged when
+/// it is not JSON or no position is known.
+async fn with_step_sources(
+    server: &SmoMcpServer,
+    workflow_id: &str,
+    instance_id: &str,
+    mut result: CallToolResult,
+) -> CallToolResult {
+    let Some(positions) = step_positions_for_run(server, workflow_id, instance_id).await else {
+        return result;
+    };
+    for block in result.content.iter_mut() {
+        let Some(text) = block.as_text() else {
+            continue;
+        };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text.text) else {
+            continue;
+        };
+        annotate_step_sources(&mut value, &positions);
+        *block = rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&value).unwrap_or_default(),
+        );
+    }
+    result
+}
+
+#[cfg(test)]
+mod step_source_tests {
+    use super::*;
+
+    #[test]
+    fn steps_are_annotated_with_their_source_position() {
+        let src = "(ns demo.where\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [pause (wf/delay 10)]\n    {:ok true}))\n";
+        let wf = runtara_dsl::lisp::parse_workflow(src).unwrap();
+        let positions = StepSources {
+            spans: runtara_dsl::lisp::step_source_map(src, &wf),
+            notes: [("pause".to_string(), "why".to_string())].into(),
+        };
+        assert!(positions.spans.contains_key("pause"));
+        let mut value = json!({"data": {"steps": [{"stepId": "pause", "status": "failed"}, {"stepId": "unknown"}]}});
+        annotate_step_sources(&mut value, &positions);
+        assert_eq!(value["data"]["steps"][0]["source"]["line"], 5, "{value}");
+        assert_eq!(value["data"]["steps"][0]["note"], "why", "{value}");
+        assert!(value["data"]["steps"][1].get("source").is_none());
     }
 }

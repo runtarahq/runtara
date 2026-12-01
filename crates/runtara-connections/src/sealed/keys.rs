@@ -108,6 +108,12 @@ impl KeySource for PgKeySource {
             rows.commit().await.map_err(unavailable)?;
             return Ok(keys);
         }
+        if runtara_tenant_scope::named() == runtara_tenant_scope::Named::Nobody {
+            if let Some(tenant) = self.tenant_of(keyset) {
+                return runtara_tenant_scope::scoped(tenant, read_keys(&self.pool, keyset)).await;
+            }
+            return runtara_tenant_scope::locating(read_keys(&self.pool, keyset)).await;
+        }
         read_keys(&self.pool, keyset).await
     }
 
@@ -136,14 +142,18 @@ impl KeySource for PgKeySource {
     }
 
     async fn keysets(&self) -> Result<Vec<KeysetId>, KeyError> {
-        let names: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT keyset FROM seal_wrapped_key ORDER BY keyset")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, "could not list seal keysets");
-                    KeyError::Unavailable
-                })?;
+        let query = "SELECT DISTINCT keyset FROM seal_wrapped_key ORDER BY keyset";
+        let names: Vec<String> = if runtara_tenant_scope::named()
+            == runtara_tenant_scope::Named::Nobody
+        {
+            runtara_tenant_scope::locating(sqlx::query_scalar(query).fetch_all(&self.pool)).await
+        } else {
+            sqlx::query_scalar(query).fetch_all(&self.pool).await
+        }
+        .map_err(|error| {
+            tracing::error!(%error, "could not list seal keysets");
+            KeyError::Unavailable
+        })?;
         names
             .into_iter()
             .map(|name| KeysetId::new(name).map_err(|_| KeyError::Invalid("stored keyset")))

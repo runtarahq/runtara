@@ -56,21 +56,29 @@ def await_state(ident, status, seconds=15):
         time.sleep(0.1)
     raise AssertionError(("state deadline", status, state))
 
+SOURCE = """(ns workflow.park-cancellation
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Park cancellation"
+   :durable true})
+
+(defn run [data]
+  (let [park %s]
+    {}))
+"""
+
 def execute(step):
     workflow = api("/workflows/create", {"name": "park-cancel-" + uuid.uuid4().hex, "description": "Parked cancellation E2E"})["id"]
-    graph = {"name": "Park cancellation", "durable": True, "entryPoint": "park",
-             "steps": {"park": {"id": "park", **step}, "finish": {"stepType": "Finish", "id": "finish"}},
-             "executionPlan": [{"fromStep": "park", "toStep": "finish"}],
-             "variables": {}, "inputSchema": {}, "outputSchema": {}}
-    api(f"/workflows/{workflow}/update", {"executionGraph": graph})
+    api(f"/workflows/{workflow}/update", {"lispSource": SOURCE % step})
     versions = api(f"/workflows/{workflow}/versions")
     version = max(v.get("version", v.get("versionNumber", 1)) for v in versions)
     api(f"/workflows/{workflow}/versions/{version}/compile", {})
     return api(f"/workflows/{workflow}/execute", {"inputs": {"data": {}}})["instanceId"]
 
 for label, step, reason in [
-    ("indefinite wait", {"stepType": "WaitForSignal", "pollIntervalMs": 500}, "waiting_signal"),
-    ("future delay", {"stepType": "Delay", "durationMs": {"valueType": "immediate", "value": 3600000}}, "sleeping"),
+    ("indefinite wait", "(wf/wait-for-signal)", "waiting_signal"),
+    ("future delay", "(wf/delay 3600000)", "sleeping"),
 ]:
     ident = execute(step)
     parked = await_state(ident, "suspended")

@@ -75,9 +75,28 @@ pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Vec<u8>, String> {
     if run_export(engine, &component).is_none() {
         return Err("the component does not export wasi:cli/run".to_owned());
     }
-    linker(engine)
+    // A dry run's artifact imports its mocks: it is compiled here as any
+    // other, and links only in a run whose spec names a dry run.
+    linker(engine, true)
         .and_then(|linker| linker.instantiate_pre(&component))
         .map_err(|error| format!("the component cannot be linked: {error:#}"))?;
+    component.serialize().map_err(|error| format!("{error:#}"))
+}
+
+/// Compiles `runtara_workflow_stdlib.wasm` for [`engine`], refusing any
+/// component that does not export `runtara:workflow-stdlib/json` or cannot link
+/// against the run's WASI linker.
+pub fn compile_stdlib(engine: &Engine, wasm: &[u8]) -> Result<Vec<u8>, String> {
+    let component = Component::new(engine, wasm).map_err(|error| format!("{error:#}"))?;
+    if !crate::stdlib_link::exports_workflow_stdlib(engine, &component) {
+        return Err(format!(
+            "the component does not export {}",
+            crate::stdlib_link::STDLIB_INTERFACE
+        ));
+    }
+    linker(engine, false)
+        .and_then(|linker| linker.instantiate_pre(&component))
+        .map_err(|error| format!("the workflow stdlib cannot be linked: {error:#}"))?;
     component.serialize().map_err(|error| format!("{error:#}"))
 }
 
@@ -91,6 +110,9 @@ pub struct Limits {
     /// How long the guest may run.
     pub lifetime: Duration,
     pub env: BTreeMap<String, String>,
+    /// A dry run's seed: the run links `runtara:dry-run/mocks` and draws its
+    /// randomness from it. `None` for every other run.
+    pub dry_run_seed: Option<u64>,
 }
 
 /// How the guest's `run` ended. What the run's outcome is, the guest posted
@@ -263,7 +285,7 @@ impl WasiHttpHooks for Api {
     }
 }
 
-struct State {
+pub(crate) struct State {
     wasi: WasiCtx,
     http: WasiHttpCtx,
     table: ResourceTable,
@@ -274,6 +296,8 @@ struct State {
     limiter: Limiter,
     deadline: Instant,
     timed_out: bool,
+    /// The run's linked workflow stdlib instance, when provided on descriptor 5.
+    pub(crate) stdlib: Option<crate::stdlib_link::LinkedStdlib>,
 }
 
 impl WasiView for State {
@@ -296,6 +320,12 @@ impl WasiHttpView for State {
 }
 
 impl State {
+    /// The API socket, for a host import that calls the workflow API itself
+    /// (a dry run's mocks).
+    pub(crate) fn api_socket(&self) -> SendRequest<Full<Bytes>> {
+        self.api.socket.clone()
+    }
+
     /// `wasi:http@0.2`. A guest that runs by [`RUN_EXPORT`] is given
     /// `wasi:http@0.3` to the workflow API origin and this is denied to it.
     /// A WASI 0.2 command has only this one, so it is what reaches the same
@@ -315,7 +345,7 @@ impl State {
     }
 }
 
-fn linker(engine: &Engine) -> wasmtime::Result<Linker<State>> {
+fn linker(engine: &Engine, dry_run: bool) -> wasmtime::Result<Linker<State>> {
     let mut linker = Linker::<State>::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
     {
@@ -333,6 +363,10 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<State>> {
     }
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
+    crate::stdlib_link::add_forwarders(&mut linker)?;
+    if dry_run {
+        crate::dry_run::add_mocks(&mut linker)?;
+    }
     Ok(linker)
 }
 
@@ -350,14 +384,19 @@ fn reason(error: impl std::fmt::Display) -> String {
 
 /// Runs the precompiled workflow `compiled` (what [`compile`] made, for
 /// [`engine`]) to its end, its workflow API calls sent on `socket`.
+/// When `compiled_stdlib` is `Some`, it is deserialized and instantiated in the
+/// guest's `Store` before the workflow so `DirectStdlibMode::Linked` workflows
+/// execute identically to the embedded runner.
 ///
 /// # Safety
 ///
-/// `compiled` must be what [`compile`] returned for this build: Wasmtime runs
-/// it as machine code without checking it.
+/// `compiled` (and `compiled_stdlib`, if present) must be what [`compile`] /
+/// [`compile_stdlib`] returned for this build: Wasmtime runs them as machine
+/// code without checking them.
 pub async unsafe fn run(
     engine: &Engine,
     compiled: &[u8],
+    compiled_stdlib: Option<&[u8]>,
     limits: Limits,
     socket: SendRequest<Full<Bytes>>,
 ) -> Ended {
@@ -366,7 +405,20 @@ pub async unsafe fn run(
         Ok(component) => component,
         Err(error) => return Ended::Trapped(reason(error)),
     };
-    let linker = match linker(engine) {
+    let stdlib_component = match compiled_stdlib {
+        Some(bytes) => match unsafe { Component::deserialize(engine, bytes) } {
+            Ok(component) => Some(component),
+            Err(error) => return Ended::Trapped(reason(error)),
+        },
+        None => None,
+    };
+    if stdlib_component.is_none() && crate::stdlib_link::imports_linked_stdlib(engine, &component) {
+        return Ended::Trapped(
+            "workflow imports linked stdlib, but no workflow stdlib was provided on fd 5"
+                .to_owned(),
+        );
+    }
+    let linker = match linker(engine, limits.dry_run_seed.is_some()) {
         Ok(linker) => linker,
         Err(error) => return Ended::Trapped(reason(error)),
     };
@@ -380,6 +432,9 @@ pub async unsafe fn run(
         .stderr(std::io::stderr());
     for (name, value) in &limits.env {
         wasi.env(name, value);
+    }
+    if let Some(seed) = limits.dry_run_seed {
+        crate::dry_run::seed(&mut wasi, seed);
     }
     let state = State {
         wasi: wasi.build(),
@@ -398,6 +453,7 @@ pub async unsafe fn run(
         deadline: Instant::now() + limits.lifetime,
         timed_out: false,
         command_02: run_export(engine, &component).is_some_and(|entry| entry != RUN_EXPORT),
+        stdlib: None,
     };
     let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limiter);
@@ -420,6 +476,10 @@ pub async unsafe fn run(
     });
 
     let called = async {
+        if let Some(ref stdlib_comp) = stdlib_component {
+            let linked = crate::stdlib_link::instantiate(&linker, stdlib_comp, &mut store).await?;
+            store.data_mut().stdlib = Some(linked);
+        }
         let entry = run_export(engine, &component)
             .ok_or_else(|| wasmtime::Error::msg("no wasi:cli/run export"))?;
         let instance = linker.instantiate_async(&mut store, &component).await?;

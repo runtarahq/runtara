@@ -128,6 +128,11 @@ pub trait Provider: Send + Sync {
     fn none_here(&self) -> bool {
         false
     }
+    /// Whether this provider supports host-linked workflow stdlib
+    /// (`DirectStdlibMode::Linked`). Defaults to `false` (fused stdlib).
+    fn links_workflow_stdlib(&self) -> bool {
+        false
+    }
     /// Stages a workflow component for `tenant`; what a placement names it by.
     async fn stage(&self, tenant: &str, bytes: &[u8]) -> std::result::Result<String, String>;
     /// Places a run of `artifact` with `spec`; the provider's run id.
@@ -150,9 +155,44 @@ pub trait Provider: Send + Sync {
 pub struct LaunchWorkflows {
     artifacts: std::sync::OnceLock<Arc<dyn runtara_artifact_store::ArtifactStore>>,
     by_launch: Mutex<HashMap<String, runtara_artifact_store::Digest>>,
+    /// Optional host-served `runtara_workflow_stdlib.wasm` `(sha256, bytes)` for
+    /// providers that link the workflow stdlib into guests (`DirectStdlibMode::Linked`).
+    stdlib: std::sync::OnceLock<(String, Vec<u8>)>,
 }
 
 impl LaunchWorkflows {
+    /// Register the platform's `runtara_workflow_stdlib.wasm` bytes and SHA-256
+    /// so executors can fetch it on demand when running `DirectStdlibMode::Linked` workflows.
+    pub fn set_workflow_stdlib(&self, sha256: String, bytes: Vec<u8>) {
+        let _ = self.stdlib.set((sha256, bytes));
+    }
+
+    /// Return the platform's `runtara_workflow_stdlib.wasm` bytes if `digest` matches.
+    pub fn get_stdlib(&self, digest: &str) -> Option<Vec<u8>> {
+        self.stdlib
+            .get()
+            .filter(|(sha, _)| sha == digest)
+            .map(|(_, bytes)| bytes.clone())
+    }
+
+    /// Look up the pinned workflow stdlib SHA-256 imported by the artifact `digest`, if any.
+    pub async fn pinned_stdlib_for(
+        &self,
+        digest: &runtara_artifact_store::Digest,
+    ) -> std::result::Result<Option<String>, String> {
+        let Some(artifacts) = self.artifacts.get() else {
+            return Ok(None);
+        };
+        let Some(bytes) = artifacts
+            .get(digest)
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(None);
+        };
+        runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&bytes)
+            .map_err(|error| error.to_string())
+    }
     /// The component of `launch_id`'s workflow, if `digest` is its digest;
     /// `None` for any other digest and for a launch not being served.
     pub async fn get(
@@ -224,6 +264,8 @@ struct Staged {
     artifact: String,
     component_bytes: u64,
     trusted_pins: Arc<std::collections::HashSet<String>>,
+    /// Pinned workflow stdlib SHA-256 if compiled in `DirectStdlibMode::Linked`.
+    stdlib_pin: Option<String>,
     at: Instant,
 }
 
@@ -363,6 +405,10 @@ impl ProviderRunner {
                 RunnerError::StartFailed(format!("read workflow artifact pins: {error}"))
             })?,
         );
+        let stdlib_pin = runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&component)
+            .map_err(|error| {
+                RunnerError::StartFailed(format!("read workflow stdlib pin: {error}"))
+            })?;
         let artifact = self
             .provider
             .stage(&options.tenant_id, &component)
@@ -372,6 +418,7 @@ impl ProviderRunner {
             artifact,
             component_bytes: component.len() as u64,
             trusted_pins,
+            stdlib_pin,
             at: Instant::now(),
         };
         let mut cache = self.staged.lock().unwrap_or_else(|e| e.into_inner());
@@ -797,10 +844,15 @@ async fn place_test(
     launches: Arc<ApiLaunches>,
     channel: &RunChannel,
     workflows: &Arc<LaunchWorkflows>,
-    spec: Value,
+    mut spec: Value,
     test: TestElsewhere,
 ) -> std::result::Result<TestedElsewhere, String> {
     use runtara_component_host::api_launches::StandaloneControl;
+    if provider.links_workflow_stdlib()
+        && let Some(stdlib_pin) = workflows.pinned_stdlib_for(&test.artifact).await?
+    {
+        spec["stdlib"] = json!(stdlib_pin);
+    }
     let binding = Binding {
         tenant_id: test.tenant_id.clone(),
         instance_id: String::new(),
@@ -812,9 +864,34 @@ async fn place_test(
     } else {
         StandaloneControl::Denied
     };
+    if let Some(setup) = test.dry_run {
+        return place_dry_run(
+            provider,
+            launches,
+            channel,
+            workflows,
+            spec,
+            binding,
+            setup,
+            control,
+            test.tenant_id,
+            test.artifact,
+            test.input,
+            test.initial_state,
+            test.track_events,
+            test.timeout,
+        )
+        .await;
+    }
     // The call's own runtime, for as long as the call lasts.
-    let runtime: Arc<dyn RuntimeHost> =
-        Arc::new(runtara_component_host::runtime_host::CallWithNoRun::default());
+    let call_runtime = Arc::new(
+        runtara_component_host::runtime_host::CallWithNoRun::for_ephemeral(
+            test.initial_state,
+            test.track_events,
+            control,
+        ),
+    );
+    let runtime: Arc<dyn RuntimeHost> = call_runtime.clone();
     launches.begin_test(
         binding.clone(),
         test.input,
@@ -836,17 +913,128 @@ async fn place_test(
     .await?;
     match placed.posted {
         Some(runtara_workflow_api::PostedOutcome::Completed(output)) => {
-            Ok(TestedElsewhere::Completed(output))
+            Ok(TestedElsewhere::Completed {
+                output,
+                state: call_runtime.state_snapshot(),
+                events: call_runtime.take_events(),
+                dry_run_trace: Vec::new(),
+            })
         }
         Some(runtara_workflow_api::PostedOutcome::Failed(error)) => Ok(TestedElsewhere::Failed {
             code: error.code,
             message: error.message,
+            dry_run_trace: Vec::new(),
         }),
         Some(runtara_workflow_api::PostedOutcome::Suspended(_)) => Ok(TestedElsewhere::Failed {
             code: "TEST_SUSPENDED".into(),
             message: "the capability waits or sleeps, which a test call does not".into(),
+            dry_run_trace: Vec::new(),
         }),
         None => Err("the test posted no outcome".to_owned()),
+    }
+}
+
+/// Places a dry run with `provider`: a test launch whose runtime is a
+/// [`runtara_component_host::dry_run::DryRunHost`], placed again after each
+/// park until it completes or fails. Its guest is told the run's seed
+/// (`spec.dry_run`), which links `runtara:dry-run/mocks` and seeds its
+/// randomness; the mocks stay here, answering over the workflow API.
+#[allow(clippy::too_many_arguments)]
+async fn place_dry_run(
+    provider: Arc<dyn Provider>,
+    launches: Arc<ApiLaunches>,
+    channel: &RunChannel,
+    workflows: &Arc<LaunchWorkflows>,
+    spec: Value,
+    first_binding: Binding,
+    setup: crate::runner::DryRunSetup,
+    control: runtara_component_host::api_launches::StandaloneControl,
+    tenant_id: String,
+    artifact: runtara_artifact_store::Digest,
+    input: Vec<u8>,
+    initial_state: Option<serde_json::Map<String, Value>>,
+    track_events: bool,
+    timeout: Duration,
+) -> std::result::Result<TestedElsewhere, String> {
+    let host = Arc::new(runtara_component_host::dry_run::DryRunHost::new(
+        setup,
+        initial_state,
+        track_events,
+        control,
+    ));
+    let runtime: Arc<dyn RuntimeHost> = host.clone();
+    let mut rounds = crate::runner::DryRunRounds::new(Arc::clone(&host));
+    let mut binding = first_binding;
+    loop {
+        let mut spec = spec.clone();
+        spec["dry_run"] = json!({ "seed": runtime.random_seed().unwrap_or_default() });
+        launches.begin_test(
+            binding.clone(),
+            input.clone(),
+            control,
+            Arc::downgrade(&runtime),
+        )?;
+        let placed = place_guest(
+            provider.clone(),
+            launches.clone(),
+            channel,
+            workflows,
+            spec,
+            binding,
+            artifact.clone(),
+            &tenant_id,
+            timeout,
+            "the dry run",
+        )
+        .await;
+        let round = match placed {
+            Ok(placed) => match placed.posted {
+                Some(runtara_workflow_api::PostedOutcome::Completed(output)) => {
+                    crate::runner::DryRunRound::Completed(output)
+                }
+                Some(runtara_workflow_api::PostedOutcome::Failed(error)) => {
+                    crate::runner::DryRunRound::Failed {
+                        code: error.code,
+                        message: error.message,
+                    }
+                }
+                Some(runtara_workflow_api::PostedOutcome::Suspended(suspension)) => {
+                    crate::runner::DryRunRound::Parked {
+                        deadlines: suspension
+                            .wakes
+                            .iter()
+                            .filter_map(|wake| match wake {
+                                runtara_workflow_api::Wake::At(ms) => Some(*ms),
+                                _ => None,
+                            })
+                            .collect(),
+                        waits_on_instances: suspension
+                            .wakes
+                            .iter()
+                            .any(|wake| matches!(wake, runtara_workflow_api::Wake::Instances(_))),
+                    }
+                }
+                None => crate::runner::DryRunRound::Failed {
+                    code: "TRAPPED".into(),
+                    message: "the dry run posted no outcome".into(),
+                },
+            },
+            // A guest that trapped (a refused mock) posts nothing: the dry
+            // run's own failure, if it has one, says why.
+            Err(error) => crate::runner::DryRunRound::Failed {
+                code: "TRAPPED".into(),
+                message: error,
+            },
+        };
+        if let Some(tested) = rounds.after(round) {
+            return Ok(tested);
+        }
+        binding = Binding {
+            tenant_id: tenant_id.clone(),
+            instance_id: String::new(),
+            launch_id: format!("test-{}", uuid::Uuid::new_v4().simple()),
+            root_lease_epoch: 0,
+        };
     }
 }
 
@@ -896,10 +1084,10 @@ impl Runner for ProviderRunner {
         )
     }
 
-    /// A provider's runner gives a run only WASI, so workflows compose the
-    /// stdlib in.
+    /// Whether the underlying capacity provider links the workflow stdlib into
+    /// guests (`DirectStdlibMode::Linked`).
     fn links_workflow_stdlib(&self) -> bool {
-        false
+        self.provider.links_workflow_stdlib()
     }
 
     async fn try_launch_detached(&self, options: &LaunchOptions) -> Result<RunnerHandle> {
@@ -916,6 +1104,7 @@ impl Runner for ProviderRunner {
             artifact,
             component_bytes,
             trusted_pins,
+            stdlib_pin,
             ..
         } = self.staged(options).await?;
         let input = self.input(options).await?;
@@ -959,12 +1148,18 @@ impl Runner for ProviderRunner {
             exit_reports: self.exit_reports.clone(),
         };
         let metrics = Arc::new(tokio::sync::Mutex::new(ContainerMetrics::default()));
+        let mut spec = self.provider.spec(options, component_bytes);
+        if self.provider.links_workflow_stdlib()
+            && let Some(pin) = stdlib_pin
+        {
+            spec["stdlib"] = json!(pin);
+        }
         let placement = Placement {
             provider: self.provider.clone(),
             launches: self.launches.clone(),
             host: host.clone(),
             task: task.clone(),
-            spec: self.provider.spec(options, component_bytes),
+            spec,
             artifact,
             input,
             kind: options.launch_kind,

@@ -118,9 +118,107 @@ pub struct ComponentDispatcherService {
     )>,
 }
 
-/// One agent to load: its canonical id, `.wasm` bytes and `.meta.json` bytes.
+/// One agent discovered in a hierarchical `<ns>/<id>.wasm` + `<ns>/<id>.meta.json` directory.
+#[derive(Debug, Clone)]
+pub struct NamespaceAgentEntry {
+    /// Dot-separated Lisp namespace derived from relative path (e.g. `common.utils`, `premium.shopify`, `my-agent`).
+    pub namespace: String,
+    /// Underlying canonical kebab component ID matching the `.wasm` WIT export (e.g. `utils`, `shopify`, `my-agent`).
+    pub component_id: String,
+    pub wasm_path: std::path::PathBuf,
+    pub meta_path: std::path::PathBuf,
+}
+
+/// Recursively discover `<id>.wasm` + `<id>.meta.json` and `<ns>/<id>.wasm` + `<ns>/<id>.meta.json`
+/// agent pairs across one or more directories (no `runtara_agent_` prefix required).
+///
+/// Later directories override earlier directories on the same namespace. Shared runtime
+/// components (`runtara_workflow_*`, `runtara_api_*`) are automatically skipped.
+pub fn discover_namespace_agents(dirs: &[&Path]) -> Result<Vec<NamespaceAgentEntry>> {
+    let mut by_ns: std::collections::BTreeMap<String, NamespaceAgentEntry> =
+        std::collections::BTreeMap::new();
+
+    for dir in dirs {
+        let mut dir_seen = std::collections::HashSet::new();
+        collect_namespace_dir(dir, dir, &mut dir_seen, &mut by_ns)?;
+    }
+
+    Ok(by_ns.into_values().collect())
+}
+
+fn collect_namespace_dir(
+    root: &Path,
+    cur: &Path,
+    dir_seen: &mut std::collections::HashSet<String>,
+    out: &mut std::collections::BTreeMap<String, NamespaceAgentEntry>,
+) -> Result<()> {
+    let entries = std::fs::read_dir(cur)
+        .with_context(|| format!("read agents directory {}", cur.display()))?;
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_namespace_dir(root, &path, dir_seen, out)?;
+            continue;
+        }
+        if path.extension().and_then(|s| s.to_str()) != Some("wasm") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        // Skip shared workflow/runtime components if an operator points at a mixed build dir.
+        if stem.starts_with("runtara_workflow_") || stem.starts_with("runtara_api_") {
+            continue;
+        }
+        let leaf_raw = stem.strip_prefix("runtara_agent_").unwrap_or(stem);
+        let component_id = canonical_agent_id(leaf_raw);
+
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let mut segs: Vec<String> = rel
+            .parent()
+            .into_iter()
+            .flat_map(|p| p.components())
+            .filter_map(|c| match c {
+                std::path::Component::Normal(os) => os.to_str().map(canonical_agent_id),
+                _ => None,
+            })
+            .collect();
+        segs.push(component_id.clone());
+        let namespace = segs.join(".");
+
+        if !dir_seen.insert(namespace.clone()) {
+            anyhow::bail!(
+                "duplicate agent namespace `{namespace}` inside directory {}",
+                root.display()
+            );
+        }
+
+        let meta_path = path.with_extension("meta.json");
+        if !meta_path.exists() {
+            anyhow::bail!(
+                "agent `{namespace}`: missing sidecar metadata at {}",
+                meta_path.display()
+            );
+        }
+
+        out.insert(
+            namespace.clone(),
+            NamespaceAgentEntry {
+                namespace,
+                component_id,
+                wasm_path: path,
+                meta_path,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// One agent to load: its canonical id (or namespace), `.wasm` bytes and `.meta.json` bytes.
 struct AgentSource {
     id: String,
+    component_id: Option<String>,
     wasm: Vec<u8>,
     meta: Vec<u8>,
 }
@@ -141,6 +239,7 @@ impl Drop for TestLaunch {
 /// the connection types it declares.
 fn agent_metadata(
     agent_id: &str,
+    component_id: Option<&str>,
     meta_bytes: &[u8],
 ) -> Result<(
     AgentInfo,
@@ -151,22 +250,15 @@ fn agent_metadata(
 )> {
     let mut info: AgentInfo = serde_json::from_slice(meta_bytes)
         .with_context(|| format!("agent `{agent_id}`: failed to parse sidecar metadata"))?;
-    // Normalize both sides to kebab for the equality check —
-    // cargo-component drops snake_case filenames, but the canonical
-    // id everywhere else is kebab, so an agent crate can sensibly
-    // write either form in its `agent_info().id` literal.
-    if canonical_agent_id(&info.id) != agent_id {
+    let meta_canonical = canonical_agent_id(&info.id);
+    let matches_id =
+        meta_canonical == agent_id || component_id.is_some_and(|cid| meta_canonical == cid);
+    if !matches_id {
         anyhow::bail!(
             "agent id mismatch: filename stem is `{agent_id}` but meta.id is `{}`",
             info.id
         );
     }
-    // Force the catalog to key on the same kebab form `agents` uses
-    // — otherwise an agent whose `agent_info().id` literal is
-    // snake_case (e.g. "azure_blob_storage") loads into `agents` as
-    // "azure-blob-storage" but registers in the catalog as
-    // "azure_blob_storage", and `agent_info_of("azure-blob-storage")`
-    // returns None while `agent_ids()` yields it.
     info.id = agent_id.to_owned();
     let extensions =
         runtara_dsl::derived_connection::AgentMetaExtensions::from_meta_json(meta_bytes)
@@ -213,7 +305,7 @@ pub fn metadata_from_dir(component_dir: &Path) -> Result<AgentMetadata> {
         };
         let agent_id = canonical_agent_id(stem_id);
         let meta = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
-        let (info, declared) = agent_metadata(&agent_id, &meta)?;
+        let (info, declared) = agent_metadata(&agent_id, None, &meta)?;
         agents.push(info);
         declared_connection_types.extend(declared);
     }
@@ -287,7 +379,30 @@ impl ComponentDispatcherService {
             })?;
             sources.push(AgentSource {
                 id: agent_id,
+                component_id: None,
                 wasm: std::fs::read(&path)?,
+                meta,
+            });
+        }
+        Self::from_sources(sources)
+    }
+
+    /// Build the service from one or more hierarchical agent directories containing
+    /// `<id>.wasm` + `<id>.meta.json` or `<ns>/<id>.wasm` + `<ns>/<id>.meta.json`
+    /// pairs (e.g. `common/utils.wasm` → namespace `common.utils`, `premium/crypto.wasm`
+    /// → namespace `premium.crypto`).
+    pub async fn from_namespace_dirs(dirs: &[&Path]) -> Result<Self> {
+        let entries = discover_namespace_agents(dirs)?;
+        let mut sources = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let wasm = std::fs::read(&entry.wasm_path)
+                .with_context(|| format!("read {}", entry.wasm_path.display()))?;
+            let meta = std::fs::read(&entry.meta_path)
+                .with_context(|| format!("read {}", entry.meta_path.display()))?;
+            sources.push(AgentSource {
+                id: entry.namespace,
+                component_id: Some(entry.component_id),
+                wasm,
                 meta,
             });
         }
@@ -308,6 +423,7 @@ impl ComponentDispatcherService {
                 .with_context(|| format!("agent `{}` of release {}", entry.id, index.release))?;
             sources.push(AgentSource {
                 id: canonical_agent_id(&component.id),
+                component_id: None,
                 meta: component.manifest.metadata_bytes().to_vec(),
                 wasm: component.wasm,
             });
@@ -330,11 +446,12 @@ impl ComponentDispatcherService {
 
         for AgentSource {
             id: agent_id,
+            component_id,
             wasm: bytes,
             meta: meta_bytes,
         } in sources
         {
-            let (info, declared) = agent_metadata(&agent_id, &meta_bytes)?;
+            let (info, declared) = agent_metadata(&agent_id, component_id.as_deref(), &meta_bytes)?;
             declared_connection_types.extend(declared);
 
             trusted.register(&info, &bytes, &meta_bytes)?;

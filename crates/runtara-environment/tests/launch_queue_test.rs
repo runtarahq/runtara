@@ -295,6 +295,7 @@ async fn expired_running_owner_cannot_renew_and_is_recovered_once() {
         response_schema: None,
         metadata: serde_json::json!({}),
         deadline: None,
+        on_timeout: Default::default(),
     };
     inputs
         .register_input(
@@ -393,6 +394,7 @@ async fn observed_failure_survives_owner_expiry_without_reopening_its_wait() {
                 response_schema: None,
                 metadata: serde_json::json!({}),
                 deadline: None,
+                on_timeout: Default::default(),
             },
         )
         .await
@@ -1696,6 +1698,7 @@ async fn initial_claim_never_commits_a_pending_instance_without_its_launch() {
                 .collect(),
         ),
         timeout_seconds: Some(30),
+        lifetime_seconds: None,
         shared_child_steps: Default::default(),
     };
 
@@ -1785,6 +1788,7 @@ async fn initial_claim_never_commits_a_pending_instance_without_its_launch() {
         input: None,
         env: None,
         timeout_seconds: Some(30),
+        lifetime_seconds: None,
         shared_child_steps: Default::default(),
     };
     assert!(matches!(

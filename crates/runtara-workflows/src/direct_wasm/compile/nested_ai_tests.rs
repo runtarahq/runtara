@@ -10,7 +10,7 @@ fn graph(durable: bool, inner: bool, large: usize) -> Value {
         "finish":{"id":"finish","stepType":"Finish","inputMapping":{"answer":{"valueType":"reference","value":"steps.ai.outputs.response"}}}},
         "executionPlan":[{"fromStep":"ai","toStep":"tool","label":if inner {"echo"} else {"run_child"}},{"fromStep":"ai","toStep":"finish"}]});
     graph["steps"]["tool"] = if inner {
-        json!({"id":"tool","stepType":"Agent","agentId":"utils","capabilityId":"return-input","inputMapping":{}})
+        json!({"id":"tool","stepType":"Agent","agentId":"testkit","capabilityId":"return-input","inputMapping":{}})
     } else {
         json!({"id":"tool","stepType":"EmbedWorkflow","childWorkflowId":"inner","childVersion":"latest"})
     };

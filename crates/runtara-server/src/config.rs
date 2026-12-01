@@ -960,6 +960,15 @@ pub fn entitlements_for(tenant: &str) -> Arc<EntitlementSnapshot> {
     }
 }
 
+/// Like [`entitlements_for`], returning `None` when neither an entitlement
+/// source nor global `Config` has been initialized (e.g., hermetic unit tests).
+pub fn try_entitlements_for(tenant: &str) -> Option<Arc<EntitlementSnapshot>> {
+    match ENTITLEMENT_SOURCE.get() {
+        Some(source) => Some(source.entitlements(tenant)),
+        None => try_get().map(|_| environment_entitlements_for(tenant)),
+    }
+}
+
 /// `tenant`'s entitlements as the environment gives them: its
 /// `RUNTARA_TENANT_ENTITLEMENTS_JSON` entry, else the primary's. What an
 /// installed source may fall back to.

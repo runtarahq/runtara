@@ -1277,3 +1277,104 @@ async fn a_held_tenants_wake_waits_while_another_tenants_runs() {
     cleanup_image(&pool, &held_image).await;
     cleanup_image(&pool, &free_image).await;
 }
+
+/// A workflow's `:max-lifetime` holds across parks. A run past it fails when its timer wake is
+/// claimed, and the scheduler's lifetime pass fails one parked with no wake time (an open
+/// signal wait), which nothing else would end. A run still within its lifetime stays parked.
+#[tokio::test]
+async fn runs_past_their_lifetime_fail_whether_parked_on_a_timer_or_not() {
+    let (pool, _test_db) = get_test_pool().await;
+    let tenant_id = "lifetime-tenant";
+    let image_id = create_test_image(&pool, tenant_id).await;
+    let set_deadline = |instance_id: String, secs: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "UPDATE instance_images SET lifetime_deadline = NOW() + make_interval(secs => $2::double precision) WHERE instance_id = $1",
+            )
+            .bind(&instance_id)
+            .bind(secs)
+            .execute(&pool)
+            .await
+            .expect("set lifetime deadline");
+        }
+    };
+    // Parked on a timer that is due, past its lifetime.
+    let timed = park_due_instance(&pool, tenant_id, &image_id).await;
+    set_deadline(timed.clone(), -60).await;
+    // Parked on a timer a year out, past its lifetime: failed now, not in a year.
+    let sleeper = park_due_instance(&pool, tenant_id, &image_id).await;
+    PostgresPersistence::new(pool.clone())
+        .set_instance_sleep(&sleeper, Utc::now() + chrono::Duration::days(365))
+        .await
+        .expect("park for a year");
+    set_deadline(sleeper.clone(), -60).await;
+    // Parked with no wake time, past its lifetime.
+    let waiting = Uuid::new_v4().to_string();
+    create_test_instance(&pool, &waiting, tenant_id, &image_id).await;
+    update_test_instance_status(&pool, &waiting, "suspended", Some("signal-1")).await;
+    set_deadline(waiting.clone(), -60).await;
+    // Parked with no wake time, within its lifetime.
+    let young = Uuid::new_v4().to_string();
+    create_test_instance(&pool, &young, tenant_id, &image_id).await;
+    update_test_instance_status(&pool, &young, "suspended", Some("signal-1")).await;
+    set_deadline(young.clone(), 3_600).await;
+
+    let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
+    let scheduler = WakeScheduler::new(
+        pool.clone(),
+        persistence.clone(),
+        WakeSchedulerConfig {
+            poll_interval: Duration::from_millis(50),
+            batch_size: 10,
+            concurrency: 4,
+            claim_lease: Duration::from_secs(300),
+            failed_wake_retry_delay: Duration::from_millis(200),
+        },
+    );
+    let shutdown = scheduler.shutdown_handle();
+    let handle = tokio::spawn(scheduler.run());
+
+    let status = |id: String| {
+        let persistence = persistence.clone();
+        async move {
+            persistence
+                .get_instance(&id)
+                .await
+                .unwrap()
+                .expect("instance must exist")
+        }
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if status(timed.clone()).await.status == CoreInstanceStatus::Failed
+            && status(sleeper.clone()).await.status == CoreInstanceStatus::Failed
+            && status(waiting.clone()).await.status == CoreInstanceStatus::Failed
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    shutdown.notify_one();
+    let _ = handle.await;
+
+    for id in [&timed, &sleeper, &waiting] {
+        let inst = status(id.clone()).await;
+        assert_eq!(inst.status, CoreInstanceStatus::Failed, "{id}");
+        assert_eq!(
+            inst.error.as_deref(),
+            Some(runtara_environment::wake_scheduler::LIFETIME_EXCEEDED),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        status(young.clone()).await.status,
+        CoreInstanceStatus::Suspended,
+        "a run within its lifetime stays parked"
+    );
+
+    for id in [&timed, &waiting, &young] {
+        cleanup(&pool, id).await;
+    }
+    cleanup_image(&pool, &image_id).await;
+}

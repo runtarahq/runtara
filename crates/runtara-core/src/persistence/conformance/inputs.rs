@@ -19,6 +19,7 @@ async fn fixture(p: &dyn Persistence) -> (String, InputAuthority, InputRequestSp
         response_schema: Some(json!({"answer": {"type": "string", "required": true}})),
         metadata: json!({"step_id": "ask", "action_key": "approve"}),
         deadline: None,
+        on_timeout: Default::default(),
     };
     (id, owner, spec)
 }

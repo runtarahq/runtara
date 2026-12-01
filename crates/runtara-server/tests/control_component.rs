@@ -353,6 +353,7 @@ async fn a_composed_control_send_signal_answers_a_waiting_run() -> anyhow::Resul
                 response_schema: Some(json!({"approved": {"type": "boolean", "required": true}})),
                 metadata: json!({"step_id": "approve", "action_key": "finance"}),
                 deadline: None,
+                on_timeout: Default::default(),
             },
         )
         .await?;

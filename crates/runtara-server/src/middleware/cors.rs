@@ -32,6 +32,31 @@ const DEFAULT_ALLOWED_ORIGINS: &[&str] = &[
 /// There is intentionally no "any origin" path: `*` is incompatible with a
 /// credentialed API that accepts `Authorization`/`X-Org-Id`. Every path fails
 /// closed to a non-empty allowlist, so the API is never wildcard-open.
+fn allowed_headers() -> Vec<HeaderName> {
+    vec![
+        HeaderName::from_static("authorization"),
+        HeaderName::from_static("content-type"),
+        HeaderName::from_static("accept"),
+        HeaderName::from_static("origin"),
+        HeaderName::from_static("x-requested-with"),
+        HeaderName::from_static("cache-control"),
+        // Report workflow-action executes are idempotency-keyed; without this
+        // the preflight silently strips the header path for cross-origin UIs.
+        HeaderName::from_static("idempotency-key"),
+        // SSE EventSource / fetch reconnect cursor header.
+        HeaderName::from_static("last-event-id"),
+    ]
+}
+
+fn expose_headers() -> Vec<HeaderName> {
+    vec![
+        HeaderName::from_static("content-length"),
+        HeaderName::from_static("content-type"),
+        HeaderName::from_static("x-request-id"),
+        HeaderName::from_static("live-cursor"),
+    ]
+}
+
 pub fn build_cors_layer() -> CorsLayer {
     let allowed_methods = vec![
         Method::GET,
@@ -43,30 +68,12 @@ pub fn build_cors_layer() -> CorsLayer {
         Method::HEAD,
     ];
 
-    let allowed_headers: Vec<HeaderName> = vec![
-        HeaderName::from_static("authorization"),
-        HeaderName::from_static("content-type"),
-        HeaderName::from_static("accept"),
-        HeaderName::from_static("origin"),
-        HeaderName::from_static("x-requested-with"),
-        HeaderName::from_static("cache-control"),
-        // Report workflow-action executes are idempotency-keyed; without this
-        // the preflight silently strips the header path for cross-origin UIs.
-        HeaderName::from_static("idempotency-key"),
-    ];
-
-    let expose_headers: Vec<HeaderName> = vec![
-        HeaderName::from_static("content-length"),
-        HeaderName::from_static("content-type"),
-        HeaderName::from_static("x-request-id"),
-    ];
-
     let origins = resolve_allowed_origins(std::env::var("CORS_ALLOWED_ORIGINS").ok().as_deref());
 
     CorsLayer::new()
         .allow_methods(allowed_methods)
-        .allow_headers(AllowHeaders::list(allowed_headers))
-        .expose_headers(expose_headers)
+        .allow_headers(AllowHeaders::list(allowed_headers()))
+        .expose_headers(expose_headers())
         .max_age(Duration::from_secs(86400))
         .allow_origin(AllowOrigin::list(origins))
         .allow_credentials(true)
@@ -223,5 +230,67 @@ mod tests {
         assert!(!is_valid_origin("ws://example.com"));
         assert!(!is_valid_origin("https://"));
         assert!(!is_valid_origin("*"));
+    }
+
+    #[tokio::test]
+    async fn cors_allows_last_event_id_and_exposes_live_cursor() {
+        use axum::{Router, body::Body, http::Request, routing::get};
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route("/api/live/stream", get(|| async { "ok" }))
+            .layer(build_cors_layer());
+
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/api/live/stream")
+                    .header("origin", "http://localhost:3000")
+                    .header("access-control-request-method", "GET")
+                    .header(
+                        "access-control-request-headers",
+                        "authorization, last-event-id",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), axum::http::StatusCode::OK);
+        let allow_headers = preflight
+            .headers()
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            allow_headers.contains("last-event-id"),
+            "expected last-event-id in access-control-allow-headers, got: {allow_headers}"
+        );
+
+        let get_res = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/api/live/stream")
+                    .header("origin", "http://localhost:3000")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), axum::http::StatusCode::OK);
+        let exposed = get_res
+            .headers()
+            .get("access-control-expose-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            exposed.contains("live-cursor"),
+            "expected live-cursor in access-control-expose-headers, got: {exposed}"
+        );
     }
 }

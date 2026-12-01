@@ -108,6 +108,7 @@ fn facade_with_redis(
         )),
         connection_events: None,
         oauth: Default::default(),
+        host_hooks: None,
     }))
 }
 
@@ -214,7 +215,7 @@ async fn an_mtls_connections_certificates_are_checked_at_save_and_its_key_is_sea
     );
 
     let request = |title: &str, certificate: String, key: String| CreateConnectionRequest {
-        title: format!("{title} {tenant_id}"),
+        title: format!("{title} {}", &Uuid::new_v4().to_string()[..8]),
         connection_subtype: None,
         connection_parameters: Some(json!({
             "base_url": base_url.clone(),
@@ -229,6 +230,8 @@ async fn an_mtls_connections_certificates_are_checked_at_save_and_its_key_is_sea
         default_for: None,
         connection_id: None,
         sealed_secrets: None,
+        space_id: None,
+        tags: None,
     };
     let another_key = || {
         KeyPair::generate()
@@ -344,7 +347,7 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
     let connection_id = connections
         .create_connection_entering(
             CreateConnectionRequest {
-                title: format!("Synthetic outbound fixture {tenant}"),
+                title: format!("Synthetic outbound {}", &Uuid::new_v4().to_string()[..8]),
                 connection_subtype: None,
                 connection_parameters: Some(
                     json!({"base_url":base_url, "token":"synthetic-outbound-fixture"}),
@@ -356,6 +359,8 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
                 default_for: None,
                 connection_id: None,
                 sealed_secrets: None,
+                space_id: None,
+                tags: None,
             },
             &tenant,
         )
@@ -552,7 +557,10 @@ async fn synthetic_connection(
     )
     .create_connection_entering(
         CreateConnectionRequest {
-            title: format!("Outbound {integration} {}", Uuid::new_v4()),
+            title: format!(
+                "Outbound {integration} {}",
+                &Uuid::new_v4().to_string()[..8]
+            ),
             integration_id: Some(integration.into()),
             connection_subtype: None,
             connection_parameters: Some(parameters),
@@ -562,11 +570,13 @@ async fn synthetic_connection(
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
+            space_id: None,
+            tags: None,
         },
         tenant,
     )
     .await
-    .map_err(|_| anyhow::anyhow!("synthetic connection creation failed"))
+    .map_err(|e| anyhow::anyhow!("synthetic connection creation failed ({integration}): {e:?}"))
 }
 
 fn connection_request(connection: &str, path: &str) -> RequestOptions {
@@ -1086,6 +1096,8 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
+            space_id: None,
+            tags: None,
         },
         &tenant,
     )
@@ -1123,6 +1135,7 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
             )),
             connection_events: None,
             oauth: Default::default(),
+            host_hooks: None,
         }))
     };
     let outbound = NativeOutboundHttp {
@@ -1222,6 +1235,8 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
+            space_id: None,
+            tags: None,
         },
         &tenant,
     )
@@ -1254,6 +1269,7 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
                 )),
                 connection_events: None,
                 oauth: Default::default(),
+                host_hooks: None,
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
@@ -1344,6 +1360,8 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
                     default_for: None,
                     connection_id: None,
                     sealed_secrets: None,
+                    space_id: None,
+                    tags: None,
                 },
                 &tenant,
             )
@@ -1369,6 +1387,7 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
             )),
             connection_events: None,
             oauth: Default::default(),
+            host_hooks: None,
         }),
     )));
     let allowed = ["azure_blob_storage".to_string()];
@@ -1523,6 +1542,8 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
                 default_for: None,
                 connection_id: None,
                 sealed_secrets: None,
+                space_id: None,
+                tags: None,
             },
             &tenant_id,
         )
@@ -1579,6 +1600,7 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
                 )),
                 connection_events: None,
                 oauth: Default::default(),
+                host_hooks: None,
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
@@ -1675,6 +1697,8 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
+            space_id: None,
+            tags: None,
         },
         &tenant,
     )
@@ -1708,6 +1732,7 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
                 )),
                 connection_events: None,
                 oauth: Default::default(),
+                host_hooks: None,
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),
@@ -1837,6 +1862,8 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
             default_for: None,
             connection_id: None,
             sealed_secrets: None,
+            space_id: None,
+            tags: None,
         },
         &tenant,
     )
@@ -1859,6 +1886,7 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
                 )),
                 connection_events: None,
                 oauth: Default::default(),
+                host_hooks: None,
             },
         ))),
         client: runtara_connections::net::build_hardened_client(),

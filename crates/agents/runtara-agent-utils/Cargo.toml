@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Utility agent — math, dates, strings, country codes — as a WebAssembly component"
+description = "Utility agent — country codes — as a WebAssembly component"
 keywords = ["wasm", "component", "agent", "utils"]
 categories = ["wasm"]
 
@@ -16,6 +16,5 @@ crate-type = ["cdylib", "rlib"]
 wit-bindgen = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rand = "0.8"
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }

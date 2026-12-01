@@ -86,14 +86,14 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"capacity e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -182,28 +182,21 @@ print_step "1. Publish nap, a workflow-agent that parks..."
 RESP=$(api_post /workflows/create '{"name":"Nap","description":"capacity e2e","slug":"nap"}')
 CHILD_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${CHILD_ID}" ] || { print_error "child create failed: ${RESP}"; exit 1; }
-CHILD_GRAPH='{
-  "name": "Nap",
-  "durable": true,
-  "steps": {
-    "nap": {
-      "stepType": "Delay",
-      "id": "nap",
-      "durationMs": { "valueType": "reference", "value": "data.ms" }
-    },
-    "done": {
-      "stepType": "Finish",
-      "id": "done",
-      "inputMapping": { "slept": { "valueType": "reference", "value": "data.ms" } }
-    }
-  },
-  "entryPoint": "nap",
-  "executionPlan": [{ "fromStep": "nap", "toStep": "done" }],
-  "variables": {},
-  "inputSchema": { "ms": { "type": "integer", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${CHILD_ID}/update" "{\"executionGraph\": ${CHILD_GRAPH}}")
+CHILD_SOURCE=$(cat <<'LISP'
+(ns workflow.nap
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Nap"
+   :durable true
+   :inputs {:ms {:type :integer :required true}}})
+
+(defn run [data]
+  (wf/delay (:ms data) {:id "nap"})
+  {:slept (:ms data)})
+LISP
+)
+RESP=$(api_post "/workflows/${CHILD_ID}/update" "$(jq -nc --arg src "${CHILD_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "child update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${CHILD_ID}/publish-agent" "" 900)
@@ -221,7 +214,7 @@ wait_for_end() {
     local instance="$1" status=""
     for _ in {1..180}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${status}"
@@ -234,47 +227,23 @@ refused_for_capacity() {
 
 #-------------------------------------------------------------------------
 print_step "2. A parallel Split over four naps, with room for two..."
-SPLIT_GRAPH='{
-  "name": "Split Nap",
-  "durable": true,
-  "steps": {
-    "split": {
-      "stepType": "Split",
-      "id": "split",
-      "config": {
-        "value": { "valueType": "reference", "value": "data.items" },
-        "parallelism": 4,
-        "maxRetries": 0
-      },
-      "subgraph": {
-        "name": "Call Nap",
-        "steps": {
-          "call": {
-            "stepType": "Agent", "id": "call", "agentId": "nap", "capabilityId": "run",
-            "maxRetries": 0,
-            "inputMapping": { "ms": { "valueType": "reference", "value": "data.ms" } }
-          },
-          "done": {
-            "stepType": "Finish", "id": "done",
-            "inputMapping": { "slept": { "valueType": "reference", "value": "steps.call.outputs.slept" } }
-          }
-        },
-        "entryPoint": "call",
-        "executionPlan": [{ "fromStep": "call", "toStep": "done" }]
-      }
-    },
-    "finish": {
-      "stepType": "Finish", "id": "finish",
-      "inputMapping": { "results": { "valueType": "reference", "value": "steps.split.outputs" } }
-    }
-  },
-  "entryPoint": "split",
-  "executionPlan": [{ "fromStep": "split", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": { "items": { "type": "array", "required": true } },
-  "outputSchema": {}
-}'
-SPLIT_ID=$(create_and_compile "Split Nap" "${SPLIT_GRAPH}")
+SPLIT_SOURCE=$(cat <<'LISP'
+(ns workflow.split-nap
+  (:require [runtara.core :as wf]
+            [nap :as nap]))
+
+(def config
+  {:name "Split Nap"
+   :durable true
+   :inputs {:items {:type :array :required true}}})
+
+(defn run [data]
+  (let [split ^{:parallelism 4 :max-retries 0} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0})]
+                    {:slept (:slept call)})) (:items data))]
+    {:results split}))
+LISP
+)
+SPLIT_ID=$(create_and_compile "Split Nap" "${SPLIT_SOURCE}")
 RESP=$(api_post "/workflows/${SPLIT_ID}/execute" \
     '{"inputs": {"data": {"items": [{"ms": 8000}, {"ms": 8000}, {"ms": 8000}, {"ms": 8000}]}}}')
 SPLIT_PARENT=$(echo "${RESP}" | jq -r '.data.instanceId // empty')

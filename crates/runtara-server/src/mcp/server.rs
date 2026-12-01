@@ -68,7 +68,9 @@ impl SmoMcpServer {
         tools::workflows::list_workflows(self, params.0).await
     }
 
-    #[tool(description = "Get a workflow by ID including its execution graph definition.")]
+    #[tool(
+        description = "Get a workflow's metadata, versions, current and latest version, compile state, and its source's version and checksum. The source itself is read_source."
+    )]
     async fn get_workflow(
         &self,
         params: Parameters<tools::workflows::GetWorkflowParams>,
@@ -77,7 +79,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Get the canonical workflow authoring schema for MCP agents, including step-specific shapes (notably Error), mapping values, condition expressions, object_model bulk-update examples, and validation/deploy hints."
+        description = "The workflow language reference: file shape, durable `wf/` primitives, `time/` and `math/`, the pure core, the agent `require` convention, an example workflow, runtime variables, and the control agent. Read it once before writing source."
     )]
     async fn get_workflow_authoring_schema(
         &self,
@@ -86,22 +88,14 @@ impl SmoMcpServer {
         tools::workflows::get_workflow_authoring_schema(self, params.0).await
     }
 
-    #[tool(description = "Create a new empty workflow with a name and description.")]
+    #[tool(
+        description = "Create a workflow with a name and description. With `source`, its Lisp source is saved as version 1 through the same validation as write_source."
+    )]
     async fn create_workflow(
         &self,
         params: Parameters<tools::workflows::CreateWorkflowParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::workflows::create_workflow(self, params.0).await
-    }
-
-    #[tool(
-        description = "Update a workflow's execution graph. Creates a new version. Pass full execution_graph JSON: {name, description?, entryPoint, steps: {stepId: {id, stepType, name, <step-specific fields>}}, executionPlan: [{fromStep, toStep}], inputSchema?, outputSchema?, stateSchema?}. Steps is a map keyed by step ID, not an array. inputMapping is not universal: Error uses top-level code/message/category/severity and mapping-capable context, and rejects inputMapping."
-    )]
-    async fn update_workflow(
-        &self,
-        params: Parameters<tools::workflows::UpdateWorkflowParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::workflows::update_workflow(self, params.0).await
     }
 
     #[tool(
@@ -135,7 +129,85 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Save a version's graph as a new version, so the latest is that graph again. Graph edits start from the latest version, failed drafts included: restore the last good version before editing again. The draft stays in the history."
+        description = "Read a workflow's Lisp source with line numbers (`{n:>6}\\t{line}`), plus the version and checksum every write takes as `base`. Defaults to the latest version; `offset`/`limit` page long sources."
+    )]
+    async fn read_source(
+        &self,
+        params: Parameters<tools::source::ReadSourceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::source::read_source(self, params.0).await
+    }
+
+    #[tool(
+        description = "Edit a workflow's source by exact text replacement: `edits` [{old, new, replace_all?}] apply in order, all or nothing; each `old` must occur exactly once (copy it from read_source without the line-number prefix). The result must validate (parse, references, agents and capability arguments, connections) or nothing is saved; diagnostics carry line, column, hint and an excerpt. `check_only` validates without saving. Saving makes a new version when the latest is the deployed one, else updates the latest draft in place. A stale `base` returns `conflict` with the current source."
+    )]
+    async fn edit_source(
+        &self,
+        params: Parameters<tools::source::EditSourceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::source::edit_source(self, params.0).await
+    }
+
+    #[tool(
+        description = "Replace a workflow's whole source. Same validation, versioning and `base` rules as edit_source; `base` may be omitted only for a workflow with no version yet."
+    )]
+    async fn write_source(
+        &self,
+        params: Parameters<tools::source::WriteSourceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::source::write_source(self, params.0).await
+    }
+
+    #[tool(
+        description = "Search the text of the tenant's workflow sources (latest or current versions): which workflows require an agent, call a capability, embed a child, use a connection. Literal by default; `regex` for a regular expression."
+    )]
+    async fn search_source(
+        &self,
+        params: Parameters<tools::source::SearchSourceParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::source::search_source(self, params.0).await
+    }
+
+    #[tool(
+        description = "List every effect a dry run of a workflow must answer — agent and AI-agent calls (with capability, side-effect flag, input and output schemas, argument expressions), signals and actions, delays, embedded children, state and journal reads (`wf/now`, `wf/rand`) — in source order, keyed by the step id the run reports (`<child-id>/<id>` inside a child), with the loops each runs in. Returns `mocks`: an example answer per key, to edit and pass to dry_run. Static: nothing runs."
+    )]
+    async fn dry_run_prepare(
+        &self,
+        params: Parameters<tools::dry_run::DryRunPrepareParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::dry_run::dry_run_prepare(self, params.0).await
+    }
+
+    #[tool(
+        description = "Run a workflow without its effects: compiled exactly as deploy would, every agent and AI-agent call answered by `mocks` (keys from dry_run_prepare), `wf/now` fixed to `clock` and random draws seeded by `seed` (reproducible), delays immediate, signals and wf/wait-for-instances answered by their mock. Nothing durable is written and no connection is opened unless `unmocked: real`. Returns the output or error (with line), and a trace of every effect with its evaluated input, input-schema check, answer and output-schema check."
+    )]
+    async fn dry_run(
+        &self,
+        params: Parameters<tools::dry_run::DryRunParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::dry_run::dry_run(self, params.0).await
+    }
+
+    #[tool(description = "Unified diff between two versions of a workflow's source.")]
+    async fn diff_versions(
+        &self,
+        params: Parameters<tools::source::DiffVersionsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::source::diff_versions(self, params.0).await
+    }
+
+    #[tool(
+        description = "Evaluate a Runtara Lisp (DSL 4.0) expression, `(def name expr)`, `(defn- helper [...] ...)`, or inline `(ns ...)` workflow inside the tenant's isolated WASM sandbox (identical compilation, entitlements, connection checks, seal proxy, and runtime isolation as production workflows; zero durable run or approval persisted)."
+    )]
+    async fn eval_repl(
+        &self,
+        params: Parameters<tools::repl::EvalReplParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::repl::eval_repl(self, params.0).await
+    }
+
+    #[tool(
+        description = "Save an old version's source as the latest (a new version, or over the latest draft), through the same validation and `base` check as write_source. Edits start from the latest version, failed drafts included: restore the last good version before editing again. The draft stays in the history."
     )]
     async fn restore_version(
         &self,
@@ -153,7 +225,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Publish a workflow AS an agent: compiles the current version with the agent-capability ABI and stages it in the tenant catalog. Other workflows can then invoke it via an Agent step with agentId=<slug>, capabilityId=\"run\" — its inputSchema fields (including connection-typed ones) become the capability's inputs."
+        description = "Publish a workflow AS an agent: compiles the current version with the agent-capability ABI and stages it in the tenant catalog. Other workflows then call it as an agent: `(:require [<slug> :as x])` and `(x/run {...})` — its `:inputs` (connection-typed ones included) become the capability's inputs."
     )]
     async fn publish_workflow_agent(
         &self,
@@ -183,17 +255,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Deploy a workflow in one step: update graph → compile → set as current version. Validates EmbedWorkflow child references; children are embedded during parent compilation rather than compiled separately. Returns version, binary size, child dependency info, and any warnings."
-    )]
-    async fn deploy_workflow(
-        &self,
-        params: Parameters<tools::workflows::DeployWorkflowParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::workflows::deploy_workflow(self, params.0).await
-    }
-
-    #[tool(
-        description = "Compile and deploy the latest (or specified) version of a workflow. Validates graph, mappings, and EmbedWorkflow child references, then compiles and sets as current. Embedded children are compiled into the parent artifact, not compiled separately. Use after building the graph with mutation tools (add_agent_step, set_mapping, etc.)."
+        description = "Compile and deploy the latest (or specified) version of a workflow: validates its source through the save gate, compiles it (embedded children are compiled into the parent artifact) and sets it as current. Use after editing the source."
     )]
     async fn deploy_latest(
         &self,
@@ -203,23 +265,13 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Pre-check a workflow for compilation readiness. Reports validation errors, child workflow dependencies, and blockers without compiling."
+        description = "Pre-check a version's source for deploy: its diagnostics (with line, column and excerpt), warnings and embedded child workflows, without compiling."
     )]
     async fn preflight_compile(
         &self,
         params: Parameters<tools::workflows::PreflightCompileParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::workflows::preflight_compile(self, params.0).await
-    }
-
-    #[tool(
-        description = "Compare two versions of a workflow. Shows added, removed, and changed steps."
-    )]
-    async fn diff_workflow_versions(
-        &self,
-        params: Parameters<tools::workflows::DiffWorkflowVersionsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::workflows::diff_workflow_versions(self, params.0).await
     }
 
     #[tool(
@@ -367,16 +419,6 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Resolve a reference path (e.g., steps.X.outputs.Y) against a specific execution instance. Shows the actual runtime value and its source."
-    )]
-    async fn trace_reference(
-        &self,
-        params: Parameters<tools::executions::TraceReferenceParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::executions::trace_reference(self, params.0).await
-    }
-
-    #[tool(
         description = "Diagnose why an execution failed. Returns the failing step, its resolved inputs, error details, and execution summary in one call."
     )]
     async fn why_execution_failed(
@@ -389,23 +431,6 @@ impl SmoMcpServer {
     // ===== Step & Agent Metadata Tools =====
 
     #[tool(
-        description = "List all available step types (Agent, Conditional, Split, Switch, etc.) with their categories."
-    )]
-    async fn list_step_types(&self) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::agents::list_step_types(self).await
-    }
-
-    #[tool(
-        description = "Get the JSON Schema for a specific step type (e.g., 'Agent', 'Conditional')."
-    )]
-    async fn get_step_type_schema(
-        &self,
-        params: Parameters<tools::agents::GetStepTypeSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::agents::get_step_type_schema(self, params.0).await
-    }
-
-    #[tool(
         description = "List all available agents (utils, transform, shopify, http, openai, etc.)."
     )]
     async fn list_agents(&self) -> Result<CallToolResult, rmcp::ErrorData> {
@@ -413,7 +438,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Get agent details with capability summaries. Capabilities show `id` (hyphenated, e.g., 'http-request') — this is the value for capabilityId in Agent steps. Use get_capability for full input/output schemas."
+        description = "Get agent details with capability summaries. Capabilities show `id` (hyphenated, e.g., 'http-request') — call it as `(alias/<id> {...})` after `(:require [<agent-id> :as alias])`. Use get_capability for full input/output schemas."
     )]
     async fn get_agent(
         &self,
@@ -634,330 +659,6 @@ impl SmoMcpServer {
     // Each mutation: fetches latest graph → mutates → saves in-place via PUT .../versions/{v}/graph.
     // First mutation on a workflow creates a new version; subsequent mutations update that same version.
 
-    #[tool(
-        description = "Summarize a workflow graph without returning full step definitions. Use before focused reads."
-    )]
-    async fn summarize_workflow(
-        &self,
-        params: Parameters<tools::graph_mutations::SummarizeWorkflowParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::summarize_workflow(self, params.0).await
-    }
-
-    #[tool(
-        description = "Get workflow graph metadata: name, description, entry point, and version state."
-    )]
-    async fn get_workflow_metadata(
-        &self,
-        params: Parameters<tools::graph_mutations::GetWorkflowMetadataParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_workflow_metadata(self, params.0).await
-    }
-
-    #[tool(
-        description = "List workflow steps as compact summaries with pagination and optional stepType/name filters."
-    )]
-    async fn list_steps(
-        &self,
-        params: Parameters<tools::graph_mutations::ListStepsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::list_steps(self, params.0).await
-    }
-
-    #[tool(
-        description = "Get one step definition and its incoming/outgoing edges. Compact mode truncates large strings by default."
-    )]
-    async fn get_step(
-        &self,
-        params: Parameters<tools::graph_mutations::GetStepParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_step(self, params.0).await
-    }
-
-    #[tool(description = "List executionPlan edges with optional from/to/label filters.")]
-    async fn list_edges(
-        &self,
-        params: Parameters<tools::graph_mutations::ListEdgesParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::list_edges(self, params.0).await
-    }
-
-    #[tool(description = "Get incoming and/or outgoing edges for one step.")]
-    async fn get_step_edges(
-        &self,
-        params: Parameters<tools::graph_mutations::GetStepEdgesParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_step_edges(self, params.0).await
-    }
-
-    #[tool(
-        description = "Get only a step's inputMapping plus expected Agent capability inputs when available."
-    )]
-    async fn get_step_mappings(
-        &self,
-        params: Parameters<tools::graph_mutations::GetStepMappingsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_step_mappings(self, params.0).await
-    }
-
-    #[tool(
-        description = "Set workflow name and/or description on the execution graph. Use this with mutation tools so you don't need to pass a raw execution graph."
-    )]
-    async fn set_workflow_metadata(
-        &self,
-        params: Parameters<tools::graph_mutations::SetWorkflowMetadataParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_workflow_metadata(self, params.0).await
-    }
-
-    #[tool(
-        description = "Add an Agent step from a capability. Validates the agent/capability exist, creates the step with correct fields (optional timeout in ms and durable), and optionally connects it. Returns the step's expected inputs for mapping, whether the capability suspends, and a hint; a suspending capability needs a durable step with timeout > 0 (E028/E029)."
-    )]
-    async fn add_agent_step(
-        &self,
-        params: Parameters<tools::graph_mutations::AddAgentStepParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::add_agent_step(self, params.0).await
-    }
-
-    #[tool(
-        description = "Add a step to a workflow's execution graph. First call creates a new version; subsequent calls update it in-place."
-    )]
-    async fn add_step(
-        &self,
-        params: Parameters<tools::graph_mutations::AddStepParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::add_step(self, params.0).await
-    }
-
-    #[tool(
-        description = "Remove a step and its edges from the execution graph. Updates the latest version in-place."
-    )]
-    async fn remove_step(
-        &self,
-        params: Parameters<tools::graph_mutations::RemoveStepParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::remove_step(self, params.0).await
-    }
-
-    #[tool(
-        description = "Replace a step definition entirely. Updates the latest version in-place."
-    )]
-    async fn update_step(
-        &self,
-        params: Parameters<tools::graph_mutations::UpdateStepParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::update_step(self, params.0).await
-    }
-
-    #[tool(
-        description = "Apply targeted JSON Patch ops (replace/add/remove) to a step without \
-                       re-sending its full definition. Paths are RFC 6901 JSON Pointers relative \
-                       to the step (e.g. '/inputMapping/url/value', '/retryPolicy')."
-    )]
-    async fn patch_step(
-        &self,
-        params: Parameters<tools::graph_mutations::PatchStepParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::patch_step(self, params.0).await
-    }
-
-    #[tool(
-        description = "Add an edge between two steps in the execution plan. Updates the latest version in-place."
-    )]
-    async fn connect_steps(
-        &self,
-        params: Parameters<tools::graph_mutations::ConnectStepsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::connect_steps(self, params.0).await
-    }
-
-    #[tool(description = "Remove edges between two steps. Updates the latest version in-place.")]
-    async fn disconnect_steps(
-        &self,
-        params: Parameters<tools::graph_mutations::DisconnectStepsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::disconnect_steps(self, params.0).await
-    }
-
-    #[tool(
-        description = "Set the entry point step for a graph. Updates the latest version in-place."
-    )]
-    async fn set_entry_point(
-        &self,
-        params: Parameters<tools::graph_mutations::SetEntryPointParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_entry_point(self, params.0).await
-    }
-
-    #[tool(
-        description = "Set an input mapping on a step. Use exactly one of: from_step with from_output (a field of a step's output; omit from_output for the whole output), from_input (workflow input), from_variable (variable), or immediate_value (literal). Validates that referenced steps/inputs/variables exist."
-    )]
-    async fn set_mapping(
-        &self,
-        params: Parameters<tools::graph_mutations::SetMappingParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_mapping(self, params.0).await
-    }
-
-    #[tool(
-        description = "Remove an input mapping from a step. Updates the latest version in-place."
-    )]
-    async fn remove_mapping(
-        &self,
-        params: Parameters<tools::graph_mutations::RemoveMappingParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::remove_mapping(self, params.0).await
-    }
-
-    #[tool(description = "Get the input schema (DSL flat-map format) for a workflow graph.")]
-    async fn get_input_schema(
-        &self,
-        params: Parameters<tools::graph_mutations::GetInputSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_input_schema(self, params.0).await
-    }
-
-    #[tool(
-        description = "Set the input schema (DSL flat-map format). Updates the latest version in-place."
-    )]
-    async fn set_input_schema(
-        &self,
-        params: Parameters<tools::graph_mutations::SetInputSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_input_schema(self, params.0).await
-    }
-
-    #[tool(
-        description = "Set one input schema field in DSL format. Creates inputSchema if missing and updates the latest version in-place."
-    )]
-    async fn set_input_schema_field(
-        &self,
-        params: Parameters<tools::graph_mutations::SetInputSchemaFieldParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_input_schema_field(self, params.0).await
-    }
-
-    #[tool(description = "Remove one input schema field. Updates the latest version in-place.")]
-    async fn remove_input_schema_field(
-        &self,
-        params: Parameters<tools::graph_mutations::RemoveInputSchemaFieldParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::remove_input_schema_field(self, params.0).await
-    }
-
-    #[tool(description = "Get the output schema (DSL flat-map format) for a workflow graph.")]
-    async fn get_output_schema(
-        &self,
-        params: Parameters<tools::graph_mutations::GetOutputSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_output_schema(self, params.0).await
-    }
-
-    #[tool(
-        description = "Set the output schema (DSL flat-map format). Updates the latest version in-place."
-    )]
-    async fn set_output_schema(
-        &self,
-        params: Parameters<tools::graph_mutations::SetOutputSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_output_schema(self, params.0).await
-    }
-
-    #[tool(
-        description = "Get the state schema (DSL flat-map format) of a workflow: the typed state a run exposes, with labels, formats and enums. Declared on the root graph only."
-    )]
-    async fn get_state_schema(
-        &self,
-        params: Parameters<tools::graph_mutations::GetStateSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_state_schema(self, params.0).await
-    }
-
-    #[tool(
-        description = "Replace the state schema (DSL flat-map format) on the root graph; {} clears it. A declaration only: runs do not write state yet. required, default and visibleWhen have no effect on state fields (W081). Updates the latest version in-place."
-    )]
-    async fn set_state_schema(
-        &self,
-        params: Parameters<tools::graph_mutations::SetStateSchemaParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_state_schema(self, params.0).await
-    }
-
-    #[tool(description = "List all variables defined on a workflow graph.")]
-    async fn list_variables(
-        &self,
-        params: Parameters<tools::graph_mutations::ListVariablesParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::list_variables(self, params.0).await
-    }
-
-    #[tool(
-        description = "Get a small graph slice around a center step, including nearby steps and edges."
-    )]
-    async fn get_workflow_slice(
-        &self,
-        params: Parameters<tools::graph_mutations::GetWorkflowSliceParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::get_workflow_slice(self, params.0).await
-    }
-
-    #[tool(
-        description = "Find workflow graph references to a path such as data.foo, variables.mode, or steps.x.outputs.y."
-    )]
-    async fn find_references(
-        &self,
-        params: Parameters<tools::graph_mutations::FindReferencesParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::find_references(self, params.0).await
-    }
-
-    #[tool(
-        description = "Report required Agent capability inputs that are not mapped. Can target one step or all Agent steps."
-    )]
-    async fn list_unmapped_inputs(
-        &self,
-        params: Parameters<tools::graph_mutations::ListUnmappedInputsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::list_unmapped_inputs(self, params.0).await
-    }
-
-    #[tool(description = "Set a variable on the graph. Updates the latest version in-place.")]
-    async fn set_variable(
-        &self,
-        params: Parameters<tools::graph_mutations::SetVariableParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::set_variable(self, params.0).await
-    }
-
-    #[tool(description = "Remove a variable from the graph. Updates the latest version in-place.")]
-    async fn remove_variable(
-        &self,
-        params: Parameters<tools::graph_mutations::RemoveVariableParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::remove_variable(self, params.0).await
-    }
-
-    #[tool(
-        description = "List all available references for mapping in a workflow: step outputs (steps.<id>.outputs.<field>), workflow inputs (data.<field>), and variables (variables.<name>). Use before set_mapping to discover what can be referenced."
-    )]
-    async fn list_references(
-        &self,
-        params: Parameters<tools::graph_mutations::ListReferencesParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::list_references(self, params.0).await
-    }
-
-    #[tool(
-        description = "Apply multiple low-level graph mutations to the same graph path and save once. Prefer for multi-step edits."
-    )]
-    async fn apply_graph_mutations(
-        &self,
-        params: Parameters<tools::graph_mutations::ApplyGraphMutationsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::graph_mutations::apply_graph_mutations(self, params.0).await
-    }
-
     // ===== Conversations with a workflow =====
 
     #[tool(
@@ -1102,22 +803,6 @@ impl SmoMcpServer {
         params: Parameters<tools::connections::ResolveConnectionResourceParams>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         tools::connections::resolve_connection_resource(self, params.0).await
-    }
-
-    #[tool(description = "Validate an execution graph structure without saving it.")]
-    async fn validate_graph(
-        &self,
-        params: Parameters<tools::connections::ValidateGraphParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::connections::validate_graph(self, params.0).await
-    }
-
-    #[tool(description = "Validate input mappings for a workflow version.")]
-    async fn validate_mappings(
-        &self,
-        params: Parameters<tools::connections::ValidateMappingsParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::connections::validate_mappings(self, params.0).await
     }
 
     // ===== Invocation Trigger Tools =====
@@ -1305,35 +990,34 @@ impl ServerHandler for SmoMcpServer {
             )
             .with_instructions(
                 "Runtara Runtime MCP server.\n\n\
+                A workflow is one Lisp source file. Author it the way you edit code: read it with line numbers, change it by exact text replacement, let the compiler check it, dry-run it against mocks, deploy it, run it.\n\n\
+                ## Authoring loop\n\n\
+                1. `get_workflow_authoring_schema` once: the language reference (file shape, `wf/`, `time/`, `math/`, the pure core, agent requires, an example).\n\
+                2. `read_source` (or `create_workflow` with `source` for a new one). Keep the returned `version` and `checksum`: every write takes them as `base`.\n\
+                3. Try expressions and helpers with `eval_repl` (`workflow_id` + `source` evaluates in that workflow's namespace and helpers).\n\
+                4. `edit_source` with `check_only: true` until it validates, then without it. Diagnostics carry `line`, `col`, `hint` and an `excerpt` numbered as read_source numbers lines. A `conflict` answer carries the current source: redo the edit against it.\n\
+                5. `dry_run_prepare`, fill in its `mocks` skeleton, then `dry_run` until the trace shows the inputs and output you intend. Nothing leaves the sandbox and nothing is stored.\n\
+                6. `deploy_latest`.\n\
+                7. `execute_workflow_wait`.\n\
+                8. On failure, `why_execution_failed`: each step names its `source` lines in the version that ran.\n\n\
+                Comments (`;`) are notes on the construct below them; keep them.\n\n\
                 ## Tool Groups\n\n\
-                **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow, update_workflow, compile_workflow, deploy_workflow (bulk graph), deploy_latest (after mutations), preflight_compile, set_current_version, restore_version (save an old version's graph as the latest, e.g. after a failed draft), diff_workflow_versions, validate_graph, validate_mappings — call get_workflow_authoring_schema before authoring raw workflow JSON\n\
+                **Source**: read_source, edit_source, write_source, search_source (which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
+                **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow, compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow, delete_workflow, list_workflow_folders, publish_workflow_agent, unpublish_workflow_agent\n\
+                **Trying**: eval_repl, dry_run_prepare, dry_run\n\
                 **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
-                **Debugging**: inspect_step (one-call step debugger), trace_reference (resolve a reference path at runtime), why_execution_failed (one-call failure diagnosis)\n\
+                **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\
                 **Object Model**: list_object_schemas, get_object_schema, create_object_schema, update_object_schema, delete_object_schema, list_object_instances, query_object_instances, query_aggregate, query_sql, query_sql_one, query_sql_raw, execute_sql, create_object_instance, update_object_instance, bulk_create_instances, bulk_update_instances, bulk_delete_instances. SQL tools use SQLx prepared statements with Postgres positional placeholders ($1, $2, ...), not named parameters; params are typed and bound in array order, and execute_sql returns rowsAffected.\n\
-                **Agents & DSL**: list_agents, get_agent, get_capability, test_capability, list_step_types, get_step_type_schema\n\
-                **Graph Reads/Mutations**: summarize_workflow, get_workflow_metadata, list_steps, get_step, list_edges, get_step_edges, get_step_mappings, get_workflow_slice, find_references, list_unmapped_inputs, get_input_schema, get_output_schema, get_state_schema, list_variables, list_references, set_workflow_metadata, add_agent_step, add_step, remove_step, update_step, connect_steps, disconnect_steps, set_entry_point, set_mapping, remove_mapping, set_input_schema (replace all), set_input_schema_field, remove_input_schema_field, set_output_schema, set_state_schema, set_variable, remove_variable, apply_graph_mutations (batch, one save) — MCP graph mutations are serialized per tenant/workflow so parallel tool calls do not clobber each other; first mutating call creates a new version, subsequent mutating calls update it in-place. All except the root-only state schema tools support nested subgraphs via optional path parameter. Prefer focused graph reads and mutation tools over raw get_workflow/update_workflow JSON. Use deploy_latest after mutations to compile and deploy.\n\
-                **Signals & Actions**: list_pending_signals, get_signal_schema, submit_signal_response, submit_action_response — interact with WaitForSignal / human-in-the-loop steps and open workflow actions in running executions\n\
-                **Connections**: list_connections, list_integrations, get_integration, describe_connection, resolve_connection_resource, start_connection_authorization (an OAuth link a member must then confirm in the console). To wire a connection into an Agent step:\n\
+                **Agents**: list_agents, get_agent, get_capability, test_capability\n\
+                **Signals & Actions**: list_pending_signals, get_signal_schema, submit_signal_response, submit_action_response — answer `wf/wait-for-signal` and open workflow actions in running executions\n\
+                **Connections**: list_connections, list_integrations, get_integration, describe_connection, resolve_connection_resource, start_connection_authorization (an OAuth link a member must then confirm in the console). To use a connection in an agent call:\n\
                   1. `list_agents` — each entry carries `supportsConnections` and `integrationIds`. Skip agents where `supportsConnections=false`.\n\
                   2. For an agent that needs credentials, call `list_connections(integration_id=<one of the agent's integrationIds>)` to find tenant connections of the right type.\n\
-                  3. Use the returned connection's **`id` (UUID)** — NOT its `title` or `integrationId` — as the `connection_id` argument to `add_agent_step`, or as the `connectionId` field on a raw Agent step. `add_agent_step` validates this up front and rejects mismatches.\n\
-                  4. If `list_connections` returns nothing for any of the agent's `integrationIds`, no compatible connection is configured. Use `list_integrations` (or `get_integration` for one type) to see the parameter schema and ask the user to create one — do not invent a connection_id.\n\n\
+                  3. Put the returned connection's **`id` (UUID)** — NOT its `title` or `integrationId` — in the agent call's `:connection` option in source (`(alias/capability {...} {:connection \"<id>\"})`), or declare an input of `{:type :connection}` and pass `(:that-input data)`. Saving checks every literal connection id.\n\
+                  4. If `list_connections` returns nothing for any of the agent's `integrationIds`, no compatible connection is configured. Use `list_integrations` (or `get_integration` for one type) to see the parameter schema and ask the user to create one — do not invent a connection id.\n\n\
                   To discover connection-backed resources, call `describe_connection(connection_id)` and choose an advertised `resources[].name`, then call `resolve_connection_resource` with that exact name. `search` is optional free text; never invent provider arguments or credentials.\n\n\
-                ## DSL Reference Quick Guide\n\n\
-                **References**: Use `steps.<stepId>.outputs.<field>` to reference step outputs (PLURAL `outputs`, not `output`). Use `data.<field>` for workflow inputs. Use `variables.<name>` for variables. A mistyped tail into a known-shape output (e.g. indexing an array output by a name) now fails at preflight_compile and at runtime — it no longer silently resolves to null — so bad references surface instead of producing a green-but-wrong run.\n\
-                **Step output shapes** (each step type's `outputShape` is in get_step_type_schema / list_step_types): Split `outputs` is the collected ARRAY of per-item results (index it as `steps.s.outputs.0`, NOT `.result`; with `dontStopOnFailed` also `steps.s.data.{success,error,...}`, `.stats.*`, `.hasFailures`); Filter `outputs` is `{items, count}` (NOT a bare array — the filtered array is `steps.f.outputs.items`); While `outputs` is `{iterations, outputs}`; Conditional `outputs` is `{result}`; WaitForInstances `outputs` is `{mode, resolution: satisfied|deadline|empty, finished: [{instanceId, status, finishedAtMs, output, outputBytes, outputOmitted, error, errorOmitted}], remaining, deadlineMs}`; Agent/AiAgent/GroupBy/Switch/EmbedWorkflow outputs are shaped by the capability/data (see get_capability).\n\
-                **inputMapping** (SINGULAR, not inputMappings): Use it only on step types whose schema declares it: `{\"fieldName\": {\"valueType\": \"reference\", \"value\": \"steps.myStep.outputs.items\"}}` or `{\"fieldName\": {\"valueType\": \"immediate\", \"value\": \"literal\"}}`. Call get_step_type_schema for built-in step fields.\n\
                 **Execution labels**: Pass optional `run_label` to `execute_workflow`, `execute_workflow_sync` or `execute_workflow_wait` (HTTP `runLabel` alongside inputs). Accepts 1–1024 printable ASCII bytes, including underscores and spaces, with at least one non-space character. Labels are preserved exactly and immutable through all lifecycle transitions. Invalid or oversized labels are rejected. Finish cannot assign labels. Labels need not be unique. `list_executions` and `get_execution` return `runLabel`; display it when present, otherwise `workflowName`. Exact case-sensitive `run_label` and other filters apply before pagination and counting.\n\
-                **Condition expressions**: `{\"type\": \"operation\", \"op\": \"LT\", \"arguments\": [{\"valueType\": \"reference\", \"value\": \"steps.rng.outputs.value\"}, {\"valueType\": \"immediate\", \"value\": 0.5}]}`.\n\
-                **Edge fields**: Use `fromStep` and `toStep` (not `fromStepId`/`toStepId`) in executionPlan edges.\n\
-                **Conditional routing**: Put the predicate in the Conditional step's `condition` field, then connect outgoing edges with labels `\"true\"` and `\"false\"`. Do not put `condition` on edges from a Conditional step, and do not route those edges via `steps.<conditionalId>.outputs.result`; that boolean is for inspection/later mappings only.\n\
-                **Agent steps**: Must have `agentId` and `capabilityId` (not `agent`/`capability`). Use get_agent to discover IDs. capabilityId uses the hyphenated `id` (e.g., 'http-request'), NOT the underscored `name`.\n\
-                **Control agent** (`agentId: \"control\"`, every tier): `get` reads one run of this tenant (output inlined up to 1 MiB, error up to 64 KiB, else `outputOmitted`/`errorOmitted` with `outputBytes`); `query` pages runs by `createdAtMs`/`finishedAtMs` (`pageSize` 1-100, pass `nextPageToken` back as `pageToken`); with `parentInstanceId` or `callerChildren` it lists that run's children, including ones still `queued` in admission, paged by admission time; `list-pending-signals` lists open WaitForSignal requests of one `instanceId`, a `workflowId`, or the calling run's `children` (`signalId` is the waiting step's id); `get-state` reads one run's published state and `query`'s `state` filters (`[{field, op, value}]`) list runs by it, never waking them. `start` durably admits a child of the calling run and returns once it is accepted, without waiting for it: `workflowId` (an id, not a slug), optional `version` (default: the current one, fixed at admission), `inputs` (`{data, variables}`, validated against the child's input schema), optional `runLabel` (unique per parent for the parent's lifetime, else `CONTROL_LABEL_CONFLICT`) and a required `parentClosePolicy` (`cancel`, which the editor preselects, cancels the child after a 5 s grace when the parent ends in any way; `leave_running` keeps it). It returns `{instanceId, workflowId, version, runLabel, replayed}`; the child reports its parent as `parentInstanceId` in `get`, `query` and the executions API. A missing workflow is `CONTROL_NOT_FOUND`, a permanently failed compilation `CONTROL_NOT_RUNNABLE`, a workflow not compiled yet is accepted; lineage deeper than 16 is `CONTROL_INVALID`. Children count against the tenant concurrency limit (parked runs free their slot) and may hold at most `max(1, floor(0.8 x limit))` slots: past that `start` fails with retryable `CONTROL_CAPACITY_RATE_LIMITED` (retry after the 3-8 s hint); a limit of at most 1 is `CONTROL_CAPACITY_UNSATISFIABLE`. Mutations run only inside a workflow run (`test_capability` answers `CONTROL_REQUIRES_INSTANCE`) and are replay-safe per step: a retried or replayed step never applies twice (`replayed: true`), and different arguments on replay are `CONTROL_REPLAY_CONFLICT`. `send-signal` answers the one open request of a WaitForSignal step (`instanceId`, `signalId`, optional `requestId`, `payload` validated against the response schema; `CONTROL_NOT_WAITING`, `CONTROL_AMBIGUOUS`, `CONTROL_ALREADY_ANSWERED`) of a child, an ancestor, or any run whose request opted in with `action.key` when the step passes the same `actionKey` (else `CONTROL_DENIED`). `cancel` (`reason`, `graceMs` 0-3600000, default 5000), `pause` and `resume` reach direct children only (`CONTROL_NOT_CHILD`; an ancestor is `CONTROL_DENIED`); no mutation may target the calling run (`CONTROL_INVALID`). Their `outcome` is `requested`, `applied` (a waiting child pauses immediately), `unchanged` or `already_terminal`; `resume` relaunches only an explicitly paused child (`CONTROL_NOT_PAUSED`). Failures carry `CONTROL_*` codes (`CONTROL_NOT_FOUND`, `CONTROL_INVALID`, `CONTROL_REQUIRES_INSTANCE`, retryable `CONTROL_UNAVAILABLE`). `test_capability` runs reads tenant-wide; caller-relative filters (`callerChildren`, `children`) need a real run and answer `CONTROL_REQUIRES_INSTANCE` there. Control has no wait: to wait on children, start them and add a WaitForInstances step (see Step types). Control steps run at the top level, in branch arms, sequential loops and embeds (parallel windows serialize them), never as AI-agent tools or in WaitForSignal `onWait` (suspending steps not in onError either). The complete reference (authorization, capacity, statuses, limits, replay, validation codes, lifecycle) is `controlAgent` in get_workflow_authoring_schema.\n\
-                **Step types**: Finish, Agent, Conditional, Split, Switch, EmbedWorkflow, While, Log, Error, Filter, GroupBy, Delay, WaitForSignal, WaitForInstances, SetState, GetState, AiAgent (no Start type). WaitForInstances parks the run, without holding a runner or a concurrency slot, until direct children it started with control `start` finish: `{\"stepType\": \"WaitForInstances\", \"id\": \"w\", \"instanceIds\": <MappingValue resolving to 1-1000 distinct child ids>, \"mode\": \"all\"|\"any\" (default all), \"timeoutMs\": <optional MappingValue, a business deadline that never cancels children>}`. The workflow must be durable (E028); the step takes onError and condition edges but no durable, retry or timeout fields, and cannot be an AI-agent tool or sit in onError, onWait or AI-agent memory (E131). A failure is `INSTANCE_WAIT_<CODE>`. The full reference is `stepShapes.WaitForInstances` in get_workflow_authoring_schema.\n\
-                **Error step authoring**: Error does NOT accept `inputMapping`. Author static `code`, `message`, `category`, and `severity` directly on the step; `message` is a literal string with no reference/template interpolation. Put dynamic mappings in `context`, for example `{\"id\":\"fail\",\"stepType\":\"Error\",\"code\":\"PREP_FAILED\",\"message\":\"Preparation failed after cleanup\",\"category\":\"permanent\",\"context\":{\"original_error\":{\"valueType\":\"reference\",\"value\":\"steps.__error\"}}}`. This emits a new static error envelope and preserves the captured error as context/attributes; it is not a literal rethrow.\n\
-                **Error handling**: Add `onError` edges to handle step errors: `{\"fromStep\": \"stepId\", \"toStep\": \"handlerId\", \"label\": \"onError\"}`. The captured error is exposed to mapping-capable fields (such as Agent/Finish `inputMapping` and Error/Log `context`) and edge conditions at `steps.__error.*`. The `steps.error.*` alias and the bare `__error.*` / `error.*` roots still resolve but are deprecated (W053). Filter by error code with a condition: `{\"condition\": {\"type\": \"operation\", \"op\": \"EQ\", \"arguments\": [{\"valueType\": \"reference\", \"value\": \"steps.__error.code\"}, {\"valueType\": \"immediate\", \"value\": \"ERROR_CODE\"}]}}`. Available error fields: `steps.__error.code`, `steps.__error.message`, `steps.__error.category`, `steps.__error.severity`, `steps.__error.attributes`, and `steps.__error.stepId`; referencing `steps.__error` preserves the full envelope. The envelope survives successful handler steps, but a later handled failure replaces it, so persist/snapshot the original before cleanup if it must survive cleanup failures. Use `get_capability` to discover `knownErrors` for a capability. Without an `onError` edge, step errors propagate up and fail the workflow.\n\n\
-                ## Execution Graph Shape\n\n\
-                `{name, description?, entryPoint: \"stepId\", steps: {stepId: {id, stepType, name, <step-specific fields>}}, executionPlan: [{fromStep, toStep}], inputSchema?, outputSchema?, stateSchema?}`. Note: `steps` is a map keyed by step ID (not an array), fields depend on `stepType`, and edges go in `executionPlan` (not `edges`).",
+                **Control agent** (`control`, every tier): reads and starts runs (`get`, `query`, `get-state`, `list-pending-signals`, `start`, `send-signal`, `cancel`, `pause`, `resume`). The complete reference (authorization, capacity, limits, replay, codes) is `controlAgent` in get_workflow_authoring_schema.",
             )
     }
 }
@@ -1370,100 +1054,66 @@ pub fn create_mcp_router(
     Router::new().fallback_service(service)
 }
 
+/// The names of every registered tool.
+#[cfg(test)]
+pub(crate) fn registered_tool_names() -> Vec<String> {
+    SmoMcpServer::tool_router()
+        .list_all()
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Regression: MCP clients require `step` to be advertised as `type: "object"`.
-    /// When the schema was just `{description: "..."}`, some clients sent it as
-    /// a stringified JSON or dropped it entirely, which made `add_step` fail with
-    /// "stepType missing" no matter the input.
     #[test]
-    fn add_step_tool_advertises_step_as_object() {
+    fn the_json_graph_tools_are_gone_and_the_source_tools_are_registered() {
         let router = SmoMcpServer::tool_router();
-        let tool = router.get("add_step").expect("add_step tool is registered");
-
-        let step_schema = tool
-            .input_schema
-            .get("properties")
-            .and_then(|p| p.get("step"))
-            .expect("step property exists in input_schema");
-
-        assert_eq!(
-            step_schema.get("type").and_then(|v| v.as_str()),
-            Some("object"),
-            "advertised step schema missing `type: object`: {}",
-            serde_json::to_string_pretty(step_schema).unwrap()
-        );
-    }
-
-    #[test]
-    fn state_schema_tools_are_registered_and_listed() {
-        let router = SmoMcpServer::tool_router();
-        for name in ["get_state_schema", "set_state_schema"] {
-            let tool = router
-                .get(name)
-                .unwrap_or_else(|| panic!("{name} is registered"));
-            let properties = tool
-                .input_schema
-                .get("properties")
-                .and_then(|p| p.as_object())
-                .expect("properties");
-            assert!(properties.contains_key("workflow_id"), "{name}");
-            assert!(!properties.contains_key("path"), "{name} is root-only");
+        for name in [
+            "read_source",
+            "edit_source",
+            "write_source",
+            "search_source",
+            "diff_versions",
+            "eval_repl",
+        ] {
+            assert!(router.get(name).is_some(), "{name} is registered");
         }
-        let set = router.get("set_state_schema").unwrap();
-        assert!(set.input_schema["properties"].get("fields").is_some());
-
-        let update = router.get("update_workflow").unwrap();
-        assert!(
-            update
-                .description
-                .as_deref()
-                .is_some_and(|d| d.contains("stateSchema?"))
-        );
+        for name in [
+            "add_step",
+            "update_step",
+            "apply_graph_mutations",
+            "set_mapping",
+            "list_steps",
+            "validate_graph",
+            "validate_mappings",
+            "update_workflow",
+            "deploy_workflow",
+            "diff_workflow_versions",
+            "list_step_types",
+            "get_step_type_schema",
+            "trace_reference",
+        ] {
+            assert!(router.get(name).is_none(), "{name} was removed");
+        }
     }
 
     #[test]
-    fn update_step_tool_advertises_step_as_object() {
+    fn instructions_name_only_registered_tools_in_the_authoring_loop() {
         let router = SmoMcpServer::tool_router();
-        let tool = router
-            .get("update_step")
-            .expect("update_step tool is registered");
-
-        let step_schema = tool
-            .input_schema
-            .get("properties")
-            .and_then(|p| p.get("step"))
-            .expect("step property exists in input_schema");
-
-        assert_eq!(
-            step_schema.get("type").and_then(|v| v.as_str()),
-            Some("object"),
-        );
-    }
-
-    #[test]
-    fn workflow_tools_advertise_error_step_specific_authoring() {
-        let router = SmoMcpServer::tool_router();
-
-        let authoring = router
-            .get("get_workflow_authoring_schema")
-            .expect("get_workflow_authoring_schema tool is registered");
-        assert!(
-            authoring
-                .description
-                .as_deref()
-                .is_some_and(|description| description.contains("step-specific shapes"))
-        );
-
-        let update = router
-            .get("update_workflow")
-            .expect("update_workflow tool is registered");
-        let description = update.description.as_deref().expect("tool description");
-        assert!(description.contains("inputMapping is not universal"));
-        assert!(description.contains("Error uses top-level code/message/category/severity"));
-        assert!(description.contains("rejects inputMapping"));
+        let source = include_str!("server.rs");
+        let start = source.find("## Authoring loop").expect("authoring loop");
+        let end = source[start..].find("## Tool Groups").unwrap() + start;
+        for word in source[start..end].split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if word.contains('_')
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                && !["check_only", "workflow_id"].contains(&word)
+            {
+                assert!(router.get(word).is_some(), "instructions name `{word}`");
+            }
+        }
     }
 
     #[test]

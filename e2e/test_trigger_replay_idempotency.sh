@@ -5,7 +5,9 @@
 #   - A local runtara-server, Postgres, and Valkey (normally `./start.sh`).
 #   - psql, redis-cli, curl, and jq.
 #   - RUNTARA_SERVER_DATABASE_URL, RUNTARA_DATABASE_URL, and TENANT_ID in the
-#     environment or the repository .env file.
+#     environment or the repository .env file, and the server's DATA_DIR when it
+#     is not the default `.data` (the test removes the image's artifact file from
+#     its filesystem artifact store).
 #
 # The test creates an isolated workflow/image, backs up and removes that image's
 # binary, then executes the workflow. The first delivery must stay pending while
@@ -40,7 +42,7 @@ load_dotenv_value() {
 
 for name in RUNTARA_SERVER_DATABASE_URL RUNTARA_DATABASE_URL TENANT_ID SERVER_PORT \
     VALKEY_HOST VALKEY_PORT VALKEY_TRIGGER_STREAM_PREFIX \
-    VALKEY_TRIGGER_CONSUMER_GROUP; do
+    VALKEY_TRIGGER_CONSUMER_GROUP DATA_DIR; do
     load_dotenv_value "${name}"
 done
 
@@ -154,10 +156,16 @@ echo "1. Verifying local build metadata"
 HEALTH=$(curl -fsS "${API_BASE}/health")
 EXPECTED_COMMIT=$(git -C "${PROJECT_ROOT}" rev-parse --short=12 HEAD)
 ACTUAL_COMMIT=$(jq -r '.commit' <<<"${HEALTH}")
-[ "${ACTUAL_COMMIT}" = "${EXPECTED_COMMIT}" ] || {
-    echo "health commit ${ACTUAL_COMMIT} does not match HEAD ${EXPECTED_COMMIT}"
-    exit 1
-}
+# The server must be a build of this checkout. A build of an earlier commit of the
+# same branch (HEAD moved on while it ran) still is one; an unrelated build is not.
+if [ "${ACTUAL_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+    if git -C "${PROJECT_ROOT}" merge-base --is-ancestor "${ACTUAL_COMMIT}" HEAD 2>/dev/null; then
+        echo "  health commit ${ACTUAL_COMMIT} is an ancestor of HEAD ${EXPECTED_COMMIT}; continuing"
+    else
+        echo "health commit ${ACTUAL_COMMIT} is not HEAD ${EXPECTED_COMMIT} nor an ancestor of it"
+        exit 1
+    fi
+fi
 
 echo "2. Creating and compiling an isolated passthrough workflow"
 CREATE_RESPONSE=$(curl -fsS -X POST "${API}/workflows/create" \
@@ -166,8 +174,8 @@ CREATE_RESPONSE=$(curl -fsS -X POST "${API}/workflows/create" \
 WORKFLOW_ID=$(jq -r '.data.id // empty' <<<"${CREATE_RESPONSE}")
 [ -n "${WORKFLOW_ID}" ] || { echo "workflow creation failed: ${CREATE_RESPONSE}"; exit 1; }
 
-UPDATE_BODY=$(jq -n --slurpfile graph "${PROJECT_ROOT}/e2e/workflows/simple_passthrough.json" \
-    '{executionGraph: $graph[0]}')
+UPDATE_BODY=$(jq -n --rawfile src "${PROJECT_ROOT}/e2e/workflows/simple_passthrough.rt" \
+    '{lispSource: $src}')
 UPDATE_RESPONSE=$(curl -fsS -X POST "${API}/workflows/${WORKFLOW_ID}/update" \
     -H 'Content-Type: application/json' -d "${UPDATE_BODY}")
 [ "$(jq -r '.success // false' <<<"${UPDATE_RESPONSE}")" = "true" ] || {
@@ -188,9 +196,18 @@ COMPILE_RESPONSE=$(curl -fsS --max-time 900 -X POST \
 IMAGE_ID=$(db_scalar "${RUNTARA_SERVER_DATABASE_URL}" \
     "SELECT registered_image_id FROM workflow_compilations WHERE tenant_id = '${TENANT_ID}' AND workflow_id = '${WORKFLOW_ID}' AND version = ${VERSION}")
 [ -n "${IMAGE_ID}" ] || { echo "compiled image id was not recorded"; exit 1; }
+# An image names its binary by digest in the artifact store; with the server's
+# filesystem store (no RUNTARA_ARTIFACT_STORE_URL) that is a file under
+# DATA_DIR. An older image row may still carry the file's path instead.
 ARTIFACT=$(db_scalar "${RUNTARA_DATABASE_URL}" \
-    "SELECT binary_path FROM images WHERE tenant_id = '${TENANT_ID}' AND image_id = '${IMAGE_ID}'")
-[ -f "${ARTIFACT}" ] || { echo "compiled artifact is missing before the test: ${ARTIFACT}"; exit 1; }
+    "SELECT coalesce(binary_path, '') FROM images WHERE tenant_id = '${TENANT_ID}' AND image_id = '${IMAGE_ID}'")
+if [ -z "${ARTIFACT}" ]; then
+    DIGEST=$(db_scalar "${RUNTARA_DATABASE_URL}" \
+        "SELECT binary_digest FROM images WHERE tenant_id = '${TENANT_ID}' AND image_id = '${IMAGE_ID}'")
+    [ -n "${DIGEST}" ] || { echo "image ${IMAGE_ID} names neither a binary path nor a digest"; exit 1; }
+    ARTIFACT="${DATA_DIR:-${PROJECT_ROOT}/.data}/artifacts/blobs/sha256/${DIGEST#sha256:}"
+fi
+[ -f "${ARTIFACT}" ] || { echo "compiled artifact is missing before the test: ${ARTIFACT} (set DATA_DIR to the server's)"; exit 1; }
 
 ARTIFACT_BACKUP=$(mktemp -t runtara-trigger-replay-artifact.XXXXXX)
 cp "${ARTIFACT}" "${ARTIFACT_BACKUP}"

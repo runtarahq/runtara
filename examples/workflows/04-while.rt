@@ -1,0 +1,23 @@
+;; Loops until the iteration index reaches a target. Each iteration is a durable
+;; step: `recur` starts the next one with new values, and any other value ends
+;; the loop as its result. Input: {"target": 3}
+(ns workflow.example-while
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Example: Loop"
+   :description "Loops until the iteration index reaches a target. loop binds the values each iteration starts with; recur starts the next iteration with new ones; any other value ends the loop as its result. A loop must call an agent or wait (here, a log); iterating over data is reduce. Input: { \"target\": 3 }."
+   :inputs {:target {:type :number :required true}}
+   :outputs {:iterations {:type :integer}
+             :lastIteration {:type :integer}}})
+
+(defn run [data]
+  (let [result ^{:name "Loop until target"}
+                (loop [idx 0
+                       last-iteration nil]
+                  (let [_ (wf/log :info (str "iteration " idx))]
+                    (if (< idx (:target data))
+                      (recur (inc idx) idx)
+                      {:iterations idx :iteration last-iteration})))]
+    {:iterations (:iterations result)
+     :lastIteration (:iteration result)}))

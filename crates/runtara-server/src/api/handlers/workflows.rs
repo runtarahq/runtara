@@ -25,19 +25,21 @@ use crate::api::dto::common::{ApiResponse, ErrorResponse};
 use crate::api::dto::workflows::{
     CheckpointMetadataDto, CompileWorkflowResponse, ExecuteWorkflowRequest,
     ExecuteWorkflowResponse, FoldersResponse, GetDependenciesResponse, GetDependentsResponse,
-    ListCheckpointsQuery, ListCheckpointsResponse, ListInstancesQuery, ListStepTypesResponse,
-    MoveWorkflowRequest, MoveWorkflowResponse, PageWorkflowDto, PageWorkflowInstanceHistoryDto,
-    RenameFolderRequest, RenameFolderResponse, StepTypeInfo, UpdateTrackEventsRequest,
-    VersionSchemasResponse, WorkflowDependency, WorkflowDependent, WorkflowDto,
-    WorkflowInstanceDto, WorkflowValidationErrorResponse, WorkflowVersionInfoDto,
-    validate_workflow_inputs,
+    InstanceCommandOutcomeDto, ListCheckpointsQuery, ListCheckpointsResponse, ListInstancesQuery,
+    ListStepTypesResponse, MoveWorkflowRequest, MoveWorkflowResponse, PageWorkflowDto,
+    PageWorkflowInstanceHistoryDto, RenameFolderRequest, RenameFolderResponse,
+    ReplayInstanceResponse, StepTypeInfo, UpdateTrackEventsRequest, VersionSchemasResponse,
+    WorkflowDependency, WorkflowDependent, WorkflowDto, WorkflowInstanceDto,
+    WorkflowValidationErrorResponse, WorkflowVersionInfoDto, validate_workflow_inputs,
 };
 use crate::api::handlers::common::{execution_error_response, execution_error_response_with};
 use crate::api::repositories::workflows::WorkflowRepository;
+use crate::api::services::live_events;
 use crate::api::services::workflows::{ServiceError, WorkflowService};
 use crate::auth::AuthContext;
 use crate::middleware::tenant_auth::Source;
-use crate::product_events::{EventSource, EventType, ProductEvent, ProductEventSink};
+use crate::product_events::{EventType, ProductEvent, ProductEventSink};
+use crate::valkey::live_bus::LiveEventBus;
 use crate::workers::execution_engine::{
     CommandEffect, PauseOutcome, QueueRequest, ResumeOutcome, StopOutcome, TriggerSource,
 };
@@ -51,6 +53,7 @@ use crate::types::MemoryTier;
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateWorkflowRequest {
     pub name: String,
+    #[serde(default)]
     pub description: String,
     /// Linear memory a run may use, in MiB (default 256).
     #[serde(default)]
@@ -72,6 +75,15 @@ pub struct CreateWorkflowRequest {
     /// (e.g. "/Sales/Q3/"); defaults to the root folder when absent.
     #[serde(default)]
     pub path: Option<String>,
+    #[serde(default, rename = "spaceId")]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, Default, ToSchema)]
+pub struct CreateWorkflowQuery {
+    pub view: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -82,10 +94,25 @@ pub struct UpdateWorkflowSlugRequest {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct UpdateWorkflowRequest {
-    /// The execution graph containing workflow definition.
-    /// Must include 'name' and optionally 'description' fields.
-    #[serde(rename = "executionGraph")]
-    pub execution_graph: Value,
+    /// Refused: a workflow version is Lisp source (`lispSource`). Kept only
+    /// so a client that still sends it is told so.
+    #[serde(default, rename = "executionGraph")]
+    pub execution_graph: Option<Value>,
+    /// Native DSL 4.0 Lisp workflow source. When provided, `executionGraph` is ignored
+    /// and metadata/validation/compilation run directly on the Lisp AST.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "lispSource"
+    )]
+    pub lisp_source: Option<String>,
+    /// Optional visual canvas layout sidecar decoupled from `lispSource`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "layoutSidecar"
+    )]
+    pub layout_sidecar: Option<Value>,
     /// Linear memory a run may use, in MiB (optional, keeps existing if not provided).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "memoryMb")]
@@ -98,22 +125,35 @@ pub struct UpdateWorkflowRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "trackEvents")]
     pub track_events: Option<bool>,
-    /// Workflow-level durability, as in the DSL's `Workflow.durable`: copied
-    /// into `executionGraph.durable` when the graph does not set it.
+    /// With `lispSource`: the version and checksum the caller last read. The
+    /// write is refused with `409 source_conflict` (and the current source)
+    /// when the version it would replace or follow no longer matches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub durable: Option<bool>,
+    pub base: Option<crate::api::repositories::workflows::SourceBase>,
 }
 
-impl UpdateWorkflowRequest {
-    /// The execution graph with a top-level `durable` applied where the graph
-    /// leaves durability unset (the graph's own value wins).
-    fn execution_graph_with_durable(mut self) -> Value {
-        if let (Some(durable), Some(graph)) = (self.durable, self.execution_graph.as_object_mut())
-            && graph.get("durable").is_none_or(Value::is_null)
-        {
-            graph.insert("durable".to_string(), Value::Bool(durable));
-        }
-        self.execution_graph
+/// A workflow version is Lisp source: `executionGraph` is refused, and
+/// `lispSource` is required.
+fn lisp_source_only(request: &UpdateWorkflowRequest) -> Result<String, (StatusCode, Json<Value>)> {
+    let refuse = |message: &str| {
+        Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
+                "message": message,
+            })),
+        ))
+    };
+    if request.execution_graph.is_some() {
+        return refuse(
+            "executionGraph is not accepted: a workflow version is Lisp source. Send lispSource.",
+        );
+    }
+    match &request.lisp_source {
+        Some(source) => Ok(source.clone()),
+        None => refuse("lispSource is required"),
     }
 }
 
@@ -123,6 +163,8 @@ pub struct ListWorkflowsQuery {
     pub page: Option<i32>,
     #[serde(rename = "pageSize")]
     pub page_size: Option<i32>,
+    /// Alias for `pageSize` (clamped 1..=200)
+    pub size: Option<i32>,
     /// Filter by folder path (e.g., "/Sales/")
     /// If not provided, returns all workflows (backward compatible)
     pub path: Option<String>,
@@ -131,6 +173,21 @@ pub struct ListWorkflowsQuery {
     pub recursive: bool,
     /// Search workflows by name (case-insensitive substring match)
     pub search: Option<String>,
+    /// Alias for `search`
+    pub q: Option<String>,
+    /// Optional view mode (`summary` returns `Page<WorkflowSummary>`)
+    pub view: Option<String>,
+    /// Space filter when `view=summary`
+    #[serde(rename = "spaceId")]
+    pub space_id: Option<String>,
+    /// Cut filter when `view=summary`
+    pub cut: Option<String>,
+    /// Include descendant spaces when `spaceId` is set
+    pub deep: Option<bool>,
+    /// Optional flag filter (`attention`)
+    pub flag: Option<String>,
+    /// Optional sort (`lastRun` | `name`)
+    pub sort: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -184,10 +241,28 @@ pub async fn create_workflow_handler(
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     State(events): State<ProductEventSink>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
+    Query(query): Query<CreateWorkflowQuery>,
     Json(request): Json<CreateWorkflowRequest>,
 ) -> (StatusCode, Json<Value>) {
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let (resolved_space, resolved_tags) = match space_service
+        .validate_space_and_tags(
+            &tenant_id,
+            request.space_id.as_deref(),
+            request.tags.as_deref(),
+            true,
+        )
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return err.into_http_response(),
+    };
+
     // Create repository and service
     let repository = Arc::new(WorkflowRepository::new(pool.clone()));
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
@@ -203,6 +278,8 @@ pub async fn create_workflow_handler(
             &user_id,
             request.slug,
             request.path,
+            resolved_space,
+            resolved_tags,
         )
         .await
     {
@@ -221,6 +298,29 @@ pub async fn create_workflow_handler(
                     .properties(json!({ "version": workflow_dto.last_version_number }))
                     .source(source),
             );
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &workflow_dto.id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
+            if query.view.as_deref() == Some("summary")
+                && let Ok(Some(summary)) = space_service
+                    .get_workflow_summary(&tenant_id, engine.as_ref(), &workflow_dto.id)
+                    .await
+            {
+                let response =
+                    ApiResponse::success_with_message("Workflow created successfully", summary);
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::to_value(response).unwrap()),
+                );
+            }
             let response =
                 ApiResponse::success_with_message("Workflow created successfully", workflow_dto);
             (
@@ -241,60 +341,6 @@ pub async fn create_workflow_handler(
             }
             map_service_error_to_response(e)
         }
-    }
-}
-
-/// Walk a workflow's execution graph and collect the distinct `(agent_id, capability_id)`
-/// pairs it references, recursing into Split/While subgraphs and a WaitForSignal `onWait`
-/// branch. Best-effort: an unparseable graph yields no pairs (the save path itself owns
-/// validation, so this only runs to feed `agent.capability_used` analytics).
-fn collect_workflow_capabilities(execution_graph: &Value) -> Vec<(String, String)> {
-    fn walk(
-        graph: &runtara_dsl::ExecutionGraph,
-        out: &mut std::collections::BTreeSet<(String, String)>,
-    ) {
-        for step in graph.steps.values() {
-            match step {
-                runtara_dsl::Step::Agent(agent) => {
-                    out.insert((agent.agent_id.clone(), agent.capability_id.clone()));
-                }
-                runtara_dsl::Step::Split(split) => walk(&split.subgraph, out),
-                runtara_dsl::Step::While(while_step) => walk(&while_step.subgraph, out),
-                runtara_dsl::Step::WaitForSignal(wait) => {
-                    if let Some(on_wait) = &wait.on_wait {
-                        walk(on_wait, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let Ok(graph) = serde_json::from_value::<runtara_dsl::ExecutionGraph>(execution_graph.clone())
-    else {
-        return Vec::new();
-    };
-    let mut pairs = std::collections::BTreeSet::new();
-    walk(&graph, &mut pairs);
-    pairs.into_iter().collect()
-}
-
-/// Emit one `agent.capability_used` event per distinct capability referenced by a saved
-/// graph, attributed to the saving caller/surface and scoped to the workflow.
-fn emit_capability_used(
-    events: &ProductEventSink,
-    ctx: &AuthContext,
-    source: EventSource,
-    workflow_id: &str,
-    capabilities: &[(String, String)],
-) {
-    for (agent_id, capability_id) in capabilities {
-        events.emit(
-            ProductEvent::from_auth(EventType::AgentCapabilityUsed, ctx)
-                .resource(workflow_id, "workflow")
-                .properties(json!({ "agentId": agent_id, "capabilityId": capability_id }))
-                .source(source),
-        );
     }
 }
 
@@ -323,6 +369,7 @@ pub async fn update_workflow_handler(
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     Path(workflow_id): Path<String>,
     State(events): State<ProductEventSink>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
     Json(request): Json<UpdateWorkflowRequest>,
@@ -349,25 +396,32 @@ pub async fn update_workflow_handler(
     }
 
     let service = WorkflowService::new(repository.clone(), engine.clone(), agent_catalog.clone());
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let (_, _, prev_table_refs) = space_service
+        .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
+        .await;
 
-    // Collect referenced capabilities before the graph is moved into the service, so a
-    // successful save can emit one `agent.capability_used` per distinct capability.
-    let capabilities = collect_workflow_capabilities(&request.execution_graph);
     let memory_mb = crate::types::requested_memory_mb(request.memory_mb, request.memory_tier);
     let track_events = request.track_events;
-    let execution_graph = request.execution_graph_with_durable();
-
-    // Delegate to service (name/description are now inside execution_graph)
-    let (version_num, warnings) = match service
-        .update_workflow(
+    let lisp_source = match lisp_source_only(&request) {
+        Ok(source) => source,
+        Err(refusal) => return refusal,
+    };
+    let update_res = service
+        .update_lisp_workflow(
             &tenant_id,
             &workflow_id,
-            execution_graph,
+            lisp_source,
+            request.layout_sidecar,
             memory_mb,
             track_events,
+            request.base,
         )
-        .await
-    {
+        .await;
+
+    let (version_num, warnings) = match update_res {
         Ok(result) => {
             events.emit(
                 ProductEvent::from_auth(EventType::WorkflowUpdated, &ctx)
@@ -384,7 +438,6 @@ pub async fn update_workflow_handler(
                     .properties(json!({ "version": result.0 }))
                     .source(source),
             );
-            emit_capability_used(&events, &ctx, source, &workflow_id, &capabilities);
             result
         }
         Err(e) => return map_service_error_to_response(e),
@@ -454,6 +507,17 @@ pub async fn update_workflow_handler(
             "status": compilation_status
         }
     });
+    live_events::publish_workflow_changed(
+        &pool,
+        engine.as_ref(),
+        live_bus.as_ref(),
+        &tenant_id,
+        &workflow_id,
+        None,
+        &[],
+        &prev_table_refs,
+    )
+    .await;
     (StatusCode::OK, Json(response))
 }
 
@@ -482,6 +546,7 @@ pub async fn patch_version_graph_handler(
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     State(events): State<ProductEventSink>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
     Path((workflow_id, version)): Path<(String, i32)>,
@@ -507,14 +572,29 @@ pub async fn patch_version_graph_handler(
     }
 
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let (_, _, prev_table_refs) = space_service
+        .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
+        .await;
 
-    // Collect referenced capabilities before the graph is moved into the service.
-    let capabilities = collect_workflow_capabilities(&request.execution_graph);
+    let lisp_source = match lisp_source_only(&request) {
+        Ok(source) => source,
+        Err(refusal) => return refusal,
+    };
+    let patch_res = service
+        .patch_version_lisp(
+            &tenant_id,
+            &workflow_id,
+            version,
+            lisp_source,
+            request.layout_sidecar,
+            request.base,
+        )
+        .await;
 
-    let warnings = match service
-        .patch_version_graph(&tenant_id, &workflow_id, version, request.execution_graph)
-        .await
-    {
+    let warnings = match patch_res {
         Ok(warnings) => warnings,
         Err(e) => return map_service_error_to_response(e),
     };
@@ -525,7 +605,17 @@ pub async fn patch_version_graph_handler(
             .source(source)
             .properties(json!({ "version": version })),
     );
-    emit_capability_used(&events, &ctx, source, &workflow_id, &capabilities);
+    live_events::publish_workflow_changed(
+        &pool,
+        engine.as_ref(),
+        live_bus.as_ref(),
+        &tenant_id,
+        &workflow_id,
+        None,
+        &[],
+        &prev_table_refs,
+    )
+    .await;
 
     let response = json!({
         "success": true,
@@ -556,13 +646,14 @@ pub async fn patch_version_graph_handler(
     tag = "workflow-controller"
 )]
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(pool, engine, request, agent_catalog, user_id, role), fields(workflow_id = %workflow_id, version = %version))]
+#[instrument(skip(pool, engine, request, agent_catalog, live_bus, user_id, role), fields(workflow_id = %workflow_id, version = %version))]
 pub async fn toggle_track_events_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
 
     Path((workflow_id, version)): Path<(String, i32)>,
     Json(request): Json<UpdateTrackEventsRequest>,
@@ -595,6 +686,17 @@ pub async fn toggle_track_events_handler(
         .await
     {
         Ok(workflow_dto) => {
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
             let response = ApiResponse::success_with_message(
                 "Track-events mode updated successfully. Compilation invalidated, will recompile on next execution.",
                 workflow_dto,
@@ -628,13 +730,15 @@ pub async fn toggle_track_events_handler(
     ),
     tag = "workflow-controller"
 )]
-#[instrument(skip(pool, engine, request, agent_catalog, user_id, role), fields(workflow_id = %workflow_id))]
+#[allow(clippy::too_many_arguments)]
+#[instrument(skip(pool, engine, request, agent_catalog, live_bus, user_id, role), fields(workflow_id = %workflow_id))]
 pub async fn update_workflow_slug_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Path(workflow_id): Path<String>,
     Json(request): Json<UpdateWorkflowSlugRequest>,
 ) -> (StatusCode, Json<Value>) {
@@ -662,14 +766,27 @@ pub async fn update_workflow_slug_handler(
         .update_workflow_slug(&tenant_id, &workflow_id, &request.slug)
         .await
     {
-        Ok(slug) => (
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "message": "Slug updated successfully",
-                "data": { "slug": slug }
-            })),
-        ),
+        Ok(slug) => {
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "message": "Slug updated successfully",
+                    "data": { "slug": slug }
+                })),
+            )
+        }
         Err(e) => map_service_error_to_response(e),
     }
 }
@@ -695,12 +812,13 @@ pub async fn update_workflow_slug_handler(
     tag = "workflow-controller"
 )]
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(pool, engine, user_id, role), fields(workflow_id = %workflow_id))]
+#[instrument(skip(pool, engine, live_bus, user_id, role), fields(workflow_id = %workflow_id))]
 pub async fn publish_workflow_agent_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Path(workflow_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
     let repository = Arc::new(WorkflowRepository::new(pool.clone()));
@@ -730,6 +848,8 @@ pub async fn publish_workflow_agent_handler(
                 StatusCode::CONFLICT,
                 Json(json!({
                     "success": false,
+                    "error": "missing_slug",
+                    "code": "missing_slug",
                     "message": "Workflow has no slug; set one via PUT /api/runtime/workflows/{id}/slug before publishing"
                 })),
             );
@@ -737,7 +857,12 @@ pub async fn publish_workflow_agent_handler(
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"success": false, "message": format!("Failed to load slug: {e}")})),
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": format!("Failed to load slug: {e}")
+                })),
             );
         }
     };
@@ -751,15 +876,23 @@ pub async fn publish_workflow_agent_handler(
         Ok(None) => {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({"success": false, "message": "Workflow not found"})),
+                Json(json!({
+                    "success": false,
+                    "error": "not_found",
+                    "code": "not_found",
+                    "message": "Workflow not found"
+                })),
             );
         }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(
-                    json!({"success": false, "message": format!("Failed to resolve version: {e}")}),
-                ),
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": format!("Failed to resolve version: {e}")
+                })),
             );
         }
     };
@@ -768,33 +901,57 @@ pub async fn publish_workflow_agent_handler(
         .publish_workflow_agent(&tenant_id, &workflow_id, version, slug)
         .await
     {
-        Ok(result) => (
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "message": "Workflow published as agent",
-                "data": result
-            })),
-        ),
+        Ok(result) => {
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "message": "Workflow published as agent",
+                    "data": result
+                })),
+            )
+        }
         Err(e) => {
             use crate::api::services::compilation::ServiceError as CompilationServiceError;
             match &e {
                 CompilationServiceError::NotFound(_) => (
                     StatusCode::NOT_FOUND,
-                    Json(json!({"success": false, "message": e.to_string()})),
+                    Json(json!({
+                        "success": false,
+                        "error": "not_found",
+                        "code": "not_found",
+                        "message": e.to_string()
+                    })),
                 ),
                 // The graph or slug is the problem, not the server.
                 CompilationServiceError::WorkflowAuthoringError(_) => (
                     StatusCode::UNPROCESSABLE_ENTITY,
                     Json(json!({
                         "success": false,
+                        "error": "WORKFLOW_AGENT_NOT_PUBLISHABLE",
                         "code": "WORKFLOW_AGENT_NOT_PUBLISHABLE",
                         "message": e.to_string()
                     })),
                 ),
                 _ => (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"success": false, "message": e.to_string()})),
+                    Json(json!({
+                        "success": false,
+                        "error": "internal_error",
+                        "code": "internal_error",
+                        "message": e.to_string()
+                    })),
                 ),
             }
         }
@@ -818,12 +975,13 @@ pub async fn publish_workflow_agent_handler(
     ),
     tag = "workflow-controller"
 )]
-#[instrument(skip(pool, engine, user_id, role), fields(workflow_id = %workflow_id))]
+#[instrument(skip(pool, engine, live_bus, user_id, role), fields(workflow_id = %workflow_id))]
 pub async fn unpublish_workflow_agent_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Path(workflow_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
     let repository = Arc::new(WorkflowRepository::new(pool.clone()));
@@ -847,30 +1005,56 @@ pub async fn unpublish_workflow_agent_handler(
         Ok(None) => {
             return (
                 StatusCode::CONFLICT,
-                Json(
-                    json!({"success": false, "message": "Workflow has no slug, so it is not published as an agent"}),
-                ),
+                Json(json!({
+                    "success": false,
+                    "error": "missing_slug",
+                    "code": "missing_slug",
+                    "message": "Workflow has no slug, so it is not published as an agent"
+                })),
             );
         }
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"success": false, "message": format!("Failed to load slug: {e}")})),
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": format!("Failed to load slug: {e}")
+                })),
             );
         }
     };
     match engine.unstage_workflow_agent(&tenant_id, &slug).await {
-        Ok(()) => (
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "message": "Workflow is not published as an agent",
-                "data": {"slug": slug}
-            })),
-        ),
+        Ok(()) => {
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "message": "Workflow is not published as an agent",
+                    "data": {"slug": slug}
+                })),
+            )
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "message": format!("Failed to unpublish: {e}")})),
+            Json(json!({
+                "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
+                "message": format!("Failed to unpublish: {e}")
+            })),
         ),
     }
 }
@@ -901,6 +1085,42 @@ pub async fn list_workflows_handler(
 
     Query(query): Query<ListWorkflowsQuery>,
 ) -> (StatusCode, Json<Value>) {
+    if query.view.as_deref() == Some("summary") {
+        let space_service = crate::api::services::spaces::SpaceService::new(
+            crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+        );
+        let page = query.page.and_then(|p| u32::try_from(p).ok());
+        let size = query
+            .size
+            .or(query.page_size)
+            .map(|s| s.clamp(1, 200) as u32);
+        let q = query.q.as_deref().or(query.search.as_deref());
+        return match space_service
+            .list_workflow_summaries(
+                &tenant_id,
+                engine.as_ref(),
+                query.space_id.as_deref(),
+                query.cut.as_deref(),
+                query.deep,
+                q,
+                query.flag.as_deref(),
+                query.sort.as_deref(),
+                page,
+                size,
+            )
+            .await
+        {
+            Ok(page_dto) => {
+                let response = ApiResponse::success(page_dto);
+                (
+                    StatusCode::OK,
+                    Json(serde_json::to_value(response).unwrap()),
+                )
+            }
+            Err(err) => err.into_http_response(),
+        };
+    }
+
     let handler_start = std::time::Instant::now();
 
     // Create repository and service
@@ -909,7 +1129,8 @@ pub async fn list_workflows_handler(
 
     // Delegate to service with pagination (0-based pages; the service normalizes)
     let page = query.page.unwrap_or(0);
-    let page_size = query.page_size.unwrap_or(20);
+    let page_size = query.size.or(query.page_size).unwrap_or(20);
+    let search = query.q.as_deref().or(query.search.as_deref());
 
     let query_start = std::time::Instant::now();
 
@@ -920,7 +1141,7 @@ pub async fn list_workflows_handler(
             page_size,
             query.path.as_deref(),
             query.recursive,
-            query.search.as_deref(),
+            search,
         )
         .await
     {
@@ -952,6 +1173,50 @@ pub async fn list_workflows_handler(
             );
             map_service_error_to_response(e)
         }
+    }
+}
+
+/// Get workflow overview (`GET /api/runtime/workflows/{id}/overview`, R4 compat)
+#[utoipa::path(
+    get,
+    path = "/api/runtime/workflows/{id}/overview",
+    params(
+        ("id" = String, Path, description = "Workflow identifier")
+    ),
+    responses(
+        (status = 200, description = "Workflow overview retrieved successfully", body = ApiResponse<crate::api::dto::spaces::WorkflowOverviewData>),
+        (status = 404, description = "Workflow not found", body = Value),
+        (status = 500, description = "Internal server error", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+pub async fn get_workflow_overview_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(id): Path<String>,
+) -> (StatusCode, Json<Value>) {
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool),
+    );
+    match space_service
+        .workflow_overview(&tenant_id, engine.as_ref(), &id)
+        .await
+    {
+        Ok(Some(overview)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(ApiResponse::success(overview)).unwrap()),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Workflow not found"
+            })),
+        ),
+        Err(err) => err.into_http_response(),
     }
 }
 
@@ -1060,6 +1325,7 @@ pub async fn delete_workflow_handler(
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     State(events): State<ProductEventSink>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
     Path(workflow_id): Path<String>,
@@ -1085,6 +1351,12 @@ pub async fn delete_workflow_handler(
     }
 
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let (prev_space_id, prev_tags, prev_table_refs) = space_service
+        .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
+        .await;
 
     // Delegate to service
     match service.delete_workflow(&tenant_id, &workflow_id).await {
@@ -1094,6 +1366,16 @@ pub async fn delete_workflow_handler(
                     .resource(&workflow_id, "workflow")
                     .source(source),
             );
+            live_events::publish_workflow_deleted(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                prev_space_id.as_deref(),
+                &prev_tags,
+                &prev_table_refs,
+            )
+            .await;
             let response = json!({
                 "success": true,
                 "message": format!("Workflow '{}' marked as deleted ({} definitions deleted)", workflow_id, rows_affected),
@@ -1131,6 +1413,7 @@ pub async fn clone_workflow_handler(
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     State(events): State<ProductEventSink>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
     Path(workflow_id): Path<String>,
@@ -1153,6 +1436,17 @@ pub async fn clone_workflow_handler(
                     .resource(&new_workflow_id, "workflow")
                     .source(source),
             );
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &new_workflow_id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
             let response = json!({
                 "success": true,
                 "message": format!("Workflow '{}' cloned successfully", workflow_id),
@@ -1199,13 +1493,13 @@ pub async fn clone_workflow_handler(
     ),
     tag = "workflow-controller"
 )]
-#[instrument(skip(pool, engine, ctx, source, events), fields(workflow_id = %workflow_id, version = %version))]
+#[instrument(skip(pool, engine, _agent_catalog, ctx, source, events), fields(workflow_id = %workflow_id, version = %version))]
 #[allow(clippy::too_many_arguments)]
 pub async fn compile_workflow_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
-    State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(_agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     State(events): State<ProductEventSink>,
     Path((workflow_id, version)): Path<(String, String)>,
     Extension(ctx): Extension<AuthContext>,
@@ -1217,7 +1511,8 @@ pub async fn compile_workflow_handler(
         Err(_) | Ok(0) | Ok(i32::MIN..=0) => {
             let error_response = json!({
                 "success": false,
-                "error": "Invalid version format",
+                "error": "invalid_version",
+                "code": "invalid_version",
                 "message": "Version must be a positive integer (greater than 0).",
                 "workflowId": workflow_id,
                 "version": version
@@ -1248,7 +1543,8 @@ pub async fn compile_workflow_handler(
         ) => {
             let error_response = json!({
                 "success": false,
-                "error": "Agent allowlist check failed",
+                "error": "allowlist_check_failed",
+                "code": "allowlist_check_failed",
                 "message": message,
                 "workflowId": workflow_id,
                 "version": version
@@ -1291,7 +1587,8 @@ pub async fn compile_workflow_handler(
         {
             let error_response = json!({
                 "success": false,
-                "error": "Compilation invalidation failed",
+                "error": "compilation_invalidation_failed",
+                "code": "compilation_invalidation_failed",
                 "message": format!("Failed to invalidate existing compiled artifact: {}", e),
                 "workflowId": workflow_id,
                 "version": version
@@ -1340,7 +1637,8 @@ pub async fn compile_workflow_handler(
             Err(e) => {
                 let error_response = json!({
                     "success": false,
-                    "error": "Failed to queue compilation",
+                    "error": "compilation_enqueue_failed",
+                    "code": "compilation_enqueue_failed",
                     "message": format!("Failed to enqueue compilation: {}", e),
                     "workflowId": workflow_id,
                     "version": version
@@ -1359,7 +1657,8 @@ pub async fn compile_workflow_handler(
         if !completed {
             let error_response = json!({
                 "success": false,
-                "error": "Compilation timeout",
+                "error": "compilation_timeout",
+                "code": "compilation_timeout",
                 "message": format!(
                     "Compilation for workflow '{}' version {} timed out after 5 minutes",
                     workflow_id, version_num
@@ -1395,7 +1694,8 @@ pub async fn compile_workflow_handler(
                 } else {
                     let error_response = json!({
                         "success": false,
-                        "error": "Compilation failed",
+                        "error": "compilation_failed",
+                        "code": "compilation_failed",
                         "message": result.error_message.unwrap_or_else(|| "Unknown compilation error".to_string()),
                         "workflowId": workflow_id,
                         "version": version
@@ -1406,7 +1706,8 @@ pub async fn compile_workflow_handler(
             Err(e) => {
                 let error_response = json!({
                     "success": false,
-                    "error": "Database error",
+                    "error": "database_error",
+                    "code": "database_error",
                     "message": format!("Failed to query compilation result: {}", e),
                     "workflowId": workflow_id,
                     "version": version
@@ -1454,7 +1755,8 @@ pub async fn compile_workflow_handler(
         Err(crate::api::services::compilation::ServiceError::NotFound(msg)) => {
             let error_response = json!({
                 "success": false,
-                "error": "Workflow not found",
+                "error": "not_found",
+                "code": "not_found",
                 "message": msg,
                 "workflowId": workflow_id,
                 "version": version
@@ -1478,7 +1780,8 @@ pub async fn compile_workflow_handler(
             );
             let error_response = json!({
                 "success": false,
-                "error": "Compilation failed",
+                "error": "compilation_failed",
+                "code": "compilation_failed",
                 "message": msg,
                 "workflowId": workflow_id,
                 "version": version
@@ -1496,7 +1799,8 @@ pub async fn compile_workflow_handler(
             );
             let error_response = json!({
                 "success": false,
-                "error": "Workflow cannot be compiled as authored",
+                "error": "workflow_authoring_error",
+                "code": "workflow_authoring_error",
                 "message": msg,
                 "workflowId": workflow_id,
                 "version": version
@@ -1510,7 +1814,8 @@ pub async fn compile_workflow_handler(
             // as a server-side compilation failure.
             let error_response = json!({
                 "success": false,
-                "error": "Compilation superseded",
+                "error": "compilation_superseded",
+                "code": "compilation_superseded",
                 "message": msg,
                 "workflowId": workflow_id,
                 "version": version
@@ -1520,7 +1825,8 @@ pub async fn compile_workflow_handler(
         Err(crate::api::services::compilation::ServiceError::DatabaseError(msg)) => {
             let error_response = json!({
                 "success": false,
-                "error": "Database error",
+                "error": "database_error",
+                "code": "database_error",
                 "message": msg,
                 "workflowId": workflow_id,
                 "version": version
@@ -1530,7 +1836,8 @@ pub async fn compile_workflow_handler(
         Err(crate::api::services::compilation::ServiceError::RegistrationError(msg)) => {
             let error_response = json!({
                 "success": false,
-                "error": "Registration failed",
+                "error": "registration_failed",
+                "code": "registration_failed",
                 "message": msg,
                 "workflowId": workflow_id,
                 "version": version
@@ -1603,7 +1910,8 @@ pub async fn compilation_progress_handler(
         _ => {
             let error_response = json!({
                 "success": false,
-                "error": "Invalid version format",
+                "error": "invalid_version",
+                "code": "invalid_version",
                 "message": "Version must be a positive integer",
             });
             return (StatusCode::BAD_REQUEST, Json(error_response));
@@ -1670,7 +1978,8 @@ pub async fn compilation_progress_handler(
                 Err(e) => {
                     let error_response = json!({
                         "success": false,
-                        "error": "Database error",
+                        "error": "database_error",
+                        "code": "database_error",
                         "message": format!("Failed to check compilation freshness: {}", e),
                     });
                     return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response));
@@ -1768,7 +2077,8 @@ pub async fn compilation_progress_handler(
         Err(e) => {
             let error_response = json!({
                 "success": false,
-                "error": "Database error",
+                "error": "database_error",
+                "code": "database_error",
                 "message": format!("Failed to read compilation status: {}", e),
             });
             (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response))
@@ -1935,7 +2245,8 @@ pub async fn validate_mappings_handler(
         Err(ServiceError::NotFound(msg)) => {
             let error_response = json!({
                 "success": false,
-                "error": "Workflow not found",
+                "error": "not_found",
+                "code": "not_found",
                 "message": msg,
                 "workflowId": workflow_id
             });
@@ -1944,7 +2255,8 @@ pub async fn validate_mappings_handler(
         Err(ServiceError::ValidationError(msg)) => {
             let error_response = json!({
                 "success": false,
-                "error": "Validation error",
+                "error": "validation_error",
+                "code": "validation_error",
                 "message": msg,
                 "workflowId": workflow_id
             });
@@ -1953,7 +2265,8 @@ pub async fn validate_mappings_handler(
         Err(e) => {
             let error_response = json!({
                 "success": false,
-                "error": "Internal error",
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": e.to_string(),
                 "workflowId": workflow_id
             });
@@ -2000,6 +2313,8 @@ pub async fn execute_workflow_handler(
             Err(_) => {
                 let error_response = json!({
                     "success": false,
+                    "error": "invalid_version",
+                    "code": "invalid_version",
                     "message": "Invalid version parameter. Must be an integer.",
                     "data": serde_json::Value::Null
                 });
@@ -2016,6 +2331,7 @@ pub async fn execute_workflow_handler(
             let error_response = json!({
                 "success": false,
                 "error": "INVALID_INPUT_FORMAT",
+                "code": "INVALID_INPUT_FORMAT",
                 "message": e.message
             });
             return (StatusCode::BAD_REQUEST, Json(error_response));
@@ -2079,6 +2395,36 @@ impl InstanceDetailQuery {
     }
 }
 
+fn enrich_and_serialize_run_detail(
+    mut instance: WorkflowInstanceDto,
+    scope_data: Option<&crate::api::services::spaces::RunScopeData>,
+) -> Value {
+    if let Some(scope_data) = scope_data
+        && let Some(wf) = scope_data.workflows.get(&instance.workflow_id)
+    {
+        if instance.workflow_name.as_deref().is_none_or(str::is_empty) {
+            instance.workflow_name = Some(wf.name.clone());
+        }
+        if instance.space_id.is_none() {
+            instance.space_id = wf.space_id.clone();
+        }
+        instance.space_path = Some(
+            scope_data
+                .tree
+                .path_below(&wf.effective_space_id, &scope_data.tree.top.id),
+        );
+    }
+    let display_status = crate::workers::runtara_dto::workflow_instance_display_status(&instance);
+    let mut val = serde_json::to_value(ApiResponse::success(instance)).unwrap();
+    if let Some(data) = val.get_mut("data").and_then(Value::as_object_mut) {
+        data.insert(
+            "status".to_string(),
+            serde_json::to_value(display_status).unwrap(),
+        );
+    }
+    val
+}
+
 /// Get execution results for a workflow instance
 #[utoipa::path(
     get,
@@ -2087,29 +2433,40 @@ impl InstanceDetailQuery {
         ("instance_id" = String, Path, description = "Instance identifier (UUID)")
     ),
     responses(
-        (status = 200, description = "Execution results retrieved successfully", body = WorkflowInstanceDto),
+        (status = 200, description = "Execution results retrieved successfully", body = ApiResponse<WorkflowInstanceDto>),
+        (status = 400, description = "Invalid instance ID format", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
 )]
-#[instrument(skip(engine), fields(instance_id = %instance_id))]
+#[instrument(skip(engine, pool), fields(instance_id = %instance_id))]
 pub async fn get_execution_metrics_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(engine): State<Arc<dyn Engine>>,
+    State(pool): State<sqlx::PgPool>,
     Path(instance_id): Path<String>,
-    Query(query): Query<InstanceDetailQuery>,
+    Query(_query): Query<InstanceDetailQuery>,
 ) -> (StatusCode, Json<Value>) {
+    if uuid::Uuid::parse_str(&instance_id).is_err() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "invalid_id",
+                "code": "invalid_id",
+                "message": "Invalid instance ID. Instance ID must be a valid UUID"
+            })),
+        );
+    }
     match engine.get_execution(&tenant_id, &instance_id).await {
-        Ok(mut instance) => {
-            if !query.want_full() {
-                crate::workers::runtara_dto::elide_instance_io(&mut instance);
-            }
-            let response = ApiResponse::success(instance);
-            (
-                StatusCode::OK,
-                Json(serde_json::to_value(response).unwrap()),
-            )
+        Ok(instance) => {
+            let spaces = crate::api::services::spaces::SpaceService::new(
+                crate::api::repositories::spaces::SpaceRepository::new(pool),
+            );
+            let scope_data = spaces.load_run_scope_data(&tenant_id).await.ok();
+            let val = enrich_and_serialize_run_detail(instance, scope_data.as_ref());
+            (StatusCode::OK, Json(val))
         }
         Err(e) => execution_error_response(&e),
     }
@@ -2124,7 +2481,7 @@ pub async fn get_execution_metrics_handler(
         ("instance_id" = String, Path, description = "Instance identifier (UUID)")
     ),
     responses(
-        (status = 200, description = "Workflow instance retrieved successfully", body = WorkflowInstanceDto),
+        (status = 200, description = "Workflow instance retrieved successfully", body = crate::api::dto::workflows::LegacyWorkflowInstanceDto),
         (status = 400, description = "Invalid instance ID format", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -2244,7 +2601,8 @@ pub async fn list_instance_checkpoints_handler(
     if Uuid::parse_str(&instance_id).is_err() {
         let error_response = json!({
             "success": false,
-            "error": "Invalid instance ID format",
+            "error": "invalid_request",
+            "code": "invalid_request",
             "message": "Instance ID must be a valid UUID",
         });
         return (StatusCode::BAD_REQUEST, Json(error_response));
@@ -2254,7 +2612,8 @@ pub async fn list_instance_checkpoints_handler(
     if !client.available() {
         let error_response = json!({
             "success": false,
-            "error": "Runtime client not configured",
+            "error": "service_unavailable",
+            "code": "service_unavailable",
             "message": "Checkpoints require runtara-environment connection",
         });
         return (StatusCode::SERVICE_UNAVAILABLE, Json(error_response));
@@ -2317,8 +2676,9 @@ pub async fn list_instance_checkpoints_handler(
         Err(e) => {
             let error_response = json!({
                 "success": false,
-                "error": "Failed to retrieve checkpoints",
-                "message": format!("{}", e),
+                "error": "internal_error",
+                "code": "internal_error",
+                "message": format!("Failed to retrieve checkpoints: {}", e),
             });
             (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response))
         }
@@ -2333,7 +2693,7 @@ pub async fn list_instance_checkpoints_handler(
         ("instance_id" = String, Path, description = "Instance identifier (UUID)")
     ),
     responses(
-        (status = 200, description = "Workflow replay scheduled successfully", body = ExecuteWorkflowResponse),
+        (status = 200, description = "Workflow replay scheduled successfully", body = ApiResponse<ReplayInstanceResponse>),
         (status = 400, description = "Invalid instance ID", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
@@ -2388,9 +2748,10 @@ fn outcome_data(effect: CommandEffect) -> Value {
         ("instance_id" = String, Path, description = "Instance identifier (UUID)")
     ),
     responses(
-        (status = 200, description = "Cancellation requested for the instance; `data.outcome` says what it did", body = Value),
+        (status = 200, description = "Cancellation requested for the instance; `data.outcome` says what it did", body = ApiResponse<InstanceCommandOutcomeDto>),
         (status = 400, description = "Invalid instance ID", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 409, description = "Instance is not live (not_live)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2403,14 +2764,15 @@ pub async fn stop_instance_handler(
 ) -> (StatusCode, Json<Value>) {
     match engine.stop(&tenant_id, &instance_id).await {
         Ok(StopOutcome::AlreadyStopped { status }) => {
-            let response = ApiResponse::success_with_message(
-                format!(
-                    "Instance {} is already stopped (status: {})",
-                    instance_id, status
-                ),
-                outcome_data(CommandEffect::AlreadyTerminal),
-            );
-            (StatusCode::OK, Json(json!(response)))
+            let error_response = json!({
+                "success": false,
+                "error": "not_live",
+                "code": "not_live",
+                "message": format!("Instance {} is not live (status: {})", instance_id, status),
+                "instanceId": instance_id,
+                "currentStatus": status
+            });
+            (StatusCode::CONFLICT, Json(error_response))
         }
         Ok(StopOutcome::Stopped {
             previous_status,
@@ -2442,9 +2804,10 @@ pub async fn stop_instance_handler(
         ("instance_id" = String, Path, description = "Instance UUID to pause")
     ),
     responses(
-        (status = 200, description = "Pause applied or requested; `data.outcome` says which", body = Value),
-        (status = 400, description = "Invalid instance ID or instance not pausable", body = ErrorResponse),
+        (status = 200, description = "Pause applied or requested; `data.outcome` says which", body = ApiResponse<InstanceCommandOutcomeDto>),
+        (status = 400, description = "Invalid instance ID", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 409, description = "Instance is not live (not_live)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2482,12 +2845,13 @@ pub async fn pause_instance_handler(
         Ok(PauseOutcome::NotPausable { status }) => {
             let error_response = json!({
                 "success": false,
-                "error": "Instance not pausable",
-                "message": format!("Instance is in '{}' state and cannot be paused. Only running or waiting instances can be paused.", status),
+                "error": "not_live",
+                "code": "not_live",
+                "message": format!("Instance is in '{}' state and is not live. Only running or waiting instances can be paused.", status),
                 "instanceId": instance_id,
                 "currentStatus": status
             });
-            (StatusCode::BAD_REQUEST, Json(error_response))
+            (StatusCode::CONFLICT, Json(error_response))
         }
         Err(e) => execution_error_response_with(&e, json!({ "instanceId": instance_id })),
     }
@@ -2505,9 +2869,10 @@ pub async fn pause_instance_handler(
         ("instance_id" = String, Path, description = "Instance UUID to resume")
     ),
     responses(
-        (status = 200, description = "Instance resumed; `data.outcome` says what it did", body = Value),
-        (status = 400, description = "Invalid instance ID or instance not resumable (for example failed or cancelled)", body = ErrorResponse),
+        (status = 200, description = "Instance resumed; `data.outcome` says what it did", body = ApiResponse<InstanceCommandOutcomeDto>),
+        (status = 400, description = "Invalid instance ID", body = ErrorResponse),
         (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 409, description = "Instance is not paused (not_paused)", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "workflow-controller"
@@ -2518,25 +2883,19 @@ pub async fn resume_instance_handler(
     State(engine): State<Arc<dyn Engine>>,
     Path(instance_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    let not_resumable = |status: String| {
+    let not_paused = |status: &str| {
         let error_response = json!({
             "success": false,
-            "error": "Instance not resumable",
-            "code": "NotResumable",
-            "message": format!("Instance is in '{}' state and cannot be resumed. Only suspended instances can be resumed.", status),
+            "error": "not_paused",
+            "code": "not_paused",
+            "message": format!("Instance is in '{}' state and is not paused.", status),
             "instanceId": instance_id,
             "currentStatus": status
         });
-        (StatusCode::BAD_REQUEST, Json(error_response))
+        (StatusCode::CONFLICT, Json(error_response))
     };
     match engine.resume(&tenant_id, &instance_id).await {
-        Ok(ResumeOutcome::AlreadyRunning) => {
-            let response = ApiResponse::success_with_message(
-                format!("Instance {} is already running", instance_id),
-                outcome_data(CommandEffect::Unchanged),
-            );
-            (StatusCode::OK, Json(json!(response)))
-        }
+        Ok(ResumeOutcome::AlreadyRunning) => not_paused("running"),
         Ok(ResumeOutcome::Resumed { previous_status }) => {
             let response = ApiResponse::success_with_message(
                 format!(
@@ -2547,8 +2906,50 @@ pub async fn resume_instance_handler(
             );
             (StatusCode::OK, Json(json!(response)))
         }
-        Ok(ResumeOutcome::NotResumable { status }) => not_resumable(status),
-        Ok(ResumeOutcome::NotPaused) => not_resumable("suspended".into()),
+        Ok(ResumeOutcome::NotResumable { status }) => not_paused(&status),
+        Ok(ResumeOutcome::NotPaused) => not_paused("suspended"),
+        Err(e) => execution_error_response_with(&e, json!({ "instanceId": instance_id })),
+    }
+}
+
+/// Retry a failed workflow instance from a specific 1-based step number.
+#[utoipa::path(
+    post,
+    path = "/api/runtime/workflows/instances/{instance_id}/retry",
+    params(
+        ("instance_id" = String, Path, description = "Instance UUID to retry")
+    ),
+    request_body = crate::api::dto::workflows::RetryInstanceRequest,
+    responses(
+        (status = 202, description = "Instance retry queued from the requested step", body = ApiResponse<WorkflowInstanceDto>),
+        (status = 400, description = "Invalid instance ID", body = ErrorResponse),
+        (status = 404, description = "Instance not found", body = ErrorResponse),
+        (status = 409, description = "Instance is not failed", body = ErrorResponse),
+        (status = 422, description = "Requested step is out of range", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "workflow-controller"
+)]
+#[instrument(skip(engine, pool, request), fields(instance_id = %instance_id, from_step = request.from_step))]
+pub async fn retry_instance_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    State(pool): State<sqlx::PgPool>,
+    Path(instance_id): Path<String>,
+    Json(request): Json<crate::api::dto::workflows::RetryInstanceRequest>,
+) -> (StatusCode, Json<Value>) {
+    match engine
+        .retry_instance(&tenant_id, &instance_id, request.from_step)
+        .await
+    {
+        Ok(instance) => {
+            let spaces = crate::api::services::spaces::SpaceService::new(
+                crate::api::repositories::spaces::SpaceRepository::new(pool),
+            );
+            let scope_data = spaces.load_run_scope_data(&tenant_id).await.ok();
+            let val = enrich_and_serialize_run_detail(instance, scope_data.as_ref());
+            (StatusCode::ACCEPTED, Json(val))
+        }
         Err(e) => execution_error_response_with(&e, json!({ "instanceId": instance_id })),
     }
 }
@@ -2578,7 +2979,8 @@ pub async fn schedule_workflow_handler(
     // 3. Schedule execution logic
     let response = json!({
         "success": false,
-        "error": "Not implemented",
+        "error": "not_implemented",
+        "code": "not_implemented",
         "message": "Workflow scheduling requires additional infrastructure (scheduling service, cron scheduler). This endpoint is a placeholder for future implementation.",
         "endpoint": format!("/api/runtime/{}/workflows/{}/schedule", tenant_id, id),
         "workflowId": id,
@@ -2594,11 +2996,26 @@ pub async fn schedule_workflow_handler(
 // ============================================================================
 
 /// Map ServiceError to HTTP response with appropriate status code
-fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value>) {
+pub(crate) fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value>) {
     match error {
+        ServiceError::SourceConflict(conflict) => {
+            let response = json!({
+                "success": false,
+                "error": "source_conflict",
+                "code": "source_conflict",
+                "message": format!(
+                    "Version {} changed since it was read; redo the edit against the current source",
+                    conflict.version
+                ),
+                "current": *conflict,
+            });
+            (StatusCode::CONFLICT, Json(response))
+        }
         ServiceError::ValidationError(msg) => {
             let response = json!({
                 "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
                 "message": msg
             });
             (StatusCode::BAD_REQUEST, Json(response))
@@ -2606,6 +3023,8 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
         ServiceError::WorkflowValidationError { message, errors } => {
             let response = json!({
                 "success": false,
+                "error": "workflow_validation_error",
+                "code": "workflow_validation_error",
                 "message": message,
                 "validationErrors": errors
             });
@@ -2614,6 +3033,8 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
         ServiceError::NotFound(msg) => {
             let response = json!({
                 "success": false,
+                "error": "not_found",
+                "code": "not_found",
                 "message": msg
             });
             (StatusCode::NOT_FOUND, Json(response))
@@ -2621,6 +3042,8 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
         ServiceError::Conflict(msg) => {
             let response = json!({
                 "success": false,
+                "error": "conflict",
+                "code": "conflict",
                 "message": msg
             });
             (StatusCode::CONFLICT, Json(response))
@@ -2628,6 +3051,8 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
         ServiceError::DatabaseError(msg) => {
             let response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Database error: {}", msg)
             });
             (StatusCode::INTERNAL_SERVER_ERROR, Json(response))
@@ -2635,6 +3060,8 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
         ServiceError::ExecutionError(msg) => {
             let response = json!({
                 "success": false,
+                "error": "execution_error",
+                "code": "execution_error",
                 "message": format!("Execution error: {}", msg)
             });
             (StatusCode::INTERNAL_SERVER_ERROR, Json(response))
@@ -2648,6 +3075,8 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
         ServiceError::CompilationTimeout(msg) => {
             let response = json!({
                 "success": false,
+                "error": "compilation_timeout",
+                "code": "compilation_timeout",
                 "message": format!("Compilation timeout: {}", msg)
             });
             (StatusCode::GATEWAY_TIMEOUT, Json(response))
@@ -2679,13 +3108,14 @@ fn map_service_error_to_response(error: ServiceError) -> (StatusCode, Json<Value
     tag = "workflow-controller"
 )]
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(pool, engine, agent_catalog, user_id, role), fields(workflow_id = %workflow_id, version_number = %version_number))]
+#[instrument(skip(pool, engine, agent_catalog, live_bus, user_id, role), fields(workflow_id = %workflow_id, version_number = %version_number))]
 pub async fn set_current_version_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
 
     Path((workflow_id, version_number)): Path<(String, i32)>,
 ) -> (StatusCode, Json<Value>) {
@@ -2717,6 +3147,17 @@ pub async fn set_current_version_handler(
         .await
     {
         Ok(()) => {
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &workflow_id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
             let response = json!({
                 "success": true,
                 "message": format!("Current version set to {} for workflow '{}'", version_number, workflow_id),
@@ -2733,64 +3174,6 @@ pub async fn set_current_version_handler(
 // ============================================================================
 // Metadata Handlers
 // ============================================================================
-
-/// The graph validate route over `pool` and `catalog`, with a connections
-/// facade on the same pool, for tests that reach it through an MCP server's
-/// internal router.
-#[cfg(test)]
-pub(crate) fn graph_validate_routes(
-    pool: PgPool,
-    catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
-) -> axum::Router {
-    use runtara_connections::{
-        ConnectionsConfig, ConnectionsState, crypto::noop::NoOpCipher,
-        integration_compatibility::IntegrationCompatibility,
-    };
-    let connections = Arc::new(runtara_connections::ConnectionsFacade::new(
-        ConnectionsState::from_config(ConnectionsConfig {
-            sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
-            agent_access: std::sync::Arc::new(runtara_connections::EveryAgent),
-            db_pool: pool.clone(),
-            redis_manager: None,
-            public_base_url: "http://localhost".into(),
-            oauth_complete_url: None,
-            http_client: runtara_connections::net::build_hardened_client(),
-            cipher: Arc::new(NoOpCipher),
-            compatibility: Arc::new(IntegrationCompatibility::new(Default::default())),
-            agent_catalog: catalog.clone(),
-            connection_events: None,
-            oauth: Default::default(),
-        }),
-    ));
-    axum::Router::new().route(
-        "/api/runtime/workflows/graph/validate",
-        axum::routing::post(
-            move |org: crate::middleware::tenant_auth::OrgId,
-                  query: Query<ValidateGraphQuery>,
-                  body: Json<Value>| {
-                // The handler asks the engine which connections the tenant
-                // has, and to validate, against the agents it has.
-                let engine: Arc<dyn Engine> = Arc::new(
-                    crate::engine::LocalEngine::without_runtime(pool.clone())
-                        .with_connections(connections.clone())
-                        .with_agent_catalog(catalog.clone()),
-                );
-                let (pool, catalog) = (pool.clone(), catalog.clone());
-                async move {
-                    validate_graph_handler(
-                        org,
-                        State(pool),
-                        State(catalog),
-                        State(engine),
-                        query,
-                        body,
-                    )
-                    .await
-                }
-            },
-        ),
-    )
-}
 
 /// Query params for the graph validate endpoint
 #[derive(Debug, Deserialize, ToSchema)]
@@ -2836,10 +3219,72 @@ pub async fn validate_graph_handler(
         let error_response = json!({
             "success": false,
             "valid": false,
-            "error": "Invalid graph format",
+            "error": "invalid_graph_format",
+            "code": "invalid_graph_format",
             "message": "Graph must be a JSON object"
         });
         return (StatusCode::BAD_REQUEST, Json(error_response));
+    }
+
+    // Native DSL 4.0 Lisp validation path: `{"lispSource": "(ns ...)", "layoutSidecar": ...}`.
+    // The save gate itself, so validate and save always agree.
+    if let Some(lisp_source) = body.get("lispSource").and_then(Value::as_str) {
+        let service = WorkflowService::new(
+            Arc::new(WorkflowRepository::new(pool.clone())),
+            engine.clone(),
+            catalog.clone(),
+        );
+        let workflow_id = query
+            .workflow_id
+            .clone()
+            .unwrap_or_else(|| "validate".to_string());
+        let source = crate::api::services::workflows::normalize_lisp_source(lisp_source);
+        let refused = |errors: Vec<String>, diagnostics: Value| {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "valid": false,
+                    "errors": errors,
+                    "warnings": [],
+                    "diagnostics": diagnostics,
+                })),
+            )
+        };
+        return match service
+            .validate_lisp_source(&tenant_id, &workflow_id, &source, body.get("layoutSidecar"))
+            .await
+        {
+            Ok(validated) => (
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "valid": true,
+                    "errors": [],
+                    "warnings": validated.warnings,
+                    "diagnostics": validated.warning_details,
+                })),
+            ),
+            Err(ServiceError::WorkflowValidationError { errors, .. }) => {
+                let lines = errors
+                    .iter()
+                    .map(|e| match (e.line, e.col) {
+                        (Some(line), Some(col)) => {
+                            format!("[{}] {line}:{col}: {}", e.code, e.message)
+                        }
+                        _ if e.message.starts_with('[') => e.message.clone(),
+                        _ => format!("[{}] {}", e.code, e.message),
+                    })
+                    .collect();
+                refused(lines, json!(errors))
+            }
+            Err(ServiceError::ValidationError(message)) => refused(vec![message], json!([])),
+            Err(ServiceError::EntitlementDenied(denial)) => refused(
+                vec![format!("[{}] {}", denial.code(), denial.message())],
+                json!([]),
+            ),
+            Err(other) => map_service_error_to_response(other),
+        };
     }
 
     // Try to parse as runtara-dsl Workflow and validate with runtara-workflows
@@ -2861,7 +3306,8 @@ pub async fn validate_graph_handler(
                         let error_response = json!({
                             "success": false,
                             "valid": false,
-                            "error": "Failed to load child workflows",
+                            "error": "child_workflow_load_failed",
+                            "code": "child_workflow_load_failed",
                             "message": e
                         });
                         return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response));
@@ -2899,6 +3345,7 @@ pub async fn validate_graph_handler(
                     &root_id,
                     workflow.execution_graph.clone(),
                     closure_children.clone(),
+                    None,
                 )
                 .await
                 .unwrap_or_else(crate::validation_sandbox::refused);
@@ -2952,7 +3399,8 @@ pub async fn validate_graph_handler(
                     let error_response = json!({
                         "success": false,
                         "valid": false,
-                        "error": "Failed to validate connections",
+                        "error": "connection_validation_failed",
+                        "code": "connection_validation_failed",
                         "message": e.to_string()
                     });
                     return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response));
@@ -3065,7 +3513,8 @@ pub async fn get_step_subinstances_handler(
     // Step subinstances query is not currently supported - execution event data is in runtara-environment
     let response = json!({
         "success": false,
-        "error": "Not implemented",
+        "error": "not_implemented",
+        "code": "not_implemented",
         "message": "Step subinstances functionality requires querying execution events from runtara-environment. This feature is pending implementation.",
         "instanceId": instance_id,
         "stepId": step_id
@@ -3138,6 +3587,7 @@ pub async fn get_workflow_dependencies_handler(
             Json(ErrorResponse {
                 success: false,
                 error: "DatabaseError".to_string(),
+                code: "DatabaseError".to_string(),
                 message: Some(format!("Failed to query dependencies: {}", e)),
             }),
         )),
@@ -3199,6 +3649,7 @@ pub async fn get_workflow_dependents_handler(
             Json(ErrorResponse {
                 success: false,
                 error: "DatabaseError".to_string(),
+                code: "DatabaseError".to_string(),
                 message: Some(format!("Failed to query dependents: {}", e)),
             }),
         )),
@@ -3228,7 +3679,7 @@ pub async fn get_workflow_dependents_handler(
     ),
     tag = "workflow-controller"
 )]
-#[instrument(skip(pool, engine))]
+#[instrument(skip(pool, engine, agent_catalog))]
 pub async fn get_version_schemas_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(pool): State<PgPool>,
@@ -3249,6 +3700,7 @@ pub async fn get_version_schemas_handler(
             Json(ErrorResponse {
                 success: false,
                 error: "NotFound".to_string(),
+                code: "NotFound".to_string(),
                 message: Some(msg),
             }),
         )),
@@ -3257,6 +3709,7 @@ pub async fn get_version_schemas_handler(
             Json(ErrorResponse {
                 success: false,
                 error: "InternalError".to_string(),
+                code: "InternalError".to_string(),
                 message: Some(e.to_string()),
             }),
         )),
@@ -3294,6 +3747,7 @@ pub async fn move_workflow_handler(
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Path(id): Path<String>,
     Json(request): Json<MoveWorkflowRequest>,
 ) -> (StatusCode, Json<Value>) {
@@ -3303,6 +3757,17 @@ pub async fn move_workflow_handler(
 
     match service.move_workflow(&tenant_id, &id, &request.path).await {
         Ok(response) => {
+            live_events::publish_workflow_changed(
+                &pool,
+                engine.as_ref(),
+                live_bus.as_ref(),
+                &tenant_id,
+                &id,
+                None,
+                &[],
+                &[],
+            )
+            .await;
             let api_response =
                 ApiResponse::success_with_message("Workflow moved successfully", response);
             (
@@ -3366,6 +3831,7 @@ pub async fn rename_folder_handler(
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
     State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
     Json(request): Json<RenameFolderRequest>,
 ) -> (StatusCode, Json<Value>) {
     // Create repository and service
@@ -3377,6 +3843,25 @@ pub async fn rename_folder_handler(
         .await
     {
         Ok(response) => {
+            if let Ok(records) =
+                crate::api::repositories::spaces::SpaceRepository::new(pool.clone())
+                    .list_workflow_records(&tenant_id)
+                    .await
+            {
+                for wf in records {
+                    live_events::publish_workflow_changed(
+                        &pool,
+                        engine.as_ref(),
+                        live_bus.as_ref(),
+                        &tenant_id,
+                        &wf.workflow_id,
+                        None,
+                        &[],
+                        &[],
+                    )
+                    .await;
+                }
+            }
             let api_response =
                 ApiResponse::success_with_message("Folder renamed successfully", response);
             (
@@ -3385,84 +3870,6 @@ pub async fn rename_folder_handler(
             )
         }
         Err(e) => map_service_error_to_response(e),
-    }
-}
-
-#[cfg(test)]
-mod capability_walk_tests {
-    use super::collect_workflow_capabilities;
-    use serde_json::json;
-
-    #[test]
-    fn collects_distinct_pairs_including_nested_subgraphs() {
-        // One top-level Agent, plus an Agent nested inside a Split subgraph.
-        let graph = json!({
-            "entryPoint": "split1",
-            "steps": {
-                "split1": {
-                    "stepType": "Split",
-                    "id": "split1",
-                    "subgraph": {
-                        "entryPoint": "inner",
-                        "steps": {
-                            "inner": {
-                                "stepType": "Agent",
-                                "id": "inner",
-                                "agentId": "transform",
-                                "capabilityId": "group-by"
-                            }
-                        }
-                    }
-                },
-                "top": {
-                    "stepType": "Agent",
-                    "id": "top",
-                    "agentId": "http",
-                    "capabilityId": "request"
-                }
-            }
-        });
-
-        let pairs = collect_workflow_capabilities(&graph);
-        // BTreeSet ordering: sorted by (agent_id, capability_id).
-        assert_eq!(
-            pairs,
-            vec![
-                ("http".to_string(), "request".to_string()),
-                ("transform".to_string(), "group-by".to_string()),
-            ]
-        );
-    }
-
-    #[test]
-    fn deduplicates_repeated_capabilities() {
-        let graph = json!({
-            "entryPoint": "a",
-            "steps": {
-                "a": {"stepType": "Agent", "id": "a", "agentId": "http", "capabilityId": "request"},
-                "b": {"stepType": "Agent", "id": "b", "agentId": "http", "capabilityId": "request"}
-            }
-        });
-
-        let pairs = collect_workflow_capabilities(&graph);
-        assert_eq!(pairs, vec![("http".to_string(), "request".to_string())]);
-    }
-
-    #[test]
-    fn ignores_non_agent_steps() {
-        let graph = json!({
-            "entryPoint": "f",
-            "steps": {
-                "f": {"stepType": "Finish", "id": "f"}
-            }
-        });
-        assert!(collect_workflow_capabilities(&graph).is_empty());
-    }
-
-    #[test]
-    fn unparseable_graph_yields_no_pairs() {
-        // Missing required `steps`/`entryPoint` — best-effort returns empty, never panics.
-        assert!(collect_workflow_capabilities(&json!({"nonsense": true})).is_empty());
     }
 }
 
@@ -3699,33 +4106,37 @@ mod checkpoint_pagination_tests {
 }
 
 #[cfg(test)]
-mod update_request_durable_tests {
-    use super::UpdateWorkflowRequest;
+mod lisp_only_tests {
+    use super::{UpdateWorkflowRequest, lisp_source_only};
     use serde_json::json;
 
-    fn graph_after(body: serde_json::Value) -> serde_json::Value {
-        serde_json::from_value::<UpdateWorkflowRequest>(body)
-            .unwrap()
-            .execution_graph_with_durable()
+    fn request(body: serde_json::Value) -> UpdateWorkflowRequest {
+        serde_json::from_value(body).unwrap()
     }
 
     #[test]
-    fn top_level_durable_applies_where_the_graph_leaves_it_unset() {
-        assert_eq!(
-            graph_after(json!({"executionGraph": {"name": "w"}, "durable": false}))["durable"],
-            false
-        );
-        // The graph's own setting wins.
-        assert_eq!(
-            graph_after(
-                json!({"executionGraph": {"name": "w", "durable": true}, "durable": false})
-            )["durable"],
-            true
-        );
+    fn an_execution_graph_is_refused() {
+        let (status, body) =
+            lisp_source_only(&request(json!({"executionGraph": {"name": "w"}}))).unwrap_err();
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
         assert!(
-            graph_after(json!({"executionGraph": {"name": "w"}}))
-                .get("durable")
-                .is_none()
+            body.0["message"]
+                .as_str()
+                .unwrap()
+                .contains("executionGraph is not accepted")
+        );
+        let refused = lisp_source_only(&request(
+            json!({"executionGraph": {"name": "w"}, "lispSource": "(ns a)"}),
+        ));
+        assert!(refused.is_err(), "refused alongside lispSource too");
+    }
+
+    #[test]
+    fn lisp_source_is_required_and_taken() {
+        assert!(lisp_source_only(&request(json!({}))).is_err());
+        assert_eq!(
+            lisp_source_only(&request(json!({"lispSource": "(ns a)"}))).unwrap(),
+            "(ns a)"
         );
     }
 }

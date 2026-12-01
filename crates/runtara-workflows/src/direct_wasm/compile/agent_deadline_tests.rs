@@ -556,7 +556,7 @@ fn compile_shaped(
             let id = if i + 1 == depth { "outer" } else { "loop" };
             let budget = if i + 1 == depth { Some(timeout) } else { inner };
             graph = json!({"durable":false,"entryPoint":"pre","steps":{
-                "pre":{"id":"pre","stepType":"Agent","agentId":"utils","capabilityId":"return-input",
+                "pre":{"id":"pre","stepType":"Agent","agentId":"testkit","capabilityId":"return-input",
                     "maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":i}}},
                 id:{"id":id,"stepType":"While","condition":{"type":"operation","op":"EQ",
                     "arguments":[{"valueType":"immediate","value":1},{"valueType":"immediate","value":1}]},
@@ -955,7 +955,7 @@ async fn run_shaped(
                 .iter()
                 .filter(|(key, _)| {
                     key.contains(if matches!(shape, Shape::InheritedWhile { .. }) {
-                        "loop-deadline"
+                        "while-deadline"
                     } else {
                         "agent-deadline"
                     })

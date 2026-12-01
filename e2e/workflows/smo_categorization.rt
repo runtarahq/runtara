@@ -1,0 +1,23 @@
+;; For each query string, looks up the closest matching Product by trigram
+;; similarity, with the condition's right-hand side taken from the current
+;; item. Exercises the per-iteration reference in an object-model condition
+;; and SIMILARITY_GTE end to end.
+(ns workflow.product-categorization
+  (:require [runtara.core :as wf]
+            [object-model :as om]))
+
+(def config
+  {:name "Product Categorization (Tier 1 e2e)"
+   :description "Split over category strings, look up the closest matching Product by trigram similarity using a per-iteration reference RHS. Exercises the codegen-side reference resolver and SIMILARITY_GTE end-to-end."
+   :inputs {:queries {:type :array
+                      :description "List of category strings to look up against the Product schema."}}})
+
+(defn run [data]
+  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [lookup (om/query-instances
+                                         {:schema_name "Product"
+                                          :limit 1
+                                          :condition {:type "operation"
+                                                      :op "SIMILARITY_GTE"
+                                                      :arguments ["keywords" item 0.3]}})]
+                            {:result lookup})) (:queries data))]
+    {:matches split}))

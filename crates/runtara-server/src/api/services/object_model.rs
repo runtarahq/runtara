@@ -323,6 +323,22 @@ impl SchemaService {
         Ok((schemas, total_count))
     }
 
+    /// Collect per-table storage stats (`rows`, `size_bytes`, `last_written_at`).
+    pub async fn list_table_stats(
+        &self,
+        tenant_id: &str,
+        connection_id: Option<&str>,
+    ) -> Result<
+        std::collections::HashMap<String, runtara_object_store::TableStorageStats>,
+        ServiceError,
+    > {
+        let store = get_store(&self.manager, Some(&self.facade), connection_id, tenant_id).await?;
+        store
+            .list_table_stats()
+            .await
+            .map_err(|e| ServiceError::DatabaseError(e.to_string()))
+    }
+
     /// Get schema by ID
     pub async fn get_schema_by_id(
         &self,

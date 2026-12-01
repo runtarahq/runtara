@@ -305,12 +305,176 @@ fn build_output_dir(args: &Args) -> PathBuf {
     })
 }
 
+fn is_lisp_workflow_file(path: &Path, contents: &str) -> bool {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && ext == "rt"
+    {
+        return true;
+    }
+    let trimmed = contents.trim_start();
+    trimmed.starts_with('(') || trimmed.starts_with(';')
+}
+
+fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(), String> {
+    use runtara_workflows::compile_request::{
+        LispCompilationInput, RequestLispChild, compile_lisp_workflow_direct,
+    };
+    use runtara_workflows::direct_wasm::{
+        DirectLispChildWorkflowInput, resolve_lisp_child_workflows,
+    };
+    use runtara_workflows::validation::{LispClosureChild, validate_lisp_workflow_closure};
+
+    let components_dir = resolve_components_dir(args.components_dir.clone())?;
+    let catalog = AgentCatalog::from_meta_dir(&components_dir).map_err(|e| {
+        format!(
+            "Failed to load agent catalog from {}: {e}",
+            components_dir.display()
+        )
+    })?;
+    let catalog = catalog_with_workflow_agents(catalog, &args.extra_components_dirs)?;
+
+    let root_wf = runtara_dsl::lisp::parse_workflow(&root_source)
+        .map_err(|d| format!("Workflow Lisp parse error: {d}"))?;
+    let mut child_sources: HashMap<String, String> = HashMap::new();
+    let mut child_asts: HashMap<String, runtara_dsl::lisp::LispWorkflow> = HashMap::new();
+    for (id, path) in &args.children {
+        let src = fs::read_to_string(path).map_err(|e| {
+            format!(
+                "Failed to read child workflow '{id}' {}: {e}",
+                path.display()
+            )
+        })?;
+        let ast = runtara_dsl::lisp::parse_workflow(&src)
+            .map_err(|d| format!("Child workflow '{id}' Lisp parse error: {d}"))?;
+        child_sources.insert(id.clone(), src);
+        child_asts.insert(id.clone(), ast);
+    }
+
+    let resolved: Vec<DirectLispChildWorkflowInput> =
+        resolve_lisp_child_workflows(&root_wf, &child_asts)
+            .map_err(|e| format!("Failed to resolve child workflows: {e}"))?;
+
+    if args.validate_only && args.no_validate {
+        return Err("--validate and --no-validate are mutually exclusive".to_string());
+    }
+    if !args.no_validate {
+        let closure_children: Vec<LispClosureChild> = resolved
+            .iter()
+            .filter_map(|c| {
+                child_sources
+                    .get(&c.workflow_id)
+                    .map(|src| LispClosureChild {
+                        workflow_id: c.workflow_id.clone(),
+                        version: c.version_resolved,
+                        lisp_source: src.clone(),
+                    })
+            })
+            .collect();
+        let report =
+            validate_lisp_workflow_closure(&workflow_id, &root_source, &catalog, &closure_children);
+        let warning_count = report_validation(&report)?;
+        if args.validate_only {
+            println!(
+                "Lisp workflow and {} child workflow(s) are valid ({} warning(s))",
+                report.children.len(),
+                warning_count
+            );
+            return Ok(());
+        }
+    }
+
+    if args.analyze_only {
+        let summary = runtara_workflows::direct_wasm::analyze_lisp_workflow_features(
+            &root_wf,
+            &HashMap::new(),
+        );
+        let report = runtara_workflows::direct_wasm::DirectWorkflowSupportReport {
+            supported: true,
+            unsupported: Vec::new(),
+            feature_summary: summary,
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report)
+                .map_err(|e| format!("Failed to serialize support report: {e}"))?
+        );
+        return Ok(());
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"lisp\0");
+    hasher.update(root_source.as_bytes());
+    let source_checksum = format!("{:x}", hasher.finalize());
+
+    let request_children: Vec<RequestLispChild> = resolved
+        .into_iter()
+        .filter_map(|c| {
+            child_sources
+                .get(&c.workflow_id)
+                .map(|src| RequestLispChild {
+                    step_id: c.step_id.unwrap_or_else(|| c.workflow_id.clone()),
+                    workflow_id: c.workflow_id,
+                    version_requested: c.version_requested,
+                    version_resolved: c.version_resolved,
+                    lisp_source: src.clone(),
+                })
+        })
+        .collect();
+
+    let started = Instant::now();
+    let result = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            tenant_id: args.tenant_id.clone(),
+            workflow_id: workflow_id.clone(),
+            version: args.version,
+            lisp_source: root_source,
+            track_events: args.track_events,
+            child_workflows: request_children,
+            agent_catalog: Some(Arc::new(catalog)),
+            agent_slug: None,
+            dry_run: None,
+        },
+        DirectWorkflowCompileOptions {
+            output_dir: build_output_dir(args),
+            extra_component_dirs: args.extra_components_dirs.clone(),
+            components_dir,
+            source_checksum: Some(source_checksum),
+            stdlib: None,
+        },
+    )
+    .map_err(|e| format!("Compilation failed: {e}"))?;
+
+    let binary_path = if let Some(output) = &args.output_path {
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        }
+        fs::copy(&result.binary_path, output).map_err(|e| {
+            format!(
+                "Failed to copy {} to {}: {e}",
+                result.binary_path.display(),
+                output.display()
+            )
+        })?;
+        output.clone()
+    } else {
+        result.binary_path.clone()
+    };
+
+    println!(
+        "Compiled Lisp workflow {workflow_id} v{} in {:.2?}",
+        args.version,
+        started.elapsed()
+    );
+    println!("  binary:    {}", binary_path.display());
+    println!("  size:      {} bytes", result.binary_size);
+    println!("  sha256:    {}", result.binary_checksum);
+    println!("  build dir: {}", result.build_dir.display());
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args = parse_args().inspect_err(|_| print_usage())?;
-
-    let workflow_value = read_json(&args.workflow_path, "workflow")?;
-    let execution_graph: ExecutionGraph = serde_json::from_value(workflow_value.clone())
-        .map_err(|e| format!("Workflow is not a valid execution graph: {e}"))?;
 
     let workflow_id = args.workflow_id.clone().unwrap_or_else(|| {
         args.workflow_path
@@ -318,6 +482,16 @@ fn run() -> Result<(), String> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "workflow".to_string())
     });
+
+    if let Ok(raw_text) = fs::read_to_string(&args.workflow_path)
+        && is_lisp_workflow_file(&args.workflow_path, &raw_text)
+    {
+        return run_lisp(&args, raw_text, workflow_id);
+    }
+
+    let workflow_value = read_json(&args.workflow_path, "workflow")?;
+    let execution_graph: ExecutionGraph = serde_json::from_value(workflow_value.clone())
+        .map_err(|e| format!("Workflow is not a valid execution graph: {e}"))?;
 
     let components_dir = resolve_components_dir(args.components_dir.clone())?;
     let catalog = AgentCatalog::from_meta_dir(&components_dir).map_err(|e| {

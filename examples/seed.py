@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Seed a Runtara instance with example workflows.
 
-Reads a manifest (index.json) listing example workflow graph files, then for
-each one: create → update (store graph) → compile (blocking) → set-current.
+Reads a manifest (index.json) listing example workflow Lisp source files, then
+for each one: create → update (store the source) → compile (blocking) →
+set-current. The workflow's name and description are read from the `:name` and
+`:description` of the source's `config`.
 Idempotent — workflows whose name already exists are skipped.
 
 Sources, in priority order:
@@ -16,6 +18,7 @@ Stdlib only — no pip install needed.
 """
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -79,9 +82,17 @@ def _wait_health():
     return False
 
 
-def seed_one(graph):
-    name = graph["name"]
-    desc = graph.get("description", "")
+_STRING = r'"((?:[^"\\]|\\.)*)"'
+
+
+def _config_string(source, key):
+    """The string a source's `config` gives `key` (`:name`, `:description`)."""
+    match = re.search(r"\(def\s+config\b.*?:" + key + r"\s+" + _STRING, source, re.S)
+    return json.loads(f'"{match.group(1)}"') if match else None
+
+
+def seed_one(source, name):
+    desc = _config_string(source, "description") or ""
 
     status, resp = _api("POST", "/api/runtime/workflows/create",
                         {"name": name, "description": desc})
@@ -92,7 +103,7 @@ def seed_one(graph):
         raise RuntimeError(f"no workflow id in create response: {resp}")
 
     status, resp = _api("POST", f"/api/runtime/workflows/{wf_id}/update",
-                        {"executionGraph": graph})
+                        {"lispSource": source})
     if status != 200:
         raise RuntimeError(f"update failed ({status}): {resp}")
     version = resp.get("version") or (resp.get("data") or {}).get("version")
@@ -121,15 +132,15 @@ def main():
 
     created, skipped, failed = 0, 0, 0
     for rel in files:
-        graph = json.loads(_load(f"workflows/{rel}"))
-        name = graph["name"]
+        source = _load(f"workflows/{rel}")
+        name = _config_string(source, "name") or rel
         if name in existing:
             print(f"  = skip (exists): {name}")
             skipped += 1
             continue
         try:
             print(f"  + seeding: {name} ...", flush=True)
-            wf_id, version = seed_one(graph)
+            wf_id, version = seed_one(source, name)
             print(f"    done: {name} (id={wf_id}, v{version})")
             created += 1
         except Exception as e:  # noqa: BLE001 — seed best-effort, keep going

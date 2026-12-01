@@ -163,7 +163,11 @@ pub(crate) enum Peer {
 /// The operations intake asks, and nobody else. Each does for intake what
 /// the engine does for whoever sends the request intake received: there is
 /// no caller behind it, and it gives intake nothing a sender does not have.
-pub(crate) const ASKED_BY_INTAKE: &[&str] = &["RunSyncForAnyone", "OAuthRedirectForAnyone"];
+pub(crate) const ASKED_BY_INTAKE: &[&str] = &[
+    "RunSyncForAnyone",
+    "OAuthRedirectForAnyone",
+    "RecordPendingTriggerSample",
+];
 
 macro_rules! operations {
     ($(
@@ -387,6 +391,12 @@ operations! {
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine.resume(&op.tenant_id, &op.instance_id).await;
 
+    RetryInstance { tenant_id: String, instance_id: String, from_step: i32 }
+        -> Result<WorkflowInstanceDto, ExecutionError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.retry_instance(&op.tenant_id, &op.instance_id, op.from_step).await;
+
     // ---- Runs, as the API shows them ----------------------------------------------
     GetExecution { tenant_id: String, instance_id: String }
         -> Result<WorkflowInstanceDto, ExecutionError>,
@@ -414,7 +424,7 @@ operations! {
         size: Option<i32>,
         filters: ExecutionFilters,
     } -> Result<PageWorkflowInstanceHistoryDto, ExecutionError>,
-    needs [InvocationHistoryRead],
+    needs [InvocationHistoryRead, WorkflowRead],
     |engine, op| for Some(&op.tenant_id) => engine
         .list_all_executions(&op.tenant_id, op.page, op.size, op.filters)
         .await;
@@ -459,6 +469,12 @@ operations! {
     needs [InvocationHistoryRead],
     |engine, op| for Some(&op.tenant_id) =>
         engine.list_step_summaries(&op.tenant_id, &op.instance_id, op.options).await;
+
+    ListStepAttempts { tenant_id: String, instance_id: String }
+        -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, ExecutionError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.list_step_attempts(&op.tenant_id, &op.instance_id).await;
 
     GetScopeAncestors { tenant_id: String, instance_id: String, scope_id: String }
         -> Result<Vec<ScopeInfo>, RuntimeError>,
@@ -656,6 +672,7 @@ operations! {
         request_id: String,
         operation_id: String,
         payload: Value,
+        note: Option<String>,
     } -> Result<WorkflowActionReceipt, WorkflowRuntimeError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.auth.org_id), as auth => engine
@@ -666,6 +683,7 @@ operations! {
             &op.request_id,
             &op.operation_id,
             &op.payload,
+            op.note.as_deref(),
         )
         .await;
 
@@ -675,6 +693,7 @@ operations! {
         request_id: String,
         operation_id: String,
         payload: Value,
+        note: Option<String>,
     } -> Result<WorkflowActionReceipt, WorkflowRuntimeError>,
     needs [WorkflowExecute],
     |engine, op| for Some(&op.auth.org_id), as auth => engine
@@ -684,12 +703,37 @@ operations! {
             &op.request_id,
             &op.operation_id,
             &op.payload,
+            op.note.as_deref(),
         )
         .await;
 
     OperationQueues { tenant_id: String } -> Result<Vec<OperationQueue>, WorkflowRuntimeError>,
     needs [InvocationHistoryRead],
     |engine, op| for Some(&op.tenant_id) => engine.operation_queues(&op.tenant_id).await;
+
+    OperationDecisionQueues { auth: AuthContext, for_whom: String }
+        -> Result<DecisionQuestionsResponseDto, WorkflowRuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.auth.org_id), as auth =>
+        engine.operation_decision_queues(&op.auth, &op.for_whom).await;
+
+    QueryOperationDecisions { auth: AuthContext, body: QueryOperationRequests }
+        -> Result<DecisionsResponseDto, WorkflowRuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.auth.org_id), as auth =>
+        engine.query_operation_decisions(&op.auth, &op.body).await;
+
+    GetOperationDecision { auth: AuthContext, request_id: String }
+        -> Result<DecisionDto, WorkflowRuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.auth.org_id), as auth =>
+        engine.get_operation_decision(&op.auth, &op.request_id).await;
+
+    SubmitOperationDecisionsBatch { auth: AuthContext, body: SubmitBatchRequestDto }
+        -> Result<AnswerManyResultDto, WorkflowRuntimeError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.auth.org_id), as auth =>
+        engine.submit_operation_decisions_batch(&op.auth, &op.body).await;
 
     // ---- Compilation ------------------------------------------------------------
     CompileWorkflow { tenant_id: String, workflow_id: String, version: i32, force_recompile: bool }
@@ -712,8 +756,64 @@ operations! {
 
     // ---- Connections, as a workflow names them -----------------------------------
     TenantConnections { tenant_id: String } -> Result<Vec<ConnectionRef>, String>,
-    needs [WorkflowRead, WorkflowCreate, WorkflowUpdate],
+    needs [WorkflowRead, WorkflowCreate, WorkflowUpdate, InvocationHistoryRead],
     |engine, op| for Some(&op.tenant_id) => engine.tenant_connections(&op.tenant_id).await;
+
+    // ---- Space overview, rollup, and table grouping ------------------------------
+    // Read for the views, and by the routes that change spaces, for the live
+    // events they publish.
+    SpaceConnections { tenant_id: String } -> Result<Vec<SpaceConnectionInfo>, String>,
+    needs [WorkflowRead, WorkflowFolderRename],
+    |engine, op| for Some(&op.tenant_id) => engine.space_connections(&op.tenant_id).await;
+
+    SpaceTables { tenant_id: String } -> Result<Vec<SpaceTableInfo>, String>,
+    needs [WorkflowRead, DatabaseRead, WorkflowFolderRename],
+    |engine, op| for Some(&op.tenant_id) => engine.space_tables(&op.tenant_id).await;
+
+    SpaceRuntimeTelemetry {
+        tenant_id: String,
+        window_start_utc: chrono::DateTime<chrono::Utc>,
+        hour_buckets_utc: Vec<chrono::DateTime<chrono::Utc>>,
+    } -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String>,
+    needs [WorkflowRead, WorkflowFolderRename],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .space_runtime_telemetry(&op.tenant_id, op.window_start_utc, op.hour_buckets_utc)
+        .await;
+
+    AssignTablesSpace {
+        tenant_id: String,
+        expected_source_space_id: String,
+        top_space_id: String,
+        assignments: Vec<TableSpaceGroupAssignment>,
+    } -> Result<usize, TableAssignmentError>,
+    needs [WorkflowFolderRename],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .assign_tables_space(
+            &op.tenant_id,
+            &op.expected_source_space_id,
+            &op.top_space_id,
+            op.assignments,
+        )
+        .await;
+
+    // Removing a space: what the engine keeps placed in it moves out first.
+    VacateSpace {
+        tenant_id: String,
+        space_id: String,
+        home_to: String,
+        tag_to: Option<String>,
+        dry_run: bool,
+    } -> Result<SpaceVacated, String>,
+    needs [WorkflowFolderRename],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .vacate_space(
+            &op.tenant_id,
+            &op.space_id,
+            &op.home_to,
+            op.tag_to.as_deref(),
+            op.dry_run,
+        )
+        .await;
 
     // Validating a closure, as saving it does: asked by the validate route
     // and by every save.
@@ -722,10 +822,11 @@ operations! {
         root_workflow_id: String,
         root: runtara_dsl::ExecutionGraph,
         children: Vec<runtara_workflows::ClosureChildGraph>,
+        lisp: Option<runtara_workflows::LispClosureValidationInput>,
     } -> Result<runtara_workflows::ClosureValidationReport, String>,
     needs [WorkflowRead, WorkflowCreate, WorkflowUpdate],
     |engine, op| for Some(&op.tenant_id) => engine
-        .validate_closure(&op.tenant_id, &op.root_workflow_id, op.root, op.children)
+        .validate_closure(&op.tenant_id, &op.root_workflow_id, op.root, op.children, op.lisp)
         .await;
 
     // What agents a tenant published: the API lists agents to every caller
@@ -851,6 +952,38 @@ operations! {
             op.connection_id,
             op.engine,
         )
+        .await;
+
+    // ---- Ephemeral WASM Lisp REPL -------------------------------------------------
+    EvalLispRepl {
+        tenant_id: String,
+        request: ReplEvalRequest,
+    } -> Result<ReplEvalResponse, ReplEvalError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .eval_lisp_repl(&op.tenant_id, op.request)
+        .await;
+
+    // ---- Dry runs ---------------------------------------------------------------
+    DryRun {
+        tenant_id: String,
+        request: crate::api::dto::dry_run::DryRunRequest,
+    } -> Result<crate::api::dto::dry_run::DryRunResponse, ReplEvalError>,
+    needs [WorkflowExecute],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .dry_run(&op.tenant_id, op.request)
+        .await;
+
+    // Record a real HTTP event payload onto a pending (`workflow_id IS NULL`)
+    // start trigger. Intake asks this for whoever posted to the webhook URL.
+    RecordPendingTriggerSample {
+        tenant_id: String,
+        trigger_id: String,
+        payload: Value,
+    } -> Result<bool, String>,
+    needs [],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .record_pending_trigger_sample(&op.tenant_id, &op.trigger_id, op.payload)
         .await;
 }
 

@@ -324,3 +324,43 @@ async fn an_untenanted_trigger_becomes_the_primary_tenants() {
 
     cleanup(&pool, &tenant, &[&wf]).await;
 }
+
+#[tokio::test]
+async fn deactivate_orphaned_preserves_pending_triggers_with_null_workflow_id() {
+    skip_if_no_db!();
+    let pool = get_test_pool().await;
+    let triggers = TriggerRepository::new(pool.clone());
+    let tenant = format!("t-{}", Uuid::new_v4());
+
+    let pending = triggers
+        .create_pending(
+            &tenant,
+            Some("user-1"),
+            &TriggerType::Http,
+            None,
+            "sp_top",
+            &[],
+            Some("Pending HTTP start"),
+            None,
+            "request",
+        )
+        .await
+        .expect("seed pending trigger");
+    assert!(pending.workflow_id.is_none());
+    assert!(pending.active);
+
+    let deactivated = triggers
+        .deactivate_orphaned(&tenant)
+        .await
+        .expect("deactivate orphaned");
+    assert!(
+        !deactivated.iter().any(|t| t.id == pending.id),
+        "pending triggers with NULL workflow_id must not be deactivated as orphans"
+    );
+    assert!(is_active(&pool, &pending.id).await);
+
+    let _ = sqlx::query("DELETE FROM invocation_trigger WHERE id = $1")
+        .bind(&pending.id)
+        .execute(&pool)
+        .await;
+}

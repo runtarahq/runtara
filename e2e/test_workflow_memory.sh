@@ -9,7 +9,7 @@
 #   2. pad-text, tier S (8 MiB), 20 MB -> the deprecated preset still maps to
 #                                      MiB; the run fails: memory limit
 #   3. seven agents, 8 MiB          -> compile refused with the floor named
-#      same graph, 16 MiB           -> compiles and completes
+#      same source, 16 MiB          -> compiles and completes
 #
 # Usage:  ./e2e/test_workflow_memory_tier.sh
 #
@@ -130,28 +130,27 @@ start_server() {
     print_error "Server did not become healthy."; exit 1
 }
 
+# One agent call of the chain: {id, agent, cap, input}.
 agent_step() {
-    jq -n --arg id "$1" --arg agent "$2" --arg cap "$3" --argjson input "$4" '{
-      stepType: "Agent", id: $id, agentId: $agent, capabilityId: $cap,
-      inputMapping: ($input | with_entries(.value = {valueType: "immediate", value: .value}))
-    }'
+    jq -n --arg id "$1" --arg agent "$2" --arg cap "$3" --argjson input "$4" \
+        '{id: $id, agent: $agent, cap: $cap, input: $input}'
 }
 
-# A chain of Agent steps ending in Finish, as an execution graph.
-graph() {
-    jq -n --argjson steps "$1" '{
-      name: "memory-tier-harness",
-      entryPoint: $steps[0].id,
-      steps: (($steps | map({key: .id, value: .}) | from_entries) + {
-        finish: { stepType: "Finish", id: "finish",
-                  inputMapping: { done: { valueType: "immediate", value: true } } }
-      }),
-      executionPlan: ([range(0; $steps | length)] | map({
-        fromStep: $steps[.].id,
-        toStep: (if . + 1 < ($steps | length) then $steps[. + 1].id else "finish" end)
-      })),
-      variables: {}, inputSchema: {}, outputSchema: {}
-    }'
+# A chain of agent calls, each bound in `let` under its step id, as Lisp
+# source; the workflow returns {:done true}.
+source_of() {
+    jq -rn --argjson steps "$1" '
+      def edn:
+        if type == "object" then "{" + (to_entries | map(":" + .key + " " + (.value | edn)) | join(" ")) + "}"
+        elif type == "array" then "[" + (map(edn) | join(" ")) + "]"
+        elif type == "null" then "nil"
+        else tojson end;
+      ($steps | map(.agent) | unique) as $agents
+      | "(ns workflow.memory-tier-harness\n  (:require [runtara.core :as wf]"
+        + ($agents | map("\n            [" + . + " :as " + . + "]") | join(""))
+        + "))\n\n(def config\n  {:name \"memory-tier-harness\"})\n\n(defn run [data]\n  (let ["
+        + ($steps | map(.id + " (" + .agent + "/" + .cap + " " + (.input | edn) + ")") | join("\n        "))
+        + "]\n    {:done true}))"'
 }
 
 create_workflow() {
@@ -167,7 +166,8 @@ create_workflow() {
 update_workflow() {
     local resp field=memoryMb
     case "$3" in \"*) field=memoryTier ;; esac
-    resp=$(api_post "/workflows/$1/update" "{\"executionGraph\": $2, \"${field}\": $3}")
+    resp=$(api_post "/workflows/$1/update" \
+        "$(jq -nc --arg src "$2" --arg field "${field}" --argjson memory "$3" '{lispSource: $src} + {($field): $memory}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     curl -sS "${API}/workflows/$1/versions" | jq -r '[.data[]?.versionNumber] | max'
 }
@@ -186,7 +186,7 @@ run() {
         resp=$(curl -sS "${API}/workflows/instances/${inst}")
         st=$(echo "${resp}" | jq -r '.data.status // empty')
         case "${st}" in
-            completed|failed|cancelled|timeout)
+            finished|failed|stopped)
                 echo "${st}|$(echo "${resp}" | jq -c '.data.error // .data.errorMessage // empty')"
                 return 0 ;;
         esac
@@ -201,6 +201,7 @@ echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
 [ -f "${COMPONENTS_DIR}/runtara_agent_text.wasm" ] || { print_error "Missing agent components — run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_agent_testkit.wasm" ] || { print_error "Missing the testkit agent — run scripts/build-agent-components.sh"; exit 1; }
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres (psql on PATH, or container '${PG_CONTAINER}')"; exit 1; }
 docker info >/dev/null 2>&1 || { print_error "docker required (isolated Valkey)"; exit 1; }
 
@@ -221,7 +222,7 @@ pad() {
     local input step
     input=$(jq -n --argjson length "$1" '{text: "x", length: $length, pad_char: "y"}')
     step=$(agent_step pad text pad-text "${input}")
-    graph "[${step}]"
+    source_of "[${step}]"
 }
 
 # ---------------------------------------------------------------------------
@@ -240,7 +241,7 @@ echo "  image memory limit: ${LIMIT} bytes"
 MEMORY=$(curl -sS "${API}/workflows/${WF_PAD}" | jq -r '.data.memoryMb // empty')
 [ "${MEMORY}" = 128 ] || { print_error "The workflow reports memoryMb '${MEMORY}', not 128"; exit 1; }
 OUT=$(run "${WF_PAD}")
-[ "${OUT%%|*}" = "completed" ] || { print_error "Expected completed, got ${OUT}"; exit 1; }
+[ "${OUT%%|*}" = "completed" ] || { print_error "Expected finished, got ${OUT}"; exit 1; }
 print_success "Completed with 128 MiB, floor ${FLOOR} bytes recorded ✓"
 
 # ---------------------------------------------------------------------------
@@ -259,8 +260,8 @@ print_step "Case 3: seven agents with 8 MiB are refused at compile..."
 STEPS="["
 for spec in 'a text case-conversion {"text":"a","format":"uppercase"}' \
             'b transform coalesce {"values":[null,1]}' \
-            'c utils do-nothing {}' \
-            'd datetime get-current-date {}' \
+            'c utils country-name-to-iso-code {"country_name":"Poland"}' \
+            'd testkit return-input {"value":"a"}' \
             'e crypto hash {"data":"a","algorithm":"sha256"}' \
             'f csv get-header {"data":"a,b"}' \
             'g xml from-xml {"data":"<a/>"}'; do
@@ -271,16 +272,16 @@ for spec in 'a text case-conversion {"text":"a","format":"uppercase"}' \
 done
 STEPS="${STEPS}]"
 WF_WIDE=$(create_workflow memory-tier-wide)
-V=$(update_workflow "${WF_WIDE}" "$(graph "${STEPS}")" 8)
+V=$(update_workflow "${WF_WIDE}" "$(source_of "${STEPS}")" 8)
 RESP=$(compile "${WF_WIDE}" "${V}")
 echo "  $(echo "${RESP}" | jq -c '{success, message, error}')"
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "false" ] || { print_error "Compile with 8 MiB succeeded: ${RESP}"; exit 1; }
 echo "${RESP}" | grep -q "below this workflow's memory floor" || { print_error "The refusal does not name the floor: ${RESP}"; exit 1; }
-V=$(update_workflow "${WF_WIDE}" "$(graph "${STEPS}")" 16)
+V=$(update_workflow "${WF_WIDE}" "$(source_of "${STEPS}")" 16)
 RESP=$(compile "${WF_WIDE}" "${V}")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Compile with 16 MiB failed: ${RESP}"; exit 1; }
 OUT=$(run "${WF_WIDE}")
-[ "${OUT%%|*}" = "completed" ] || { print_error "Expected completed with 16 MiB, got ${OUT}"; exit 1; }
+[ "${OUT%%|*}" = "completed" ] || { print_error "Expected finished with 16 MiB, got ${OUT}"; exit 1; }
 print_success "Refused at 8 MiB with its floor named, ran at 16 MiB ✓"
 
 echo

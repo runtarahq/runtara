@@ -7,7 +7,7 @@
       "stepType": "Agent",
       "id": "start",
       "name": "Start",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {
@@ -18,7 +18,7 @@
       "stepType": "Agent",
       "id": "left",
       "name": "Left",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {
@@ -29,7 +29,7 @@
       "stepType": "Agent",
       "id": "right",
       "name": "Right",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {

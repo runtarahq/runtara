@@ -24,7 +24,7 @@
       "stepType": "Agent",
       "id": "echo",
       "name": "Echo",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "inputMapping": {
         "value": { "valueType": "reference", "value": "data.q" }

@@ -1975,8 +1975,7 @@ mod workflow_api_trusted {
     #[tokio::test(flavor = "multi_thread")]
     async fn workflow_api_trusted_calls_fail_closed_without_a_pin() {
         let h = harness().await;
-        let release =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release");
+        let release = components_dir();
         let bundle = tempfile::tempdir().unwrap();
         for suffix in ["wasm", "meta.json"] {
             let file = format!("runtara_agent_s3_storage.{suffix}");
@@ -2061,8 +2060,7 @@ async fn workflows_compiled_for_the_workflow_api_end_as_expected() {
         DirectCompilationInput, compile_direct_workflow, compose_direct_workflow,
     };
     let h = harness().await;
-    let components =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release");
+    let components = components_dir();
     let fixture = |name: &str| -> serde_json::Value {
         serde_json::from_slice(
             &std::fs::read(
@@ -2079,7 +2077,7 @@ async fn workflows_compiled_for_the_workflow_api_end_as_expected() {
         "steps": {
             "agent": {
                 "stepType": "Agent", "id": "agent", "name": "Echo",
-                "agentId": "utils", "capabilityId": "return-input", "maxRetries": 0,
+                "agentId": "testkit", "capabilityId": "return-input", "maxRetries": 0,
                 "inputMapping": {"value": {"valueType": "reference", "value": "data.value"}}
             },
             "finish": {
@@ -2248,6 +2246,17 @@ async fn workflows_compiled_for_the_workflow_api_end_as_expected() {
         }
     }
     assert_eq!(h.runner.workflow_api_launches().serving(), 0);
+}
+
+/// The built components: `RUNTARA_AGENT_COMPONENTS_DIR` when set (the same
+/// directory the runner takes the stdlib from), else the workspace's
+/// `target/wasm32-wasip2/release`.
+fn components_dir() -> PathBuf {
+    std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
+        })
 }
 
 /// Where this binary's launches find the components they wrote.

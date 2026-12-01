@@ -448,6 +448,17 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = (binding, operation, call);
         Err(unsupported_service("trusted calls"))
     }
+
+    /// Answer one agent call of a dry run with its mock
+    /// ([`crate::dry_run`]). Only a dry run's launch serves it.
+    async fn dry_run_answer(
+        &self,
+        binding: &Binding,
+        request: crate::dry_run::AnswerRequest,
+    ) -> Result<crate::dry_run::Answer, ApiError> {
+        let _ = (binding, request);
+        Err(unsupported_service("dry runs"))
+    }
 }
 
 /// One `POST /v1/trusted/{agentId}/{capabilityId}`.
@@ -898,6 +909,7 @@ pub fn router(state: WorkflowApiState) -> Router {
             "/v1/state/{key}",
             get(runtime::get_state).patch(runtime::patch_state),
         )
+        .route(crate::dry_run::ANSWER_PATH, post(post_dry_run_answer))
         .fallback(unsupported)
         .layer(middleware::from_fn_with_state(state.clone(), guard_launch))
         .layer(middleware::from_fn_with_state(state.clone(), idempotency))
@@ -1390,6 +1402,27 @@ async fn post_run_alarm(
         .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("alarm: {e}")))?;
     state.backend.alarm(&binding, alarm.after_ms).await?;
     Err(ApiError::new(ErrorCode::Finished, "the alarm expired; the run is aborted").into())
+}
+
+async fn post_dry_run_answer(
+    State(state): State<WorkflowApiState>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let binding = binding_of(&request)?;
+    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::TooLarge, "dry-run call is over the cap"))?;
+    let call: crate::dry_run::AnswerRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("dry-run call: {e}")))?;
+    let answer = state.backend.dry_run_answer(&binding, call).await?;
+    let body = serde_json::to_vec(&answer)
+        .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("dry-run answer: {e}")))?;
+    let mut response = (StatusCode::OK, body).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Ok(response)
 }
 
 async fn put_run_deadline(

@@ -341,11 +341,33 @@ impl runtara_component_host::stdlib_link::WorkflowStdlibSource for RunnerStdlibS
                 },
             )?,
         };
+        // Keep the runner's error in the chain: a full preparation pool is a
+        // reason to requeue the launch, not to fail it (see `link_error`).
         self.precompiler
             .compile_stdlib(engine, &path)
             .await
-            .map_err(|error| anyhow::anyhow!("compile workflow stdlib {sha256}: {error}"))
+            .map_err(|error| {
+                anyhow::Error::new(error).context(format!("compile workflow stdlib {sha256}"))
+            })
     }
+}
+
+/// The runner error for a failure to link a precompiled workflow. Compiling the
+/// workflow's pinned stdlib needs a precompile worker too; when every worker is
+/// busy (many first launches on a cold cache) that is
+/// [`RunnerError::PreparationCapacityUnavailable`], which the dispatcher
+/// requeues, rather than a start failure that fails the run.
+fn link_error(error: anyhow::Error) -> RunnerError {
+    let capacity = error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<RunnerError>(),
+            Some(RunnerError::PreparationCapacityUnavailable)
+        )
+    });
+    if capacity {
+        return RunnerError::PreparationCapacityUnavailable;
+    }
+    RunnerError::StartFailed(format!("link precompiled workflow: {error:#}"))
 }
 
 /// Production implementation of [`ComponentPrecompiler`].
@@ -545,9 +567,7 @@ impl ComponentPrecompiler for ChildComponentPrecompiler {
         let workflow = executor
             .prepare_precompiled(component)
             .await
-            .map_err(|error| {
-                RunnerError::StartFailed(format!("link precompiled workflow: {error:#}"))
-            })?;
+            .map_err(link_error)?;
         executor
             .cache_prepared(wasm_path, source_digest, &workflow)
             .await;
@@ -1395,7 +1415,15 @@ async fn with_persistence_input_deadlines(
             && record.spec.signal_id == wait.checkpoint_id
             && let Some(deadline) = record.spec.deadline
         {
-            wait.deadline_ms = u64::try_from(deadline.timestamp_millis()).ok();
+            if record.spec.on_timeout == runtara_dsl::ActionTimeoutBehavior::Remind
+                && (record.reminded_at.is_some() || deadline <= chrono::Utc::now())
+            {
+                // Remind-only waits stay open past their deadline without
+                // re-arming timer wakes, avoiding a wake spin-loop.
+                wait.deadline_ms = None;
+            } else {
+                wait.deadline_ms = u64::try_from(deadline.timestamp_millis()).ok();
+            }
         }
     }
     wakes
@@ -1979,6 +2007,192 @@ impl Runner for EmbeddedWasmRunner {
 
     fn links_workflow_stdlib(&self) -> bool {
         true
+    }
+
+    async fn test_elsewhere(
+        &self,
+        test: crate::runner::TestElsewhere,
+    ) -> Option<std::result::Result<crate::runner::TestedElsewhere, String>> {
+        use runtara_component_host::InvokeExit;
+        use runtara_component_host::api_launches::StandaloneControl;
+        use runtara_component_host::runtime_host::{CallWithNoRun, RuntimeHost};
+
+        let Ok(permit) = self.run_permits.clone().try_acquire_owned() else {
+            return Some(Err("embedded runner is at run capacity".to_owned()));
+        };
+        let _permit = permit;
+
+        let bytes = match self.artifacts.get(&test.artifact).await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return Some(Err(format!(
+                    "ephemeral artifact {} not found in artifact store",
+                    test.artifact
+                )));
+            }
+            Err(error) => {
+                return Some(Err(format!("read ephemeral artifact: {error}")));
+            }
+        };
+
+        let control = if test.acts_for_tenant {
+            StandaloneControl::Tenant
+        } else {
+            StandaloneControl::Denied
+        };
+
+        if let Some(setup) = test.dry_run {
+            let prepared = match self.executor.prepare_dry_run_from_bytes(bytes).await {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    return Some(Err(format!(
+                        "prepare dry-run workflow component: {error:#}"
+                    )));
+                }
+            };
+            let host = Arc::new(runtara_component_host::dry_run::DryRunHost::new(
+                setup,
+                test.initial_state,
+                test.track_events,
+                control,
+            ));
+            let mut rounds = crate::runner::DryRunRounds::new(Arc::clone(&host));
+            loop {
+                let runtime_dyn: Arc<dyn RuntimeHost> = host.clone();
+                let spec = WorkflowRunSpec {
+                    trusted_tenant: Some(test.tenant_id.clone()),
+                    trusted_instance: Some(String::new()),
+                    env: HashMap::new(),
+                    stderr: None,
+                    timeout: test.timeout,
+                    cancel: None,
+                    limits: launch_limits(&self.limits, Some(test.memory_bytes)),
+                    runtime: Some(runtime_dyn),
+                };
+                let run = self
+                    .executor
+                    .execute_prepared_invoke(&prepared, spec, test.input.clone())
+                    .await;
+                let round = match run.exit {
+                    InvokeExit::Completed(output) => crate::runner::DryRunRound::Completed(output),
+                    InvokeExit::Failed(err) => crate::runner::DryRunRound::Failed {
+                        code: err.code,
+                        message: err.message,
+                    },
+                    InvokeExit::Suspended(wakes) => crate::runner::DryRunRound::Parked {
+                        deadlines: wakes
+                            .iter()
+                            .filter_map(|wake| match wake {
+                                runtara_component_host::lifecycle::WorkflowWake::At(ms) => {
+                                    Some(*ms)
+                                }
+                                _ => None,
+                            })
+                            .collect(),
+                        waits_on_instances: !run.instance_waits.is_empty()
+                            || wakes.iter().any(|wake| {
+                                matches!(
+                                    wake,
+                                    runtara_component_host::lifecycle::WorkflowWake::Instances(_)
+                                )
+                            }),
+                    },
+                    other => crate::runner::DryRunRound::Failed {
+                        code: match other {
+                            InvokeExit::Timeout => "TIMEOUT",
+                            InvokeExit::Cancelled => "CANCELLED",
+                            InvokeExit::CleanupAborted => "CLEANUP_ABORTED",
+                            _ => "TRAPPED",
+                        }
+                        .into(),
+                        message: match other {
+                            InvokeExit::Trapped { reason } => reason,
+                            InvokeExit::Timeout => {
+                                format!("dry run exceeded {}s timeout", test.timeout.as_secs())
+                            }
+                            _ => "the dry run ended early".into(),
+                        },
+                    },
+                };
+                if let Some(tested) = rounds.after(round) {
+                    return Some(Ok(tested));
+                }
+            }
+        }
+
+        let prepared = match self.executor.prepare_from_bytes(bytes).await {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return Some(Err(format!(
+                    "prepare ephemeral workflow component: {error:#}"
+                )));
+            }
+        };
+        let call_runtime = Arc::new(CallWithNoRun::for_ephemeral(
+            test.initial_state,
+            test.track_events,
+            control,
+        ));
+        let runtime_dyn: Arc<dyn RuntimeHost> = call_runtime.clone();
+
+        let spec = WorkflowRunSpec {
+            trusted_tenant: Some(test.tenant_id),
+            trusted_instance: Some(String::new()),
+            env: HashMap::new(),
+            stderr: None,
+            timeout: test.timeout,
+            cancel: None,
+            limits: launch_limits(&self.limits, Some(test.memory_bytes)),
+            runtime: Some(runtime_dyn),
+        };
+
+        let run = self
+            .executor
+            .execute_prepared_invoke(&prepared, spec, test.input)
+            .await;
+
+        let outcome = match run.exit {
+            InvokeExit::Completed(output) => Ok(crate::runner::TestedElsewhere::Completed {
+                output,
+                state: call_runtime.state_snapshot(),
+                events: call_runtime.take_events(),
+                dry_run_trace: Vec::new(),
+            }),
+            InvokeExit::Failed(err) => Ok(crate::runner::TestedElsewhere::Failed {
+                code: err.code,
+                message: err.message,
+                dry_run_trace: Vec::new(),
+            }),
+            InvokeExit::Suspended(_) => Ok(crate::runner::TestedElsewhere::Failed {
+                code: "TEST_SUSPENDED".into(),
+                message: "ephemeral calls cannot suspend or sleep".into(),
+                dry_run_trace: Vec::new(),
+            }),
+            InvokeExit::Trapped { reason } => Ok(crate::runner::TestedElsewhere::Failed {
+                code: "TRAPPED".into(),
+                message: reason,
+                dry_run_trace: Vec::new(),
+            }),
+            InvokeExit::Timeout => Ok(crate::runner::TestedElsewhere::Failed {
+                code: "TIMEOUT".into(),
+                message: format!(
+                    "ephemeral execution exceeded {}s timeout",
+                    test.timeout.as_secs()
+                ),
+                dry_run_trace: Vec::new(),
+            }),
+            InvokeExit::Cancelled => Ok(crate::runner::TestedElsewhere::Failed {
+                code: "CANCELLED".into(),
+                message: "ephemeral execution was cancelled".into(),
+                dry_run_trace: Vec::new(),
+            }),
+            InvokeExit::CleanupAborted => Ok(crate::runner::TestedElsewhere::Failed {
+                code: "CLEANUP_ABORTED".into(),
+                message: "ephemeral execution cleanup timed out".into(),
+                dry_run_trace: Vec::new(),
+            }),
+        };
+        Some(outcome)
     }
 
     fn occupancy(&self) -> Option<RunnerOccupancy> {
@@ -2690,6 +2904,7 @@ mod tests {
                     response_schema: None,
                     metadata: serde_json::json!({}),
                     deadline: Some(stored),
+                    on_timeout: Default::default(),
                 },
             )
             .await
@@ -3416,6 +3631,24 @@ mod tests {
                 .unwrap()
                 .status,
             CoreInstanceStatus::Completed
+        );
+    }
+
+    #[test]
+    fn a_full_preparation_pool_while_linking_is_requeued_not_failed() {
+        // The stdlib compile's capacity error, as the stdlib source and the
+        // component host wrap it on its way to the runner.
+        let error = anyhow::Error::new(super::RunnerError::PreparationCapacityUnavailable)
+            .context("compile workflow stdlib 2f0e")
+            .context("prepare workflow");
+        assert!(matches!(
+            super::link_error(error),
+            super::RunnerError::PreparationCapacityUnavailable
+        ));
+
+        let other = anyhow::anyhow!("missing export");
+        assert!(
+            matches!(super::link_error(other), super::RunnerError::StartFailed(m) if m.contains("missing export"))
         );
     }
 }

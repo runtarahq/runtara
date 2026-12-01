@@ -334,11 +334,21 @@ done
 print_step "1. An owner's token works through the API, verified again by the engine..."
 member owner-1 owner
 OWNER=$(token owner-1 jti-owner-1)
-GRAPH='{"name":"Answer","steps":{"finish":{"stepType":"Finish","id":"finish","inputMapping":{"answer":{"valueType":"immediate","value":42}}}},"entryPoint":"finish","executionPlan":[],"variables":{},"inputSchema":{},"outputSchema":{}}'
+SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  {:answer 42})
+LISP
+)
 RESP=$(call "${OWNER}" POST /workflows/create '{"name":"Answer","description":"two roles oidc"}')
 WF=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-RESP=$(call "${OWNER}" POST "/workflows/${WF}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(call "${OWNER}" POST "/workflows/${WF}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 VERSION=$(call "${OWNER}" GET "/workflows/${WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(call "${OWNER}" POST "/workflows/${WF}/versions/${VERSION}/compile" '{}')
@@ -349,7 +359,7 @@ INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 STATUS=""
 for _ in {1..240}; do
     STATUS=$(call "${OWNER}" GET "/workflows/instances/${INSTANCE}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 [ "${STATUS}" = "completed" ] || { print_error "the run ended '${STATUS}'"; exit 1; }

@@ -17,6 +17,22 @@ use crate::repository::connections::ConnectionRepository;
 use crate::service::rate_limits::{RateLimitService, ServiceError};
 use crate::types::*;
 
+fn rate_limit_error(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(json!({
+            "success": false,
+            "error": code,
+            "code": code,
+            "message": message.into()
+        })),
+    )
+}
+
 /// List rate limit status for all tenant connections
 ///
 /// Returns real-time rate limit state from Redis combined with
@@ -73,32 +89,23 @@ pub async fn list_rate_limits_handler(
         Err(ServiceError::DatabaseError(msg)) => {
             // Check if this is an invalid interval error
             if msg.contains("Invalid interval") {
-                Err((
+                Err(rate_limit_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "success": false,
-                        "error": "INVALID_INTERVAL",
-                        "message": msg
-                    })),
+                    "INVALID_INTERVAL",
+                    msg,
                 ))
             } else {
-                Err((
+                Err(rate_limit_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "success": false,
-                        "error": "DATABASE_ERROR",
-                        "message": msg
-                    })),
+                    "DATABASE_ERROR",
+                    msg,
                 ))
             }
         }
-        Err(ServiceError::RedisError(msg)) => Err((
+        Err(ServiceError::RedisError(msg)) => Err(rate_limit_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "REDIS_ERROR",
-                "message": msg
-            })),
+            "REDIS_ERROR",
+            msg,
         )),
         Err(ServiceError::NotFound(_)) => {
             // Should not happen for list operation
@@ -152,29 +159,18 @@ pub async fn get_connection_rate_limit_status_handler(
             success: true,
             data: status,
         })),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "success": false,
-                "error": "NOT_FOUND",
-                "message": msg
-            })),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
+        Err(ServiceError::NotFound(msg)) => {
+            Err(rate_limit_error(StatusCode::NOT_FOUND, "NOT_FOUND", msg))
+        }
+        Err(ServiceError::DatabaseError(msg)) => Err(rate_limit_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "DATABASE_ERROR",
-                "message": msg
-            })),
+            "DATABASE_ERROR",
+            msg,
         )),
-        Err(ServiceError::RedisError(msg)) => Err((
+        Err(ServiceError::RedisError(msg)) => Err(rate_limit_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "REDIS_ERROR",
-                "message": msg
-            })),
+            "REDIS_ERROR",
+            msg,
         )),
     }
 }
@@ -219,40 +215,26 @@ pub async fn get_connection_rate_limit_timeline_handler(
         Ok(response) => Ok(Json(response)),
         Err(ServiceError::DatabaseError(msg)) => {
             if msg.contains("Invalid granularity") {
-                Err((
+                Err(rate_limit_error(
                     StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "success": false,
-                        "error": "INVALID_GRANULARITY",
-                        "message": msg
-                    })),
+                    "INVALID_GRANULARITY",
+                    msg,
                 ))
             } else {
-                Err((
+                Err(rate_limit_error(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "success": false,
-                        "error": "DATABASE_ERROR",
-                        "message": msg
-                    })),
+                    "DATABASE_ERROR",
+                    msg,
                 ))
             }
         }
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "success": false,
-                "error": "NOT_FOUND",
-                "message": msg
-            })),
-        )),
-        Err(ServiceError::RedisError(msg)) => Err((
+        Err(ServiceError::NotFound(msg)) => {
+            Err(rate_limit_error(StatusCode::NOT_FOUND, "NOT_FOUND", msg))
+        }
+        Err(ServiceError::RedisError(msg)) => Err(rate_limit_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "REDIS_ERROR",
-                "message": msg
-            })),
+            "REDIS_ERROR",
+            msg,
         )),
     }
 }
@@ -296,29 +278,123 @@ pub async fn get_connection_rate_limit_history_handler(
         .await
     {
         Ok(response) => Ok(Json(response)),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "success": false,
-                "error": "NOT_FOUND",
-                "message": msg
-            })),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
+        Err(ServiceError::NotFound(msg)) => {
+            Err(rate_limit_error(StatusCode::NOT_FOUND, "NOT_FOUND", msg))
+        }
+        Err(ServiceError::DatabaseError(msg)) => Err(rate_limit_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "DATABASE_ERROR",
-                "message": msg
-            })),
+            "DATABASE_ERROR",
+            msg,
         )),
-        Err(ServiceError::RedisError(msg)) => Err((
+        Err(ServiceError::RedisError(msg)) => Err(rate_limit_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "REDIS_ERROR",
-                "message": msg
-            })),
+            "REDIS_ERROR",
+            msg,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use serde_json::Value;
+    use sqlx::postgres::PgPoolOptions;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    use crate::config::{ConnectionsConfig, EveryAgent, NoOpConnectionHostHooks, OAuthOptions};
+    use crate::connections_router;
+    use crate::crypto::noop::NoOpCipher;
+    use crate::integration_compatibility::IntegrationCompatibility;
+
+    fn test_router() -> axum::Router {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(20))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+            .unwrap();
+        let sealed = crate::sealed::SealedCredentials::for_tests();
+        let config = ConnectionsConfig {
+            db_pool: pool,
+            redis_manager: None,
+            public_base_url: "https://api.example.com".to_string(),
+            oauth_complete_url: None,
+            http_client: reqwest::Client::new(),
+            cipher: Arc::new(NoOpCipher),
+            compatibility: Arc::new(IntegrationCompatibility::new(
+                std::collections::HashMap::new(),
+            )),
+            agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::default()),
+            connection_events: None,
+            oauth: OAuthOptions::default(),
+            agent_access: Arc::new(EveryAgent),
+            sealed,
+            host_hooks: Some(Arc::new(NoOpConnectionHostHooks)),
+        };
+        connections_router(config).layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut()
+                    .insert(crate::tenant::TenantId("acme".to_string()));
+                next.run(req).await
+            },
+        ))
+    }
+
+    #[tokio::test]
+    async fn rate_limit_error_responses_include_success_false_error_code_and_message() {
+        let app = test_router();
+
+        // 400 validation errors that fail before touching DB:
+        for (uri, expected_code) in [
+            ("/rate-limits?interval=bogus", "INVALID_INTERVAL"),
+            (
+                "/connections/c1/rate-limit-timeline?granularity=bogus",
+                "INVALID_GRANULARITY",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["success"], false, "{uri}: {body}");
+            assert_eq!(body["error"], expected_code, "{uri}: {body}");
+            assert_eq!(body["code"], expected_code, "{uri}: {body}");
+            assert!(
+                body["message"].as_str().is_some_and(|s| !s.is_empty()),
+                "{uri}: {body}"
+            );
+        }
+
+        // 500 database errors across all 4 routes:
+        for uri in [
+            "/rate-limits",
+            "/connections/c1/rate-limit-status",
+            "/connections/c1/rate-limit-timeline",
+            "/connections/c1/rate-limit-history",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{uri}");
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["success"], false, "{uri}: {body}");
+            assert_eq!(body["error"], "DATABASE_ERROR", "{uri}: {body}");
+            assert_eq!(body["code"], "DATABASE_ERROR", "{uri}: {body}");
+            assert!(
+                body["message"].as_str().is_some_and(|s| !s.is_empty()),
+                "{uri}: {body}"
+            );
+        }
     }
 }

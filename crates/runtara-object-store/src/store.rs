@@ -24,6 +24,14 @@ use runtara_object_model_core::bulk::{
     Slot, classify_slot, live_conflict_target, update_signature,
 };
 
+/// Per-table storage stats reported by [`ObjectStore::list_table_stats`].
+#[derive(Debug, Clone, Default)]
+pub struct TableStorageStats {
+    pub rows: i64,
+    pub size_bytes: i64,
+    pub last_written_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// A validated row destined for bulk insert: (generated id, payload map).
 type ValidatedRow = (String, serde_json::Map<String, serde_json::Value>);
 
@@ -438,6 +446,54 @@ impl ObjectStore {
         let rows = sqlx::query(&select_sql).fetch_all(&self.pool).await?;
 
         rows.iter().map(|row| self.row_to_schema(row)).collect()
+    }
+
+    /// Collect row counts, relation sizes, and latest write timestamps for all active tables.
+    pub async fn list_table_stats(&self) -> Result<HashMap<String, TableStorageStats>> {
+        let schemas = self.list_schemas().await?;
+        let mut stats = HashMap::with_capacity(schemas.len());
+        for schema in schemas {
+            let quoted = quote_identifier(&schema.table_name);
+            let regclass_exists: Option<String> =
+                sqlx::query_scalar("SELECT to_regclass($1)::text")
+                    .bind(&quoted)
+                    .fetch_one(&self.pool)
+                    .await?;
+            if regclass_exists.is_none() {
+                stats.insert(schema.id, TableStorageStats::default());
+                continue;
+            }
+            let size_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(pg_total_relation_size(to_regclass($1)), 0)::bigint",
+            )
+            .bind(&quoted)
+            .fetch_one(&self.pool)
+            .await?;
+
+            let where_clause = if self.config.soft_delete {
+                " WHERE deleted = FALSE"
+            } else {
+                ""
+            };
+            let count_sql = if self.config.auto_columns.updated_at {
+                format!("SELECT COUNT(*)::bigint, MAX(updated_at) FROM {quoted}{where_clause}")
+            } else if self.config.auto_columns.created_at {
+                format!("SELECT COUNT(*)::bigint, MAX(created_at) FROM {quoted}{where_clause}")
+            } else {
+                format!("SELECT COUNT(*)::bigint, NULL::timestamptz FROM {quoted}{where_clause}")
+            };
+            let (rows, last_written_at): (i64, Option<chrono::DateTime<chrono::Utc>>) =
+                sqlx::query_as(&count_sql).fetch_one(&self.pool).await?;
+            stats.insert(
+                schema.id,
+                TableStorageStats {
+                    rows,
+                    size_bytes,
+                    last_written_at,
+                },
+            );
+        }
+        Ok(stats)
     }
 
     /// Update a schema

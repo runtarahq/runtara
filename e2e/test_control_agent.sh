@@ -11,8 +11,8 @@
 #              and boot approves none: control is an ordinary composed agent.
 #
 #   2  MUTATIONS a workflow's send-signal step answers another run's open
-#              WaitForSignal request that opted in with action.key; the
-#              server is SIGKILLed while the sender sits in a durable Delay,
+#              wf/wait-for-signal request that opted in with :action :key;
+#              the server is SIGKILLed while the sender sits in a wf/delay,
 #              and the replay answers from its receipt instead of answering
 #              twice. Pausing a waiting run through the public API pauses it
 #              immediately; resuming a failed run is NotResumable; cancel and
@@ -22,11 +22,11 @@
 #
 #   3  START   a parent's control:start steps admit two children (labels
 #              `a` and `b`); the server is SIGKILLed while the parent sits
-#              in a durable Delay, and the replayed non-durable start returns
+#              in a wf/delay, and the replayed non-durable start returns
 #              the same child (replayed: true, one admission row). The parent
 #              then queries its children (query with callerChildren, get),
 #              pauses, resumes and cancels one and answers the other's
-#              WaitForSignal; the executions API filters by
+#              wf/wait-for-signal; the executions API filters by
 #              parentInstanceId. A reused label is CONTROL_LABEL_CONFLICT,
 #              and with MAX_CONCURRENT_EXECUTIONS=5 a fifth running child is
 #              CONTROL_CAPACITY_RATE_LIMITED (control's share is 4) while an
@@ -42,8 +42,8 @@
 #              a run and a never-launched outcome.
 #
 #   5  WAITS   parallel approvals: a parent starts Finance and Legal approval
-#              children (each a WaitForSignal) and waits on both with a
-#              WaitForInstances step (`all`); it parks without a runner slot
+#              children (each a wf/wait-for-signal) and waits on both with a
+#              wf/wait-for-instances step (`:all`); it parks without a runner slot
 #              (an outside trigger still runs), one answer does not wake it,
 #              the second does, in either order, and it finishes with both
 #              results in answer order; while parked its wait step reads
@@ -51,15 +51,15 @@
 #              and after the resume every step reports one row. Pausing a
 #              parked parent holds it while its children finish (D4); `any`
 #              with leave_running returns on the first answer and the sibling
-#              survives (D3); a timeoutMs deadline settles with what finished
+#              survives (D3); a :deadline-ms deadline settles with what finished
 #              and leaves the rest running; a SIGKILL restart while parked
 #              resumes; an empty target list settles `empty`, an unknown
 #              target is INSTANCE_WAIT_NOT_FOUND and a run that is not a
-#              child INSTANCE_WAIT_NOT_CHILD; a non-durable workflow, an
-#              onError or onWait placement and a bad literal are E028, E131
-#              and E133.
+#              child INSTANCE_WAIT_NOT_CHILD; a non-durable workflow, a
+#              wf/try handler or :on-wait placement and a non-positive
+#              literal :deadline-ms are E028, E131 and E147.
 #
-#   6  UPGRADE while a parent is parked on WaitForInstances, its compiled
+#   6  UPGRADE while a parent is parked on wf/wait-for-instances, its compiled
 #              package is aged past RUNTARA_IMAGE_CLEANUP_MAX_AGE_DAYS=1 and
 #              the control agent bundle is swapped for a version-bumped one
 #              (its digest differs; asserted); the restart's cleanup pass
@@ -150,6 +150,19 @@ crash_server() {
         kill -9 "${SERVER_PID}" 2>/dev/null || true
         wait "${SERVER_PID}" 2>/dev/null || true
         SERVER_PID=""
+        # A killed engine cannot leave the engine membership: its row stays
+        # live for its lease (30 s, docs/multiple-engines-plan.md), and an
+        # engine whose artifacts are on its own disk does not start beside a
+        # live peer. Restart once the lease has lapsed, as a supervisor
+        # restarting a crashed engine would.
+        local live
+        for _ in $(seq 1 45); do
+            live=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c \
+                "SELECT count(*) FROM engine_members WHERE last_seen > now() - interval '30 seconds'" \
+                2>/dev/null | tr -d '[:space:]')
+            [ "${live:-0}" = "0" ] && break
+            sleep 1
+        done
     fi
 }
 
@@ -231,19 +244,19 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}") echo "${st}"; return 0 ;; completed|failed|cancelled) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}") echo "${st}"; return 0 ;; finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
 }
 
-# Create a workflow, save `graph`, compile it, and echo "id version".
+# Create a workflow, save its Lisp `source`, compile it, and echo "id version".
 make_workflow() {
-    local name="$1" graph="$2" resp wf_id version
+    local name="$1" source="$2" resp wf_id version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"control e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf_id}/versions/${version}/compile" '{}' 900)
@@ -271,11 +284,27 @@ test_control() {
 # The test endpoint reports errors as "CODE: message".
 error_code() { jq -r '(.error // "") | split(":") | first'; }
 
-control_step() {
-    jq -n --arg id "$1" --arg cap "$2" --argjson mapping "$3" '{
-        id: $id, stepType: "Agent", agentId: "control", capabilityId: $cap,
-        maxRetries: 0, inputMapping: $mapping
-    }'
+# A workflow's Lisp source: name, :inputs map, `let` bindings, result map,
+# durable (default true). It may call runtara.core (wf), control and testkit.
+lisp_workflow() {
+    local name="$1" inputs="${2:-}" bindings="$3" result="${4:-}" durable="${5:-true}"
+    [ -n "${inputs}" ] || inputs='{}'
+    [ -n "${result}" ] || result='{}'
+    cat <<LISP
+(ns workflow.${name}
+  (:require [runtara.core :as wf]
+            [control :as control]
+            [testkit :as testkit]))
+
+(def config
+  {:name "${name}"
+   :durable ${durable}
+   :inputs ${inputs}})
+
+(defn run [data]
+  (let [${bindings}]
+    ${result}))
+LISP
 }
 
 echo "==============================================================="
@@ -312,68 +341,34 @@ if stage_enabled 1; then
     [ "${APPROVED}" = "0" ] || { print_error "Boot approved a control version: ${APPROVED} rows"; exit 1; }
 
     print_step "Creating the workflows control will read..."
-    DONE_GRAPH=$(jq -n '{
-        name: "control-done", durable: true, entryPoint: "finish",
-        steps: { finish: { id: "finish", stepType: "Finish",
-                           inputMapping: { total: { valueType: "immediate", value: 42 } } } },
-        executionPlan: [], variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    read -r DONE_WF _ <<< "$(make_workflow control-done "${DONE_GRAPH}")"
-    WAIT_GRAPH=$(jq -n '{
-        name: "control-waiting", durable: true, entryPoint: "approve",
-        steps: { approve: { id: "approve", stepType: "WaitForSignal", name: "Approve",
-                            pollIntervalMs: 500,
-                            responseSchema: { approved: { type: "boolean", required: true } },
-                            action: { key: "finance" } },
-                 finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [ { fromStep: "approve", toStep: "finish" } ],
-        variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    read -r WAIT_WF _ <<< "$(make_workflow control-waiting "${WAIT_GRAPH}")"
+    DONE_SOURCE=$(lisp_workflow control-done "" "" '{:total 42}')
+    read -r DONE_WF _ <<< "$(make_workflow control-done "${DONE_SOURCE}")"
+    WAIT_SOURCE=$(lisp_workflow control-waiting "" '
+        approve (wf/wait-for-signal {:name "Approve"
+                                     :response-schema {:approved {:type :boolean :required true}}
+                                     :action {:key "finance"}})')
+    read -r WAIT_WF _ <<< "$(make_workflow control-waiting "${WAIT_SOURCE}")"
 
     # A run reads itself and its child runs only (SYN-906): the reader starts
     # the runs it reads.
     print_step "A workflow reads its child runs through control..."
-    child_start() {
-        jq -n --arg id "$1" --arg wf "$2" '{
-            id: $id, stepType: "Agent", agentId: "control", capabilityId: "start",
-            maxRetries: 0, inputMapping: {
-                workflowId: { valueType: "reference", value: $wf },
-                runLabel: { valueType: "immediate", value: $id },
-                parentClosePolicy: { valueType: "immediate", value: "cancel" },
-                inputs: { valueType: "immediate", value: { data: {}, variables: {} } } } }'
-    }
-    GET_STEP=$(control_step get get '{"instanceId": {"valueType": "reference", "value": "steps.startDone.outputs.instanceId"}}')
-    QUERY_STEP=$(control_step query query '{
-        "workflowId": {"valueType": "reference", "value": "data.doneWorkflow"},
-        "statuses": {"valueType": "immediate", "value": ["completed"]},
-        "pageSize": {"valueType": "immediate", "value": 10}}')
-    SIGNALS_STEP=$(control_step signals list-pending-signals \
-        '{"instanceId": {"valueType": "reference", "value": "steps.startWaiting.outputs.instanceId"}}')
-    READER_GRAPH=$(jq -n --argjson get "${GET_STEP}" --argjson query "${QUERY_STEP}" \
-        --argjson signals "${SIGNALS_STEP}" \
-        --argjson startDone "$(child_start startDone data.doneWorkflow)" \
-        --argjson startWaiting "$(child_start startWaiting data.waitWorkflow)" \
-        '{
-            name: "control-reader", durable: true, entryPoint: "startDone",
-            steps: { startDone: $startDone, startWaiting: $startWaiting,
-                     settle: { id: "settle", stepType: "Delay", durationMs: { valueType: "immediate", value: 6000 } },
-                     get: $get, query: $query, signals: $signals,
-                     finish: { id: "finish", stepType: "Finish", inputMapping: {
-                         done: { valueType: "reference", value: "steps.startDone.outputs.instanceId" },
-                         waiting: { valueType: "reference", value: "steps.startWaiting.outputs.instanceId" },
-                         get: { valueType: "reference", value: "steps.get.outputs" },
-                         query: { valueType: "reference", value: "steps.query.outputs" },
-                         signals: { valueType: "reference", value: "steps.signals.outputs" } } } },
-            executionPlan: [ { fromStep: "startDone", toStep: "startWaiting" },
-                             { fromStep: "startWaiting", toStep: "settle" },
-                             { fromStep: "settle", toStep: "get" }, { fromStep: "get", toStep: "query" },
-                             { fromStep: "query", toStep: "signals" }, { fromStep: "signals", toStep: "finish" } ],
-            variables: {}, outputSchema: {},
-            inputSchema: { doneWorkflow: { type: "string", required: true },
-                           waitWorkflow: { type: "string", required: true } }
-        }')
-    read -r READER_WF READER_V <<< "$(make_workflow control-reader "${READER_GRAPH}")"
+    READER_SOURCE=$(lisp_workflow control-reader \
+        '{:doneWorkflow {:type :string :required true}
+            :waitWorkflow {:type :string :required true}}' '
+        startDone (control/start {:workflowId (:doneWorkflow data) :runLabel "startDone"
+                                  :parentClosePolicy "cancel" :inputs {:data {} :variables {}}}
+                                 {:max-retries 0})
+        startWaiting (control/start {:workflowId (:waitWorkflow data) :runLabel "startWaiting"
+                                     :parentClosePolicy "cancel" :inputs {:data {} :variables {}}}
+                                    {:max-retries 0})
+        settle (wf/delay 6000)
+        get (control/get {:instanceId (:instanceId startDone)} {:max-retries 0})
+        query (control/query {:workflowId (:doneWorkflow data) :statuses ["completed"] :pageSize 10}
+                             {:max-retries 0})
+        signals (control/list-pending-signals {:instanceId (:instanceId startWaiting)} {:max-retries 0})' \
+        '{:done (:instanceId startDone) :waiting (:instanceId startWaiting)
+     :get get :query query :signals signals}')
+    read -r READER_WF READER_V <<< "$(make_workflow control-reader "${READER_SOURCE}")"
     PINS=$(compiled_pins "${READER_WF}" "${READER_V}")
     case "${PINS}" in *builtin-artifacts*) print_error "The reader records a control pin: ${PINS}"; exit 1 ;; esac
     DATA=$(jq -nc --arg done "${DONE_WF}" --arg waiting "${WAIT_WF}" '{doneWorkflow: $done, waitWorkflow: $waiting}')
@@ -398,35 +393,21 @@ if stage_enabled 1; then
     print_step "Failures carry CONTROL_* codes..."
     OTHER=$(launch "${DONE_WF}")
     [ "$(wait_status "${OTHER}" completed 120)" = "completed" ] || { print_error "Top-level run did not complete: $(instance_row "${OTHER}")"; exit 1; }
-    PROBE_STEP=$(control_step get get '{"instanceId": {"valueType": "reference", "value": "data.target"}}')
-    PROBE_GRAPH=$(jq -n --argjson get "${PROBE_STEP}" \
-        '{
-            name: "control-probe", durable: true, entryPoint: "get",
-            steps: { get: $get, finish: { id: "finish", stepType: "Finish" } },
-            executionPlan: [ { fromStep: "get", toStep: "finish" } ],
-            variables: {}, outputSchema: {},
-            inputSchema: { target: { type: "string", required: true } }
-        }')
-    read -r PROBE_WF _ <<< "$(make_workflow control-probe "${PROBE_GRAPH}")"
+    PROBE_SOURCE=$(lisp_workflow control-probe '{:target {:type :string :required true}}' '
+        get (control/get {:instanceId (:target data)} {:max-retries 0})')
+    read -r PROBE_WF _ <<< "$(make_workflow control-probe "${PROBE_SOURCE}")"
     # Another run of the tenant, and a run that does not exist, read alike.
     for target in "${OTHER}" "no-such-run"; do
         PROBE=$(launch "${PROBE_WF}" "$(jq -nc --arg t "${target}" '{target: $t}')")
         [ "$(wait_status "${PROBE}" failed 120)" = "failed" ] || { print_error "Reading ${target} should fail: $(instance_row "${PROBE}")"; exit 1; }
         instance_row "${PROBE}" | grep -q "CONTROL_NOT_CHILD" || { print_error "Expected CONTROL_NOT_CHILD for ${target}: $(instance_row "${PROBE}")"; exit 1; }
     done
-    QUERY_PROBE_STEP=$(control_step query query '{
-        "pageSize": {"valueType": "reference", "value": "data.pageSize"},
-        "callerChildren": {"valueType": "reference", "value": "data.callerChildren"}}')
-    QUERY_GRAPH=$(jq -n --argjson query "${QUERY_PROBE_STEP}" \
-        '{
-            name: "control-query-probe", durable: true, entryPoint: "query",
-            steps: { query: $query, finish: { id: "finish", stepType: "Finish" } },
-            executionPlan: [ { fromStep: "query", toStep: "finish" } ],
-            variables: {}, outputSchema: {},
-            inputSchema: { pageSize: { type: "integer", required: true },
-                           callerChildren: { type: "boolean", required: true } }
-        }')
-    read -r QUERY_WF _ <<< "$(make_workflow control-query-probe "${QUERY_GRAPH}")"
+    QUERY_SOURCE=$(lisp_workflow control-query-probe \
+        '{:pageSize {:type :integer :required true}
+            :callerChildren {:type :boolean :required true}}' '
+        query (control/query {:pageSize (:pageSize data) :callerChildren (:callerChildren data)}
+                             {:max-retries 0})')
+    read -r QUERY_WF _ <<< "$(make_workflow control-query-probe "${QUERY_SOURCE}")"
     RUN=$(launch "${QUERY_WF}" '{"pageSize": 101, "callerChildren": false}')
     [ "$(wait_status "${RUN}" failed 120)" = "failed" ] || { print_error "pageSize 101 should fail: $(instance_row "${RUN}")"; exit 1; }
     instance_row "${RUN}" | grep -q "CONTROL_INVALID" || { print_error "Expected CONTROL_INVALID: $(instance_row "${RUN}")"; exit 1; }
@@ -452,43 +433,23 @@ if stage_enabled 2; then
         psql_quiet -d "${TEST_DB_RUNTIME}" -c \
             "SELECT state || '|' || request_id || '|' || COALESCE(operation_id, '') FROM instance_input_requests WHERE instance_id = '$1'"
     }
-    APPROVAL_GRAPH=$(jq -n '{
-        name: "control-approval", durable: true, entryPoint: "approve",
-        steps: { approve: { id: "approve", stepType: "WaitForSignal", name: "Approve",
-                            pollIntervalMs: 500,
-                            responseSchema: { approved: { type: "boolean", required: true } },
-                            action: { key: "finance" } },
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     decision: { valueType: "reference", value: "steps.approve.outputs" } } } },
-        executionPlan: [ { fromStep: "approve", toStep: "finish" } ],
-        variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    read -r APPROVAL_WF _ <<< "$(make_workflow control-approval "${APPROVAL_GRAPH}")"
+    APPROVAL_SOURCE=$(lisp_workflow control-approval "" '
+        approve (wf/wait-for-signal {:name "Approve"
+                                     :response-schema {:approved {:type :boolean :required true}}
+                                     :action {:key "finance"}})' '{:decision approve}')
+    read -r APPROVAL_WF _ <<< "$(make_workflow control-approval "${APPROVAL_SOURCE}")"
     APPROVER=$(launch "${APPROVAL_WF}")
     [ "$(wait_status "${APPROVER}" suspended 120)" = "suspended" ] || { print_error "Approver did not park: $(instance_row "${APPROVER}")"; exit 1; }
 
     print_step "Stage 2: a send-signal step answers the approver, then the server is SIGKILLed..."
     # The answer step is not durable, so every replay re-invokes it and only
     # the operation receipt keeps it from answering twice.
-    ANSWER_STEP=$(jq -n '{
-        id: "answer", stepType: "Agent", agentId: "control", capabilityId: "send-signal",
-        maxRetries: 0, durable: false, inputMapping: {
-            instanceId: { valueType: "reference", value: "data.target" },
-            signalId: { valueType: "immediate", value: "approve" },
-            actionKey: { valueType: "immediate", value: "finance" },
-            payload: { valueType: "immediate", value: { approved: true } } } }')
-    SENDER_GRAPH=$(jq -n --argjson answer "${ANSWER_STEP}" '{
-        name: "control-sender", durable: true, entryPoint: "answer",
-        steps: { answer: $answer,
-                 hold: { id: "hold", stepType: "Delay",
-                         durationMs: { valueType: "immediate", value: 8000 } },
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     answer: { valueType: "reference", value: "steps.answer.outputs" } } } },
-        executionPlan: [ { fromStep: "answer", toStep: "hold" }, { fromStep: "hold", toStep: "finish" } ],
-        variables: {}, outputSchema: {},
-        inputSchema: { target: { type: "string", required: true } }
-    }')
-    read -r SENDER_WF _ <<< "$(make_workflow control-sender "${SENDER_GRAPH}")"
+    SENDER_SOURCE=$(lisp_workflow control-sender '{:target {:type :string :required true}}' '
+        answer (control/send-signal {:instanceId (:target data) :signalId "approve" :actionKey "finance"
+                                     :payload {:approved true}}
+                                    {:max-retries 0 :durable false})
+        hold (wf/delay 8000)' '{:answer answer}')
+    read -r SENDER_WF _ <<< "$(make_workflow control-sender "${SENDER_SOURCE}")"
     SENDER=$(launch "${SENDER_WF}" "$(jq -nc --arg t "${APPROVER}" '{target: $t}')")
     ACCEPTED=""
     for _ in {1..60}; do
@@ -533,18 +494,9 @@ if stage_enabled 2; then
 
     print_step "Stage 2: lifecycle commands reach children only; the reserved prefix is refused..."
     for cap in cancel pause; do
-        STEP=$(jq -n --arg cap "${cap}" '{
-            id: "command", stepType: "Agent", agentId: "control", capabilityId: $cap,
-            maxRetries: 0, inputMapping: {
-                instanceId: { valueType: "reference", value: "data.target" } } }')
-        GRAPH=$(jq -n --argjson step "${STEP}" --arg name "control-${cap}-probe" '{
-            name: $name, durable: true, entryPoint: "command",
-            steps: { command: $step, finish: { id: "finish", stepType: "Finish" } },
-            executionPlan: [ { fromStep: "command", toStep: "finish" } ],
-            variables: {}, outputSchema: {},
-            inputSchema: { target: { type: "string", required: true } }
-        }')
-        read -r CMD_WF _ <<< "$(make_workflow "control-${cap}-probe" "${GRAPH}")"
+        CMD_SOURCE=$(lisp_workflow "control-${cap}-probe" '{:target {:type :string :required true}}' "
+        command (control/${cap} {:instanceId (:target data)} {:max-retries 0})")
+        read -r CMD_WF _ <<< "$(make_workflow "control-${cap}-probe" "${CMD_SOURCE}")"
         RUN=$(launch "${CMD_WF}" "$(jq -nc --arg t "${PAUSED}" '{target: $t}')")
         [ "$(wait_status "${RUN}" failed 120)" = "failed" ] || { print_error "${cap} of a non-child should fail: $(instance_row "${RUN}")"; exit 1; }
         instance_row "${RUN}" | grep -q "CONTROL_NOT_CHILD" || { print_error "Expected CONTROL_NOT_CHILD from ${cap}: $(instance_row "${RUN}")"; exit 1; }
@@ -555,7 +507,7 @@ if stage_enabled 2; then
     [ "${CODE}" = "CONTROL_REQUIRES_INSTANCE" ] || { print_error "A test invocation of pause should need a run, got '${CODE}'"; exit 1; }
     RESP=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
         -d '{}' "${API}/workflows/instances/${FAILED_RUN}/resume")
-    [ "${RESP}" = "400" ] || { print_error "Resuming a failed run should be 400 NotResumable, got ${RESP}"; exit 1; }
+    [ "${RESP}" = "409" ] || { print_error "Resuming a failed run should be 409 not_paused, got ${RESP}"; exit 1; }
     OPEN=$(launch "${APPROVAL_WF}")
     [ "$(wait_status "${OPEN}" suspended 120)" = "suspended" ] || { print_error "Run did not park: $(instance_row "${OPEN}")"; exit 1; }
     OPEN_REQUEST=$(input_request "${OPEN}" | cut -d'|' -f2)
@@ -580,75 +532,40 @@ if stage_enabled 3; then
             "SELECT instance_id FROM execution_requests WHERE tenant_id = '${TENANT}' AND parent_instance_id = '$1' AND run_label = '$2'"
     }
     start_step() {
-        # id, workflow reference, label, policy, durable
-        jq -n --arg id "$1" --arg label "$3" --arg policy "$4" --argjson durable "$5" --arg wf "$2" '{
-            id: $id, stepType: "Agent", agentId: "control", capabilityId: "start",
-            maxRetries: 0, durable: $durable, inputMapping: {
-                workflowId: { valueType: "reference", value: $wf },
-                runLabel: { valueType: "immediate", value: $label },
-                parentClosePolicy: { valueType: "immediate", value: $policy },
-                inputs: { valueType: "immediate", value: { data: { n: 1 }, variables: {} } } } }'
+        # id, workflow expression, label, policy, durable: a `let` binding
+        cat <<LISP
+        $1 (control/start {:workflowId $2 :runLabel "$3" :parentClosePolicy "$4"
+                           :inputs {:data {:n 1} :variables {}}}
+                          {:max-retries 0 :durable $5})
+LISP
     }
-    CHILD_GRAPH=$(jq -n '{
-        name: "control-child", durable: true, entryPoint: "approve",
-        steps: { approve: { id: "approve", stepType: "WaitForSignal", name: "Approve",
-                            pollIntervalMs: 500,
-                            responseSchema: { approved: { type: "boolean", required: true } } },
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     decision: { valueType: "reference", value: "steps.approve.outputs" } } } },
-        executionPlan: [ { fromStep: "approve", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: { n: { type: "integer" } }
-    }')
-    read -r CHILD_WF _ <<< "$(make_workflow control-child "${CHILD_GRAPH}")"
+    CHILD_SOURCE=$(lisp_workflow control-child '{:n {:type :integer}}' '
+        approve (wf/wait-for-signal {:name "Approve"
+                                     :response-schema {:approved {:type :boolean :required true}}})' \
+        '{:decision approve}')
+    read -r CHILD_WF _ <<< "$(make_workflow control-child "${CHILD_SOURCE}")"
 
     print_step "Stage 3: a parent starts two children, then the server is SIGKILLed..."
     # startA is not durable, so the replay after the crash re-invokes it and
     # only the admission's idempotency keeps it from starting a second child.
     # `settle` runs after the restart, so the children have launched and
-    # parked on their WaitForSignal before the parent commands them.
-    STEPS=$(jq -n \
-        --argjson a "$(start_step startA data.child a cancel false)" \
-        --argjson b "$(start_step startB data.child b leave_running true)" \
-        '{
-            startA: $a, startB: $b,
-            hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 8000 } },
-            settle: { id: "settle", stepType: "Delay", durationMs: { valueType: "immediate", value: 8000 } },
-            query: { id: "query", stepType: "Agent", agentId: "control", capabilityId: "query", maxRetries: 0,
-                     inputMapping: { callerChildren: { valueType: "immediate", value: true },
-                                     pageSize: { valueType: "immediate", value: 10 } } },
-            getA: { id: "getA", stepType: "Agent", agentId: "control", capabilityId: "get", maxRetries: 0,
-                    inputMapping: { instanceId: { valueType: "reference", value: "steps.startA.outputs.instanceId" } } },
-            pauseA: { id: "pauseA", stepType: "Agent", agentId: "control", capabilityId: "pause", maxRetries: 0,
-                      inputMapping: { instanceId: { valueType: "reference", value: "steps.startA.outputs.instanceId" } } },
-            resumeA: { id: "resumeA", stepType: "Agent", agentId: "control", capabilityId: "resume", maxRetries: 0,
-                       inputMapping: { instanceId: { valueType: "reference", value: "steps.startA.outputs.instanceId" } } },
-            signalB: { id: "signalB", stepType: "Agent", agentId: "control", capabilityId: "send-signal", maxRetries: 0,
-                       inputMapping: { instanceId: { valueType: "reference", value: "steps.startB.outputs.instanceId" },
-                                       signalId: { valueType: "immediate", value: "approve" },
-                                       payload: { valueType: "immediate", value: { approved: true } } } },
-            cancelA: { id: "cancelA", stepType: "Agent", agentId: "control", capabilityId: "cancel", maxRetries: 0,
-                       inputMapping: { instanceId: { valueType: "reference", value: "steps.startA.outputs.instanceId" },
-                                       graceMs: { valueType: "immediate", value: 0 } } },
-            finish: { id: "finish", stepType: "Finish", inputMapping: {
-                startA: { valueType: "reference", value: "steps.startA.outputs" },
-                startB: { valueType: "reference", value: "steps.startB.outputs" },
-                query: { valueType: "reference", value: "steps.query.outputs" },
-                getA: { valueType: "reference", value: "steps.getA.outputs" },
-                pauseA: { valueType: "reference", value: "steps.pauseA.outputs" },
-                resumeA: { valueType: "reference", value: "steps.resumeA.outputs" },
-                signalB: { valueType: "reference", value: "steps.signalB.outputs" },
-                cancelA: { valueType: "reference", value: "steps.cancelA.outputs" } } }
-        }')
-    PARENT_GRAPH=$(jq -n --argjson steps "${STEPS}" '{
-        name: "control-parent", durable: true, entryPoint: "startA", steps: $steps,
-        executionPlan: [ { fromStep: "startA", toStep: "startB" }, { fromStep: "startB", toStep: "hold" },
-                         { fromStep: "hold", toStep: "settle" }, { fromStep: "settle", toStep: "query" }, { fromStep: "query", toStep: "getA" },
-                         { fromStep: "getA", toStep: "pauseA" }, { fromStep: "pauseA", toStep: "resumeA" },
-                         { fromStep: "resumeA", toStep: "signalB" }, { fromStep: "signalB", toStep: "cancelA" },
-                         { fromStep: "cancelA", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: { child: { type: "string", required: true } }
-    }')
-    read -r PARENT_WF _ <<< "$(make_workflow control-parent "${PARENT_GRAPH}")"
+    # parked on their wf/wait-for-signal before the parent commands them.
+    PARENT_SOURCE=$(lisp_workflow control-parent '{:child {:type :string :required true}}' "
+$(start_step startA '(:child data)' a cancel false)
+$(start_step startB '(:child data)' b leave_running true)
+        hold (wf/delay 8000)
+        settle (wf/delay 8000)
+        query (control/query {:callerChildren true :pageSize 10} {:max-retries 0})
+        getA (control/get {:instanceId (:instanceId startA)} {:max-retries 0})
+        pauseA (control/pause {:instanceId (:instanceId startA)} {:max-retries 0})
+        resumeA (control/resume {:instanceId (:instanceId startA)} {:max-retries 0})
+        signalB (control/send-signal {:instanceId (:instanceId startB) :signalId \"approve\"
+                                      :payload {:approved true}}
+                                     {:max-retries 0})
+        cancelA (control/cancel {:instanceId (:instanceId startA) :graceMs 0} {:max-retries 0})" \
+        '{:startA startA :startB startB :query query :getA getA
+     :pauseA pauseA :resumeA resumeA :signalB signalB :cancelA cancelA}')
+    read -r PARENT_WF _ <<< "$(make_workflow control-parent "${PARENT_SOURCE}")"
     PARENT=$(launch "${PARENT_WF}" "$(jq -nc --arg c "${CHILD_WF}" '{child: $c}')")
     for _ in {1..60}; do
         [ "$(children_of "${PARENT}")" = "2" ] && break
@@ -659,7 +576,7 @@ if stage_enabled 3; then
     CHILD_B=$(child_labelled "${PARENT}" b)
     echo "  parent=${PARENT} a=${CHILD_A} b=${CHILD_B}"
     # Crash once both children have launched and parked, while the parent is
-    # still in its durable Delay.
+    # still in its wf/delay.
     for child in "${CHILD_A}" "${CHILD_B}"; do
         [ "$(wait_status "${child}" suspended 60)" = "suspended" ] || { print_error "Child ${child} did not launch and park: $(instance_row "${child}")"; exit 1; }
     done
@@ -697,15 +614,10 @@ if stage_enabled 3; then
     print_success "query/get see the children; pause, resume, cancel and send-signal reached them; the API filters by parent ✓"
 
     print_step "Stage 3: a reused label conflicts..."
-    DUP_GRAPH=$(jq -n \
-        --argjson one "$(start_step one data.child dup cancel true)" \
-        --argjson two "$(start_step two data.child dup cancel true)" '{
-        name: "control-duplicate-label", durable: true, entryPoint: "one",
-        steps: { one: $one, two: $two, finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [ { fromStep: "one", toStep: "two" }, { fromStep: "two", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: { child: { type: "string", required: true } }
-    }')
-    read -r DUP_WF _ <<< "$(make_workflow control-duplicate-label "${DUP_GRAPH}")"
+    DUP_SOURCE=$(lisp_workflow control-duplicate-label '{:child {:type :string :required true}}' "
+$(start_step one '(:child data)' dup cancel true)
+$(start_step two '(:child data)' dup cancel true)")
+    read -r DUP_WF _ <<< "$(make_workflow control-duplicate-label "${DUP_SOURCE}")"
     DUP=$(launch "${DUP_WF}" "$(jq -nc --arg c "${CHILD_WF}" '{child: $c}')")
     [ "$(wait_status "${DUP}" failed 120)" = "failed" ] || { print_error "A reused label should fail the run: $(instance_row "${DUP}")"; exit 1; }
     instance_row "${DUP}" | grep -q "CONTROL_LABEL_CONFLICT" || { print_error "Expected CONTROL_LABEL_CONFLICT: $(instance_row "${DUP}")"; exit 1; }
@@ -714,36 +626,19 @@ if stage_enabled 3; then
 
     print_step "Stage 3: control's children hold at most their share (4 of 5)..."
     # A child that keeps running (an in-process agent sleep, not a parked
-    # Delay), so it holds its slot while the parent starts the next one.
-    BUSY_GRAPH=$(jq -n '{
-        name: "control-busy", durable: true, entryPoint: "busy",
-        steps: { busy: { id: "busy", stepType: "Agent", agentId: "utils", capabilityId: "delay-in-ms",
-                         maxRetries: 0, inputMapping: { delay_value: { valueType: "immediate", value: 20000 } } },
-                 finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [ { fromStep: "busy", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: { n: { type: "integer" } }
-    }')
-    read -r BUSY_WF _ <<< "$(make_workflow control-busy "${BUSY_GRAPH}")"
-    FAN_STEPS='{}'
-    FAN_PLAN='[]'
+    # wf/delay), so it holds its slot while the parent starts the next one.
+    BUSY_SOURCE=$(lisp_workflow control-busy '{:n {:type :integer}}' '
+        busy (testkit/delay-in-ms {:delay_value 20000} {:max-retries 0})')
+    read -r BUSY_WF _ <<< "$(make_workflow control-busy "${BUSY_SOURCE}")"
+    FAN_BINDINGS=""
     for i in 1 2 3 4 5; do
-        FAN_STEPS=$(echo "${FAN_STEPS}" | jq --argjson step "$(start_step "s${i}" data.child "busy-${i}" leave_running true)" --arg id "s${i}" '. + {($id): $step}')
-        next="s$((i + 1))"; [ "${i}" = "5" ] && next="finish"
-        FAN_PLAN=$(echo "${FAN_PLAN}" | jq --arg from "s${i}" --arg to "${next}" '. + [{fromStep: $from, toStep: $to}]')
+        FAN_BINDINGS="${FAN_BINDINGS}
+$(start_step "s${i}" '(:child data)' "busy-${i}" leave_running true)"
     done
-    FAN_GRAPH=$(jq -n --argjson steps "${FAN_STEPS}" --argjson plan "${FAN_PLAN}" '{
-        name: "control-fan-out", durable: true, entryPoint: "s1",
-        steps: ($steps + { finish: { id: "finish", stepType: "Finish" } }),
-        executionPlan: $plan, variables: {}, outputSchema: {},
-        inputSchema: { child: { type: "string", required: true } }
-    }')
-    read -r FAN_WF _ <<< "$(make_workflow control-fan-out "${FAN_GRAPH}")"
-    OUTSIDE_GRAPH=$(jq -n '{
-        name: "control-outside", durable: true, entryPoint: "finish",
-        steps: { finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [], variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    read -r OUTSIDE_WF _ <<< "$(make_workflow control-outside "${OUTSIDE_GRAPH}")"
+    FAN_SOURCE=$(lisp_workflow control-fan-out '{:child {:type :string :required true}}' "${FAN_BINDINGS}")
+    read -r FAN_WF _ <<< "$(make_workflow control-fan-out "${FAN_SOURCE}")"
+    OUTSIDE_SOURCE=$(lisp_workflow control-outside "" "")
+    read -r OUTSIDE_WF _ <<< "$(make_workflow control-outside "${OUTSIDE_SOURCE}")"
     FAN=$(launch "${FAN_WF}" "$(jq -nc --arg c "${BUSY_WF}" '{child: $c}')")
     [ "$(wait_status "${FAN}" failed 120)" = "failed" ] || { print_error "The fifth child should not fit: $(instance_row "${FAN}")"; exit 1; }
     instance_row "${FAN}" | grep -q "CONTROL_CAPACITY_RATE_LIMITED" || { print_error "Expected CONTROL_CAPACITY_RATE_LIMITED: $(instance_row "${FAN}")"; exit 1; }
@@ -764,19 +659,16 @@ if stage_enabled 4; then
             "SELECT instance_id FROM execution_requests WHERE tenant_id = '${TENANT}' AND parent_instance_id = '$1' AND run_label = '$2'"
     }
     own_start_step() {
-        # id, label, policy
-        jq -n --arg id "$1" --arg label "$2" --arg policy "$3" '{
-            id: $id, stepType: "Agent", agentId: "control", capabilityId: "start",
-            maxRetries: 0, durable: true, inputMapping: {
-                workflowId: { valueType: "reference", value: "data.child" },
-                runLabel: { valueType: "immediate", value: $label },
-                parentClosePolicy: { valueType: "immediate", value: $policy },
-                inputs: { valueType: "immediate", value: { data: {}, variables: {} } } } }'
+        # id, label, policy: a `let` binding
+        cat <<LISP
+        $1 (control/start {:workflowId (:child data) :runLabel "$2" :parentClosePolicy "$3"
+                           :inputs {:data {} :variables {}}}
+                          {:max-retries 0 :durable true})
+LISP
     }
     own_get_step() {
-        jq -n --arg id "$1" --arg ref "$2" '{
-            id: $id, stepType: "Agent", agentId: "control", capabilityId: "get", maxRetries: 0,
-            inputMapping: { instanceId: { valueType: "reference", value: $ref } } }'
+        # id, instance id expression: a `let` binding
+        echo "        $1 (control/get {:instanceId $2} {:max-retries 0})"
     }
     # control:get of a run through the test endpoint; echoes its status.
     # control:get of a run through the (rate-limited) test endpoint; echoes
@@ -805,18 +697,18 @@ if stage_enabled 4; then
         while [ "$(date +%s)" -lt "${deadline}" ]; do
             st=$(instance_status "${id}")
             [ "${st}" = "cancelled" ] && return 0
-            case "${st}" in completed|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
+            case "${st}" in finished|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
             no_running_not_started "${id}"
             sleep 2
         done
         print_error "Child ${id} was not cancelled: $(instance_row "${id}")"; exit 1
     }
     make_workflow_uncompiled() {
-        local name="$1" graph="$2" resp wf_id
+        local name="$1" source="$2" resp wf_id
         resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"control e2e\"}")
         wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
         [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-        resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+        resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
         [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
         echo "${wf_id}"
     }
@@ -828,33 +720,20 @@ if stage_enabled 4; then
         sleep 1
     done
 
-    OWNED_GRAPH=$(jq -n '{
-        name: "control-owned", durable: true, entryPoint: "approve",
-        steps: { approve: { id: "approve", stepType: "WaitForSignal", name: "Approve",
-                            pollIntervalMs: 500,
-                            responseSchema: { approved: { type: "boolean", required: true } } },
-                 finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [ { fromStep: "approve", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: {}
-    }')
-    read -r OWNED_WF _ <<< "$(make_workflow control-owned "${OWNED_GRAPH}")"
+    OWNED_SOURCE=$(lisp_workflow control-owned "" '
+        approve (wf/wait-for-signal {:name "Approve"
+                                     :response-schema {:approved {:type :boolean :required true}}})')
+    read -r OWNED_WF _ <<< "$(make_workflow control-owned "${OWNED_SOURCE}")"
     CHILD_DATA=$(jq -nc --arg c "${OWNED_WF}" '{child: $c, missing: "no-such-run"}')
-    PARENT_INPUTS='{"child": {"type": "string", "required": true}, "missing": {"type": "string", "required": true}}'
+    PARENT_INPUTS='{:child {:type :string :required true} :missing {:type :string :required true}}'
 
     print_step "Stage 4: a parent fails; its cancel child follows, its leave_running child stays..."
-    STEPS=$(jq -n \
-        --argjson c "$(own_start_step startC c cancel)" \
-        --argjson l "$(own_start_step startL l leave_running)" \
-        --argjson boom "$(own_get_step boom data.missing)" '{
-        startC: $c, startL: $l, boom: $boom,
-        hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 4000 } },
-        finish: { id: "finish", stepType: "Finish" } }')
-    FAILING_GRAPH=$(jq -n --argjson steps "${STEPS}" --argjson inputs "${PARENT_INPUTS}" '{
-        name: "control-failing-parent", durable: true, entryPoint: "startC", steps: $steps,
-        executionPlan: [ { fromStep: "startC", toStep: "startL" }, { fromStep: "startL", toStep: "hold" },
-                         { fromStep: "hold", toStep: "boom" }, { fromStep: "boom", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: $inputs }')
-    read -r FAILING_WF _ <<< "$(make_workflow control-failing-parent "${FAILING_GRAPH}")"
+    FAILING_SOURCE=$(lisp_workflow control-failing-parent "${PARENT_INPUTS}" "
+$(own_start_step startC c cancel)
+$(own_start_step startL l leave_running)
+        hold (wf/delay 4000)
+$(own_get_step boom '(:missing data)')")
+    read -r FAILING_WF _ <<< "$(make_workflow control-failing-parent "${FAILING_SOURCE}")"
     P_FAIL=$(launch "${FAILING_WF}" "${CHILD_DATA}")
     for _ in {1..60}; do [ -n "$(labelled_child "${P_FAIL}" l)" ] && break; sleep 0.5; done
     C_FAIL=$(labelled_child "${P_FAIL}" c); L_FAIL=$(labelled_child "${P_FAIL}" l)
@@ -871,23 +750,13 @@ if stage_enabled 4; then
     print_success "Parent failed: the cancel child was cancelled (parent ${P_FAIL} terminated (failed)) ✓"
 
     print_step "Stage 4: a parent completes; its cancel child follows..."
-    STEPS=$(jq -n \
-        --argjson c "$(own_start_step startC c cancel)" \
-        --argjson l "$(own_start_step startL l leave_running)" \
-        --argjson getC "$(own_get_step getC steps.startC.outputs.instanceId)" \
-        --argjson getL "$(own_get_step getL steps.startL.outputs.instanceId)" '{
-        startC: $c, startL: $l, getC: $getC, getL: $getL,
-        hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 4000 } },
-        finish: { id: "finish", stepType: "Finish", inputMapping: {
-            getC: { valueType: "reference", value: "steps.getC.outputs" },
-            getL: { valueType: "reference", value: "steps.getL.outputs" } } } }')
-    DONE_PARENT_GRAPH=$(jq -n --argjson steps "${STEPS}" --argjson inputs "${PARENT_INPUTS}" '{
-        name: "control-completing-parent", durable: true, entryPoint: "startC", steps: $steps,
-        executionPlan: [ { fromStep: "startC", toStep: "startL" }, { fromStep: "startL", toStep: "hold" },
-                         { fromStep: "hold", toStep: "getC" }, { fromStep: "getC", toStep: "getL" },
-                         { fromStep: "getL", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: $inputs }')
-    read -r DONE_PARENT_WF _ <<< "$(make_workflow control-completing-parent "${DONE_PARENT_GRAPH}")"
+    DONE_PARENT_SOURCE=$(lisp_workflow control-completing-parent "${PARENT_INPUTS}" "
+$(own_start_step startC c cancel)
+$(own_start_step startL l leave_running)
+        hold (wf/delay 4000)
+$(own_get_step getC '(:instanceId startC)')
+$(own_get_step getL '(:instanceId startL)')" '{:getC getC :getL getL}')
+    read -r DONE_PARENT_WF _ <<< "$(make_workflow control-completing-parent "${DONE_PARENT_SOURCE}")"
     P_DONE=$(launch "${DONE_PARENT_WF}" "${CHILD_DATA}")
     [ "$(wait_status "${P_DONE}" completed 120)" = "completed" ] || { print_error "The parent should complete: $(instance_row "${P_DONE}")"; exit 1; }
     OUT=$(instance_output "${P_DONE}")
@@ -899,15 +768,10 @@ if stage_enabled 4; then
     print_success "Parent completed: the cancel child was cancelled; the parent never read a live child as not-started ✓"
 
     print_step "Stage 4: the parent ends while the server is down (SIGKILL)..."
-    STEPS=$(jq -n --argjson c "$(own_start_step startC c cancel)" '{
-        startC: $c,
-        hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 120000 } },
-        finish: { id: "finish", stepType: "Finish" } }')
-    CRASH_GRAPH=$(jq -n --argjson steps "${STEPS}" --argjson inputs "${PARENT_INPUTS}" '{
-        name: "control-crashing-parent", durable: true, entryPoint: "startC", steps: $steps,
-        executionPlan: [ { fromStep: "startC", toStep: "hold" }, { fromStep: "hold", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: $inputs }')
-    read -r CRASH_WF _ <<< "$(make_workflow control-crashing-parent "${CRASH_GRAPH}")"
+    CRASH_SOURCE=$(lisp_workflow control-crashing-parent "${PARENT_INPUTS}" "
+$(own_start_step startC c cancel)
+        hold (wf/delay 120000)")
+    read -r CRASH_WF _ <<< "$(make_workflow control-crashing-parent "${CRASH_SOURCE}")"
     P_CRASH=$(launch "${CRASH_WF}" "${CHILD_DATA}")
     for _ in {1..60}; do [ -n "$(labelled_child "${P_CRASH}" c)" ] && break; sleep 0.5; done
     C_CRASH=$(labelled_child "${P_CRASH}" c)
@@ -926,28 +790,18 @@ if stage_enabled 4; then
     print_success "After a SIGKILL restart the cascade cancelled the child; leave_running children survived ✓"
 
     print_step "Stage 4: a child held in admission is cancelled there and never runs..."
-    HELD_GRAPH=$(jq -n '{
-        name: "control-held", durable: true, entryPoint: "finish",
-        steps: { finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [], variables: {}, inputSchema: {}, outputSchema: {} }')
-    STEPS=$(jq -n \
-        --argjson h "$(own_start_step startH h cancel)" \
-        --argjson boom "$(own_get_step boom data.missing)" '{
-        startH: $h, boom: $boom,
-        hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 3000 } },
-        finish: { id: "finish", stepType: "Finish" } }')
-    HOLD_GRAPH=$(jq -n --argjson steps "${STEPS}" --argjson inputs "${PARENT_INPUTS}" '{
-        name: "control-holding-parent", durable: true, entryPoint: "startH", steps: $steps,
-        executionPlan: [ { fromStep: "startH", toStep: "hold" }, { fromStep: "hold", toStep: "boom" },
-                         { fromStep: "boom", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: $inputs }')
-    read -r HOLD_WF _ <<< "$(make_workflow control-holding-parent "${HOLD_GRAPH}")"
+    HELD_SOURCE=$(lisp_workflow control-held "" "")
+    HOLD_SOURCE=$(lisp_workflow control-holding-parent "${PARENT_INPUTS}" "
+$(own_start_step startH h cancel)
+        hold (wf/delay 3000)
+$(own_get_step boom '(:missing data)')")
+    read -r HOLD_WF _ <<< "$(make_workflow control-holding-parent "${HOLD_SOURCE}")"
     # With compilations off the held child's workflow, saved only now, can
     # never compile, so it stays in admission (retried as not compiled yet)
     # while its parent runs and fails.
     crash_server
     SERVER_EXTRA_ENV="MAX_CONCURRENT_COMPILATIONS=0" start_server
-    HELD_WF=$(make_workflow_uncompiled control-held "${HELD_GRAPH}")
+    HELD_WF=$(make_workflow_uncompiled control-held "${HELD_SOURCE}")
     P_HOLD=$(launch "${HOLD_WF}" "$(jq -nc --arg c "${HELD_WF}" '{child: $c, missing: "no-such-run"}')")
     [ "$(wait_status "${P_HOLD}" failed 120)" = "failed" ] || { print_error "The holding parent should fail: $(instance_row "${P_HOLD}")"; exit 1; }
     H=$(labelled_child "${P_HOLD}" h)
@@ -975,7 +829,7 @@ fi
 
 if stage_enabled 5 || stage_enabled 6; then
     # -----------------------------------------------------------------------
-    # Stage 5: parallel approvals through WaitForInstances (its workflows and
+    # Stage 5: parallel approvals through wf/wait-for-instances (its workflows and
     # helpers also serve stage 6).
     # -----------------------------------------------------------------------
     labelled() {
@@ -994,7 +848,7 @@ if stage_enabled 5 || stage_enabled 6; then
         psql_quiet -d "${TEST_DB_RUNTIME}" -c \
             "SELECT count(*) FROM instances WHERE tenant_id = '${TENANT}' AND status IN ('pending', 'running')"
     }
-    # Answer a child's open WaitForSignal request through the public API.
+    # Answer a child's open wf/wait-for-signal request through the public API.
     answer() {
         local child="$1" approved="$2" request resp
         request=""
@@ -1009,47 +863,31 @@ if stage_enabled 5 || stage_enabled 6; then
         [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Answering ${child} failed: ${resp}"; exit 1; }
     }
     approvals_step() {
-        # id, label, policy
-        jq -n --arg id "$1" --arg label "$2" --arg policy "$3" '{
-            id: $id, stepType: "Agent", agentId: "control", capabilityId: "start",
-            maxRetries: 0, durable: true, inputMapping: {
-                workflowId: { valueType: "reference", value: "data.approver" },
-                runLabel: { valueType: "immediate", value: $label },
-                parentClosePolicy: { valueType: "immediate", value: $policy },
-                inputs: { valueType: "immediate", value: { data: {}, variables: {} } } } }'
+        # id, label, policy: a `let` binding
+        cat <<LISP
+        $1 (control/start {:workflowId (:approver data) :runLabel "$2" :parentClosePolicy "$3"
+                           :inputs {:data {} :variables {}}}
+                          {:max-retries 0 :durable true})
+LISP
     }
     # A parent that starts the Finance and Legal approvals, then waits on
-    # both with a WaitForInstances step; `timed` adds a 25 s timeoutMs and
-    # `read` a control:get of finance after the wake.
-    approvals_graph() {
+    # both with a wf/wait-for-instances step; `timed` adds a 25 s
+    # :deadline-ms and `read` a control:get of finance after the wake.
+    approvals_source() {
         # name, policy, mode, timed, read
-        jq -n --arg name "$1" --argjson finance "$(approvals_step finance finance "$2")" \
-            --argjson legal "$(approvals_step legal legal "$2")" --arg mode "$3" --argjson timed "$4" \
-            --argjson read "${5:-false}" '
-            ({ id: "wait", stepType: "WaitForInstances", name: "Wait for approvals",
-               instanceIds: { valueType: "composite", value: [
-                   { valueType: "reference", value: "steps.finance.outputs.instanceId" },
-                   { valueType: "reference", value: "steps.legal.outputs.instanceId" } ] },
-               mode: $mode }
-             + (if $timed then { timeoutMs: { valueType: "immediate", value: 25000 } } else {} end)) as $wait
-            | {
-            name: $name, durable: true, entryPoint: "finance",
-            steps: ({ finance: $finance, legal: $legal, wait: $wait,
-                     finish: { id: "finish", stepType: "Finish", inputMapping: ({
-                         result: { valueType: "reference", value: "steps.wait.outputs" },
-                         finance: { valueType: "reference", value: "steps.finance.outputs.instanceId" },
-                         legal: { valueType: "reference", value: "steps.legal.outputs.instanceId" } }
-                         + (if $read then { read: { valueType: "reference", value: "steps.read.outputs" } } else {} end)) } }
-                    + (if $read then { read: { id: "read", stepType: "Agent", agentId: "control", capabilityId: "get",
-                         maxRetries: 0, inputMapping: {
-                             instanceId: { valueType: "reference", value: "steps.finance.outputs.instanceId" } } } }
-                       else {} end)),
-            executionPlan: ([ { fromStep: "finance", toStep: "legal" }, { fromStep: "legal", toStep: "wait" } ]
-                            + (if $read then [ { fromStep: "wait", toStep: "read" }, { fromStep: "read", toStep: "finish" } ]
-                               else [ { fromStep: "wait", toStep: "finish" } ] end)),
-            variables: {}, outputSchema: {},
-            inputSchema: { approver: { type: "string", required: true } }
-        }'
+        local deadline="" read_binding="" read_result=""
+        [ "$4" = "true" ] && deadline=" :deadline-ms 25000"
+        if [ "${5:-false}" = "true" ]; then
+            read_binding="
+        read (control/get {:instanceId (:instanceId finance)} {:max-retries 0})"
+            read_result=" :read read"
+        fi
+        lisp_workflow "$1" '{:approver {:type :string :required true}}' "
+$(approvals_step finance finance "$2")
+$(approvals_step legal legal "$2")
+        wait (wf/wait-for-instances [(:instanceId finance) (:instanceId legal)]
+                                    {:name \"Wait for approvals\" :mode :$3${deadline}})${read_binding}" \
+            "{:result wait :finance (:instanceId finance) :legal (:instanceId legal)${read_result}}"
     }
     # Launch a parent; wait until it parks on both approvals; echo "parent finance legal".
     parked_parent() {
@@ -1073,20 +911,14 @@ if stage_enabled 5 || stage_enabled 6; then
     # Earlier stages leave children holding control's share for a while.
     for _ in {1..120}; do [ "$(busy_runs)" = "0" ] && break; sleep 1; done
 
-    APPROVER_GRAPH=$(jq -n '{
-        name: "control-approver", durable: true, entryPoint: "approve",
-        steps: { approve: { id: "approve", stepType: "WaitForSignal", name: "Approve",
-                            pollIntervalMs: 500,
-                            responseSchema: { approved: { type: "boolean", required: true } } },
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     decision: { valueType: "reference", value: "steps.approve.outputs" } } } },
-        executionPlan: [ { fromStep: "approve", toStep: "finish" } ],
-        variables: {}, outputSchema: {}, inputSchema: {}
-    }')
-    read -r APPROVER_WF _ <<< "$(make_workflow control-approver "${APPROVER_GRAPH}")"
-    read -r ALL_WF _ <<< "$(make_workflow control-approvals-all "$(approvals_graph control-approvals-all cancel all false)")"
-    read -r ANY_WF _ <<< "$(make_workflow control-approvals-any "$(approvals_graph control-approvals-any leave_running any false)")"
-    read -r TIMED_WF _ <<< "$(make_workflow control-approvals-timed "$(approvals_graph control-approvals-timed leave_running all true)")"
+    APPROVER_SOURCE=$(lisp_workflow control-approver "" '
+        approve (wf/wait-for-signal {:name "Approve"
+                                     :response-schema {:approved {:type :boolean :required true}}})' \
+        '{:decision approve}')
+    read -r APPROVER_WF _ <<< "$(make_workflow control-approver "${APPROVER_SOURCE}")"
+    read -r ALL_WF _ <<< "$(make_workflow control-approvals-all "$(approvals_source control-approvals-all cancel all false)")"
+    read -r ANY_WF _ <<< "$(make_workflow control-approvals-any "$(approvals_source control-approvals-any leave_running any false)")"
+    read -r TIMED_WF _ <<< "$(make_workflow control-approvals-timed "$(approvals_source control-approvals-timed leave_running all true)")"
     APPROVER_DATA=$(jq -nc --arg a "${APPROVER_WF}" '{approver: $a}')
 fi
 
@@ -1102,9 +934,10 @@ if stage_enabled 5; then
         [ "${REASON}" = "waiting_instances" ] || { print_error "Expected suspensionReason waiting_instances, got '${REASON}'"; exit 1; }
         REASON=$(instance_suspension_reason "${PARENT}")
         [ "${REASON}" = "waiting_instances" ] || { print_error "The executions API should report suspensionReason waiting_instances, got '${REASON}'"; exit 1; }
-        # The parked wait step reads suspended, and status=suspended finds it.
+        # The parked wait step reads waiting (the run-status vocabulary of the
+        # steps endpoint), and the legacy status=suspended filter finds it.
         WAIT_ROWS=$(step_rows "${ALL_WF}" "${PARENT}" | jq -c '[.[] | select(.stepId == "wait") | .status]')
-        [ "${WAIT_ROWS}" = '["suspended"]' ] || { print_error "The parked wait step should read suspended once: ${WAIT_ROWS}"; exit 1; }
+        [ "${WAIT_ROWS}" = '["suspended"]' ] || { print_error "The parked wait step should read waiting once: ${WAIT_ROWS}"; exit 1; }
         SUSPENDED=$(step_rows "${ALL_WF}" "${PARENT}" "&status=suspended" | jq -c '[.[].stepId]')
         [ "${SUSPENDED}" = '["wait"]' ] || { print_error "status=suspended should find the wait step: ${SUSPENDED}"; exit 1; }
         [ "$(step_rows "${ALL_WF}" "${PARENT}" "&status=running" | jq 'length')" = "0" ] \
@@ -1127,8 +960,8 @@ if stage_enabled 5; then
             || { print_error "The settled wait was not released"; exit 1; }
         # The replayed steps and the re-entered wait step report one row each.
         ROWS=$(step_rows "${ALL_WF}" "${PARENT}" | jq -c 'group_by(.stepId) | map({key: .[0].stepId, value: (map(.status) | join(","))}) | from_entries')
-        [ "${ROWS}" = '{"finance":"completed","finish":"completed","legal":"completed","wait":"completed"}' ] \
-            || { print_error "Each step should report one completed row after the resume: ${ROWS}"; exit 1; }
+        [ "${ROWS}" = '{"finance":"completed","legal":"completed","wait":"completed"}' ] \
+            || { print_error "Each step should report one finished row after the resume: ${ROWS}"; exit 1; }
         print_success "Both approvals answered (${order}): the parent parked slot-free, its wait step read suspended, and it resumed with both results and one row per step ✓"
     done
 
@@ -1142,7 +975,7 @@ if stage_enabled 5; then
     [ "$(wait_status "${LEGAL}" completed 90)" = "completed" ] || { print_error "Legal did not finish: $(instance_row "${LEGAL}")"; exit 1; }
     [ "$(wait_status "${FINANCE}" completed 90)" = "completed" ] || { print_error "Finance did not finish: $(instance_row "${FINANCE}")"; exit 1; }
     sleep 5
-    [ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "A paused parent was woken by its children: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(instance_status "${PARENT}")" = "paused" ] || { print_error "A paused parent was woken by its children: $(instance_row "${PARENT}")"; exit 1; }
     REASON=$(test_control get "{\"instanceId\": \"${PARENT}\"}" | jq -r '.output.instance.suspensionReason // .result.instance.suspensionReason // empty')
     [ "${REASON}" = "paused" ] || { print_error "Expected suspensionReason paused, got '${REASON}'"; exit 1; }
     REASON=$(instance_suspension_reason "${PARENT}")
@@ -1168,7 +1001,7 @@ if stage_enabled 5; then
     [ "$(wait_status "${FINANCE}" completed 90)" = "completed" ] || { print_error "The surviving approval did not finish: $(instance_row "${FINANCE}")"; exit 1; }
     print_success "\`any\` returned on the first answer; the leave_running sibling kept running ✓"
 
-    print_step "Stage 5: a timeoutMs deadline returns what finished so far..."
+    print_step "Stage 5: a :deadline-ms deadline returns what finished so far..."
     STARTED_MS=$(( $(date +%s) * 1000 ))
     read -r PARENT FINANCE LEGAL <<< "$(parked_parent "${TIMED_WF}" "${APPROVER_DATA}")"
     parked_or_exit "${PARENT:-}" "${FINANCE:-}" "${LEGAL:-}"
@@ -1200,17 +1033,9 @@ if stage_enabled 5; then
     print_success "A parent parked across a SIGKILL restart resumed to both results ✓"
 
     print_step "Stage 5: empty, unknown and non-child targets..."
-    TARGETS_GRAPH=$(jq -n '{
-        name: "control-wait-targets", durable: true, entryPoint: "wait",
-        steps: { wait: { id: "wait", stepType: "WaitForInstances",
-                         instanceIds: { valueType: "reference", value: "data.children" } },
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     result: { valueType: "reference", value: "steps.wait.outputs" } } } },
-        executionPlan: [ { fromStep: "wait", toStep: "finish" } ],
-        variables: {}, outputSchema: {},
-        inputSchema: { children: { type: "array", required: true } }
-    }')
-    read -r TARGETS_WF _ <<< "$(make_workflow control-wait-targets "${TARGETS_GRAPH}")"
+    TARGETS_SOURCE=$(lisp_workflow control-wait-targets '{:children {:type :array :required true}}' '
+        wait (wf/wait-for-instances (:children data))' '{:result wait}')
+    read -r TARGETS_WF _ <<< "$(make_workflow control-wait-targets "${TARGETS_SOURCE}")"
     RUN=$(launch "${TARGETS_WF}" '{"children": []}')
     [ "$(wait_status "${RUN}" completed 120)" = "completed" ] || { print_error "An empty wait should settle: $(instance_row "${RUN}")"; exit 1; }
     [ "$(instance_output "${RUN}" | jq -r '.result.resolution')" = "empty" ] || { print_error "Expected resolution empty: $(instance_output "${RUN}")"; exit 1; }
@@ -1226,48 +1051,32 @@ if stage_enabled 5; then
     [ "$(wait_status "${OUTSIDER}" completed 90)" = "completed" ] || { print_error "The outside approval did not finish: $(instance_row "${OUTSIDER}")"; exit 1; }
     print_success "An empty list settles empty; unknown and non-child targets fail with INSTANCE_WAIT_* codes ✓"
 
-    print_step "Stage 5: bad placements are validation errors (E028, E131, E133)..."
-    wait_step() {
-        # id, instanceIds literal
-        jq -n --arg id "$1" --argjson ids "${2:-[\"x\"]}" '{
-            id: $id, stepType: "WaitForInstances",
-            instanceIds: { valueType: "immediate", value: $ids } }'
-    }
+    print_step "Stage 5: bad placements are validation errors (E028, E131, E147)..."
     expect_code() {
-        local code="$1" graph="$2" resp wf_id
+        local code="$1" source="$2" resp wf_id
         resp=$(api_post /workflows/create "{\"name\": \"control-bad-${code}\", \"description\": \"control e2e\"}")
         wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
-        resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+        resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
         if ! echo "${resp}" | grep -q "${code}"; then
             resp=$(api_post "/workflows/${wf_id}/versions/1/compile" '{}' 300)
         fi
         echo "${resp}" | grep -q "${code}" || { print_error "Expected ${code}: $(echo "${resp}" | head -c 600)"; exit 1; }
     }
-    single_graph() {
-        # step, durable
-        jq -n --argjson step "$1" --argjson durable "${2:-true}" '{ name: "control-bad", durable: $durable,
-            entryPoint: $step.id,
-            steps: { ($step.id): $step, finish: { id: "finish", stepType: "Finish" } },
-            executionPlan: [ { fromStep: $step.id, toStep: "finish" } ],
-            variables: {}, inputSchema: {}, outputSchema: {} }'
-    }
-    expect_code E028 "$(single_graph "$(wait_step wait)" false)"
-    ON_ERROR=$(jq -n --argjson wait "$(wait_step wait)" '{ name: "control-bad", durable: true, entryPoint: "boom",
-        steps: { boom: { id: "boom", stepType: "Agent", agentId: "control", capabilityId: "get", maxRetries: 0,
-                         inputMapping: { instanceId: { valueType: "immediate", value: "no-such-run" } } },
-                 wait: $wait, finish: { id: "finish", stepType: "Finish" } },
-        executionPlan: [ { fromStep: "boom", toStep: "finish" },
-                         { fromStep: "boom", toStep: "wait", label: "onError" },
-                         { fromStep: "wait", toStep: "finish" } ],
-        variables: {}, inputSchema: {}, outputSchema: {} }')
-    expect_code E131 "${ON_ERROR}"
-    ON_WAIT=$(jq -n --argjson inner "$(single_graph "$(wait_step inner)")" '{
-        id: "signal", stepType: "WaitForSignal", name: "Signal",
-        responseSchema: { ok: { type: "boolean", required: true } },
-        onWait: ($inner | del(.name)) }')
-    expect_code E131 "$(single_graph "${ON_WAIT}")"
-    expect_code E133 "$(single_graph "$(wait_step wait '[]')")"
-    print_success "Non-durable (E028), onError and onWait (E131) and empty-literal (E133) waits are refused ✓"
+    WAIT_X='(wf/wait-for-instances ["x"])'
+    expect_code E028 "$(lisp_workflow control-bad "" "
+        wait ${WAIT_X}" "" false)"
+    # The wait is reached only when control:get fails (the old onError edge).
+    expect_code E131 "$(lisp_workflow control-bad "" '
+        outcome (wf/try (fn [] (control/get {:instanceId "no-such-run"} {:id "boom" :max-retries 0}))
+                        (fn [err] (wf/wait-for-instances ["x"] {:id "wait"})))')"
+    expect_code E131 "$(lisp_workflow control-bad "" '
+        signal (wf/wait-for-signal {:name "Signal"
+                                    :response-schema {:ok {:type :boolean :required true}}
+                                    :on-wait (fn [sig] (wf/wait-for-instances ["x"] {:id "inner"}))})')"
+    # A literal deadline must be positive.
+    expect_code E147 "$(lisp_workflow control-bad "" '
+        wait (wf/wait-for-instances ["x"] {:deadline-ms 0})')"
+    print_success "Non-durable (E028), onError and onWait (E131) and non-positive deadline (E147) waits are refused ✓"
 fi
 
 if stage_enabled 6; then
@@ -1308,7 +1117,7 @@ PYEOF
     # This parent reads finance through control after the wake, so the
     # resumed run makes a control call on the pin it was compiled with.
     read -r UPGRADE_WF UPGRADE_V <<< "$(make_workflow control-approvals-upgrade \
-        "$(approvals_graph control-approvals-upgrade cancel all false true)")"
+        "$(approvals_source control-approvals-upgrade cancel all false true)")"
     OLD_DIGEST=$(control_digest_of "${BUNDLE_DIR}")
     case "$(compiled_pins "${UPGRADE_WF}" "${UPGRADE_V}")" in
         *builtin-artifacts*) print_error "The upgrade parent records a control pin: $(compiled_pins "${UPGRADE_WF}" "${UPGRADE_V}")"; exit 1 ;;

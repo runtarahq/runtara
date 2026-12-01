@@ -95,14 +95,14 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"object store e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -220,7 +220,7 @@ run_echo() {
     status=""
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
@@ -249,7 +249,7 @@ run_workflow() {
     status=""
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
@@ -257,28 +257,23 @@ run_workflow() {
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
 
-GRAPH='{
-  "name": "Hash",
-  "steps": {
-    "hash": {
-      "stepType": "Agent", "id": "hash", "agentId": "crypto", "capabilityId": "hash",
-      "inputMapping": { "data": { "valueType": "immediate", "value": "hello" } }
-    },
-    "finish": {
-      "stepType": "Finish", "id": "finish",
-      "inputMapping": { "hash": { "valueType": "reference", "value": "steps.hash.outputs.hash" } }
-    }
-  },
-  "entryPoint": "hash",
-  "executionPlan": [{ "fromStep": "hash", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
+SOURCE=$(cat <<'LISP'
+(ns workflow.hash
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]))
+
+(def config
+  {:name "Hash"})
+
+(defn run [data]
+  (let [hash (crypto/hash {:data "hello"})]
+    {:hash (:hash hash)}))
+LISP
+)
 
 #-------------------------------------------------------------------------
 print_step "1. Publish, compile and run with every artifact in the bucket..."
-WF_ID=$(create_and_compile "Hash" "${GRAPH}")
+WF_ID=$(create_and_compile "Hash" "${SOURCE}")
 run_workflow "${WF_ID}"
 DIGEST=$(runtime_sql "SELECT binary_digest FROM images WHERE tenant_id = '${TENANT}'")
 [[ "${DIGEST}" =~ ^[0-9a-f]{64}$ ]] || { print_error "the image names no digest: ${DIGEST}"; exit 1; }
@@ -301,7 +296,7 @@ grep -q "loaded [0-9]* agent(s) from release ${RELEASE}" "${TEST_LOG}" \
 run_workflow "${WF_ID}"
 [ -f "${TEST_DATA_DIR}/b/artifact-cache/blobs/sha256/${DIGEST}" ] \
     || { print_error "the image was not read from the bucket into the cache"; exit 1; }
-AGAIN=$(create_and_compile "Hash Again" "${GRAPH/\"Hash\"/\"Hash Again\"}")
+AGAIN=$(create_and_compile "Hash Again" "${SOURCE/\"Hash\"/\"Hash Again\"}")
 run_workflow "${AGAIN}"
 [ "$(runtime_sql "SELECT count(*) FROM images WHERE tenant_id = '${TENANT}'")" = "2" ] \
     || { print_error "expected the second workflow's image too"; exit 1; }
@@ -327,7 +322,7 @@ grep -q "^published release ci-test: [1-9][0-9]* agents" "${TEST_DATA_DIR}/publi
 SERVER_DATA_DIR="${TEST_DATA_DIR}/c" AGENTS_DIR="" STORE_PREFIX=published RELEASE_NAME=ci-test start_server
 grep -q "loaded [0-9]* agent(s) from release ci-test" "${TEST_LOG}" \
     || { print_error "the server did not load release ci-test"; tail -20 "${TEST_LOG}"; exit 1; }
-PUBLISHED=$(create_and_compile "Hash Published" "${GRAPH/\"Hash\"/\"Hash Published\"}")
+PUBLISHED=$(create_and_compile "Hash Published" "${SOURCE/\"Hash\"/\"Hash Published\"}")
 run_workflow "${PUBLISHED}"
 echo "  $(cat "${TEST_DATA_DIR}/publish.out"); a server with nothing local booted on it and compiled and ran a workflow ✓"
 

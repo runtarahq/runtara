@@ -1217,7 +1217,7 @@ async fn apply_lifecycle(
                 StopOutcome::Stopped { effect, .. } => Ok(command_outcome(effect)),
             }
         }
-        Mutation::Pause => match execution_engine::pause_for(runtime, tenant, instance_id)
+        Mutation::Pause => match execution_engine::pause_for(runtime, tenant, instance_id, false)
             .await
             .map_err(execution_error)?
         {

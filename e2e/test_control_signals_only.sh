@@ -1,7 +1,7 @@
 #!/bin/bash
 # E2E Test (control-agent S0.1): parallel approvals on signals alone.
 #
-# A parent waits on two sequential WaitForSignal steps, `finance` then
+# A parent waits on two sequential wf/wait-for-signal steps, `finance` then
 # `legal`, as if two approval runs were answering it. While the parent is
 # parked on `finance`, `legal` is answered first. That answer is refused with
 # INPUT_NOT_FOUND: a managed signal is accepted only for an open request, and
@@ -137,7 +137,7 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}"|completed|failed|cancelled) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}"|finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
@@ -180,24 +180,27 @@ psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_RUNTIME}" >/dev/null
 print_step "Starting runtara-server on :${TEST_PORT_PUBLIC} (tenant ${TENANT})..."
 start_server
 
-print_step "Creating the parent: WaitForSignal finance, then WaitForSignal legal..."
-GRAPH=$(jq -n '
-    def approval($id; $name): { id: $id, stepType: "WaitForSignal", name: $name,
-        pollIntervalMs: 500,
-        responseSchema: { approved: { type: "boolean", required: true } } };
-    {
-        name: "s01-parent", durable: true, entryPoint: "finance",
-        steps: { finance: approval("finance"; "Finance"), legal: approval("legal"; "Legal"),
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     finance: { valueType: "reference", value: "steps.finance.outputs" },
-                     legal: { valueType: "reference", value: "steps.legal.outputs" } } } },
-        executionPlan: [ { fromStep: "finance", toStep: "legal" }, { fromStep: "legal", toStep: "finish" } ],
-        variables: {}, inputSchema: {}, outputSchema: {}
-    }')
+print_step "Creating the parent: wait-for-signal finance, then wait-for-signal legal..."
+SOURCE=$(cat <<'LISP'
+(ns workflow.s01-parent
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "s01-parent"
+   :durable true})
+
+(defn run [data]
+  (let [finance (wf/wait-for-signal {:name "Finance"
+                                     :response-schema {:approved {:type :boolean :required true}}})
+        legal (wf/wait-for-signal {:name "Legal"
+                                   :response-schema {:approved {:type :boolean :required true}}})]
+    {:finance finance :legal legal}))
+LISP
+)
 RESP=$(api_post /workflows/create '{"name": "s01-parent", "description": "control S0.1"}')
 WF=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${WF}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WF}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${WF}/versions/${VERSION}/compile" '{}' 900)

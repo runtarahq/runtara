@@ -31,6 +31,10 @@ resetchannels
 # Product events. A stream key of another name
 # (RUNTARA_PRODUCT_EVENTS_STREAM_KEY) is added here.
 ~runtara:product_events:*
+# Live SSE cursor, replay buffer, client topic state, and Pub/Sub channel.
+~*:live:*
+&*:live:*
+&*:live:events
 +@all
 -@admin
 -@dangerous

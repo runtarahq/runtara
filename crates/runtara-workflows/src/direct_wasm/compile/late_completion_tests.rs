@@ -29,8 +29,8 @@ fn graph(durable: bool, scope: Scope) -> (Value, Vec<crate::ChildWorkflowInput>)
         Scope::While | Scope::Parallel => {
             if matches!(scope, Scope::Parallel) {
                 child["entryPoint"] = "seed".into();
-                child["steps"]["seed"] = json!({"id":"seed","stepType":"Agent","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":true}}});
-                child["steps"]["peer"] = json!({"id":"peer","stepType":"Agent","agentId":"utils","capabilityId":"return-input","durable":durable,"maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":7}}});
+                child["steps"]["seed"] = json!({"id":"seed","stepType":"Agent","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":true}}});
+                child["steps"]["peer"] = json!({"id":"peer","stepType":"Agent","agentId":"testkit","capabilityId":"return-input","durable":durable,"maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":7}}});
                 child["steps"]["fetch"]["timeout"] = 200.into();
                 child["executionPlan"] = json!([
                     {"fromStep":"seed","toStep":"fetch"},{"fromStep":"seed","toStep":"peer"},

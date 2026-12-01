@@ -310,6 +310,92 @@ impl ConnectionsFacade {
             .map_err(ConnectionsError::Database)
     }
 
+    /// Create a `PENDING_CONFIRMATION` stub connection with zero credentials
+    /// when an app trigger or app-started workflow is created without an
+    /// existing connection for that app.
+    pub async fn create_pending_confirmation_stub(
+        &self,
+        tenant_id: &str,
+        integration_id: &str,
+        preferred_title: &str,
+        space_id: Option<String>,
+        tags: Vec<String>,
+    ) -> Result<ConnectionDto, ConnectionsError> {
+        let repo = self.repo();
+        let connection_id = uuid::Uuid::new_v4().to_string();
+        let base_title = preferred_title.trim();
+        let base_title = if base_title.is_empty() {
+            integration_id
+        } else {
+            base_title
+        };
+        let mut title = base_title.chars().take(60).collect::<String>();
+        if repo
+            .title_exists(tenant_id, &title)
+            .await
+            .map_err(ConnectionsError::Database)?
+        {
+            let suffix = format!(" ({})", &connection_id[..6]);
+            let prefix_len = 60usize.saturating_sub(suffix.chars().count());
+            let prefix: String = base_title.chars().take(prefix_len).collect();
+            title = format!("{prefix}{suffix}");
+        }
+        let req = crate::types::CreateConnectionRequest {
+            title,
+            connection_subtype: None,
+            connection_parameters: None,
+            integration_id: Some(integration_id.to_string()),
+            rate_limit_config: None,
+            valid_until: None,
+            is_default_file_storage: None,
+            default_for: None,
+            connection_id: None,
+            sealed_secrets: None,
+            space_id,
+            tags: Some(tags),
+        };
+        repo.create(
+            &req,
+            tenant_id,
+            &connection_id,
+            &crate::types::ConnectionStatus::PendingConfirmation,
+            &[],
+        )
+        .await
+        .map_err(ConnectionsError::Database)?;
+
+        crate::events::emit(
+            &self.state.connection_events,
+            Some(tenant_id),
+            crate::events::ConnectionLifecycleEvent::Created {
+                connection_id: connection_id.clone(),
+                integration: Some(integration_id.to_string()),
+            },
+        );
+
+        let _ = self
+            .state
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                &connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
+
+        repo.get_by_id(&connection_id, tenant_id)
+            .await
+            .map_err(ConnectionsError::Database)?
+            .ok_or_else(|| {
+                ConnectionsError::NotFound(format!(
+                    "Stub connection '{connection_id}' missing after insert"
+                ))
+            })
+    }
+
     // ── With secrets (internal use only) ────────────────────────────────
 
     /// Get a connection with its parameters, its secrets sealed. One that
@@ -373,7 +459,7 @@ impl ConnectionsFacade {
         integration_id: String,
         connection_parameters: Value,
     ) -> Result<String, ConnectionsError> {
-        set_default_connection(
+        let id = set_default_connection(
             &self.repo(),
             &self.state.sealed,
             tenant_id,
@@ -382,7 +468,20 @@ impl ConnectionsFacade {
             integration_id,
             connection_parameters,
         )
-        .await
+        .await?;
+        let _ = self
+            .state
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                &id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
+        Ok(id)
     }
 
     // ── Validation ──────────────────────────────────────────────────────
@@ -618,11 +717,25 @@ impl ConnectionsFacade {
             // The message holds the token endpoint's status and OAuth error fields
             // (`invalid_scope`, `invalid_client`, …), never its body or a credential;
             // without it the reason is only in a debug log.
-            Ok(_) => tracing::warn!(
-                connection_id,
-                reason = %error.message,
-                "oauth grant is dead (reauth error) — connection flipped to REQUIRES_RECONNECTION"
-            ),
+            Ok(_) => {
+                tracing::warn!(
+                    connection_id,
+                    reason = %error.message,
+                    "oauth grant is dead (reauth error) — connection flipped to REQUIRES_RECONNECTION"
+                );
+                let _ = self
+                    .state
+                    .host_hooks
+                    .on_connection_changed(
+                        tenant_id,
+                        connection_id,
+                        crate::config::ConnectionChangeKind::Upserted {
+                            prev_space_id: None,
+                            prev_tags: Vec::new(),
+                        },
+                    )
+                    .await;
+            }
             Err(e) => tracing::error!(
                 connection_id,
                 error = %e,
@@ -658,10 +771,24 @@ impl ConnectionsFacade {
             .await
         {
             Ok(0) => {}
-            Ok(_) => tracing::info!(
-                connection_id,
-                "client-credentials token minted — connection restored to ACTIVE"
-            ),
+            Ok(_) => {
+                tracing::info!(
+                    connection_id,
+                    "client-credentials token minted — connection restored to ACTIVE"
+                );
+                let _ = self
+                    .state
+                    .host_hooks
+                    .on_connection_changed(
+                        tenant_id,
+                        connection_id,
+                        crate::config::ConnectionChangeKind::Upserted {
+                            prev_space_id: None,
+                            prev_tags: Vec::new(),
+                        },
+                    )
+                    .await;
+            }
             Err(e) => tracing::error!(
                 connection_id,
                 error = %e,
@@ -1004,6 +1131,7 @@ mod signature_tests {
             oauth: Default::default(),
             agent_access: Arc::new(crate::config::EveryAgent),
             sealed: sealed.unwrap_or_else(SealedCredentials::for_tests),
+            host_hooks: Arc::new(crate::config::NoOpConnectionHostHooks),
         })
     }
 
@@ -1206,6 +1334,8 @@ pub async fn set_default_connection(
         default_for: None,
         connection_id: None,
         sealed_secrets: None,
+        space_id: None,
+        tags: None,
     };
     repo.create(
         &request,

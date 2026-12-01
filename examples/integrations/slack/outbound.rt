@@ -1,0 +1,24 @@
+;; Slack: replies out. The conversation's reply workflow. install.sh replaces
+;; __SLACK_CONNECTION__ with the Slack Bot connection's id.
+(ns workflow.slack-outbound
+  (:require [runtara.core :as wf]
+            [slack :as slack]))
+
+(def config
+  {:name "Slack: replies out"
+   :description "The conversation's reply workflow: started with each reply, it posts the reply's text to the Slack channel, and thread, the message came from."
+   :inputs {:conversation {:type :object}
+            :event {:type :object}}})
+
+(defn run [data]
+  (let [text (get-in data [:event :body :text])
+        metadata (get-in data [:conversation :metadata])]
+    (if (and (some? text) (not (empty? text)))
+      (let [post (slack/send-message {:channel (:channel metadata)
+                                      :thread_ts (:thread_ts metadata)
+                                      :text text}
+                                     {:connection "__SLACK_CONNECTION__"
+                                      :name "Post to Slack"})]
+        {:channel (:channel post)
+         :ts (:ts post)})
+      {})))

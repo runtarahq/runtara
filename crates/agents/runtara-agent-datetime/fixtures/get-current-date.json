@@ -1,9 +1,0 @@
-{
-  "input": {
-    "includeTime": true,
-    "timezone": "UTC"
-  },
-  "expect": {
-    "success": true
-  }
-}

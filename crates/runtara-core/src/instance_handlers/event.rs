@@ -115,6 +115,7 @@ pub async fn handle_instance_event(
         InstanceEventType::EventHeartbeat | InstanceEventType::EventCustom => None,
     };
 
+    let terminal_status = transition.as_ref().map(|p| p.status);
     // 5. Persist. An execution's terminal event and its transition commit
     // together, fenced by its lease: a retry after a lost acknowledgement is
     // recognised and writes nothing, and a superseded execution writes
@@ -168,6 +169,13 @@ pub async fn handle_instance_event(
     // wrote nothing is not reported again.
     if persisted && let Some(observer) = &state.event_observer {
         observer.on_event_persisted(event.subtype.as_deref());
+        observer.on_instance_event(&super::state::PersistedInstanceEvent {
+            instance_id: &event.instance_id,
+            event_type,
+            subtype: event.subtype.as_deref(),
+            payload: (!event.payload.is_empty()).then_some(event.payload.as_slice()),
+            terminal_status,
+        });
     }
 
     Ok(InstanceEventResponse {

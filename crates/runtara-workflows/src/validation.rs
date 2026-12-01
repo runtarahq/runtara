@@ -68,6 +68,7 @@
 //! | E146 | MissingStepConfig | Split or Switch without the config its value lives in |
 //! | E147 | InvalidMillisecondsValue | Literal Delay.durationMs / WaitForSignal.timeoutMs that is not a non-negative number |
 //! | E148 | InvalidTemplateSyntax | A template value that does not parse |
+//! | L… | Lisp | A diagnostic of the Lisp checker (`runtara_dsl::lisp`), with its code and source position |
 //! | E149 | OnErrorNestingTooDeep | onError handlers nested more than 4 levels, or a handler chain that loops |
 //! | E150 | VariableTypeMismatch | A declared variable's value does not match its `type` |
 //! | E151 | FieldConditionWithoutTest | `visibleWhen`/`requiredWhen` with neither `equals` nor `notEquals` |
@@ -247,10 +248,73 @@ impl ValidationResult {
 // Validation Errors
 // ============================================================================
 
+/// A diagnostic of the Lisp checker, with its position in the source it was
+/// found in (the root's, or an embedded child's).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LispIssue {
+    /// The checker's code (`L…`).
+    pub code: String,
+    /// What is wrong.
+    pub message: String,
+    /// How to fix it, when the checker knows.
+    pub hint: Option<String>,
+    /// 1-based line where the construct starts.
+    pub line: usize,
+    /// 1-based column (in characters) where the construct starts.
+    pub col: usize,
+    /// 1-based line where the construct ends.
+    pub end_line: usize,
+    /// 1-based column where the construct ends (exclusive).
+    pub end_col: usize,
+    /// The runtime step id of the step the construct is in, when it is in one.
+    pub step_id: Option<String>,
+}
+
+impl LispIssue {
+    /// Convert a Lisp [`Diagnostic`](runtara_dsl::lisp::Diagnostic) against the
+    /// source it was found in. `nodes` (the workflow's projected flow nodes)
+    /// give the step the diagnostic is in; pass none for a parse error.
+    pub fn from_diagnostic(
+        source: &str,
+        diag: &runtara_dsl::lisp::Diagnostic,
+        nodes: &[runtara_dsl::lisp::FlowNode],
+    ) -> Self {
+        let view = runtara_dsl::lisp::LineIndex::new(source).span_view(diag.span);
+        let step_id = runtara_dsl::lisp::find_node_at_span(nodes, diag.span.start, diag.span.end)
+            .and_then(|n| n.runtime_step_id.clone());
+        Self {
+            code: diag.code.clone(),
+            message: diag.message.clone(),
+            hint: diag.hint.clone(),
+            line: view.start_line,
+            col: view.start_col,
+            end_line: view.end_line,
+            end_col: view.end_col,
+            step_id,
+        }
+    }
+}
+
+impl std::fmt::Display for LispIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "[{}] {}:{}: {}",
+            self.code, self.line, self.col, self.message
+        )?;
+        if let Some(hint) = &self.hint {
+            write!(f, " (hint: {hint})")?;
+        }
+        Ok(())
+    }
+}
+
 /// Errors that can occur during validation.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)] // Fields are self-documenting from variant docs
 pub enum ValidationError {
+    /// A diagnostic of the Lisp checker, with its source position.
+    Lisp(LispIssue),
     // === Graph Structure Errors ===
     /// A map key disagrees with the step's inner ID. Enforcing equality also
     /// guarantees unique IDs within each graph, since map keys are unique.
@@ -729,8 +793,9 @@ impl ValidationError {
     /// the [`Display`](std::fmt::Display) message. Single source of truth:
     /// API DTOs must derive their `code` field from this method so the
     /// rendered text and the structured code can never disagree.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
+            Self::Lisp(issue) => &issue.code,
             Self::EntryPointNotFound { .. } => "E001",
             Self::UnreachableStep { .. } => "E002",
             Self::UnreachableFinish { .. } => "E003",
@@ -812,6 +877,7 @@ impl ValidationError {
 impl std::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ValidationError::Lisp(issue) => issue.fmt(f),
             ValidationError::StepIdMismatch {
                 graph_path,
                 step_key,
@@ -1776,6 +1842,8 @@ impl std::error::Error for ValidationError {}
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[allow(missing_docs)] // Fields are self-documenting from variant docs
 pub enum ValidationWarning {
+    /// A warning of the Lisp checker, with its source position.
+    Lisp(LispIssue),
     /// Unknown input field in agent step.
     UnknownInputField {
         step_id: String,
@@ -1986,8 +2054,9 @@ pub enum ValidationWarning {
 impl ValidationWarning {
     /// Stable machine-readable code — the `[WXXX]` prefix of the
     /// [`Display`](std::fmt::Display) message.
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
+            Self::Lisp(issue) => &issue.code,
             Self::UnknownInputField { .. } => "W020",
             Self::HighRetryCount { .. } => "W030",
             Self::LongRetryDelay { .. } => "W031",
@@ -2028,6 +2097,7 @@ impl ValidationWarning {
 impl std::fmt::Display for ValidationWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ValidationWarning::Lisp(issue) => issue.fmt(f),
             ValidationWarning::UnknownInputField {
                 step_id,
                 agent_id,
@@ -2545,18 +2615,225 @@ pub struct ClosureChildGraph {
     pub execution_graph: ExecutionGraph,
 }
 
+/// One resolved Lisp child workflow in a validation closure.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LispClosureChild {
+    /// The child's workflow id.
+    pub workflow_id: String,
+    /// The resolved version of the child workflow.
+    pub version: i32,
+    /// The child workflow's Lisp source.
+    pub lisp_source: String,
+}
+
+/// Lisp workflow closure payload carried by [`ClosureValidationRequest`].
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct LispClosureValidationInput {
+    /// The root workflow's Lisp source.
+    pub root_source: String,
+    /// Every (grand)child Lisp workflow the closure embeds.
+    #[serde(default)]
+    pub children: Vec<LispClosureChild>,
+}
+
 /// A closure to validate elsewhere (a sandboxed validator), as
-/// [`validate_workflow_closure`] takes it.
+/// [`validate_workflow_closure`] or [`validate_lisp_workflow_closure`] takes it.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ClosureValidationRequest {
     /// The root workflow's id.
     pub root_workflow_id: String,
-    /// The root graph.
+    /// The root graph (unused when `lisp` is set).
+    #[serde(default)]
     pub root: ExecutionGraph,
     /// The agent catalog the closure is validated against.
     pub catalog: runtara_dsl::agent_meta::AgentCatalog,
-    /// Every (grand)child graph the closure embeds.
+    /// Every (grand)child graph the closure embeds (unused when `lisp` is set).
+    #[serde(default)]
     pub children: Vec<ClosureChildGraph>,
+    /// Native Lisp DSL 4.0 closure payload; when present, `validate_closure_request`
+    /// validates the Lisp closure directly with zero DSL 3.9 `ExecutionGraph` involvement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lisp: Option<LispClosureValidationInput>,
+}
+
+/// Dispatch a [`ClosureValidationRequest`] to either Lisp closure validation or
+/// legacy JSON graph closure validation.
+pub fn validate_closure_request(request: &ClosureValidationRequest) -> ClosureValidationReport {
+    if let Some(lisp) = &request.lisp {
+        validate_lisp_workflow_closure(
+            &request.root_workflow_id,
+            &lisp.root_source,
+            &request.catalog,
+            &lisp.children,
+        )
+    } else {
+        validate_workflow_closure(
+            &request.root_workflow_id,
+            &request.root,
+            &request.catalog,
+            &request.children,
+        )
+    }
+}
+
+/// Validate a Lisp DSL 4.0 workflow and its static embedded child closure
+/// (syntax, static Lisp diagnostics L001–L035 against `catalog`, missing child
+/// references, and cross-workflow dependency cycles).
+pub fn validate_lisp_workflow_closure(
+    root_workflow_id: &str,
+    root_source: &str,
+    catalog: &runtara_dsl::agent_meta::AgentCatalog,
+    children: &[LispClosureChild],
+) -> ClosureValidationReport {
+    use runtara_dsl::lisp::{
+        DiagnosticSeverity, parse_workflow, validate_workflow as validate_lisp,
+    };
+
+    let mut report = ClosureValidationReport::default();
+
+    let push_lisp_diags = |target: &mut ValidationResult,
+                           source: &str,
+                           wf: Option<&runtara_dsl::lisp::LispWorkflow>,
+                           diags: Vec<runtara_dsl::lisp::Diagnostic>| {
+        let nodes = match wf {
+            Some(wf) if !diags.is_empty() => {
+                runtara_dsl::lisp::project_flow_graph_with_options(
+                    wf,
+                    Some(source),
+                    None,
+                    &runtara_dsl::lisp::FlowProjectionOptions::default(),
+                )
+                .nodes
+            }
+            _ => Vec::new(),
+        };
+        for d in diags {
+            let issue = LispIssue::from_diagnostic(source, &d, &nodes);
+            match d.severity {
+                DiagnosticSeverity::Error => target.errors.push(ValidationError::Lisp(issue)),
+                DiagnosticSeverity::Warning => target.warnings.push(ValidationWarning::Lisp(issue)),
+            }
+        }
+    };
+
+    let root_wf = match parse_workflow(root_source) {
+        Ok(wf) => wf,
+        Err(diag) => {
+            push_lisp_diags(&mut report.root, root_source, None, vec![diag]);
+            return report;
+        }
+    };
+    push_lisp_diags(
+        &mut report.root,
+        root_source,
+        Some(&root_wf),
+        validate_lisp(&root_wf, Some(catalog)),
+    );
+
+    // Index and parse each unique `(workflow_id, version)` child.
+    let mut parsed_children: HashMap<String, (i32, runtara_dsl::lisp::LispWorkflow)> =
+        HashMap::new();
+    let mut seen_versions: HashSet<(String, i32)> = HashSet::new();
+    for child in children {
+        if !seen_versions.insert((child.workflow_id.clone(), child.version)) {
+            continue;
+        }
+        let mut child_res = ValidationResult::default();
+        match parse_workflow(&child.lisp_source) {
+            Ok(cwf) => {
+                push_lisp_diags(
+                    &mut child_res,
+                    &child.lisp_source,
+                    Some(&cwf),
+                    validate_lisp(&cwf, Some(catalog)),
+                );
+                parsed_children.insert(child.workflow_id.clone(), (child.version, cwf));
+            }
+            Err(diag) => {
+                push_lisp_diags(&mut child_res, &child.lisp_source, None, vec![diag]);
+            }
+        }
+        report.children.push(ChildValidationReport {
+            workflow_id: child.workflow_id.clone(),
+            version: child.version,
+            result: child_res,
+        });
+    }
+
+    // Check missing child references and cross-workflow dependency cycles.
+    let mut dep_graph = crate::dependency_analysis::DependencyGraph::new();
+    let root_ref = crate::dependency_analysis::WorkflowReference {
+        workflow_id: root_workflow_id.to_string(),
+        version: 0,
+    };
+    for embed in root_wf.collect_embed_steps() {
+        if let Some((ver, _)) = parsed_children.get(&embed.child_workflow_id) {
+            dep_graph.add_edge(
+                root_ref.clone(),
+                crate::dependency_analysis::WorkflowReference {
+                    workflow_id: embed.child_workflow_id.clone(),
+                    version: *ver,
+                },
+            );
+        } else {
+            report
+                .root
+                .errors
+                .push(ValidationError::UnsupportedGraphShape {
+                    step_id: Some(embed.step_id),
+                    feature: "E124".to_string(),
+                    reason: format!(
+                        "embedded child workflow '{}' was not found",
+                        embed.child_workflow_id
+                    ),
+                });
+        }
+    }
+    for (cid, (ver, cwf)) in &parsed_children {
+        let cref = crate::dependency_analysis::WorkflowReference {
+            workflow_id: cid.clone(),
+            version: *ver,
+        };
+        for embed in cwf.collect_embed_steps() {
+            if let Some((gc_ver, _)) = parsed_children.get(&embed.child_workflow_id) {
+                dep_graph.add_edge(
+                    cref.clone(),
+                    crate::dependency_analysis::WorkflowReference {
+                        workflow_id: embed.child_workflow_id.clone(),
+                        version: *gc_ver,
+                    },
+                );
+            } else if let Some(entry) = report
+                .children
+                .iter_mut()
+                .find(|c| c.workflow_id == *cid && c.version == *ver)
+            {
+                entry
+                    .result
+                    .errors
+                    .push(ValidationError::UnsupportedGraphShape {
+                        step_id: Some(embed.step_id),
+                        feature: "E124".to_string(),
+                        reason: format!(
+                            "embedded child workflow '{}' was not found",
+                            embed.child_workflow_id
+                        ),
+                    });
+            }
+        }
+    }
+    if let Err(cycle) = dep_graph.detect_cycles(&root_ref) {
+        report
+            .root
+            .errors
+            .push(ValidationError::UnsupportedGraphShape {
+                step_id: None,
+                feature: "E090".to_string(),
+                reason: crate::dependency_analysis::DependencyGraph::format_cycle_error(&cycle),
+            });
+    }
+
+    report
 }
 
 /// Validation results for one child workflow in a closure.
@@ -5087,6 +5364,15 @@ fn collect_unmapped_step_references(step: &Step) -> Vec<String> {
         Step::WaitForSignal(wait_step) => {
             if let Some(timeout) = &wait_step.timeout_ms {
                 extract_references_from_mapping_value(timeout, &mut refs);
+            }
+            if let Some(action) = &wait_step.action {
+                if let Some(runtara_dsl::ActionWarningConfig::Mapping(mv)) = &action.warning {
+                    extract_references_from_mapping_value(mv, &mut refs);
+                }
+                if let Some(runtara_dsl::ActionAssigneeConfig::Dynamic(assignee)) = &action.assignee
+                {
+                    extract_references_from_mapping_value(&assignee.id, &mut refs);
+                }
             }
         }
         Step::WaitForInstances(wait_step) => {
@@ -8331,6 +8617,14 @@ fn collect_references_from_step(step: &Step) -> Vec<String> {
             if let Some(ref action) = wait_step.action {
                 extract_references_from_input_mapping(&action.correlation, &mut refs);
                 extract_references_from_input_mapping(&action.context, &mut refs);
+                if let Some(runtara_dsl::ActionWarningConfig::Mapping(ref mv)) = action.warning {
+                    extract_references_from_mapping_value(mv, &mut refs);
+                }
+                if let Some(runtara_dsl::ActionAssigneeConfig::Dynamic(ref assignee)) =
+                    action.assignee
+                {
+                    extract_references_from_mapping_value(&assignee.id, &mut refs);
+                }
             }
         }
         Step::WaitForInstances(wait_step) => {
@@ -8479,6 +8773,14 @@ fn collect_template_static_references_from_step(step: &Step) -> Vec<String> {
                     &mut refs,
                 );
                 extract_template_static_references_from_input_mapping(&action.context, &mut refs);
+                if let Some(runtara_dsl::ActionWarningConfig::Mapping(ref mv)) = action.warning {
+                    extract_template_static_references_from_mapping_value(mv, &mut refs);
+                }
+                if let Some(runtara_dsl::ActionAssigneeConfig::Dynamic(ref assignee)) =
+                    action.assignee
+                {
+                    extract_template_static_references_from_mapping_value(&assignee.id, &mut refs);
+                }
             }
         }
         Step::WaitForInstances(wait_step) => {
@@ -9038,6 +9340,7 @@ mod tests {
             example: None,
             items: None,
             enum_values: None,
+            enum_options: None,
             integration: None,
             label: None,
             placeholder: None,
@@ -12906,6 +13209,9 @@ mod tests {
                 key: Some("case_review_decision".to_string()),
                 correlation,
                 context,
+                warning: None,
+                assignee: None,
+                on_timeout: None,
             }),
             breakpoint: None,
         })
@@ -12933,6 +13239,45 @@ mod tests {
             "a WaitForSignal action.correlation",
         );
         assert_dangling(&result, "absent_context", "a WaitForSignal action.context");
+    }
+
+    #[test]
+    fn test_wait_action_warning_and_assignee_reject_dangling_step_references() {
+        let subject = Step::WaitForSignal(runtara_dsl::WaitForSignalStep {
+            id: "wait".to_string(),
+            name: None,
+            on_wait: None,
+            timeout_ms: None,
+            poll_interval_ms: None,
+            response_schema: None,
+            action: Some(runtara_dsl::WaitForSignalActionConfig {
+                key: Some("case_review_decision".to_string()),
+                correlation: HashMap::new(),
+                context: HashMap::new(),
+                warning: Some(runtara_dsl::ActionWarningConfig::Mapping(ref_value(
+                    "steps.absent_warning.outputs.text",
+                ))),
+                assignee: Some(runtara_dsl::ActionAssigneeConfig::Dynamic(
+                    runtara_dsl::DynamicAssignee {
+                        kind: runtara_dsl::AssigneeKind::Person,
+                        id: ref_value("steps.absent_assignee.outputs.userId"),
+                    },
+                )),
+                on_timeout: Some(runtara_dsl::ActionTimeoutBehavior::Remind),
+            }),
+            breakpoint: None,
+        });
+        let result = validate_workflow(&graph_with_subject("wait", subject), &test_catalog());
+        assert_dangling(
+            &result,
+            "absent_warning",
+            "a WaitForSignal action.warning mapping",
+        );
+        assert_dangling(
+            &result,
+            "absent_assignee",
+            "a WaitForSignal action.assignee.id mapping",
+        );
     }
 
     #[test]
@@ -13492,7 +13837,7 @@ mod tests {
                       {"fromStep":"process","toStep":"sub_finish"}
                     ],
                     "steps": {
-                      "process": {"id":"process","stepType":"Agent","agentId":"utils",
+                      "process": {"id":"process","stepType":"Agent","agentId":"testkit",
                         "capabilityId":"get-current-iso-datetime",
                         "inputMapping":{"value":{"valueType":"reference","value":"loop.index"}}},
                       "sub_finish": {"id":"sub_finish","stepType":"Finish"}
@@ -13550,7 +13895,7 @@ mod tests {
                             {"fromStep":"process","toStep":"inner_finish"}
                           ],
                           "steps": {
-                            "process": {"id":"process","stepType":"Agent","agentId":"utils",
+                            "process": {"id":"process","stepType":"Agent","agentId":"testkit",
                               "capabilityId":"get-current-iso-datetime",
                               "inputMapping":{"value":{"valueType":"reference","value":"loop.index"}}},
                             "inner_finish": {"id":"inner_finish","stepType":"Finish"}
@@ -13613,7 +13958,7 @@ mod tests {
                             {"fromStep":"process","toStep":"inner_finish"}
                           ],
                           "steps": {
-                            "process": {"id":"process","stepType":"Agent","agentId":"utils",
+                            "process": {"id":"process","stepType":"Agent","agentId":"testkit",
                               "capabilityId":"get-current-iso-datetime",
                               "inputMapping":{"value":{"valueType":"reference","value":"item.x"}}},
                             "inner_finish": {"id":"inner_finish","stepType":"Finish"}
@@ -16782,7 +17127,7 @@ mod tests {
                 {"fromStep":"embed","toStep":"finish"}
               ],
               "steps": {
-                "a": {"id":"a","stepType":"Agent","agentId":"utils",
+                "a": {"id":"a","stepType":"Agent","agentId":"testkit",
                   "capabilityId":"get-current-iso-datetime","inputMapping":{},"timeout":5000},
                 "embed": {"id":"embed","stepType":"EmbedWorkflow",
                   "childWorkflowId":"child","childVersion":"latest","timeout":9000},
@@ -16881,7 +17226,7 @@ mod tests {
                       {"fromStep":"inner","toStep":"inner_finish"}
                     ],
                     "steps": {
-                      "inner": {"id":"inner","stepType":"Agent","agentId":"utils",
+                      "inner": {"id":"inner","stepType":"Agent","agentId":"testkit",
                         "capabilityId":"get-current-iso-datetime","inputMapping":{},"timeout":1000},
                       "inner_finish": {"id":"inner_finish","stepType":"Finish"}
                     }
@@ -18024,7 +18369,7 @@ mod tests {
                   ]}}
               ],
               "steps": {
-                "a": {"id":"a","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+                "a": {"id":"a","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
                 "finish_match": {"id":"finish_match","stepType":"Finish"},
                 "finish_default": {"id":"finish_default","stepType":"Finish"},
                 "finish_err": {"id":"finish_err","stepType":"Finish"}
@@ -18451,7 +18796,7 @@ mod template_validation_tests {
                 { "fromStep": "parse_alias", "toStep": "create_alias" }
               ],
               "steps": {
-                "now_ts": { "id": "now_ts", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {} },
+                "now_ts": { "id": "now_ts", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {} },
                 "finish": { "id": "finish", "stepType": "Finish", "inputMapping": { "ts": { "value": "steps.now_ts.outputs", "valueType": "reference" } } }
               }
             }"##,
@@ -18483,7 +18828,7 @@ mod template_validation_tests {
               "entryPoint": "now_ts",
               "executionPlan": [ { "fromStep": "now_ts", "toStep": "finish" } ],
               "steps": {
-                "now_ts": { "id": "now_ts", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {} },
+                "now_ts": { "id": "now_ts", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {} },
                 "finish": { "id": "finish", "stepType": "Finish", "inputMapping": { "ts": { "value": "steps.now_ts.outputs", "valueType": "reference" } } }
               }
             }"##,
@@ -18508,9 +18853,9 @@ mod template_validation_tests {
                 {"fromStep":"err_persist","label":"onError","toStep":"finish_err"}
               ],
               "steps": {
-                "a": {"id":"a","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
-                "b": {"id":"b","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
-                "err_persist": {"id":"err_persist","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+                "a": {"id":"a","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+                "b": {"id":"b","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+                "err_persist": {"id":"err_persist","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
                 "finish_ok": {"id":"finish_ok","stepType":"Finish","inputMapping":{"out":{"value":"ok","valueType":"immediate"}}},
                 "finish_err": {"id":"finish_err","stepType":"Finish","inputMapping":{"out":{"value":"err","valueType":"immediate"}}}
               }
@@ -18543,7 +18888,7 @@ mod template_validation_tests {
                 {"fromStep":"a","label":"onError","toStep":"finish_err"}
               ],
               "steps": {
-                "a": {"id":"a","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+                "a": {"id":"a","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
                 "finish_ok": {"id":"finish_ok","stepType":"Finish","inputMapping":{"out":{"value":"ok","valueType":"immediate"}}},
                 "finish_err": {"id":"finish_err","stepType":"Finish","inputMapping":{"out":{"value":"err","valueType":"immediate"}}}
               }
@@ -19353,7 +19698,7 @@ mod edge_shape_tests {
     use serde_json::{Value, json};
 
     fn echo(id: &str) -> Value {
-        json!({"stepType": "Agent", "id": id, "agentId": "utils", "capabilityId": "return-input",
+        json!({"stepType": "Agent", "id": id, "agentId": "testkit", "capabilityId": "return-input",
                "inputMapping": {"value": {"valueType": "immediate", "value": 1}}})
     }
 
@@ -19696,7 +20041,7 @@ mod edge_shape_tests {
             "inputMapping": {"out": nested}}}});
         assert!(warning_codes(finish).contains(&"W090".to_string()));
         let agent = json!({"entryPoint": "a", "steps": {
-            "a": {"stepType": "Agent", "id": "a", "agentId": "utils", "capabilityId": "return-input",
+            "a": {"stepType": "Agent", "id": "a", "agentId": "testkit", "capabilityId": "return-input",
                   "inputMapping": {"value": nested}},
             "done": fin("done")},
             "executionPlan": [{"fromStep": "a", "toStep": "done"}]});
@@ -19860,7 +20205,7 @@ mod step_ids_per_position_tests {
     use serde_json::{Value, json};
 
     fn agent(id: &str) -> Value {
-        json!({"stepType": "Agent", "id": id, "agentId": "utils", "capabilityId": "random-double",
+        json!({"stepType": "Agent", "id": id, "agentId": "testkit", "capabilityId": "random-double",
                "inputMapping": {}})
     }
 

@@ -40,17 +40,22 @@ def query(workflow, label=None, **filters):
     return api("/executions?" + urllib.parse.urlencode(params))
 
 
-def create_workflow(step=None):
+def create_workflow(wait=False):
+    """A workflow that returns {ok: true}, after a signal named `wait` if asked."""
     name = "start-label-e2e-" + uuid.uuid4().hex
     workflow = api("/workflows/create", {"name": name, "description": "Start label E2E"})["id"]
-    steps = {"finish": {"id": "finish", "stepType": "Finish", "inputMapping": {"ok": {"valueType": "immediate", "value": True}}}}
-    edges = []
-    if step:
-        steps["wait"] = {"id": "wait", **step}
-        edges.append({"fromStep": "wait", "toStep": "finish"})
-    graph = {"name": name, "durable": True, "entryPoint": "wait" if step else "finish",
-             "steps": steps, "executionPlan": edges, "variables": {}, "inputSchema": {}, "outputSchema": {}}
-    api(f"/workflows/{workflow}/update", {"executionGraph": graph})
+    body = "(let [wait (wf/wait-for-signal)]\n    {:ok true})" if wait else "{:ok true}"
+    source = f"""(ns workflow.start-label-e2e
+  (:require [runtara.core :as wf]))
+
+(def config
+  {{:name {json.dumps(name)}
+   :durable true}})
+
+(defn run [data]
+  {body})
+"""
+    api(f"/workflows/{workflow}/update", {"lispSource": source})
     versions = api(f"/workflows/{workflow}/versions")
     version = max(v.get("version", v.get("versionNumber", 1)) for v in versions)
     api(f"/workflows/{workflow}/versions/{version}/compile", {})
@@ -82,7 +87,7 @@ def await_status(workflow, instance_id, expected, label, seconds=180):
 
 def main():
     label = " Order_123:/?% "
-    workflow = create_workflow({"stepType": "WaitForSignal", "pollIntervalMs": 500})
+    workflow = create_workflow(wait=True)
     first = execute(workflow, label, "label-e2e-first")
     parked = await_status(workflow, first, "suspended", label)
     page = query(workflow, label, status="suspended,running")
@@ -135,11 +140,7 @@ def main():
     assert "run label" in refused.get("error", ""), refused
     request(f"/events/http-sync/{plain}?runLabel=", {}, expected=400)
     assert query(plain, label)["totalElements"] == 0
-    # Finish assignment is no longer part of the DSL contract.
-    invalid_graph = {"entryPoint": "finish", "steps": {"finish": {"id": "finish", "stepType": "Finish", "runLabel": {"valueType": "immediate", "value": "retired"}}}}
-    response = request(f"/workflows/{plain}/update", {"executionGraph": invalid_graph}, expected=400)
-    assert not response.get("success", False)
-    print("PASS: exact start labels, waiting/resume/completion/cancellation, duplicate labels, idempotency conflicts, pagination/date bounds, invalid labels, 1024-byte labels, unlabeled/synchronous starts, retired Finish field")
+    print("PASS: exact start labels, waiting/resume/completion/cancellation, duplicate labels, idempotency conflicts, pagination/date bounds, invalid labels, 1024-byte labels, unlabeled/synchronous starts")
 
 
 if __name__ == "__main__":

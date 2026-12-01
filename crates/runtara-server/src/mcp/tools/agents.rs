@@ -17,13 +17,6 @@ fn json_result(value: serde_json::Value) -> Result<CallToolResult, rmcp::ErrorDa
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetStepTypeSchemaParams {
-    #[schemars(description = "Step type name (e.g., 'Agent', 'Conditional', 'Split', 'Switch')")]
-    pub step_type: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct GetAgentParams {
     #[schemars(
         description = "Agent ID — same value used in agentId field of Agent steps (e.g., 'utils', 'transform', 'shopify', 'http', 'openai')"
@@ -37,7 +30,7 @@ pub struct GetCapabilityParams {
     #[schemars(description = "Agent ID (e.g., 'http', 'shopify', 'utils')")]
     pub agent_id: String,
     #[schemars(
-        description = "Capability ID — the hyphenated id (e.g., 'http-request', 'random-double', 'graphql'), NOT the underscored name"
+        description = "Capability ID — the hyphenated id (e.g., 'http-request', 'country-name-to-iso-code', 'graphql'), NOT the underscored name"
     )]
     pub capability_id: String,
 }
@@ -48,7 +41,7 @@ pub struct TestCapabilityParams {
     #[schemars(description = "Agent ID (e.g., 'http', 'shopify', 'utils')")]
     pub agent_id: String,
     #[schemars(
-        description = "Capability ID — the hyphenated id (e.g., 'http-request', 'random-double'), NOT the underscored name"
+        description = "Capability ID — the hyphenated id (e.g., 'http-request', 'country-name-to-iso-code'), NOT the underscored name"
     )]
     pub capability_id: String,
     #[schemars(description = "Test input data as JSON")]
@@ -61,38 +54,6 @@ pub struct TestCapabilityParams {
 }
 
 // ===== Tool Implementations =====
-
-pub async fn list_step_types(server: &SmoMcpServer) -> Result<CallToolResult, rmcp::ErrorData> {
-    let mut result = api_get(server, "/api/runtime/specs/dsl/steps").await?;
-
-    // Strip full JSON schemas — they make the response 300K+.
-    // Use get_step_type_schema for individual step schemas.
-    if let Some(step_types) = result
-        .pointer_mut("/stepTypes")
-        .and_then(|v| v.as_array_mut())
-    {
-        for step in step_types {
-            if let Some(obj) = step.as_object_mut() {
-                obj.remove("schema");
-            }
-        }
-    }
-
-    json_result(result)
-}
-
-pub async fn get_step_type_schema(
-    server: &SmoMcpServer,
-    params: GetStepTypeSchemaParams,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    validate_path_param("step_type", &params.step_type)?;
-    let result = api_get(
-        server,
-        &format!("/api/runtime/specs/dsl/steps/{}", params.step_type),
-    )
-    .await?;
-    json_result(result)
-}
 
 pub async fn list_agents(server: &SmoMcpServer) -> Result<CallToolResult, rmcp::ErrorData> {
     let result = api_get(server, "/api/runtime/agents").await?;

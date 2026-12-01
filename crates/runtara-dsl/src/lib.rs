@@ -30,6 +30,10 @@ use std::collections::HashMap;
 /// any feature set.
 pub const DEFAULT_STEP_TIMEOUT_MS: u64 = 180_000;
 
+/// Shared runtime, error, concurrency, and canvas primitives.
+pub mod common;
+pub use common::*;
+
 // Include the schema types
 include!("schema_types.rs");
 
@@ -41,6 +45,13 @@ pub mod run_label;
 
 // Path utilities
 pub mod paths;
+
+pub mod pure_eval;
+/// Clean-room pure expression IR and evaluator shared by the Lisp frontend
+/// (`runtara-dsl`) and compiled `workflow.wasm` components (`runtara-workflow-stdlib`).
+pub mod pure_expr;
+mod pure_time;
+pub mod pure_value;
 
 /// Variable names the runtime binds itself: identity, iteration and scope
 /// bookkeeping. Authored variables (declared or Split/While
@@ -143,6 +154,9 @@ pub mod form;
 
 // Checking and canonicalising run state against a workflow's stateSchema.
 pub mod state;
+
+// Runtara DSL 4.0: the Runtara Lisp workflow language.
+pub mod lisp;
 
 // Step type metadata registry. Gated behind `json-schema` because it
 // generates `schemars::RootSchema` for each step type. WASM consumers
@@ -303,31 +317,6 @@ impl From<&SchemaFieldType> for String {
 // ============================================================================
 // Workflow Error Introspection
 // ============================================================================
-
-/// Information about a terminal error that a workflow can emit.
-/// Terminal errors are Error steps that don't have outgoing edges -
-/// they terminate the workflow and bubble up to the parent.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalErrorInfo {
-    /// The step ID where this error is emitted
-    pub step_id: String,
-    /// Human-readable step name (if provided)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub step_name: Option<String>,
-    /// Machine-readable error code (e.g., "CREDIT_LIMIT_EXCEEDED")
-    pub code: String,
-    /// Human-readable error message template
-    pub message: String,
-    /// Error category: "transient" or "permanent"
-    pub category: String,
-    /// Error severity: "info", "warning", "error", "critical"
-    pub severity: String,
-    /// Whether this error comes from a nested subgraph (Split, While)
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub from_subgraph: bool,
-}
 
 impl ExecutionGraph {
     /// Collect all terminal Error steps from this execution graph.
@@ -1981,7 +1970,7 @@ mod tests {
     fn duration_fields_accept_the_deprecated_names() {
         let agent = |extra: serde_json::Value| {
             let mut step = serde_json::json!({"stepType": "Agent", "id": "a",
-                "agentId": "utils", "capabilityId": "return-input"});
+                "agentId": "testkit", "capabilityId": "return-input"});
             step.as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());

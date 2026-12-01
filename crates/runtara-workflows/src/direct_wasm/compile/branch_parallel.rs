@@ -204,6 +204,7 @@ fn chain_next(node: &DirectRunPlan) -> Option<&DirectRunPlan> {
         | DirectRunPlan::Log { next_plan, .. }
         | DirectRunPlan::Filter { next_plan, .. }
         | DirectRunPlan::SwitchValue { next_plan, .. }
+        | DirectRunPlan::BindExpr { next_plan, .. }
         | DirectRunPlan::GroupBy { next_plan, .. } => Some(next_plan),
         DirectRunPlan::Conditional { merge_plan, .. }
         | DirectRunPlan::SwitchRoute { merge_plan, .. }
@@ -215,7 +216,8 @@ fn chain_next(node: &DirectRunPlan) -> Option<&DirectRunPlan> {
         | DirectRunPlan::AiAgentLoop { next_plan, .. }
         | DirectRunPlan::WaitForSignal { next_plan, .. }
         | DirectRunPlan::WaitForInstances { next_plan, .. }
-        | DirectRunPlan::Delay { next_plan, .. } => Some(next_plan),
+        | DirectRunPlan::Delay { next_plan, .. }
+        | DirectRunPlan::Journal { next_plan, .. } => Some(next_plan),
         _ => None,
     }
 }
@@ -268,6 +270,17 @@ fn with_next_join(node: &DirectRunPlan) -> DirectRunPlan {
         } => DirectRunPlan::SwitchValue {
             step_id: step_id.clone(),
             switch_id: *switch_id,
+            breakpoint: *breakpoint,
+            next_plan,
+        },
+        DirectRunPlan::BindExpr {
+            step_id,
+            mapping_id,
+            breakpoint,
+            ..
+        } => DirectRunPlan::BindExpr {
+            step_id: step_id.clone(),
+            mapping_id: *mapping_id,
             breakpoint: *breakpoint,
             next_plan,
         },
@@ -491,6 +504,19 @@ fn with_next_join(node: &DirectRunPlan) -> DirectRunPlan {
             next_plan,
             error_plan: error_plan.clone(),
         },
+        DirectRunPlan::Journal {
+            step_id,
+            random,
+            checkpoint,
+            breakpoint,
+            ..
+        } => DirectRunPlan::Journal {
+            step_id: step_id.clone(),
+            random: *random,
+            checkpoint: *checkpoint,
+            breakpoint: *breakpoint,
+            next_plan,
+        },
         other => other.clone(),
     }
 }
@@ -628,6 +654,18 @@ fn emit_branch_agent(
     failure_target: Option<DirectFailureTarget>,
     handled_target: Option<DirectHandledTarget>,
 ) {
+    // A branch agent's error route (a future's, a `wf/try`'s) ends where the agent's own
+    // success does: the route's handler runs, then leaves this block, and the branch is done.
+    let routed = branch.error_plan.is_some();
+    let (failure_target, handled_target) = if routed {
+        body.instruction(&Instruction::Block(BlockType::Empty));
+        (
+            failure_target.map(|target| target.nested(1)),
+            Some(DirectHandledTarget { branch_depth: 0 }),
+        )
+    } else {
+        (failure_target, handled_target)
+    };
     emit_agent_plan(
         body,
         indices,
@@ -673,6 +711,9 @@ fn emit_branch_agent(
         indices.stdlib_agent_output,
         memo_slot,
     );
+    if routed {
+        body.instruction(&Instruction::End);
+    }
 }
 
 /// T2.1 gate: every branch is a chain of async Agent nodes (which interleave) and/or
@@ -710,6 +751,7 @@ fn is_schedulable_branch(static_data: &DirectCoreStaticData, branch: &DirectRunP
                     DirectRunPlan::Log { .. }
                     | DirectRunPlan::Filter { .. }
                     | DirectRunPlan::SwitchValue { .. }
+                    | DirectRunPlan::BindExpr { .. }
                     | DirectRunPlan::GroupBy { .. } => true,
                     _ => false,
                 }
@@ -1214,6 +1256,7 @@ pub(super) fn emit_parallel_branches(
             );
         } else {
             for branch in &sched {
+                body.instruction(&Instruction::Block(BlockType::Empty));
                 emit_run_plan_mapping(
                     body,
                     indices,
@@ -1233,9 +1276,12 @@ pub(super) fn emit_parallel_branches(
                     route_len_local,
                     workflow_log_kind,
                     workflow_error_kind,
-                    failure_target,
-                    handled_target,
+                    failure_target.map(|target| target.nested(1)),
+                    // A handled failure (a `wf/try`'s, a future's) ends this branch,
+                    // and the next one runs.
+                    Some(DirectHandledTarget { branch_depth: 0 }),
                 );
+                body.instruction(&Instruction::End);
             }
         }
         let rest: Vec<DirectRunPlan> = branches
@@ -1284,6 +1330,7 @@ pub(super) fn emit_parallel_branches(
                 route_len_local,
             );
             for branch in &rest {
+                body.instruction(&Instruction::Block(BlockType::Empty));
                 emit_run_plan_mapping(
                     body,
                     indices,
@@ -1303,9 +1350,12 @@ pub(super) fn emit_parallel_branches(
                     route_len_local,
                     workflow_log_kind,
                     workflow_error_kind,
-                    failure_target,
-                    handled_target,
+                    failure_target.map(|target| target.nested(1)),
+                    // A handled failure (a `wf/try`'s, a future's) ends this branch,
+                    // and the next one runs.
+                    Some(DirectHandledTarget { branch_depth: 0 }),
                 );
+                body.instruction(&Instruction::End);
             }
         }
     }

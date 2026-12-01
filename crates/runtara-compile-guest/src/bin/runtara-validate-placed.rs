@@ -32,12 +32,7 @@ fn run() -> Result<(), String> {
     let request: runtara_workflows::ClosureValidationRequest =
         serde_json::from_slice(&http::call("GET", "/v1/run/input", None)?)
             .map_err(|error| format!("the request: {error}"))?;
-    let report = runtara_workflows::validate_workflow_closure(
-        &request.root_workflow_id,
-        &request.root,
-        &request.catalog,
-        &request.children,
-    );
+    let report = runtara_workflows::validate_closure_request(&request);
     let body = serde_json::to_vec(&report).map_err(|error| error.to_string())?;
     http::call("POST", "/v1/run/outcome", Some(body)).map(|_| ())
 }

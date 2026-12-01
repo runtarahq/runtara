@@ -110,6 +110,8 @@ pub async fn capture_http_event(
                 eprintln!("Failed to parse multipart: {}", e);
                 let error_response = json!({
                     "success": false,
+                    "error": "invalid_multipart",
+                    "code": "invalid_multipart",
                     "message": format!("Failed to parse multipart/form-data: {}", e)
                 });
                 return Err((StatusCode::BAD_REQUEST, Json(error_response)));
@@ -123,6 +125,8 @@ pub async fn capture_http_event(
                 eprintln!("Failed to read body: {}", e);
                 let error_response = json!({
                     "success": false,
+                    "error": "invalid_body",
+                    "code": "invalid_body",
                     "message": format!("Failed to read request body: {}", e)
                 });
                 return Err((StatusCode::BAD_REQUEST, Json(error_response)));
@@ -152,7 +156,9 @@ pub async fn capture_http_event(
             tracing::debug!("Trigger '{}' not found", trigger_id);
             let error_response = json!({
                 "success": false,
-                "error": "Not found",
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Trigger not found",
             });
             return Err((StatusCode::NOT_FOUND, Json(error_response)));
         }
@@ -161,6 +167,7 @@ pub async fn capture_http_event(
             let error_response = json!({
                 "success": false,
                 "error": "DATABASE_ERROR",
+                "code": "DATABASE_ERROR",
                 "message": format!("Failed to look up trigger: {}", e)
             });
             return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)));
@@ -193,6 +200,8 @@ pub async fn capture_http_event(
         Err(e) => {
             let error_response = json!({
                 "success": false,
+                "error": "unauthorized",
+                "code": "unauthorized",
                 "message": format!("Webhook verification failed: {}", e)
             });
             return Err((StatusCode::UNAUTHORIZED, Json(error_response)));
@@ -205,10 +214,62 @@ pub async fn capture_http_event(
         if !trigger.active {
             let error_response = json!({
                 "success": false,
+                "error": "trigger_inactive",
+                "code": "trigger_inactive",
                 "message": "Trigger is inactive"
             });
             return Err((StatusCode::BAD_REQUEST, Json(error_response)));
         }
+
+        let Some(workflow_id) = trigger.workflow_id.clone() else {
+            let pending_payload = if parsed_body.is_null() {
+                json!({
+                    "method": method.to_string(),
+                    "path": uri.path(),
+                    "headers": webhook_headers(&headers, &withheld),
+                })
+            } else {
+                parsed_body
+            };
+            return match runtara_store_postgres::tenant_scope::scoped(
+                tenant_id.clone(),
+                engine.record_pending_trigger_sample(&tenant_id, &trigger_id, pending_payload),
+            )
+            .await
+            {
+                Ok(true) => Ok((
+                    StatusCode::ACCEPTED,
+                    Json(json!({
+                        "success": true,
+                        "message": "Pending start sample recorded",
+                        "data": {
+                            "triggerId": trigger_id,
+                            "status": "received",
+                            "receivedVia": "real"
+                        }
+                    })),
+                )
+                    .into_response()),
+                Ok(false) => Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "success": false,
+                        "error": "not_found",
+                        "code": "not_found",
+                        "message": "Trigger not found"
+                    })),
+                )),
+                Err(err) => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "success": false,
+                        "error": "DATABASE_ERROR",
+                        "code": "DATABASE_ERROR",
+                        "message": err
+                    })),
+                )),
+            };
+        };
 
         // Build inputs from HTTP request
         let inputs = build_inputs_from_http_parsed(&method, &uri, &headers, &withheld, parsed_body);
@@ -259,7 +320,7 @@ pub async fn capture_http_event(
                 engine.run_sync(crate::workers::execution_engine::SyncRequest {
                     run_label: None,
                     tenant_id: &tenant_id,
-                    workflow_id: &trigger.workflow_id,
+                    workflow_id: &workflow_id,
                     version: None,
                     inputs,
                 }),
@@ -289,7 +350,7 @@ pub async fn capture_http_event(
         let event = TriggerEvent::http_event(
             instance_id.to_string(),
             tenant_id.clone(),
-            trigger.workflow_id.clone(),
+            workflow_id.clone(),
             None, // use current version
             inputs,
             false, // track_events - could be from trigger config
@@ -312,7 +373,7 @@ pub async fn capture_http_event(
                     "instance_id": enqueued.instance_id,
                     "request_id": enqueued.request_id,
                     "duplicate": enqueued.duplicate,
-                    "workflow_id": trigger.workflow_id,
+                    "workflow_id": workflow_id,
                 });
                 Ok((StatusCode::OK, Json(response)).into_response())
             }
@@ -321,8 +382,11 @@ pub async fn capture_http_event(
             }
             Err(error) => {
                 let status = error.http_status();
+                let code = error.code();
                 let error_response = json!({
                     "success": false,
+                    "error": code,
+                    "code": code,
                     "message": format!("Failed to queue execution: {error}")
                 });
                 Err((status, Json(error_response)))

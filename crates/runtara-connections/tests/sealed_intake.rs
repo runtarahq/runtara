@@ -122,7 +122,7 @@ async fn a_readable_secret_is_refused_by_the_save_and_by_the_offer() {
 
     for uri in ["/connections", "/connections/offer"] {
         let (status, answer) = send(&api, "POST", uri, Some(readable.clone())).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
         let said = answer.to_string();
         assert!(said.contains("`token` must be sealed"), "{uri}: {said}");
         assert!(!said.contains(SECRET), "{uri}: {said}");
@@ -150,7 +150,7 @@ async fn a_readable_secret_is_refused_by_the_save_and_by_the_offer() {
             "PUT"
         };
         let (status, answer) = send(&api, method, &uri, Some(update.clone())).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {answer}");
         assert!(!answer.to_string().contains("another-CANARY"), "{answer}");
     }
 }
@@ -179,17 +179,17 @@ async fn an_envelope_is_good_for_the_request_it_was_offered_for() {
     elsewhere["connectionId"] = json!("0b0e2c1a-58a1-4f0e-8f0b-1d4d6f1f3a55");
     elsewhere["sealedSecrets"] = envelope.clone();
     let (status, answer) = send(&api, "POST", "/connections", Some(elsewhere)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
 
     // With no id, or no envelope.
     let mut no_id = request.clone();
     no_id["sealedSecrets"] = envelope.clone();
     let (status, answer) = send(&api, "POST", "/connections", Some(no_id)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     let mut no_envelope = request.clone();
     no_envelope["connectionId"] = id.clone();
     let (status, answer) = send(&api, "POST", "/connections", Some(no_envelope)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
 
     // By another tenant.
     let other = api_for(&fixture, "globex");
@@ -197,7 +197,7 @@ async fn an_envelope_is_good_for_the_request_it_was_offered_for() {
     theirs["connectionId"] = id.clone();
     theirs["sealedSecrets"] = envelope.clone();
     let (status, answer) = send(&other, "POST", "/connections", Some(theirs)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
 
     // Nothing was stored by any of them.
     for api in [&api, &other] {
@@ -309,16 +309,16 @@ async fn an_offer_is_asked_before_the_secrets_are_sealed() {
     let mut nameless = request.clone();
     nameless["title"] = json!("");
     let (status, _) = send(&api, "POST", "/connections/offer", Some(nameless)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let mut plain = request.clone();
     plain["connectionParameters"]["base_url"] = json!("ftp://api.example.com");
     let (status, _) = send(&api, "POST", "/connections/offer", Some(plain)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // An offer is not asked with an envelope already made.
     request["sealedSecrets"] = json!({});
     let (status, _) = send(&api, "POST", "/connections/offer", Some(request)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Nor for a connection that is not there.
     let (status, _) = send(
@@ -378,7 +378,7 @@ async fn a_database_password_is_sealed_and_the_rest_of_its_url_is_checked() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert!(answer.to_string().contains("sslmode"), "{answer}");
 
     // Nor is a password taken beside the secret, readable.
@@ -396,7 +396,7 @@ async fn a_database_password_is_sealed_and_the_rest_of_its_url_is_checked() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert!(!answer.to_string().contains(SECRET), "{answer}");
 }
 
@@ -444,7 +444,11 @@ async fn a_connection_type_says_which_fields_are_sent_sealed() {
             Some(json!({"title": "Chat", "integrationId": "slack_bot", "connectionParameters": parameters})),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {answer}");
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}: {answer}"
+        );
         assert!(
             answer.to_string().contains("must be sealed"),
             "{field}: {answer}"

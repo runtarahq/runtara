@@ -424,7 +424,15 @@ fn collect_run_plan_ids(
         DirectRunPlan::Filter { next_plan, .. } => {
             collect_run_plan_ids(next_plan, condition_ids, mapping_ids);
         }
-        DirectRunPlan::SwitchValue { next_plan, .. } => {
+        DirectRunPlan::SwitchValue { next_plan, .. } | DirectRunPlan::Journal { next_plan, .. } => {
+            collect_run_plan_ids(next_plan, condition_ids, mapping_ids);
+        }
+        DirectRunPlan::BindExpr {
+            mapping_id,
+            next_plan,
+            ..
+        } => {
+            mapping_ids.push(*mapping_id);
             collect_run_plan_ids(next_plan, condition_ids, mapping_ids);
         }
         DirectRunPlan::SwitchRoute {
@@ -947,6 +955,7 @@ fn direct_core_call_position_after(
 fn direct_run_plan_breakpoint(run_plan: &DirectRunPlan) -> Option<bool> {
     match run_plan {
         DirectRunPlan::Finish { breakpoint, .. }
+        | DirectRunPlan::BindExpr { breakpoint, .. }
         | DirectRunPlan::Filter { breakpoint, .. }
         | DirectRunPlan::SwitchValue { breakpoint, .. }
         | DirectRunPlan::SwitchRoute { breakpoint, .. }
@@ -960,6 +969,7 @@ fn direct_run_plan_breakpoint(run_plan: &DirectRunPlan) -> Option<bool> {
         | DirectRunPlan::SetState { breakpoint, .. }
         | DirectRunPlan::GetState { breakpoint, .. }
         | DirectRunPlan::Log { breakpoint, .. }
+        | DirectRunPlan::Journal { breakpoint, .. }
         | DirectRunPlan::Agent { breakpoint, .. }
         | DirectRunPlan::AiAgent { breakpoint, .. }
         | DirectRunPlan::AiAgentLoop { breakpoint, .. }
@@ -1138,9 +1148,9 @@ fn direct_compile_emits_handler_step_with_inert_on_error_edge() {
             {"fromStep":"err_persist","label":"onError","toStep":"finish_err"}
           ],
           "steps": {
-            "a": {"id":"a","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
-            "b": {"id":"b","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
-            "err_persist": {"id":"err_persist","stepType":"Agent","agentId":"utils","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+            "a": {"id":"a","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+            "b": {"id":"b","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
+            "err_persist": {"id":"err_persist","stepType":"Agent","agentId":"testkit","capabilityId":"get-current-iso-datetime","inputMapping":{}},
             "finish_ok": {"id":"finish_ok","stepType":"Finish","inputMapping":{"out":{"value":"ok","valueType":"immediate"}}},
             "finish_err": {"id":"finish_err","stepType":"Finish","inputMapping":{"out":{"value":"err","valueType":"immediate"}}}
           }
@@ -1191,11 +1201,11 @@ fn direct_compile_emits_fanout_inside_conditional_branch() {
           ],
           "steps": {
             "cond": {"id": "cond", "stepType": "Conditional", "condition": {"type": "operation", "op": "EQ", "arguments": [{"value": "x", "valueType": "immediate"}, {"value": "y", "valueType": "immediate"}]}},
-            "hit": {"id": "hit", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {}},
-            "miss_gate": {"id": "miss_gate", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {}},
-            "b": {"id": "b", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "maxRetries": 0, "inputMapping": {}},
-            "c": {"id": "c", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "maxRetries": 0, "inputMapping": {}},
-            "join": {"id": "join", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {}},
+            "hit": {"id": "hit", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {}},
+            "miss_gate": {"id": "miss_gate", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {}},
+            "b": {"id": "b", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "maxRetries": 0, "inputMapping": {}},
+            "c": {"id": "c", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "maxRetries": 0, "inputMapping": {}},
+            "join": {"id": "join", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {}},
             "finish": {"id": "finish", "stepType": "Finish", "inputMapping": {"out": {"value": "ok", "valueType": "immediate"}}}
           }
         }"##,
@@ -1243,7 +1253,7 @@ fn direct_compile_long_chain_compiles_from_small_stack_caller() {
             serde_json::json!({
                 "id": format!("s{i}"),
                 "stepType": "Agent",
-                "agentId": "utils",
+                "agentId": "testkit",
                 "capabilityId": "return-input",
                 "inputMapping": {"value": {"valueType": "immediate", "value": i}}
             }),
@@ -2816,7 +2826,7 @@ fn direct_compile_supports_ai_agent_tool_loop_graph() {
             .feature_summary
             .agent_ids
             .iter()
-            .any(|id| id == "utils")
+            .any(|id| id == "testkit")
     );
 
     let core_config = DirectCoreConfig::new(
@@ -3100,8 +3110,8 @@ fn direct_compile_supports_embed_workflow_child_with_agent_step() {
             .feature_summary
             .agent_ids
             .iter()
-            .any(|id| id == "utils"),
-        "the child's utils agent must be imported by the composed parent, got {:?}",
+            .any(|id| id == "testkit"),
+        "the child's testkit agent must be imported by the composed parent, got {:?}",
         manifest.feature_summary.agent_ids
     );
 }
@@ -10697,7 +10707,7 @@ fn direct_compile_supports_single_agent_without_finish() {
                 "stepType": "Agent",
                 "id": "agent",
                 "name": "Random Double",
-                "agentId": "utils",
+                "agentId": "testkit",
                 "capabilityId": "random-double",
                 "maxRetries": 1,
                 "retryDelay": 1000
@@ -10750,7 +10760,7 @@ fn direct_compile_supports_agent_chain_without_finish() {
                 "stepType": "Agent",
                 "id": "first",
                 "name": "List Owners",
-                "agentId": "utils",
+                "agentId": "testkit",
                 "capabilityId": "random-double",
                 "maxRetries": 1,
                 "retryDelay": 1000
@@ -10759,7 +10769,7 @@ fn direct_compile_supports_agent_chain_without_finish() {
                 "stepType": "Agent",
                 "id": "second",
                 "name": "List Brands",
-                "agentId": "utils",
+                "agentId": "testkit",
                 "capabilityId": "random-double",
                 "maxRetries": 1,
                 "retryDelay": 1000
@@ -11299,7 +11309,7 @@ fn cooperative_helpers_bound_per_step_code_growth() {
             steps.insert(
                 id.clone(),
                 serde_json::json!({
-                    "stepType":"Agent", "id":id, "agentId":"utils",
+                    "stepType":"Agent", "id":id, "agentId":"testkit",
                     "capabilityId":"random-double", "inputMapping":{}, "maxRetries":0
                 }),
             );
@@ -11437,7 +11447,7 @@ fn callable_embed_omits_runtime_only_for_a_complete_runtime_free_child() {
             let extra = match case {
                 "pure" => None,
                 "agent-timeout" => Some(serde_json::json!({"id":"extra","stepType":"Agent",
-                    "agentId":"utils","capabilityId":"return-input","maxRetries":0,
+                    "agentId":"testkit","capabilityId":"return-input","maxRetries":0,
                     "timeout":u64::MAX,"inputMapping":{"value":{"valueType":"immediate","value":7}}})),
                 "durable" => {
                     child["durable"] = true.into();

@@ -69,6 +69,49 @@ pub enum CompileRole {
     PublishedAgent,
 }
 
+/// A Lisp child workflow embedded by a Lisp workflow compile request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestLispChild {
+    /// The step in the parent that embeds it.
+    pub step_id: String,
+    /// Its workflow id.
+    pub workflow_id: String,
+    /// The version the parent asked for.
+    pub version_requested: String,
+    /// The version that was resolved.
+    pub version_resolved: i32,
+    /// Its Lisp source.
+    pub lisp_source: String,
+}
+
+/// Input for compiling a Lisp DSL 4.0 workflow natively (in-process or via sandbox).
+#[derive(Clone)]
+pub struct LispCompilationInput {
+    /// The tenant the workflow belongs to.
+    pub tenant_id: String,
+    /// Unique workflow identifier.
+    pub workflow_id: String,
+    /// Workflow version number.
+    pub version: u32,
+    /// Root Lisp workflow source.
+    pub lisp_source: String,
+    /// Whether step-event tracking is enabled.
+    pub track_events: bool,
+    /// Preloaded embedded child Lisp workflows (at any depth).
+    pub child_workflows: Vec<RequestLispChild>,
+    /// Runtime agent catalog.
+    pub agent_catalog: Option<Arc<AgentCatalog>>,
+    /// Workflow slug for `PublishedAgent` role.
+    pub agent_slug: Option<String>,
+    /// Build it for a dry run: every agent not in
+    /// [`DryRunCompile::real_agents`] is composed as the mock agent. The
+    /// artifact imports `runtara:dry-run/mocks`, which only a dry run links,
+    /// so it never runs as a normal run. `None` for every other compile.
+    pub dry_run: Option<DryRunCompile>,
+}
+
+pub use crate::direct_wasm::DryRunCompile;
+
 /// A compile, for a compiler elsewhere.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompileRequest {
@@ -81,12 +124,21 @@ pub struct CompileRequest {
     pub workflow_id: String,
     /// Its version.
     pub version: u32,
-    /// Its execution graph.
+    /// Its execution graph (unused when `lisp_source` is set).
+    #[serde(default)]
     pub execution_graph: ExecutionGraph,
+    /// Native Lisp DSL 4.0 source; when set, compiled directly via `compile_direct_lisp_workflow`
+    /// with zero DSL 3.9 `ExecutionGraph` involvement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lisp_source: Option<String>,
     /// Whether it records step events.
     pub track_events: bool,
-    /// The child workflows it embeds.
+    /// The child workflows it embeds (JSON graphs).
+    #[serde(default)]
     pub child_workflows: Vec<RequestChild>,
+    /// The Lisp child workflows it embeds (when `lisp_source` is set).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lisp_child_workflows: Vec<RequestLispChild>,
     /// The agent catalog it compiles against.
     pub agent_catalog: Option<AgentCatalog>,
     /// The agent catalog by its SHA-256, when it is not inline: the compiler
@@ -112,6 +164,9 @@ pub struct CompileRequest {
     /// rather than carry it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_in_artifact: bool,
+    /// A dry-run build of a Lisp workflow ([`LispCompilationInput::dry_run`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<DryRunCompile>,
 }
 
 /// A child dependency the compile recorded.
@@ -291,6 +346,7 @@ pub fn request(
             workflow_id: input.workflow_id.clone(),
             version: input.version,
             execution_graph: input.execution_graph.clone(),
+            lisp_source: None,
             track_events: input.track_events,
             child_workflows: input
                 .child_workflows
@@ -303,6 +359,7 @@ pub fn request(
                     execution_graph: child.execution_graph.clone(),
                 })
                 .collect(),
+            lisp_child_workflows: Vec::new(),
             agent_catalog: input.agent_catalog.as_deref().cloned(),
             agent_slug: input.agent_slug.clone(),
             source_checksum: options.source_checksum.clone(),
@@ -311,6 +368,7 @@ pub fn request(
             stdlib: Some(options.stdlib.unwrap_or_else(DirectStdlibMode::current)),
             agent_catalog_sha256: None,
             files_in_artifact: false,
+            dry_run: None,
         },
         paths,
     ))
@@ -340,6 +398,7 @@ pub fn request_published_agent(
             workflow_id: input.workflow_id.clone(),
             version: input.version,
             execution_graph: input.execution_graph.clone(),
+            lisp_source: None,
             track_events: input.track_events,
             child_workflows: input
                 .child_workflows
@@ -352,6 +411,7 @@ pub fn request_published_agent(
                     execution_graph: child.execution_graph.clone(),
                 })
                 .collect(),
+            lisp_child_workflows: Vec::new(),
             agent_catalog: input.agent_catalog.as_deref().cloned(),
             agent_slug: input.agent_slug.clone(),
             source_checksum: input.source_checksum.clone(),
@@ -360,9 +420,186 @@ pub fn request_published_agent(
             stdlib: Some(stdlib),
             agent_catalog_sha256: None,
             files_in_artifact: false,
+            dry_run: None,
         },
         paths,
     ))
+}
+
+/// Build a [`CompileRequest`] for a native Lisp DSL 4.0 workflow (zero DSL 3.9 `ExecutionGraph`).
+pub fn request_lisp(
+    input: &LispCompilationInput,
+    options: &DirectWorkflowCompileOptions,
+) -> io::Result<(CompileRequest, BTreeMap<String, PathBuf>)> {
+    let mut paths = BTreeMap::new();
+    let components = listed(&options.components_dir, &mut paths)?;
+    let extra_components = options
+        .extra_component_dirs
+        .iter()
+        .map(|dir| listed(dir, &mut paths))
+        .collect::<io::Result<_>>()?;
+    Ok((
+        CompileRequest {
+            role: CompileRole::Workflow,
+            tenant_id: input.tenant_id.clone(),
+            workflow_id: input.workflow_id.clone(),
+            version: input.version,
+            execution_graph: ExecutionGraph::default(),
+            lisp_source: Some(input.lisp_source.clone()),
+            track_events: input.track_events,
+            child_workflows: Vec::new(),
+            lisp_child_workflows: input.child_workflows.clone(),
+            agent_catalog: input.agent_catalog.as_deref().cloned(),
+            agent_slug: input.agent_slug.clone(),
+            source_checksum: options.source_checksum.clone(),
+            components,
+            extra_components,
+            stdlib: Some(options.stdlib.unwrap_or_else(DirectStdlibMode::current)),
+            agent_catalog_sha256: None,
+            files_in_artifact: false,
+            dry_run: input.dry_run.clone(),
+        },
+        paths,
+    ))
+}
+
+/// Build a [`CompileRequest`] for publishing a native Lisp DSL 4.0 workflow as an agent.
+pub fn request_lisp_published_agent(
+    input: &LispCompilationInput,
+    components_dir: &Path,
+    extra_component_dirs: &[PathBuf],
+    source_checksum: Option<String>,
+    stdlib: DirectStdlibMode,
+) -> io::Result<(CompileRequest, BTreeMap<String, PathBuf>)> {
+    let mut paths = BTreeMap::new();
+    let components = listed(components_dir, &mut paths)?;
+    let extra_components = extra_component_dirs
+        .iter()
+        .map(|dir| listed(dir, &mut paths))
+        .collect::<io::Result<_>>()?;
+    Ok((
+        CompileRequest {
+            role: CompileRole::PublishedAgent,
+            tenant_id: input.tenant_id.clone(),
+            workflow_id: input.workflow_id.clone(),
+            version: input.version,
+            execution_graph: ExecutionGraph::default(),
+            lisp_source: Some(input.lisp_source.clone()),
+            track_events: input.track_events,
+            child_workflows: Vec::new(),
+            lisp_child_workflows: input.child_workflows.clone(),
+            agent_catalog: input.agent_catalog.as_deref().cloned(),
+            agent_slug: input.agent_slug.clone(),
+            source_checksum,
+            components,
+            extra_components,
+            stdlib: Some(stdlib),
+            agent_catalog_sha256: None,
+            files_in_artifact: false,
+            dry_run: None,
+        },
+        paths,
+    ))
+}
+
+/// Compile a native Lisp DSL 4.0 workflow directly into a composed `workflow.wasm`
+/// with zero DSL 3.9 `ExecutionGraph` involvement.
+pub fn compile_lisp_workflow_direct(
+    input: LispCompilationInput,
+    options: DirectWorkflowCompileOptions,
+) -> io::Result<NativeCompilationResult> {
+    use crate::direct_wasm::{
+        DirectLispChildWorkflowInput, DirectLispCompilationInput, WorkflowRole,
+        compile_direct_lisp_workflow_with, compose_direct_workflow_with_extra_dirs,
+        default_lisp_variables, trusted_artifact_pins,
+    };
+
+    let root_wf = runtara_dsl::lisp::parse_workflow(&input.lisp_source).map_err(|d| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Lisp parse error: {d}"),
+        )
+    })?;
+    let mut parsed_children = Vec::with_capacity(input.child_workflows.len());
+    for child in &input.child_workflows {
+        let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "child workflow '{}' Lisp parse error: {d}",
+                    child.workflow_id
+                ),
+            )
+        })?;
+        parsed_children.push(DirectLispChildWorkflowInput {
+            step_id: Some(child.step_id.clone()),
+            workflow_id: child.workflow_id.clone(),
+            version_requested: child.version_requested.clone(),
+            version_resolved: child.version_resolved,
+            workflow: cwf,
+        });
+    }
+    let default_variables = default_lisp_variables(&root_wf);
+    let stdlib_mode = options.stdlib.unwrap_or_else(DirectStdlibMode::current);
+    let mut compiled = stdlib_mode
+        .scope(|| {
+            let mut res = compile_direct_lisp_workflow_with(
+                DirectLispCompilationInput {
+                    workflow_id: input.workflow_id.clone(),
+                    version: input.version,
+                    source_checksum: options.source_checksum.clone(),
+                    workflow: root_wf,
+                    child_workflows: parsed_children,
+                    agent_id_map: std::collections::HashMap::new(),
+                    output_dir: options.output_dir.clone(),
+                    track_events: input.track_events,
+                    agent_catalog: input.agent_catalog.clone(),
+                    agent_slug: input.agent_slug.clone(),
+                },
+                WorkflowRole::Root,
+                false,
+                input.dry_run.as_ref(),
+            )?;
+            compose_direct_workflow_with_extra_dirs(
+                &mut res,
+                &options.components_dir,
+                &options.extra_component_dirs,
+            )?;
+            Ok::<_, DirectCompileError>(res)
+        })
+        .map_err(crate::compile::direct_compile_error_to_io)?;
+
+    let composed_path = compiled.composed_wasm_path.take().ok_or_else(|| {
+        io::Error::other("direct Lisp composition produced no composed workflow.wasm")
+    })?;
+    let composed_bytes = crate::compile_fs::read(&composed_path)?;
+    let trusted_pins = trusted_artifact_pins(&composed_bytes)
+        .map_err(|e| io::Error::other(format!("trusted pin inspection failed: {e}")))?;
+    let binary_checksum = sha256_hex(&composed_bytes);
+    let binary_size = composed_bytes.len();
+    let child_dependencies = compiled
+        .artifact_metadata
+        .child_workflows
+        .iter()
+        .map(|c| ChildDependency {
+            step_id: c.step_id.clone(),
+            child_workflow_id: c.workflow_id.clone(),
+            child_version_requested: c.version_requested.clone(),
+            child_version_resolved: c.version_resolved,
+        })
+        .collect();
+
+    Ok(NativeCompilationResult {
+        binary_path: composed_path,
+        build_dir: compiled.build_dir,
+        binary_size,
+        binary_checksum,
+        package_size: 0,
+        child_dependencies,
+        default_variables,
+        compiler_mode: WorkflowCompilerMode::DirectWasm,
+        trusted_pins: trusted_pins.into_iter().collect(),
+    })
 }
 
 /// Compiles `request` with no filesystem: each component is fetched by its
@@ -454,6 +691,54 @@ fn compile_in_mode(
     if request.role == CompileRole::PublishedAgent {
         return compile_published_agent(request, extra_dirs, memory, by_reference);
     }
+    if let Some(lisp_source) = request.lisp_source {
+        let input = LispCompilationInput {
+            tenant_id: request.tenant_id,
+            workflow_id: request.workflow_id,
+            version: request.version,
+            lisp_source,
+            track_events: request.track_events,
+            child_workflows: request.lisp_child_workflows,
+            agent_catalog: request.agent_catalog.map(Arc::new),
+            agent_slug: request.agent_slug,
+            dry_run: request.dry_run,
+        };
+        let options = DirectWorkflowCompileOptions {
+            output_dir: PathBuf::from(BUILD),
+            components_dir: PathBuf::from(COMPONENTS),
+            extra_component_dirs: extra_dirs,
+            source_checksum: request.source_checksum,
+            stdlib: request.stdlib,
+        };
+        let result = in_memory(memory.clone(), || {
+            compile_lisp_workflow_direct(input, options)
+        })
+        .map_err(failure)?;
+        let (files, files_in_artifact, wasm) =
+            handed_back(&memory, &result.build_dir, by_reference)?;
+        return Ok((
+            CompileOutcome {
+                files,
+                files_in_artifact,
+                binary_size: result.binary_size,
+                binary_checksum: result.binary_checksum,
+                package_size: result.package_size,
+                child_dependencies: result
+                    .child_dependencies
+                    .into_iter()
+                    .map(|child| OutcomeChild {
+                        step_id: child.step_id,
+                        child_workflow_id: child.child_workflow_id,
+                        child_version_requested: child.child_version_requested,
+                        child_version_resolved: child.child_version_resolved,
+                    })
+                    .collect(),
+                default_variables: result.default_variables,
+                trusted_pins: result.trusted_pins,
+            },
+            wasm,
+        ));
+    }
     let input = CompilationInput {
         tenant_id: request.tenant_id,
         workflow_id: request.workflow_id,
@@ -517,9 +802,75 @@ fn compile_published_agent(
     by_reference: bool,
 ) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
     use crate::direct_wasm::{
-        DirectCompilationInput, WorkflowRole, compile_direct_workflow_with_abi,
+        DirectCompilationInput, DirectLispChildWorkflowInput, DirectLispCompilationInput,
+        WorkflowRole, compile_direct_lisp_workflow, compile_direct_workflow_with_abi,
         compose_direct_workflow_with_extra_dirs,
     };
+    if let Some(lisp_source) = request.lisp_source {
+        let root_wf = runtara_dsl::lisp::parse_workflow(&lisp_source).map_err(|d| {
+            failure(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Lisp parse error: {d}"),
+            ))
+        })?;
+        let mut parsed_children = Vec::with_capacity(request.lisp_child_workflows.len());
+        for child in request.lisp_child_workflows {
+            let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+                failure(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "child workflow '{}' Lisp parse error: {d}",
+                        child.workflow_id
+                    ),
+                ))
+            })?;
+            parsed_children.push(DirectLispChildWorkflowInput {
+                step_id: Some(child.step_id),
+                workflow_id: child.workflow_id,
+                version_requested: child.version_requested,
+                version_resolved: child.version_resolved,
+                workflow: cwf,
+            });
+        }
+        let input = DirectLispCompilationInput {
+            workflow_id: request.workflow_id,
+            version: request.version,
+            source_checksum: request.source_checksum,
+            workflow: root_wf,
+            child_workflows: parsed_children,
+            agent_id_map: std::collections::HashMap::new(),
+            output_dir: PathBuf::from(BUILD),
+            track_events: request.track_events,
+            agent_catalog: request.agent_catalog.map(Arc::new),
+            agent_slug: request.agent_slug,
+        };
+        let result = in_memory(memory.clone(), || {
+            let mut result =
+                compile_direct_lisp_workflow(input, WorkflowRole::PublishedAgent, true)?;
+            compose_direct_workflow_with_extra_dirs(
+                &mut result,
+                Path::new(COMPONENTS),
+                &extra_dirs,
+            )?;
+            Ok::<_, DirectCompileError>(result)
+        })
+        .map_err(|error| failure(crate::compile::direct_compile_error_to_io(error)))?;
+        let (files, files_in_artifact, wasm) =
+            handed_back(&memory, &result.build_dir, by_reference)?;
+        return Ok((
+            CompileOutcome {
+                files,
+                files_in_artifact,
+                binary_size: result.wasm_size,
+                binary_checksum: result.wasm_checksum,
+                package_size: 0,
+                child_dependencies: Vec::new(),
+                default_variables: Value::Null,
+                trusted_pins: Vec::new(),
+            },
+            wasm,
+        ));
+    }
     let input = DirectCompilationInput {
         workflow_id: request.workflow_id,
         version: request.version,
@@ -882,5 +1233,215 @@ mod digest_tests {
         std::fs::write(&replacement, b"third").unwrap();
         std::fs::rename(&replacement, &path).unwrap();
         assert_eq!(digest_of(&path).unwrap(), sha256_hex(b"third"));
+    }
+
+    #[test]
+    fn lisp_closure_validation_and_sandboxed_compile_request_work_without_dsl39() {
+        use crate::validation::{
+            ClosureValidationRequest, LispClosureChild, LispClosureValidationInput,
+            validate_closure_request,
+        };
+
+        let child_src = r#"(ns workflow.doubler)
+(def config {:name "Doubler" :inputs {:n {:type :integer :required true}}})
+(defn run [data] {:out (* (:n data) 2)})"#;
+
+        let parent_src = r#"(ns demo.parent
+  (:require [workflow.doubler :as doubler]))
+(def config {:name "Parent" :inputs {:x {:type :integer :required true}}})
+(defn run [data]
+  (let [r (doubler/run {:n (:x data)})]
+    {:res (:out r)}))"#;
+
+        // 1. Valid Lisp closure passes via `validate_closure_request`
+        let ok_req = ClosureValidationRequest {
+            root_workflow_id: "parent".to_string(),
+            root: ExecutionGraph::default(),
+            catalog: AgentCatalog::default(),
+            children: Vec::new(),
+            lisp: Some(LispClosureValidationInput {
+                root_source: parent_src.to_string(),
+                children: vec![LispClosureChild {
+                    workflow_id: "doubler".to_string(),
+                    version: 1,
+                    lisp_source: child_src.to_string(),
+                }],
+            }),
+        };
+        let ok_report = validate_closure_request(&ok_req);
+        assert!(ok_report.is_ok(), "{ok_report:?}");
+
+        // 2. Missing child surfaces E124
+        let missing_req = ClosureValidationRequest {
+            root_workflow_id: "parent".to_string(),
+            root: ExecutionGraph::default(),
+            catalog: AgentCatalog::default(),
+            children: Vec::new(),
+            lisp: Some(LispClosureValidationInput {
+                root_source: parent_src.to_string(),
+                children: Vec::new(),
+            }),
+        };
+        let missing_report = validate_closure_request(&missing_req);
+        assert!(!missing_report.is_ok());
+
+        // 3. Cycle A -> B -> A surfaces E090
+        let cyclic_child = r#"(ns workflow.doubler
+  (:require [workflow.parent :as parent]))
+(def config {:name "Cyclic"})
+(defn run [data] (parent/run {:x 1}))"#;
+        let cycle_req = ClosureValidationRequest {
+            root_workflow_id: "parent".to_string(),
+            root: ExecutionGraph::default(),
+            catalog: AgentCatalog::default(),
+            children: Vec::new(),
+            lisp: Some(LispClosureValidationInput {
+                root_source: parent_src.to_string(),
+                children: vec![LispClosureChild {
+                    workflow_id: "doubler".to_string(),
+                    version: 1,
+                    lisp_source: cyclic_child.to_string(),
+                }],
+            }),
+        };
+        let cycle_report = validate_closure_request(&cycle_req);
+        assert!(!cycle_report.is_ok());
+
+        // 4. Sandboxed `compile_request::compile` (MemoryFs) compiles both Workflow & PublishedAgent
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let components_dir = workspace_root.join("target/wasm32-wasip2/release");
+        if !components_dir.join("runtara_workflow_stdlib.wasm").exists() {
+            return;
+        }
+        let out_dir = tempfile::tempdir().unwrap();
+        let input = LispCompilationInput {
+            tenant_id: "t1".to_string(),
+            workflow_id: "parent".to_string(),
+            version: 1,
+            lisp_source: parent_src.to_string(),
+            track_events: false,
+            child_workflows: vec![RequestLispChild {
+                step_id: "r".to_string(),
+                workflow_id: "doubler".to_string(),
+                version_requested: "latest".to_string(),
+                version_resolved: 1,
+                lisp_source: child_src.to_string(),
+            }],
+            agent_catalog: Some(Arc::new(AgentCatalog::default())),
+            agent_slug: Some("parent-agent".to_string()),
+            dry_run: None,
+        };
+        let opts = DirectWorkflowCompileOptions {
+            output_dir: out_dir.path().to_path_buf(),
+            components_dir: components_dir.clone(),
+            extra_component_dirs: Vec::new(),
+            source_checksum: Some("chk1".to_string()),
+            stdlib: Some(DirectStdlibMode::Fused),
+        };
+        let (req, by_digest) = request_lisp(&input, &opts).unwrap();
+        let (outcome, wasm) = compile(req, move |digest| {
+            let path = by_digest
+                .get(digest)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, digest.to_owned()))?;
+            std::fs::read(path)
+        })
+        .expect("sandboxed Lisp Workflow compile should succeed");
+        assert!(!wasm.is_empty());
+        assert_eq!(outcome.binary_size, wasm.len());
+
+        let (pub_req, pub_digests) = request_lisp_published_agent(
+            &input,
+            &components_dir,
+            &[],
+            Some("chk1".to_string()),
+            DirectStdlibMode::Fused,
+        )
+        .unwrap();
+        let (pub_outcome, pub_wasm) = compile(pub_req, move |digest| {
+            let path = pub_digests
+                .get(digest)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, digest.to_owned()))?;
+            std::fs::read(path)
+        })
+        .expect("sandboxed Lisp PublishedAgent compile should succeed");
+        assert!(!pub_wasm.is_empty());
+        assert_eq!(pub_outcome.binary_size, pub_wasm.len());
+    }
+
+    /// A dry-run build crosses to a compiler elsewhere with its request, and
+    /// what it composes imports the dry run's mocks in place of the mocked
+    /// agent: it links only where a dry run links them.
+    #[test]
+    fn a_sandboxed_dry_run_build_composes_the_mock_agent() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let components_dir = workspace_root.join("target/wasm32-wasip2/release");
+        if !components_dir
+            .join(crate::direct_wasm::DRY_RUN_MOCK_WASM)
+            .exists()
+            || !components_dir
+                .join("runtara_agent_crypto.meta.json")
+                .exists()
+        {
+            return;
+        }
+        let catalog = AgentCatalog::from_meta_dir(&components_dir).expect("catalog");
+        let out_dir = tempfile::tempdir().unwrap();
+        let input = LispCompilationInput {
+            tenant_id: "t1".to_string(),
+            workflow_id: "dry".to_string(),
+            version: 1,
+            lisp_source: r#"(ns dry.sandboxed (:require [crypto :as crypto]))
+(defn run [data]
+  (let [digest (crypto/hash {:data "x" :algorithm "sha256"})] (:hash digest)))"#
+                .to_string(),
+            track_events: false,
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(catalog)),
+            agent_slug: None,
+            dry_run: Some(DryRunCompile::default()),
+        };
+        let opts = DirectWorkflowCompileOptions {
+            output_dir: out_dir.path().to_path_buf(),
+            components_dir: components_dir.clone(),
+            extra_component_dirs: Vec::new(),
+            source_checksum: None,
+            stdlib: Some(DirectStdlibMode::Fused),
+        };
+        let (req, by_digest) = request_lisp(&input, &opts).unwrap();
+        let wire: CompileRequest =
+            serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
+        assert_eq!(wire.dry_run, Some(DryRunCompile::default()));
+        let (_, wasm) = compile(wire, move |digest| {
+            let path = by_digest
+                .get(digest)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, digest.to_owned()))?;
+            std::fs::read(path)
+        })
+        .expect("a sandboxed dry-run compile succeeds");
+        let mocks = runtara_wit::dry_run::MOCKS.as_bytes();
+        assert!(
+            wasm.windows(mocks.len()).any(|window| window == mocks),
+            "the dry-run build imports the mocks"
+        );
+        // The crypto agent's own code is not in it: its copy of the mock is.
+        let marker = runtara_wit::dry_run::MOCK_AGENT_ID_MAGIC;
+        let at = wasm
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .expect("the mock agent's placeholder");
+        assert_eq!(
+            runtara_wit::dry_run::placeholder_agent_id(
+                &wasm[at..at + runtara_wit::dry_run::MOCK_AGENT_ID_PLACEHOLDER]
+            ),
+            Some("crypto")
+        );
     }
 }

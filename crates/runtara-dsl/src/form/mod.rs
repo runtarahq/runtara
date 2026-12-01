@@ -448,6 +448,7 @@ pub fn connection_form_definition(meta: &crate::agent_meta::ConnectionTypeMeta) 
                             .map(|value| Value::String((*value).to_string()))
                             .collect()
                     }),
+                    enum_options: None,
                     integration: None,
                     label: field.display_name.map(str::to_string),
                     placeholder: field.placeholder.map(str::to_string),
@@ -723,6 +724,7 @@ fn empty_schema_field(field_type: SchemaFieldType) -> SchemaField {
         example: None,
         items: None,
         enum_values: None,
+        enum_options: None,
         integration: None,
         label: None,
         placeholder: None,
@@ -1131,6 +1133,7 @@ mod tests {
             example: None,
             items: None,
             enum_values: None,
+            enum_options: None,
             integration: None,
             label: None,
             placeholder: None,

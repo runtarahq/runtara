@@ -522,7 +522,7 @@ fn audit_02_parallel_split_preserves_live_chunk_and_outer_values() {
         json!({"entryPoint":"leaf","steps":{"leaf":finish("leaf")}}),
     );
     let mut body = inner;
-    body["steps"]["invoke"] = json!({"id":"invoke","stepType":"Agent","agentId":"utils","capabilityId":"return-input",
+    body["steps"]["invoke"] = json!({"id":"invoke","stepType":"Agent","agentId":"testkit","capabilityId":"return-input",
         "maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"item"}}});
     body["entryPoint"] = json!("invoke");
     body["executionPlan"]
@@ -544,7 +544,7 @@ fn audit_02_parallel_split_preserves_live_chunk_and_outer_values() {
     graph["steps"]["done"]["inputMapping"]["results"] =
         json!({"valueType":"reference","value":"steps.parallel.outputs"});
     let utils_meta =
-        std::fs::read(direct_e2e_components_dir().join("runtara_agent_utils.meta.json")).unwrap();
+        std::fs::read(direct_e2e_components_dir().join("runtara_agent_testkit.meta.json")).unwrap();
     let catalog = Arc::new(AgentCatalog::from_agents(vec![
         serde_json::from_slice(&utils_meta).unwrap(),
     ]));
@@ -657,7 +657,7 @@ fn assert_independent_waits(second_id: &str) {
     let invoke = || run_invoke_once(&artifact.wasm_path, host.clone(), b"{}".to_vec());
     let first = signal_key(invoke());
     let fields = super::key_fields(&first);
-    let old_key = format!("{}/audit-waits/wait/[0]", fields[4][0].as_str().unwrap());
+    let old_key = format!("{}/audit-waits/wait/[0]", fields[4][2].as_str().unwrap());
     assert!(
         tokio::runtime::Runtime::new()
             .unwrap()
@@ -785,7 +785,7 @@ fn audit_03_sibling_delays_checkpoint_independent_deadlines() {
 fn audit_03_durable_agent_and_split_caches_keep_sibling_results_on_replay() {
     let reference = |value| json!({"valueType":"reference","value":value});
     let agent_body = json!({"entryPoint":"invoke","steps":{
-        "invoke":{"id":"invoke","stepType":"Agent","agentId":"utils","capabilityId":"return-input","inputMapping":{"value":immediate(json!("A"))}},
+        "invoke":{"id":"invoke","stepType":"Agent","agentId":"testkit","capabilityId":"return-input","inputMapping":{"value":immediate(json!("A"))}},
         "agent_done":{"id":"agent_done","stepType":"Finish","inputMapping":{"value":reference("steps.invoke.outputs")}}
     },"executionPlan":[{"fromStep":"invoke","toStep":"agent_done"}]});
     // The loops' bodies are durable and the workflow is not, so the While
@@ -805,7 +805,7 @@ fn audit_03_durable_agent_and_split_caches_keep_sibling_results_on_replay() {
         }}
     },"executionPlan":[{"fromStep":"a","toStep":"b"},{"fromStep":"b","toStep":"done"}]});
     let meta =
-        std::fs::read(direct_e2e_components_dir().join("runtara_agent_utils.meta.json")).unwrap();
+        std::fs::read(direct_e2e_components_dir().join("runtara_agent_testkit.meta.json")).unwrap();
     let catalog = Arc::new(AgentCatalog::from_agents(vec![
         serde_json::from_slice(&meta).unwrap(),
     ]));
@@ -1162,7 +1162,9 @@ fn audit_05_completed_loops_do_not_expire_during_later_replay() {
             assert_at(invoke(), 1_060_000);
             let checkpoints = host.checkpoints.lock().unwrap().clone();
             let completion = checkpoints.iter().any(|(key, value)| {
-                key.starts_with("runtara:v2:[\"loop-complete\"") && value == &[1]
+                (key.starts_with("runtara:v2:[\"split-complete\"")
+                    || key.starts_with("runtara:v2:[\"while-complete\""))
+                    && value == &[1]
             });
             // A While in this durable graph saves its result, as a durable
             // Split does.
@@ -1179,7 +1181,7 @@ fn audit_05_completed_loops_do_not_expire_during_later_replay() {
                 assert!(
                     !checkpoints
                         .keys()
-                        .any(|key| key.starts_with("runtara:v2:[\"loop-deadline\""))
+                        .any(|key| key.starts_with(&format!("runtara:v2:[\"{result}-deadline\"")))
                 );
             } else {
                 assert!(completion);
@@ -1200,7 +1202,7 @@ fn audit_05_a_while_paused_after_its_completion_marker_does_not_expire() {
         json!({"entryPoint":"body_finish","steps":{"body_finish":finish("body_finish")}});
     let (_temp, artifact) = compile("audit-while-marker", graph);
     let host = audit_deadline_host(1_000_000);
-    *host.pause_on_write.lock().unwrap() = Some(r#"runtara:v2:["loop-complete""#.into());
+    *host.pause_on_write.lock().unwrap() = Some(r#"runtara:v2:["while-complete""#.into());
     let invoke = || run_invoke_once(&artifact.wasm_path, host.clone(), b"{}".to_vec());
     assert!(matches!(invoke(), InvokeExit::Suspended(_)));
     {
@@ -1208,7 +1210,7 @@ fn audit_05_a_while_paused_after_its_completion_marker_does_not_expire() {
         assert!(
             checkpoints
                 .keys()
-                .any(|key| key.starts_with(r#"runtara:v2:["loop-complete""#)),
+                .any(|key| key.starts_with(r#"runtara:v2:["while-complete""#)),
             "the marker is saved before the pause"
         );
         assert!(
@@ -1271,7 +1273,7 @@ fn audit_05_a_failed_while_saves_no_result() {
 
     // A body error routed to onError.
     let body = json!({"entryPoint":"invoke","steps":{
-        "invoke":{"id":"invoke","stepType":"Agent","agentId":"utils","capabilityId":"return-input",
+        "invoke":{"id":"invoke","stepType":"Agent","agentId":"testkit","capabilityId":"return-input",
             "inputMapping":{"value":immediate(json!("x"))}},
         "fail":{"id":"fail","stepType":"Error","category":"permanent","code":"BODY_FAILS",
             "message":"the pass fails","severity":"error"}
@@ -1283,7 +1285,7 @@ fn audit_05_a_failed_while_saves_no_result() {
     },"executionPlan":[{"fromStep":"loop","toStep":"finish"},
         {"fromStep":"loop","toStep":"recover","label":"onError"}]});
     let meta =
-        std::fs::read(direct_e2e_components_dir().join("runtara_agent_utils.meta.json")).unwrap();
+        std::fs::read(direct_e2e_components_dir().join("runtara_agent_testkit.meta.json")).unwrap();
     let catalog = Arc::new(AgentCatalog::from_agents(vec![
         serde_json::from_slice(&meta).unwrap(),
     ]));
@@ -1427,7 +1429,9 @@ fn audit_05_invalid_deadline_checkpoint_fails_instead_of_resetting() {
         let invoke = || run_invoke_once(&artifact.wasm_path, host.clone(), b"{}".to_vec());
         assert_at(invoke(), 1_001_000);
         for (key, value) in host.checkpoints.lock().unwrap().iter_mut() {
-            if key.starts_with("runtara:v2:[\"loop-deadline\"") {
+            if key.starts_with("runtara:v2:[\"split-deadline\"")
+                || key.starts_with("runtara:v2:[\"while-deadline\"")
+            {
                 *value = vec![1, 2, 3];
             }
         }
@@ -1452,7 +1456,7 @@ fn audit_05_zero_and_overflowing_timeouts_have_defined_boundaries() {
                 .lock()
                 .unwrap()
                 .keys()
-                .any(|key| key.contains("loop-deadline"))
+                .any(|key| key.contains("split-deadline") || key.contains("while-deadline"))
         );
         graph["steps"]["loop"]["config"]["timeout"] = json!(u64::MAX);
         let (_temp, artifact) = compile("audit-overflow-deadline", graph);
@@ -1461,14 +1465,11 @@ fn audit_05_zero_and_overflowing_timeouts_have_defined_boundaries() {
             run_invoke_once(&artifact.wasm_path, host.clone(), b"{}".to_vec()),
             1_060_000,
         );
-        assert!(
-            host.checkpoints
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(k, v)| k.starts_with("runtara:v2:[\"loop-deadline\"")
-                    && v.as_slice() == u64::MAX.to_le_bytes())
-        );
+        assert!(host.checkpoints.lock().unwrap().iter().any(|(k, v)| {
+            (k.starts_with("runtara:v2:[\"split-deadline\"")
+                || k.starts_with("runtara:v2:[\"while-deadline\""))
+                && v.as_slice() == u64::MAX.to_le_bytes()
+        }));
     }
 }
 

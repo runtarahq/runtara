@@ -192,14 +192,17 @@ connection_post() {
     python3 "${SCRIPT_DIR}/sealed_connection.py" --api "${API}" ${headers[@]+"${headers[@]}"} "$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# The update request that saves a Lisp source.
+update_body() { jq -nc --arg src "$1" '{lispSource: $src}'; }
+
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"served tenants e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(update_body "${source}")")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/${wf_id}/versions" \
@@ -513,7 +516,7 @@ run_echo() {
     status=""
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
@@ -526,24 +529,24 @@ run_echo() {
 server_sql() { psql_quiet -d "${TEST_DB_SERVER}" -c "$1"; }
 http_status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 
-GRAPH='{
-  "name": "Answer",
-  "steps": {
-    "finish": {
-      "stepType": "Finish", "id": "finish",
-      "inputMapping": { "answer": { "valueType": "immediate", "value": 42 } }
-    }
-  },
-  "entryPoint": "finish",
-  "executionPlan": [],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
+# answer_source NAME ANSWER: a workflow that answers ANSWER.
+answer_source() {
+    cat <<LISP
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "$1"})
+
+(defn run [data]
+  {:answer $2})
+LISP
+}
+SOURCE=$(answer_source Answer 42)
 
 #-------------------------------------------------------------------------
 print_step "1. Webhooks run the primary tenant's work, and only a served tenant's..."
-WF_ID=$(create_and_compile "Answer" "${GRAPH}")
+WF_ID=$(create_and_compile "Answer" "${SOURCE}")
 RESP=$(api_post /triggers "{\"workflow_id\": \"${WF_ID}\", \"trigger_type\": \"HTTP\", \"active\": true}")
 TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty' 2>/dev/null || true)
 [ -n "${TRIGGER}" ] || { print_error "trigger create failed: ${RESP}"; exit 1; }
@@ -595,7 +598,7 @@ echo "  primary key works; an unserved tenant's key is refused (403); the served
 #-------------------------------------------------------------------------
 print_step "3. The second tenant's work runs, as the second tenant..."
 AUTH=(-H "Authorization: Bearer ${SECOND_KEY}")
-B_WF=$(create_and_compile "Answer B" "${GRAPH/\"Answer\"/\"Answer B\"}")
+B_WF=$(create_and_compile "Answer B" "$(answer_source "Answer B" 42)")
 RESP=$(api_post /triggers "{\"workflow_id\": \"${B_WF}\", \"trigger_type\": \"HTTP\", \"active\": true}")
 B_TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty' 2>/dev/null || true)
 [ -n "${B_TRIGGER}" ] || { print_error "the second tenant's trigger create failed: ${RESP}"; exit 1; }
@@ -825,20 +828,21 @@ MOCK_PORT="${TEST_MOCK_PORT:-17889}"
 mkdir -p "${TEST_DATA_DIR}/mock" && echo ok > "${TEST_DATA_DIR}/mock/index.html"
 python3 -m http.server "${MOCK_PORT}" --bind 127.0.0.1 --directory "${TEST_DATA_DIR}/mock" >/dev/null 2>&1 &
 MOCK_PID=$!
-CALLS_GRAPH=$(python3 - "${MOCK_PORT}" <<'PY'
-import json, sys
+CALLS_SOURCE=$(python3 - "${MOCK_PORT}" <<'PY'
+import sys
 url = f"http://127.0.0.1:{sys.argv[1]}/"
 n = 15
-steps = {f"call{i}": {"stepType": "Agent", "id": f"call{i}", "agentId": "http", "capabilityId": "http-request",
-                      "inputMapping": {"url": {"valueType": "immediate", "value": url},
-                                       "method": {"valueType": "immediate", "value": "GET"}}}
-         for i in range(1, n + 1)}
-steps["finish"] = {"stepType": "Finish", "id": "finish",
-                   "inputMapping": {"calls": {"valueType": "immediate", "value": n}}}
-plan = [{"fromStep": f"call{i}", "toStep": f"call{i + 1}"} for i in range(1, n)]
-plan.append({"fromStep": f"call{n}", "toStep": "finish"})
-print(json.dumps({"name": "Calls", "steps": steps, "entryPoint": "call1", "executionPlan": plan,
-                  "variables": {}, "inputSchema": {}, "outputSchema": {}}))
+binds = "\n        ".join(f'call{i} (http/http-request {{:url "{url}" :method "GET"}})' for i in range(1, n + 1))
+print(f'''(ns workflow.calls
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {{:name "Calls"}})
+
+(defn run [data]
+  (let [{binds}]
+    {{:calls {n}}}))''')
 PY
 )
 # timed_run WF: seconds the run took to complete; fails unless it completes.
@@ -850,16 +854,16 @@ timed_run() {
     [ -n "${instance}" ] || { print_error "execute failed: ${resp}"; exit 1; }
     for _ in {1..240}; do
         status=$(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
-    [ "${status}" = completed ] || { print_error "the run ended '${status}': $(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/instances/${instance}" | jq -c '.data.error // .data')"; exit 1; }
+    [ "${status}" = finished ] || { print_error "the run ended '${status}': $(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/instances/${instance}" | jq -c '.data.error // .data')"; exit 1; }
     echo $(( $(date +%s) - started ))
 }
 AUTH=()
-A_CALLS=$(create_and_compile "Calls" "${CALLS_GRAPH}")
+A_CALLS=$(create_and_compile "Calls" "${CALLS_SOURCE}")
 AUTH=(-H "Authorization: Bearer ${SECOND_KEY}")
-RESP=$(api_post "/workflows/${B_WF}/update" "{\"executionGraph\": ${CALLS_GRAPH}}")
+RESP=$(api_post "/workflows/${B_WF}/update" "$(update_body "${CALLS_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = true ] || { print_error "the second tenant's update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/${B_WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${B_WF}/versions/${VERSION}/compile" '{}' 900)
@@ -1103,7 +1107,68 @@ for command in "XADD runtara:triggers:${SECOND_TENANT} * event x" \
 done
 [ "$(as_api_valkey SET "${TENANT}:token:revoked:e2e-probe" 1 EX 5)" = "OK" ] \
     || { print_error "the API's Valkey user cannot record a revoked token"; exit 1; }
-echo "  the API's Valkey user cannot write a trigger stream, a compilation queue, the control stream, an admission count or a membership ✓"
+python3 - "127.0.0.1" "${TEST_VALKEY_PORT}" "${API_VALKEY_USER}" "${API_VALKEY_PASSWORD}" "${SECOND_TENANT}" <<'PY' \
+    || { print_error "the API's Valkey user failed PSUBSCRIBE ACL checks"; exit 1; }
+import socket, sys
+
+host, port, user, password, second_tenant = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+
+def encode_cmd(*args):
+    parts = [f"*{len(args)}\r\n".encode()]
+    for a in args:
+        b = a.encode()
+        parts.append(f"${len(b)}\r\n".encode() + b + b"\r\n")
+    return b"".join(parts)
+
+def read_line(f):
+    line = f.readline()
+    if not line.endswith(b"\r\n"):
+        raise RuntimeError(f"unexpected EOF from Valkey: {line!r}")
+    return line[:-2]
+
+def read_resp(f):
+    line = read_line(f)
+    prefix, body = line[:1], line[1:]
+    if prefix == b"+":
+        return ("ok", body.decode())
+    if prefix == b"-":
+        return ("err", body.decode())
+    if prefix == b":":
+        return ("int", int(body))
+    if prefix == b"$":
+        n = int(body)
+        if n == -1:
+            return ("bulk", None)
+        data = f.read(n)
+        crlf = f.read(2)
+        if len(data) != n or crlf != b"\r\n":
+            raise RuntimeError("truncated bulk reply")
+        return ("bulk", data.decode())
+    if prefix == b"*":
+        n = int(body)
+        return [read_resp(f) for _ in range(n)]
+    raise RuntimeError(f"unexpected RESP prefix: {line!r}")
+
+def run_with_auth(*cmd):
+    with socket.create_connection((host, port), timeout=5) as sock:
+        f = sock.makefile("rb")
+        sock.sendall(encode_cmd("AUTH", user, password))
+        auth_reply = read_resp(f)
+        if auth_reply != ("ok", "OK"):
+            raise RuntimeError(f"AUTH failed: {auth_reply}")
+        sock.sendall(encode_cmd(*cmd))
+        return read_resp(f)
+
+allow_reply = run_with_auth("PSUBSCRIBE", "*:live:events")
+if allow_reply != [("bulk", "psubscribe"), ("bulk", "*:live:events"), ("int", 1)]:
+    raise SystemExit(f"expected PSUBSCRIBE *:live:events ack, got {allow_reply!r}")
+
+for denied in [("PSUBSCRIBE", "*"), ("SUBSCRIBE", f"{second_tenant}:other:ch")]:
+    reply = run_with_auth(*denied)
+    if not (isinstance(reply, tuple) and reply[0] == "err" and "NOPERM" in reply[1]):
+        raise SystemExit(f"expected NOPERM for {denied}, got {reply!r}")
+PY
+echo "  the API's Valkey user subscribes to *:live:events, is refused * and other channels, and cannot write trigger/compilation/control/admission/membership ✓"
 
 # d. A definition changed in the server database, which the API's role may
 # write, does not run: nobody who may run it asked for it as it now is.
@@ -1111,7 +1176,7 @@ sync_answer() { curl -sS --max-time 120 -X POST -H 'Content-Type: application/js
 RESP=$(sync_answer)
 echo "${RESP}" | jq -e '.outputs.answer == 42' >/dev/null || { print_error "the workflow did not run before it was changed: ${RESP}"; exit 1; }
 WF_VERSION=$(server_sql "SELECT COALESCE(current_version, latest_version) FROM workflows WHERE workflow_id = '${WF_ID}'")
-OUT=$(as_api_role "${SCOPED} UPDATE workflow_definitions SET definition = jsonb_set(definition, '{steps,finish,inputMapping,answer,value}', '666') WHERE workflow_id = '${WF_ID}' AND version = ${WF_VERSION} RETURNING 1")
+OUT=$(as_api_role "${SCOPED} UPDATE workflow_definitions SET lisp_source = replace(lisp_source, '{:answer 42}', '{:answer 666}') WHERE workflow_id = '${WF_ID}' AND version = ${WF_VERSION} RETURNING 1")
 [ "${OUT##*$'\n'}" = "1" ] || { print_error "the definition was not changed as the API's role: ${OUT}"; exit 1; }
 RESP=$(sync_answer)
 if echo "${RESP}" | jq -e '.outputs.answer == 666' >/dev/null 2>&1; then
@@ -1132,7 +1197,7 @@ echo "${RESP}" | jq -e '.outputs.answer == 666' >/dev/null \
 echo "  a definition changed in the server database was refused (webhook and sync) until a caller compiled it, and then ran ✓"
 
 # e. The version that runs is the one chosen through the engine.
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${GRAPH/\"value\": 42/\"value\": 43}}")
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(update_body "$(answer_source Answer 43)")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "a new version was not saved: ${RESP}"; exit 1; }
 NEW_VERSION=$(server_sql "SELECT latest_version FROM workflows WHERE workflow_id = '${WF_ID}'")
 [ "${NEW_VERSION}" -gt "${WF_VERSION}" ] || { print_error "no new version (${NEW_VERSION})"; exit 1; }
@@ -1156,13 +1221,139 @@ echo "  the version chosen through the engine ran; one written to the server dat
 # f. A caller who may edit a version in place approves it as they leave it:
 # it is compiled when it next runs, without anyone compiling it first.
 RESP=$(curl -sS --max-time 120 -X PUT -H 'Content-Type: application/json' \
-    -d "{\"executionGraph\": ${GRAPH/\"value\": 42/\"value\": 44}}" \
+    -d "$(update_body "$(answer_source Answer 44)")" \
     "${API}/workflows/${WF_ID}/versions/${NEW_VERSION}/graph")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "the version was not edited in place: ${RESP}"; exit 1; }
 RESP=$(sync_answer)
 echo "${RESP}" | jq -e '.outputs.answer == 44' >/dev/null \
     || { print_error "a version a caller edited in place did not run: $(echo "${RESP}" | head -c 400)"; exit 1; }
 echo "  a version a caller edited in place through the API ran as edited, compiled as it ran ✓"
+
+# g. A live event published by the engine crosses Valkey Pub/Sub to the API's
+# SSE stream under scripts/roles/api-valkey-user.acl with zero Pub/Sub errors.
+python3 - "${TEST_PORT_PUBLIC}" "${KEY}" "${WF_ID}" <<'PY' \
+    || { print_error "split-role engine -> Valkey -> api SSE delivery failed"; tail -40 "${TEST_LOG}"; exit 1; }
+import http.client, json, queue, re, threading, urllib.request, uuid, sys
+
+port, api_key, wf_id = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+base = f"http://127.0.0.1:{port}"
+headers_auth = {"Authorization": f"Bearer {api_key}"}
+
+def http_json(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    hdrs = dict(headers_auth)
+    if data is not None:
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.status, dict(resp.headers), json.loads(resp.read().decode())
+
+st, _, ws = http_json("GET", "/api/runtime/workspace")
+assert st == 200, f"workspace status {st}"
+top_space_id = ws["data"]["topSpaceId"]
+assert top_space_id, f"missing topSpaceId in {ws}"
+
+client_id = f"e2e-split-{uuid.uuid4()}"
+events_q = queue.Queue()
+stop_flag = threading.Event()
+sse_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=35)
+sse_conn.request(
+    "GET",
+    f"/api/live/stream?clientId={client_id}",
+    headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"},
+)
+sse_resp = sse_conn.getresponse()
+assert sse_resp.status == 200, f"SSE stream status {sse_resp.status}"
+
+def reader():
+    ev_name, ev_id, data_lines = None, None, []
+    try:
+        while not stop_flag.is_set():
+            raw = sse_resp.fp.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line == "":
+                if data_lines:
+                    payload = "\n".join(data_lines)
+                    try:
+                        parsed = json.loads(payload)
+                    except Exception:
+                        parsed = payload
+                    events_q.put((ev_name, ev_id, parsed))
+                ev_name, ev_id, data_lines = None, None, []
+                continue
+            if line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                ev_name = line[len("event:"):].strip()
+            elif line.startswith("id:"):
+                ev_id = line[len("id:"):].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:"):].lstrip())
+    except Exception:
+        pass
+
+t = threading.Thread(target=reader, daemon=True)
+t.start()
+
+try:
+    ready_seen = False
+    while not ready_seen:
+        ev, ev_id, data = events_q.get(timeout=10)
+        if ev == "ready":
+            ready_seen = True
+            assert re.fullmatch(r"[0-9]{12}", ev_id or ""), f"bad ready id {ev_id!r}"
+
+    st, hdrs, _ = http_json(
+        "PUT",
+        f"/api/live/clients/{client_id}/topics",
+        {"topics": [f"activity:{top_space_id}", f"contents:{top_space_id}"]},
+    )
+    assert st == 200, f"PUT topics status {st}"
+    live_cursor = next((v for k, v in hdrs.items() if k.lower() == "live-cursor"), None)
+    assert live_cursor and re.fullmatch(r"[0-9]{12}", live_cursor), f"bad Live-Cursor {live_cursor!r}"
+
+    st, _, ex = http_json(
+        "POST",
+        f"/api/runtime/workflows/{wf_id}/execute",
+        {"inputs": {"data": {}}},
+    )
+    assert st in (200, 202), f"execute status {st}: {ex}"
+    instance_id = ex["data"]["instanceId"]
+    assert instance_id, f"missing instanceId in {ex}"
+
+    finished_seen = False
+    import time
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline:
+        remaining = max(0.1, deadline - time.monotonic())
+        try:
+            ev, ev_id, data = events_q.get(timeout=remaining)
+        except queue.Empty:
+            break
+        if ev == "run.changed" and isinstance(data, dict):
+            run_obj = data.get("data", {}).get("run", {})
+            if run_obj.get("id") == instance_id and run_obj.get("status") == "finished":
+                assert re.fullmatch(r"[0-9]{12}", ev_id or ""), f"bad event id {ev_id!r}"
+                assert data.get("cursor") == ev_id, f"cursor mismatch {data.get('cursor')} != {ev_id}"
+                finished_seen = True
+                break
+    assert finished_seen, f"never received run.changed status=finished for {instance_id} over split-role SSE"
+finally:
+    stop_flag.set()
+    try:
+        sse_conn.close()
+    except Exception:
+        pass
+    t.join(timeout=2)
+PY
+if grep -q "LiveEventBus Valkey Pub/Sub" "${TEST_LOG}"; then
+    print_error "API logged LiveEventBus Valkey Pub/Sub warning/disconnect during split-role SSE run"
+    grep "LiveEventBus Valkey Pub/Sub" "${TEST_LOG}" >&2
+    exit 1
+fi
+echo "  engine -> Valkey Pub/Sub -> API SSE delivered run.changed (finished) with zero LiveEventBus Pub/Sub warnings ✓"
 fi
 
 #-------------------------------------------------------------------------
@@ -1173,7 +1364,7 @@ wait_run() {  # wait_run INSTANCE [curl args: who asks]: the run's final JSON
     for _ in {1..240}; do
         resp=$(curl -sS "$@" "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|cancelled) break ;; esac
+        case "${status}" in finished|failed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${resp}"
@@ -1182,7 +1373,7 @@ wait_holding() {  # wait_holding INSTANCE: until the run runs or waits in its de
     local status
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/$1" | jq -r '.data.status // empty')
-        case "${status}" in running|suspended) return 0 ;; esac
+        case "${status}" in running|waiting|paused) return 0 ;; esac
         sleep 0.5
     done
     print_error "run $1 never started (${status})"; tail -30 "${TEST_LOG}"; exit 1
@@ -1191,24 +1382,29 @@ start_labelled() {  # start_labelled WORKFLOW LABEL DATA-JSON: the run's id
     api_post "/workflows/$1/execute" "{\"inputs\": {\"data\": $3, \"variables\": {}}, \"runLabel\": \"$2\"}" \
         | jq -r '.data.instanceId // empty'
 }
-REF() { printf '{"valueType": "reference", "value": "%s"}' "$1"; }
-IMM() { printf '{"valueType": "immediate", "value": %s}' "$1"; }
 
 # a. A label's runs, one at a time, each starting with the state the one
 # before left; the label's record read back by slug.
-RECORDS_GRAPH="{\"name\": \"Records\", \"labelConcurrency\": \"queue\", \"carryStateForward\": true,
-  \"keepLatestPerLabel\": true,
-  \"stateSchema\": {\"last\": {\"type\": \"string\"}, \"previous\": {\"type\": \"string\"}},
-  \"steps\": {
-    \"get\": {\"stepType\": \"GetState\", \"id\": \"get\"},
-    \"set\": {\"stepType\": \"SetState\", \"id\": \"set\", \"values\": {
-        \"previous\": $(REF steps.get.outputs.last), \"last\": $(REF data.value)}},
-    \"finish\": {\"stepType\": \"Finish\", \"id\": \"finish\", \"inputMapping\": {
-        \"previous\": $(REF steps.get.outputs.last)}}},
-  \"entryPoint\": \"get\",
-  \"executionPlan\": [{\"fromStep\": \"get\", \"toStep\": \"set\"}, {\"fromStep\": \"set\", \"toStep\": \"finish\"}],
-  \"variables\": {}, \"inputSchema\": {\"value\": {\"type\": \"string\"}}, \"outputSchema\": {}}"
-RECORDS_WF=$(create_and_compile "Records" "${RECORDS_GRAPH}")
+RECORDS_SOURCE=$(cat <<'LISP'
+(ns workflow.records
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Records"
+   :label-concurrency :queue
+   :carry-state-forward true
+   :keep-latest-per-label true
+   :inputs {:value {:type :string}}
+   :state {:last {:type :string}
+           :previous {:type :string}}})
+
+(defn run [data]
+  (let [get (wf/get-state)
+        set (wf/set-state {:previous (:last get) :last (:value data)})]
+    {:previous (:last get)}))
+LISP
+)
+RECORDS_WF=$(create_and_compile "Records" "${RECORDS_SOURCE}")
 RESP=$(curl -sS -X PUT -H 'Content-Type: application/json' -d '{"slug": "records"}' "${API}/workflows/${RECORDS_WF}/slug")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "the slug was not set: ${RESP}"; exit 1; }
 for value in one two; do
@@ -1245,14 +1441,21 @@ echo "  the second tenant's queries of the primary's workflow answer 404, by slu
 
 # c. A label held by a run, suspended in a durable delay: a queued start
 # waits and says for whom; a refused one never starts and says why.
-held_graph() {  # held_graph POLICY
-    printf '{"name": "Held %s", "labelConcurrency": "%s",
-      "steps": {"wait": {"stepType": "Delay", "id": "wait", "durationMs": %s},
-                "finish": {"stepType": "Finish", "id": "finish", "inputMapping": {}}},
-      "entryPoint": "wait", "executionPlan": [{"fromStep": "wait", "toStep": "finish"}],
-      "variables": {}, "inputSchema": {}, "outputSchema": {}}' "$1" "$1" "$(IMM 6000)"
+held_source() {  # held_source POLICY
+    cat <<LISP
+(ns workflow.held
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Held $1"
+   :label-concurrency :$1})
+
+(defn run [data]
+  (let [wait (wf/delay 6000)]
+    {}))
+LISP
 }
-QUEUE_WF=$(create_and_compile "Held queue" "$(held_graph queue)")
+QUEUE_WF=$(create_and_compile "Held queue" "$(held_source queue)")
 HOLDER=$(start_labelled "${QUEUE_WF}" o-1 '{}')
 wait_holding "${HOLDER}"
 WAITER=$(start_labelled "${QUEUE_WF}" o-1 '{}')
@@ -1270,7 +1473,7 @@ echo "${RESP}" | jq -e --arg holder "${HOLDER}" \
     || { print_error "the waiting run did not run after its holder"; tail -30 "${TEST_LOG}"; exit 1; }
 [ "$(runtime_sql "SELECT (SELECT started_at FROM instances WHERE instance_id = '${WAITER}') >= (SELECT finished_at FROM instances WHERE instance_id = '${HOLDER}')")" = "t" ] \
     || { print_error "the waiting run started before its holder ended"; exit 1; }
-REFUSE_WF=$(create_and_compile "Held refuse" "$(held_graph refuse)")
+REFUSE_WF=$(create_and_compile "Held refuse" "$(held_source refuse)")
 HOLDER=$(start_labelled "${REFUSE_WF}" o-1 '{}')
 wait_holding "${HOLDER}"
 REFUSED=$(start_labelled "${REFUSE_WF}" o-1 '{}')
@@ -1283,28 +1486,30 @@ echo "  a queued start waited for its suspended holder and named it; a refused o
 # d. A workflow reads the store: its steps look a record up by label and
 # query the workflow's runs. The second tenant's run, naming the
 # primary's workflow, finds none.
-lookup_graph() {  # lookup_graph WORKFLOW
-    printf '{"name": "Lookup",
-      "steps": {
-        "lookup": {"stepType": "Agent", "id": "lookup", "agentId": "control", "capabilityId": "get-latest-run",
-                   "inputMapping": {"workflow": %s, "label": %s}},
-        "find": {"stepType": "Agent", "id": "find", "agentId": "control", "capabilityId": "query-workflow-runs",
-                 "inputMapping": {"workflow": %s, "latestPerLabel": %s, "count": %s}},
-        "finish": {"stepType": "Finish", "id": "finish", "inputMapping": {
-            "found": %s, "last": %s, "records": %s}}},
-      "entryPoint": "lookup",
-      "executionPlan": [{"fromStep": "lookup", "toStep": "find"}, {"fromStep": "find", "toStep": "finish"}],
-      "variables": {}, "inputSchema": {}, "outputSchema": {}}' \
-      "$(IMM "\"$1\"")" "$(IMM '"r-1"')" "$(IMM "\"$1\"")" "$(IMM true)" "$(IMM true)" \
-      "$(REF steps.lookup.outputs.found)" "$(REF steps.lookup.outputs.state.last)" "$(REF steps.find.outputs.total)"
+lookup_source() {  # lookup_source WORKFLOW
+    cat <<LISP
+(ns workflow.lookup
+  (:require [runtara.core :as wf]
+            [control :as control]))
+
+(def config
+  {:name "Lookup"})
+
+(defn run [data]
+  (let [lookup (control/get-latest-run {:workflow "$1" :label "r-1"})
+        find (control/query-workflow-runs {:workflow "$1" :latestPerLabel true :count true})]
+    {:found (:found lookup)
+     :last (get-in lookup [:state :last])
+     :records (:total find)}))
+LISP
 }
-LOOKUP_WF=$(create_and_compile "Lookup" "$(lookup_graph records)")
+LOOKUP_WF=$(create_and_compile "Lookup" "$(lookup_source records)")
 RUN=$(api_post "/workflows/${LOOKUP_WF}/execute" '{"inputs": {"data": {}, "variables": {}}}' | jq -r '.data.instanceId // empty')
 RESP=$(wait_run "${RUN}")
-echo "${RESP}" | jq -e '.data.status == "completed" and .data.outputs.found == true and .data.outputs.last == "two" and .data.outputs.records == 1' >/dev/null \
+echo "${RESP}" | jq -e '.data.status == "finished" and .data.outputs.found == true and .data.outputs.last == "two" and .data.outputs.records == 1' >/dev/null \
     || { print_error "the workflow did not read the store: $(echo "${RESP}" | jq -c '.data | {status, error, outputs}')"; tail -30 "${TEST_LOG}"; exit 1; }
 AUTH=(-H "Authorization: Bearer ${SECOND_KEY}")
-RESP=$(api_post "/workflows/${B_WF}/update" "{\"executionGraph\": $(lookup_graph "${RECORDS_WF}")}")
+RESP=$(api_post "/workflows/${B_WF}/update" "$(update_body "$(lookup_source "${RECORDS_WF}")")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "the second tenant's workflow was not changed: ${RESP}"; exit 1; }
 B_VERSION=$(curl -sS "${AUTH[@]}" "${API}/workflows/${B_WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max')
 RESP=$(api_post "/workflows/${B_WF}/versions/${B_VERSION}/compile" '{}' 900)

@@ -110,9 +110,12 @@ pub async fn run(
             // the same durable request instead of a second execution.
             match due_occurrence(&trigger, now) {
                 Ok(Some(scheduled_at)) => {
+                    let Some(workflow_id) = trigger.workflow_id.as_deref() else {
+                        continue;
+                    };
                     info!(
                         trigger_id = %trigger.id,
-                        workflow_id = %trigger.workflow_id,
+                        workflow_id = %workflow_id,
                         "Cron trigger is due, publishing event"
                     );
 
@@ -172,7 +175,7 @@ async fn deactivate_orphaned_triggers(pool: &PgPool, tenant_id: &str) {
             for trigger in deactivated {
                 warn!(
                     trigger_id = %trigger.id,
-                    workflow_id = %trigger.workflow_id,
+                    workflow_id = ?trigger.workflow_id,
                     trigger_type = ?trigger.trigger_type,
                     "Deactivated trigger whose workflow no longer exists"
                 );
@@ -192,11 +195,14 @@ async fn get_active_cron_triggers(
     sqlx::query_as::<_, InvocationTrigger>(
         r#"
         SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
-               created_at, last_run, updated_at, remote_tenant_id, single_instance
+               created_at, last_run, updated_at, remote_tenant_id, single_instance,
+               space_id, COALESCE(tags, '[]'::jsonb) AS tags, name, app, start_source,
+               sample_status, sample_payload, received_via
         FROM invocation_trigger
         WHERE tenant_id = $1
           AND trigger_type = 'CRON'
           AND active = true
+          AND workflow_id IS NOT NULL
         "#,
     )
     .bind(tenant_id)
@@ -301,11 +307,15 @@ async fn enqueue_cron_trigger(
         format!("{tenant_id}:{idempotency_key}").as_bytes(),
     );
 
+    let Some(workflow_id) = trigger.workflow_id.clone() else {
+        return Err("Cron trigger has no attached workflow".to_string());
+    };
+
     // Build TriggerEvent
     let event = TriggerEvent::cron_at(
         instance_id.to_string(),
         tenant_id.to_string(),
-        trigger.workflow_id.clone(),
+        workflow_id.clone(),
         None, // use current version
         inputs,
         false, // track_events
@@ -323,7 +333,7 @@ async fn enqueue_cron_trigger(
     info!(
         instance_id = %instance_id,
         trigger_id = %trigger.id,
-        workflow_id = %trigger.workflow_id,
+        workflow_id = %workflow_id,
         cron_expr = %cron_expr,
         request_id = %enqueued.request_id,
         duplicate = enqueued.duplicate,
@@ -401,7 +411,7 @@ mod tests {
         let trigger = InvocationTrigger {
             id: "trigger-1".to_string(),
             tenant_id: Some("tenant-1".to_string()),
-            workflow_id: "workflow-1".to_string(),
+            workflow_id: Some("workflow-1".to_string()),
             trigger_type: crate::api::dto::triggers::TriggerType::Cron,
             active: true,
             configuration: Some(json!({"expression": "0 0 6 * * *"})),
@@ -410,6 +420,14 @@ mod tests {
             updated_at: created_at,
             remote_tenant_id: None,
             single_instance: false,
+            space_id: None,
+            tags: Vec::new(),
+            name: None,
+            app: None,
+            start_source: None,
+            sample_status: None,
+            sample_payload: None,
+            received_via: None,
         };
 
         assert!(should_trigger_run(&trigger, now).unwrap());

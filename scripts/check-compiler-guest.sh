@@ -32,7 +32,7 @@ chain() {
 import json, sys
 n = int(sys.argv[1]); steps = {}; plan = []
 for i in range(n):
-    steps[f"s{i}"] = {"id": f"s{i}", "stepType": "Agent", "agentId": "utils", "capabilityId": "return-input",
+    steps[f"s{i}"] = {"id": f"s{i}", "stepType": "Agent", "agentId": "testkit", "capabilityId": "return-input",
                       "inputMapping": {"value": {"valueType": "immediate", "value": i}}}
     if i + 1 < n:
         plan.append({"fromStep": f"s{i}", "toStep": f"s{i + 1}"})

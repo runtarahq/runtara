@@ -215,3 +215,132 @@ async fn revoke_token_then_seen_as_revoked() {
         .await
         .expect("cleanup");
 }
+
+#[tokio::test]
+async fn live_bus_psubscribe_noperm_fails_immediately_and_api_acl_delivers_events() {
+    use std::time::Duration;
+
+    use runtara_server::shutdown::ShutdownSignal;
+    use runtara_server::valkey::live_bus::{LiveBusEventPayload, LiveEventBus};
+
+    let base_cfg = ValkeyConfig::from_env().expect("valkey-integration-tests requires VALKEY_HOST");
+    let admin_url = base_cfg.connection_url();
+    let mut admin_conn = fresh_manager(&admin_url).await;
+
+    let noperm_user = unique("livebus-noperm");
+    let noperm_pass = "noperm-secret-123";
+    let _: () = redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&noperm_user)
+        .arg("on")
+        .arg(format!(">{noperm_pass}"))
+        .arg("resetkeys")
+        .arg("resetchannels")
+        .arg("+@all")
+        .arg("-@admin")
+        .arg("-@dangerous")
+        .arg("&*:live:other")
+        .query_async(&mut admin_conn)
+        .await
+        .expect("create noperm ACL user");
+
+    let noperm_url = ValkeyConfig {
+        user: Some(noperm_user.clone()),
+        password: Some(noperm_pass.to_string()),
+        ..base_cfg.clone()
+    }
+    .connection_url();
+
+    let bus_noperm = LiveEventBus::new(None);
+    let noperm_res = tokio::time::timeout(
+        Duration::from_secs(3),
+        bus_noperm.run_valkey_subscriber_once(&noperm_url),
+    )
+    .await
+    .expect("PSUBSCRIBE NOPERM must fail immediately instead of hanging");
+    let err = noperm_res.expect_err("PSUBSCRIBE without &*:live:events must return Err");
+    assert!(
+        err.to_string().contains("NOPERM"),
+        "expected NOPERM error from run_valkey_subscriber_once, got: {err}"
+    );
+
+    // Now verify the exact scripts/roles/api-valkey-user.acl rules allow
+    // PSUBSCRIBE *:live:events and cross-process LiveEventBus delivery.
+    let api_acl_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/roles/api-valkey-user.acl"
+    );
+    let acl_raw = std::fs::read_to_string(api_acl_path).expect("read api-valkey-user.acl");
+    let acl_tokens: Vec<&str> = acl_raw
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect();
+
+    let api_user = unique("livebus-api");
+    let api_pass = "api-secret-123";
+    let mut acl_cmd = redis::cmd("ACL");
+    acl_cmd
+        .arg("SETUSER")
+        .arg(&api_user)
+        .arg("on")
+        .arg(format!(">{api_pass}"));
+    for tok in acl_tokens {
+        acl_cmd.arg(tok);
+    }
+    let _: () = acl_cmd
+        .query_async(&mut admin_conn)
+        .await
+        .expect("create api ACL user");
+
+    let api_url = ValkeyConfig {
+        user: Some(api_user.clone()),
+        password: Some(api_pass.to_string()),
+        ..base_cfg
+    }
+    .connection_url();
+    let api_manager = fresh_manager(&api_url).await;
+    let bus_api = LiveEventBus::new(Some(api_manager));
+    let mut open = bus_api.open_stream("t-acl", "owner-1", "c-acl", None).await;
+    let shutdown = ShutdownSignal::new();
+    bus_api.spawn_valkey_subscriber(api_url, shutdown.clone());
+
+    // Give the subscriber a brief moment to complete HELLO 3 + PSUBSCRIBE *:live:events,
+    // then publish from an independent engine LiveEventBus and verify delivery.
+    let bus_engine = LiveEventBus::new(Some(admin_conn.clone()));
+    let mut delivered = false;
+    for _ in 0..30 {
+        bus_engine
+            .publish("t-acl", LiveBusEventPayload::Resync)
+            .await;
+        if let Ok(Ok(msg)) = tokio::time::timeout(Duration::from_millis(150), open.rx.recv()).await
+            && msg.tenant_id == "t-acl"
+        {
+            delivered = true;
+            break;
+        }
+    }
+    assert!(
+        delivered,
+        "API LiveEventBus subscriber under api-valkey-user.acl must receive engine Valkey Pub/Sub events"
+    );
+
+    shutdown.trigger();
+    bus_api
+        .disconnect_stream_async("t-acl", "owner-1", "c-acl", open.gen_id)
+        .await;
+    let _: () = admin_conn.del("t-acl:live:cursor").await.unwrap_or(());
+    let _: () = admin_conn.del("t-acl:live:replay").await.unwrap_or(());
+    let _: () = admin_conn
+        .del("t-acl:live:client:owner-1:c-acl")
+        .await
+        .unwrap_or(());
+    let _: () = redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&noperm_user)
+        .arg(&api_user)
+        .query_async(&mut admin_conn)
+        .await
+        .expect("cleanup ACL users");
+}

@@ -151,13 +151,13 @@ start_server() {
     print_error "Server did not become healthy."; exit 1
 }
 
-# Create, save and compile a workflow from a graph; echo its id.
+# Create, save and compile a workflow from its Lisp source; echo its id.
 workflow() {
-    local name="$1" graph="$2" resp wf version
+    local name="$1" source="$2" resp wf version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"slack adapter e2e\"}")
     wf=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update of ${name} failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf}/versions/${version}/compile" '{}' 900)
@@ -236,11 +236,20 @@ CONN=$(echo "${RESP}" | jq -r '.connectionId // .data.id // .id // empty')
 [ -n "${CONN}" ] || { print_error "Connection create failed: ${RESP}"; exit 1; }
 
 print_step "Creating the workflow that answers, and installing the adapter..."
-TARGET=$(workflow slack-target "$(jq -n '{
-    name: "slack-target", entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-        response: { valueType: "template", value: "heard: {{ data.message }}" } } } },
-    executionPlan: [], variables: {}, inputSchema: { message: { type: "string" } }, outputSchema: {} }')")
+target_source() {
+    cat <<'LISP'
+(ns workflow.slack-target
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "slack-target"
+   :inputs {:message {:type :string}}})
+
+(defn run [data]
+  {:response (str "heard: " (:message data))})
+LISP
+}
+TARGET=$(workflow slack-target "$(target_source)")
 INSTALLED=$(RUNTARA_API="${API}" SLACK_CONNECTION_ID="${CONN}" TARGET_WORKFLOW_ID="${TARGET}" \
     "${PROJECT_ROOT}/examples/integrations/slack/install.sh")
 REQUEST_URL=$(echo "${INSTALLED}" | jq -r '.requestUrl')

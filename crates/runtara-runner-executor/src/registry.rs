@@ -54,6 +54,8 @@ struct Member {
     running: usize,
     /// Runs this server placed with it since.
     placed: usize,
+    /// Whether this executor links `runtara_workflow_stdlib` on descriptor 5.
+    links_workflow_stdlib: bool,
     seen: Instant,
     /// Not offered a run until then: it was full or did not answer.
     passed_over_until: Option<Instant>,
@@ -142,6 +144,7 @@ impl Registry {
                 member.max_runs = registration.max_runs;
                 member.running = registration.running;
                 member.placed = 0;
+                member.links_workflow_stdlib = registration.links_workflow_stdlib;
                 member.seen = now;
             }
             _ => {
@@ -151,6 +154,7 @@ impl Registry {
                     %boot,
                     %address,
                     max_runs = registration.max_runs,
+                    links_workflow_stdlib = registration.links_workflow_stdlib,
                     "an executor registered"
                 );
                 members.insert(
@@ -164,6 +168,7 @@ impl Registry {
                         max_runs: registration.max_runs,
                         running: registration.running,
                         placed: 0,
+                        links_workflow_stdlib: registration.links_workflow_stdlib,
                         seen: now,
                         passed_over_until: None,
                     },
@@ -243,6 +248,20 @@ impl Registry {
             .filter(|member| now.saturating_duration_since(member.seen) < AWAY_AFTER)
             .count()
     }
+
+    /// Whether every active executor advertises `links_workflow_stdlib`.
+    ///
+    /// Returns `true` when no executors have registered yet (so boot-time
+    /// initialization reflects the server's configured stdlib mode), and
+    /// switches to `false` as soon as any active legacy executor registers
+    /// without linked-stdlib support.
+    pub fn all_link_workflow_stdlib(&self) -> bool {
+        let now = Instant::now();
+        self.members()
+            .values()
+            .filter(|member| now.saturating_duration_since(member.seen) < AWAY_AFTER)
+            .all(|member| member.links_workflow_stdlib)
+    }
 }
 
 fn refuse(status: http::StatusCode, message: String) -> axum::response::Response {
@@ -308,6 +327,7 @@ mod tests {
             port,
             max_runs,
             running,
+            links_workflow_stdlib: true,
         }
     }
 

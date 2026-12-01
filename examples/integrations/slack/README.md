@@ -1,14 +1,14 @@
 # Slack adapter
 
 Lets people talk to a Runtara workflow from Slack. It is made of two
-workflows and the `slack` agent, with no code in the server
+workflows (Lisp sources) and the `slack` agent, with no code in the server
 (`docs/native-chat-phase-5.md`):
 
 | File | What it does |
 | --- | --- |
-| `inbound.json` | Behind a synchronous HTTP trigger bound to the Slack connection. Answers Slack's URL handshake, and sends each person's message into the conversation of its channel (`slack:<team>:<channel>`) with `conversation.send`, keyed by Slack's event id so a delivery Slack repeats is one message. The bot's own messages, and edits and joins, are left out. |
-| `outbound.json` | The conversation's reply workflow: posts each reply to the channel, and to the thread the message came from, with `slack.send-message`. |
-| `install.sh` | Installs both and the trigger, and prints the URL to give Slack. |
+| `inbound.rt` | Behind a synchronous HTTP trigger bound to the Slack connection. Answers Slack's URL handshake, and sends each person's message into the conversation of its channel (`slack:<team>:<channel>`) with `conversation.send`, keyed by Slack's event id so a delivery Slack repeats is one message. The bot's own messages, and edits and joins, are left out. |
+| `outbound.rt` | The conversation's reply workflow: posts each reply to the channel, and to the thread the message came from, with `slack.send-message`. |
+| `install.sh` | Installs both, with the connection and workflow ids put in for their `__…__` placeholders, and the trigger, and prints the URL to give Slack. |
 
 The workflow that answers is any workflow: it is started with each message
 (`data.message`), and what it replies, by its output or with

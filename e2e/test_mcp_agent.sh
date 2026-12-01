@@ -2,17 +2,21 @@
 # E2E Test: MCP agent registration + AI Agent integration
 #
 # Verifies the MCP agent (runtara-agent-mcp) is correctly registered with the
-# runtime catalog, that the McpConnection type is discoverable, and that
-# workflows with `mcp.<toolset>` edges validate per the Phase-3 rules.
+# runtime catalog, that the McpConnection type is discoverable, and that a
+# workflow whose AI Agent names an MCP toolset (`:mcp {:<toolset> ...}`)
+# validates.
 #
 # This is an API-level smoke test — it does NOT execute a workflow end-to-end
 # against a real MCP server (that requires a stub server + OpenAI connection).
 # What it covers:
 #   1. /api/runtime/agents/mcp returns the agent with two capabilities.
 #   2. /api/runtime/connections/types/mcp returns the new connection type.
-#   3. Workflow graphs with a valid mcp.<toolset> edge validate (no E12x errors).
-#   4. mcp.<toolset> pointing to a non-mcp Agent step fires E121.
-#   5. Two mcp.<same-suffix> edges on one AI Agent fire E123.
+#   3. A Lisp source whose AI Agent has an `:mcp {:linear ...}` toolset
+#      validates (no E12x errors).
+#
+# The JSON graph's mcp.<toolset> edge could point at a step that was not the
+# mcp agent (E121), or name one toolset twice (E123). A Lisp `:mcp` toolset is
+# a connection only, always served by the mcp agent, so neither can be written.
 #
 # Prerequisites:
 #   - runtara-server running on :7001 with the WASM agents directory configured
@@ -65,10 +69,28 @@ assert not missing, f\"missing fields: {missing}\"
 "
 ok "McpConnection type registered with url + auth_mode + ..."
 
-# ── 3. Valid mcp.<toolset> edge ───────────────────────────────────────────────
-echo "3. validate-graph: valid mcp.linear edge"
+# ── 3. Valid :mcp toolset ─────────────────────────────────────────────────────
+echo "3. validate: an AI Agent with an :mcp {:linear ...} toolset"
+SOURCE=$(cat <<'LISP'
+(ns workflow.valid-mcp
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Valid MCP"})
+
+(defn run [data]
+  (let [ai_agent (wf/ai-agent {:connection "conn-openai"
+                               :system "x"
+                               :user "y"
+                               :model "gpt-4o-mini"
+                               :max-iterations 3
+                               :temperature 0.7
+                               :mcp {:linear {:connection "conn-mcp"}}})]
+    {:result ai_agent}))
+LISP
+)
 RESP=$(curl -fsS -X POST -H "Content-Type: application/json" -H "X-Org-Id: ${TENANT_ID}" \
-  -d '{"name":"Valid MCP","steps":{"ai_agent":{"stepType":"AiAgent","id":"ai_agent","connectionId":"conn-openai","config":{"systemPrompt":{"valueType":"immediate","value":"x"},"userPrompt":{"valueType":"immediate","value":"y"},"provider":{"valueType":"immediate","value":"openai"},"model":{"valueType":"immediate","value":"gpt-4o-mini"},"maxIterations":3,"temperature":{"valueType":"immediate","value":0.7}}},"mcp_linear":{"stepType":"Agent","id":"mcp_linear","agentId":"mcp","capabilityId":"mcp-tool-search","connectionId":"conn-mcp","inputMapping":{"query":{"valueType":"immediate","value":""}}},"finish":{"stepType":"Finish","id":"finish","inputMapping":{"result":{"valueType":"reference","value":"steps.ai_agent.outputs"}}}},"entryPoint":"ai_agent","executionPlan":[{"fromStep":"ai_agent","toStep":"mcp_linear","label":"mcp.linear"},{"fromStep":"ai_agent","toStep":"finish","label":"next"}],"variables":{},"inputSchema":{},"outputSchema":{}}' \
+  -d "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')" \
   "${API_BASE}/api/runtime/workflows/graph/validate")
 echo "${RESP}" | python3 -c "
 import sys, json
@@ -76,31 +98,7 @@ d = json.load(sys.stdin)
 mcp_errors = [e for e in d['errors'] if 'E12' in e]
 assert not mcp_errors, f\"unexpected MCP errors: {mcp_errors}\"
 "
-ok "Valid mcp.linear edge passes validation"
-
-# ── 4. Wrong agent_id (E121) ──────────────────────────────────────────────────
-echo "4. validate-graph: mcp.linear pointing to transform Agent (E121)"
-RESP=$(curl -fsS -X POST -H "Content-Type: application/json" -H "X-Org-Id: ${TENANT_ID}" \
-  -d '{"name":"Bad target","steps":{"ai_agent":{"stepType":"AiAgent","id":"ai_agent","connectionId":"conn-openai","config":{"systemPrompt":{"valueType":"immediate","value":"x"},"userPrompt":{"valueType":"immediate","value":"y"},"provider":{"valueType":"immediate","value":"openai"},"model":{"valueType":"immediate","value":"gpt-4o-mini"},"maxIterations":3,"temperature":{"valueType":"immediate","value":0.7}}},"wrong":{"stepType":"Agent","id":"wrong","agentId":"transform","capabilityId":"extract","inputMapping":{"value":{"valueType":"immediate","value":""},"property_path":{"valueType":"immediate","value":""}}},"finish":{"stepType":"Finish","id":"finish","inputMapping":{"result":{"valueType":"reference","value":"steps.ai_agent.outputs"}}}},"entryPoint":"ai_agent","executionPlan":[{"fromStep":"ai_agent","toStep":"wrong","label":"mcp.linear"},{"fromStep":"ai_agent","toStep":"finish","label":"next"}],"variables":{},"inputSchema":{},"outputSchema":{}}' \
-  "${API_BASE}/api/runtime/workflows/graph/validate")
-echo "${RESP}" | python3 -c "
-import sys, json
-d = json.load(sys.stdin)
-assert any('E121' in e for e in d['errors']), f\"E121 not in {d['errors']}\"
-"
-ok "Wrong agent_id fires E121"
-
-# ── 5. Duplicate suffix (E123) ────────────────────────────────────────────────
-echo "5. validate-graph: two mcp.linear edges (E123)"
-RESP=$(curl -fsS -X POST -H "Content-Type: application/json" -H "X-Org-Id: ${TENANT_ID}" \
-  -d '{"name":"Dup","steps":{"ai_agent":{"stepType":"AiAgent","id":"ai_agent","connectionId":"conn-openai","config":{"systemPrompt":{"valueType":"immediate","value":"x"},"userPrompt":{"valueType":"immediate","value":"y"},"provider":{"valueType":"immediate","value":"openai"},"model":{"valueType":"immediate","value":"gpt-4o-mini"},"maxIterations":3,"temperature":{"valueType":"immediate","value":0.7}}},"a":{"stepType":"Agent","id":"a","agentId":"mcp","capabilityId":"mcp-tool-search","connectionId":"c1","inputMapping":{"query":{"valueType":"immediate","value":""}}},"b":{"stepType":"Agent","id":"b","agentId":"mcp","capabilityId":"mcp-tool-search","connectionId":"c2","inputMapping":{"query":{"valueType":"immediate","value":""}}},"finish":{"stepType":"Finish","id":"finish","inputMapping":{"result":{"valueType":"reference","value":"steps.ai_agent.outputs"}}}},"entryPoint":"ai_agent","executionPlan":[{"fromStep":"ai_agent","toStep":"a","label":"mcp.linear"},{"fromStep":"ai_agent","toStep":"b","label":"mcp.linear"},{"fromStep":"ai_agent","toStep":"finish","label":"next"}],"variables":{},"inputSchema":{},"outputSchema":{}}' \
-  "${API_BASE}/api/runtime/workflows/graph/validate")
-echo "${RESP}" | python3 -c "
-import sys, json
-d = json.load(sys.stdin)
-assert any('E123' in e for e in d['errors']), f\"E123 not in {d['errors']}\"
-"
-ok "Duplicate suffix fires E123"
+ok "A valid :mcp toolset passes validation"
 
 echo
 echo "All MCP agent e2e checks passed."

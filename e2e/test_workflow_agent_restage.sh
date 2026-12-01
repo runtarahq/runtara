@@ -1,7 +1,7 @@
 #!/bin/bash
 # E2E Test: an upgrade restages workflow-agents built by an older lowering.
 #
-#   1. PUBLISH — `nap` (a durable Delay) is published as a workflow-agent; its
+#   1. PUBLISH — `nap` (a durable `wf/delay`) is published as a workflow-agent; its
 #      staged artifact records the lowering it was built with.
 #   2. UPGRADE — the server stops, and nap's record in the artifact store is
 #      rewritten as an older lowering's (what a new server binary sees after
@@ -84,14 +84,19 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# The update body that saves a workflow's Lisp source.
+lisp_body() {
+    jq -nc --arg src "$1" '{lispSource: $src}'
+}
+
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"restage e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(lisp_body "${source}")")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -184,28 +189,21 @@ print_step "1. Publish nap, a workflow-agent that parks..."
 RESP=$(api_post /workflows/create '{"name":"Nap","description":"restage e2e","slug":"nap"}')
 CHILD_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${CHILD_ID}" ] || { print_error "child create failed: ${RESP}"; exit 1; }
-CHILD_GRAPH='{
-  "name": "Nap",
-  "durable": true,
-  "steps": {
-    "nap": {
-      "stepType": "Delay",
-      "id": "nap",
-      "durationMs": { "valueType": "reference", "value": "data.ms" }
-    },
-    "done": {
-      "stepType": "Finish",
-      "id": "done",
-      "inputMapping": { "slept": { "valueType": "reference", "value": "data.ms" } }
-    }
-  },
-  "entryPoint": "nap",
-  "executionPlan": [{ "fromStep": "nap", "toStep": "done" }],
-  "variables": {},
-  "inputSchema": { "ms": { "type": "integer", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${CHILD_ID}/update" "{\"executionGraph\": ${CHILD_GRAPH}}")
+CHILD_SOURCE=$(cat <<'LISP'
+(ns workflow.nap
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Nap"
+   :durable true
+   :inputs {:ms {:type :integer :required true}}})
+
+(defn run [data]
+  (let [nap (wf/delay (:ms data))]
+    {:slept (:ms data)}))
+LISP
+)
+RESP=$(api_post "/workflows/${CHILD_ID}/update" "$(lisp_body "${CHILD_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "child update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${CHILD_ID}/publish-agent" "" 900)
@@ -249,34 +247,28 @@ echo "  nap republished at boot; its record is this lowering's again ✓"
 
 #-------------------------------------------------------------------------
 print_step "4. A parent calling nap compiles and completes..."
-PARENT_GRAPH='{
-  "name": "Call Nap",
-  "durable": true,
-  "steps": {
-    "call": {
-      "stepType": "Agent", "id": "call", "agentId": "nap", "capabilityId": "run",
-      "maxRetries": 0,
-      "inputMapping": { "ms": { "valueType": "immediate", "value": 1000 } }
-    },
-    "finish": {
-      "stepType": "Finish", "id": "finish",
-      "inputMapping": { "slept": { "valueType": "reference", "value": "steps.call.outputs.slept" } }
-    }
-  },
-  "entryPoint": "call",
-  "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-PARENT_ID=$(create_and_compile "Call Nap" "${PARENT_GRAPH}")
+PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.call-nap
+  (:require [runtara.core :as wf]
+            [nap :as nap]))
+
+(def config
+  {:name "Call Nap"
+   :durable true})
+
+(defn run [data]
+  (let [call (nap/run {:ms 1000} {:max-retries 0})]
+    {:slept (:slept call)}))
+LISP
+)
+PARENT_ID=$(create_and_compile "Call Nap" "${PARENT_SOURCE}")
 RESP=$(api_post "/workflows/${PARENT_ID}/execute" '{"inputs": {"data": {}}}')
 PARENT=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${PARENT}" ] || { print_error "execute failed: ${RESP}"; exit 1; }
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${PARENT}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
@@ -292,15 +284,15 @@ rm -rf "${TEST_DATA_DIR}/workflow-agents"
 start_server
 [ -f "${LOWERING}" ] && [ -f "${LOWERING%.lowering}.wasm" ] \
     || { print_error "nap was not restored from the store"; exit 1; }
-AGAIN_GRAPH="${PARENT_GRAPH/\"Call Nap\"/\"Call Nap Again\"}"
-AGAIN_ID=$(create_and_compile "Call Nap Again" "${AGAIN_GRAPH}")
+AGAIN_SOURCE="${PARENT_SOURCE/\"Call Nap\"/\"Call Nap Again\"}"
+AGAIN_ID=$(create_and_compile "Call Nap Again" "${AGAIN_SOURCE}")
 RESP=$(api_post "/workflows/${AGAIN_ID}/execute" '{"inputs": {"data": {}}}')
 AGAIN=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${AGAIN}" ] || { print_error "execute failed: ${RESP}"; exit 1; }
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${AGAIN}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 [ "${STATUS}" = "completed" ] \

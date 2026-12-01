@@ -75,15 +75,17 @@ impl TriggerService {
         request: UpdateInvocationTriggerRequest,
         tenant_id: Option<&str>,
     ) -> Result<Option<InvocationTrigger>, ServiceError> {
-        // Validation: workflow_id should not be empty
-        if request.workflow_id.trim().is_empty() {
+        if let Some(ref wf_id) = request.workflow_id
+            && wf_id.trim().is_empty()
+        {
             return Err(ServiceError::ValidationError(
                 "Workflow ID cannot be empty".to_string(),
             ));
         }
 
-        // Validation: configuration should be valid for trigger type
-        if let Err(e) = self.validate_configuration(&request.trigger_type, &request.configuration) {
+        if let Some(ref trigger_type) = request.trigger_type
+            && let Err(e) = self.validate_configuration(trigger_type, &request.configuration)
+        {
             return Err(ServiceError::ValidationError(e));
         }
 

@@ -228,13 +228,24 @@ echo "  revoked in A, still valid in B ✓"
 
 #-------------------------------------------------------------------------
 print_step "3. Both tenants compile and run several workflows at once..."
-GRAPH='{"name":"Answer","steps":{"finish":{"stepType":"Finish","id":"finish","inputMapping":{"answer":{"valueType":"immediate","value":42}}}},"entryPoint":"finish","executionPlan":[],"variables":{},"inputSchema":{},"outputSchema":{}}'
+SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  {:answer 42})
+LISP
+)
+UPDATE=$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')
 work() {
     local server="$1" tok="$2" n="$3" resp wf version instance status
     resp=$(call "${server}" "${tok}" POST /workflows/create "{\"name\":\"W${server}${n}\",\"description\":\"shared valkey\"}")
     wf=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { echo "create ${server}${n}: ${resp}"; return 1; }
-    resp=$(call "${server}" "${tok}" POST "/workflows/${wf}/update" "{\"executionGraph\": ${GRAPH}}")
+    resp=$(call "${server}" "${tok}" POST "/workflows/${wf}/update" "${UPDATE}")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { echo "update ${server}${n}: ${resp}"; return 1; }
     version=$(call "${server}" "${tok}" GET "/workflows/${wf}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(call "${server}" "${tok}" POST "/workflows/${wf}/versions/${version}/compile" '{}')
@@ -246,7 +257,7 @@ work() {
         status=""
         for _ in {1..240}; do
             status=$(call "${server}" "${tok}" GET "/workflows/instances/${instance}" | jq -r '.data.status // empty')
-            case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+            case "${status}" in finished|failed|crashed|stopped) break ;; esac
             sleep 0.5
         done
         [ "${status}" = "completed" ] || { echo "run ${server}${n}.${run} ended '${status}'"; return 1; }

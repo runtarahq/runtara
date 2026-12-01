@@ -146,13 +146,13 @@ start_server() {
     print_error "Server did not become healthy."; exit 1
 }
 
-# Create, save and compile a workflow from a graph; echo its id.
+# Create, save and compile a workflow from its Lisp source; echo its id.
 workflow() {
-    local name="$1" graph="$2" resp wf version
+    local name="$1" source="$2" resp wf version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"conversations e2e\"}")
     wf=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update of ${name} failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf}/versions/${version}/compile" '{}' 900)
@@ -221,17 +221,27 @@ CONN=$(echo "${RESP}" | jq -r '.connectionId // .data.id // .id // empty')
 # A workflow of one AI Agent step named $2, answering the message; its
 # output is the step's answer.
 ai_workflow() {
-    workflow "$1" "$(jq -n --arg name "$2" --arg conn "${CONN}" '{
-        name: "ai", entryPoint: "answer",
-        steps: {
-            answer: { id: "answer", name: $name, stepType: "AiAgent", connectionId: $conn, config: {
-                systemPrompt: { valueType: "immediate", value: "Tell a story." },
-                userPrompt: { valueType: "reference", value: "data.message" },
-                model: { valueType: "immediate", value: "gpt-4o-mini" } } },
-            finish: { id: "finish", stepType: "Finish", inputMapping: {
-                response: { valueType: "reference", value: "steps.answer.outputs.response" } } } },
-        executionPlan: [ { fromStep: "answer", toStep: "finish", label: "next" } ],
-        variables: {}, inputSchema: { message: { type: "string" } }, outputSchema: {} }')"
+    workflow "$1" "$(ai_source "$2")"
+}
+# The connection id is a UUID, and the step's name has no quote in it, so
+# both go into the source as they are.
+ai_source() {
+    cat <<LISP
+(ns workflow.ai
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "ai"
+   :inputs {:message {:type :string}}})
+
+(defn run [data]
+  (let [answer (wf/ai-agent {:name "$1"
+                             :connection "${CONN}"
+                             :system "Tell a story."
+                             :user (:message data)
+                             :model "gpt-4o-mini"})]
+    {:response (:response answer)}))
+LISP
 }
 SHOWN=$(ai_workflow ai-shown "Answer")
 HIDDEN=$(ai_workflow ai-hidden "_think")
@@ -317,7 +327,7 @@ RUN=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${RUN}" ] || { print_error "Execute failed: ${RESP}"; exit 1; }
 for _ in {1..90}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${RUN}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|stopped) break ;; esac
     sleep 1
 done
 [ "${STATUS}" = "completed" ] || { print_error "The run ended ${STATUS}"; exit 1; }
@@ -326,31 +336,42 @@ print_success "Unstreamed, as before ✓"
 
 # ---------------------------------------------------------------------------
 print_step "4. A tool is shown its arguments; what its step maps is fixed, and not shown..."
-TOOLED=$(workflow ai-tooled "$(jq -n --arg conn "${CONN}" '{
-    name: "ai-tooled", entryPoint: "answer",
-    steps: {
-        answer: { id: "answer", name: "_answer", stepType: "AiAgent", connectionId: $conn, config: {
-            systemPrompt: { valueType: "immediate", value: "Use the tools." },
-            userPrompt: { valueType: "reference", value: "data.message" },
-            model: { valueType: "immediate", value: "gpt-4o-mini" } } },
-        calc: { id: "calc", name: "Work out an arithmetic expression", stepType: "Agent",
-            agentId: "utils", capabilityId: "calculate" },
-        date: { id: "date", name: "Format a date", stepType: "Agent",
-            agentId: "utils", capabilityId: "format-date-from-iso", inputMapping: {
-                target_format: { valueType: "immediate", value: "%Y-%m-%d" } } },
-        finish: { id: "finish", stepType: "Finish", inputMapping: {
-            response: { valueType: "reference", value: "steps.answer.outputs.response" } } } },
-    executionPlan: [
-        { fromStep: "answer", toStep: "calc", label: "calculate" },
-        { fromStep: "answer", toStep: "date", label: "format_date" },
-        { fromStep: "answer", toStep: "finish", label: "next" } ],
-    variables: {}, inputSchema: { message: { type: "string" } }, outputSchema: {} }')")
+# Its tools: `calculate` takes all its inputs from the model; `country_code`
+# has its code_type fixed, so the model is shown only country_name.
+tooled_source() {
+    cat <<LISP
+(ns workflow.ai-tooled
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "ai-tooled"
+   :inputs {:message {:type :string}}})
+
+(defn run [data]
+  (let [answer (wf/ai-agent {:name "_answer"
+                             :connection "${CONN}"
+                             :system "Use the tools."
+                             :user (:message data)
+                             :model "gpt-4o-mini"
+                             :tools {:calculate {:tool-type :agent
+                                                 :description "Work out an arithmetic expression"
+                                                 :agent-id "testkit"
+                                                 :capability-id "calculate"}
+                                     :country_code {:tool-type :agent
+                                                    :description "Look up a country code"
+                                                    :agent-id "utils"
+                                                    :capability-id "country-name-to-iso-code"
+                                                    :fixed-inputs {:code_type "alpha2"}}}})]
+    {:response (:response answer)}))
+LISP
+}
+TOOLED=$(workflow ai-tooled "$(tooled_source)")
 RESP=$(api_post "/workflows/${TOOLED}/execute" '{"inputs": {"data": {"message": "What is 2+2?"}, "variables": {}}}')
 RUN=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${RUN}" ] || { print_error "Execute failed: ${RESP}"; exit 1; }
 for _ in {1..90}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${RUN}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|stopped) break ;; esac
     sleep 1
 done
 [ "${STATUS}" = "completed" ] || { print_error "The run ended ${STATUS}"; exit 1; }
@@ -360,9 +381,9 @@ echo "  offered: ${OFFERED}"
     || { print_error "calculate was not shown its inputs: ${OFFERED}"; exit 1; }
 [ "$(echo "${OFFERED}" | jq -r '.[] | select(.name == "calculate") | .parameters.properties.expression.type')" = "string" ] \
     || { print_error "calculate's expression is not a string: ${OFFERED}"; exit 1; }
-[ "$(echo "${OFFERED}" | jq -c '.[] | select(.name == "format_date") | .parameters.properties | keys')" = '["iso_date"]' ] \
-    || { print_error "format_date's fixed target_format was shown, or iso_date was not: ${OFFERED}"; exit 1; }
-print_success "calculate shows expression and variables; format_date shows iso_date and not its fixed format ✓"
+[ "$(echo "${OFFERED}" | jq -c '.[] | select(.name == "country_code") | .parameters.properties | keys')" = '["country_name"]' ] \
+    || { print_error "country_code's fixed code_type was shown, or country_name was not: ${OFFERED}"; exit 1; }
+print_success "calculate shows expression and variables; country_code shows country_name and not its fixed code_type ✓"
 
 echo ""
 print_success "AI Agent streaming: shown as written, said once, and only where a conversation listens; tools shown their arguments ✓"

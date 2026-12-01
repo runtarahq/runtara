@@ -263,8 +263,10 @@ fn collect_parallel_agent_components(
         }
         P::Filter { next_plan, .. }
         | P::SwitchValue { next_plan, .. }
+        | P::BindExpr { next_plan, .. }
         | P::GroupBy { next_plan, .. }
         | P::Delay { next_plan, .. }
+        | P::Journal { next_plan, .. }
         | P::Log { next_plan, .. } => {
             collect_parallel_agent_components(static_data, next_plan, out);
         }
@@ -402,7 +404,12 @@ fn collect_parallel_agent_components(
             }
             collect_parallel_agent_components(static_data, merge_plan, out);
         }
-        P::Error { .. } | P::Finish { .. } | P::Join | P::ImplicitFinish => {}
+        P::Error { error_plan, .. } => {
+            if let Some(error_plan) = error_plan {
+                collect_error_route(static_data, error_plan, out);
+            }
+        }
+        P::Finish { .. } | P::Join | P::ImplicitFinish => {}
     }
 }
 

@@ -31,6 +31,10 @@ pub fn connections_router(config: ConnectionsConfig) -> Router {
             get(handler::connections::get_connection_handler),
         )
         .route(
+            "/connections/{id}/overview",
+            get(handler::connections::get_connection_overview_handler),
+        )
+        .route(
             "/connections/{id}/metadata",
             get(handler::connections::get_connection_metadata_handler),
         )

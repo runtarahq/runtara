@@ -5,7 +5,9 @@ use sqlx::Row;
 use std::time::Duration;
 
 use super::super::server::SmoMcpServer;
-use super::internal_api::{api_get, api_post, api_put, normalize_json_arg, validate_path_param};
+use super::internal_api::{
+    answer_result, api_get, api_post, api_put, normalize_json_arg, validate_path_param,
+};
 use crate::api::repositories::workflows::WorkflowRepository;
 
 fn json_result(value: serde_json::Value) -> Result<CallToolResult, rmcp::ErrorData> {
@@ -259,14 +261,9 @@ async fn query_mcp_compilation_result(
 
 // ===== Parameter Structs =====
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetWorkflowAuthoringSchemaParams {
-    #[schemars(description = "Optional agent ID to echo in examples; no lookup is performed")]
-    pub agent_id: Option<String>,
-    #[schemars(description = "Optional capability ID to echo in examples; no lookup is performed")]
-    pub capability_id: Option<String>,
-}
+pub struct GetWorkflowAuthoringSchemaParams {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -286,14 +283,8 @@ pub struct ListWorkflowsParams {
 pub struct GetWorkflowParams {
     #[schemars(description = "Workflow ID")]
     pub workflow_id: String,
-    #[schemars(description = "Specific version number (omit for latest)")]
+    #[schemars(description = "Specific version number (omit for the current one)")]
     pub version: Option<i32>,
-    #[schemars(
-        description = "If false, return full step definitions including large inputMapping \
-                       immediate values (HTML templates, JSON blobs). Default: true \
-                       (compact — string values >512B are replaced with a truncated preview)."
-    )]
-    pub compact: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -309,6 +300,10 @@ pub struct CreateWorkflowParams {
                        workflow-as-agent exports as runtara:agent-<slug>."
     )]
     pub slug: Option<String>,
+    #[schemars(
+        description = "The workflow's Lisp source. Saved as version 1 through the same validation as write_source; omit to create the workflow without a version."
+    )]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -325,28 +320,6 @@ pub struct SetWorkflowSlugParams {
     pub workflow_id: String,
     #[schemars(description = "New slug (lowercase kebab, max 64 chars, per-tenant unique)")]
     pub slug: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateWorkflowParams {
-    #[schemars(description = "Workflow ID")]
-    pub workflow_id: String,
-    #[schemars(
-        description = "Complete execution graph JSON definition. Step fields are step-type-specific: Error steps use top-level code/message/category/severity plus mapping-capable context, and do not accept inputMapping."
-    )]
-    #[schemars(schema_with = "crate::mcp::tools::internal_api::json_object_schema")]
-    pub execution_graph: serde_json::Value,
-    #[serde(default)]
-    #[schemars(
-        description = "Linear memory per run for the new version, in MiB (1 to 65536). Omit to keep the current memory. Compiling fails, naming the floor, when the workflow needs more."
-    )]
-    pub memory_mb: Option<u32>,
-    #[serde(default)]
-    #[schemars(
-        description = "A memory preset instead of memory_mb: S (8 MiB), M (64 MiB), L (128 MiB) or XL (256 MiB). memory_mb wins when both are given."
-    )]
-    pub memory_tier: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -396,8 +369,10 @@ pub struct ExecuteWorkflowSyncParams {
 pub struct RestoreVersionParams {
     #[schemars(description = "Workflow ID")]
     pub workflow_id: String,
-    #[schemars(description = "Version number whose graph to save as a new version")]
+    #[schemars(description = "Version whose source to save as the latest")]
     pub version: i32,
+    #[schemars(description = "{version, checksum} of the latest version, from read_source")]
+    pub base: super::source::SourceBaseParam,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -433,23 +408,11 @@ pub struct ListWorkflowFoldersParams {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DeployWorkflowParams {
-    #[schemars(description = "Workflow ID")]
-    pub workflow_id: String,
-    #[schemars(
-        description = "Complete execution graph JSON definition. Step fields are step-type-specific: Error steps use top-level code/message/category/severity plus mapping-capable context, and do not accept inputMapping."
-    )]
-    #[schemars(schema_with = "crate::mcp::tools::internal_api::json_object_schema")]
-    pub execution_graph: serde_json::Value,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct DeployLatestParams {
     #[schemars(description = "Workflow ID")]
     pub workflow_id: String,
     #[schemars(
-        description = "Version to compile and deploy (defaults to latest). Use after building the graph with mutation tools."
+        description = "Version to compile and deploy (defaults to latest). Use after editing the source."
     )]
     pub version: Option<i32>,
 }
@@ -463,31 +426,13 @@ pub struct PreflightCompileParams {
     pub version: Option<i32>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DiffWorkflowVersionsParams {
-    #[schemars(description = "Workflow ID")]
-    pub workflow_id: String,
-    #[schemars(description = "First version number to compare")]
-    pub version_a: i32,
-    #[schemars(description = "Second version number to compare")]
-    pub version_b: i32,
-}
-
 // ===== Tool Implementations =====
 
 pub async fn get_workflow_authoring_schema(
     _server: &SmoMcpServer,
-    params: GetWorkflowAuthoringSchemaParams,
+    _params: GetWorkflowAuthoringSchemaParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    let agent_id = params
-        .agent_id
-        .unwrap_or_else(|| "object_model".to_string());
-    let capability_id = params
-        .capability_id
-        .unwrap_or_else(|| "bulk-update-instances".to_string());
-
-    json_result(workflow_authoring_schema(&agent_id, &capability_id))
+    json_result(workflow_authoring_schema())
 }
 
 /// The control agent's author reference, the same text as the "As built"
@@ -604,401 +549,21 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
     })
 }
 
-/// The WaitForInstances step as authors write it: fields, edges, placement,
-/// output and failures. The limits come from the instance wait service.
-pub(crate) fn wait_for_instances_step_shape() -> serde_json::Value {
-    use crate::api::services::instance_waits as waits;
-    serde_json::json!({
-        "purpose": "Park the run, without holding a runner or a concurrency slot, until direct child runs it started with control start have finished.",
-        "required": ["id", "stepType", "instanceIds"],
-        "optionalFields": ["name", "mode", "timeoutMs", "breakpoint"],
-        "doesNotAccept": ["inputMapping", "durable", "maxRetries", "retryDelayMs", "timeout"],
-        "fields": {
-            "instanceIds": format!("MappingValue resolving to an array of 1 to {} distinct, non-empty instance ids, each a direct child of this run: a composite array of control start outputs (steps.<start>.outputs.instanceId) or a reference to an array of ids. An empty array settles at once with resolution empty.", waits::MAX_WAIT_TARGETS),
-            "mode": "all (default): settle when every run has finished. any: settle when the first has; wait again on remaining to handle the rest.",
-            "timeoutMs": "Optional MappingValue resolving to a positive integer: a business deadline from the first time the step runs. When it passes the step settles with resolution deadline and what finished; it never cancels children and is not an error. The first deadline stands on replay.",
-            "breakpoint": "Pause before the step in debug mode."
-        },
-        "edges": "Normal next and condition edges, and onError edges for its failures. It cannot be an AiAgent tool.",
-        "placement": "The workflow must be durable (E028). The step may not sit in an onError region, a WaitForSignal onWait, or an AiAgent tool or memory target (E131). In a parallel Split or unconditioned branch group the region runs serialized (W075); under a retrying Split or EmbedWorkflow a region retry replays the first outcome (W076).",
-        "literalChecks": format!("E133 rejects a literal instanceIds that is not a non-empty array of at most {} distinct non-empty strings, and a literal timeoutMs that is not a positive integer.", waits::MAX_WAIT_TARGETS),
-        "output": {
-            "reference": "steps.<id>.outputs",
-            "shape": "{mode, resolution: satisfied | deadline | empty, finished: [{instanceId, status, finishedAtMs, output, outputBytes, outputOmitted, error, errorOmitted}], remaining: [ids], deadlineMs}",
-            "inline": format!("Each finished run's output is inlined up to {} KiB and its error up to {} KiB, {} MiB per wait; larger values are omitted and flagged with outputOmitted or errorOmitted.", waits::WAIT_OUTPUT_INLINE_BYTES / 1024, waits::WAIT_ERROR_INLINE_BYTES / 1024, waits::WAIT_TOTAL_INLINE_BYTES / (1024 * 1024))
-        },
-        "errors": {
-            "codes": [
-                "INSTANCE_WAIT_INVALID",
-                "INSTANCE_WAIT_DENIED",
-                "INSTANCE_WAIT_NOT_CHILD",
-                "INSTANCE_WAIT_NOT_FOUND",
-                "INSTANCE_WAIT_TOO_LARGE",
-                "INSTANCE_WAIT_REPLAY_CONFLICT",
-                "INSTANCE_WAIT_CLOSED",
-                "INSTANCE_WAIT_UNAVAILABLE",
-                "INSTANCE_WAIT_FAILED"
-            ],
-            "meaning": "A target that is the run itself is INVALID, an ancestor DENIED, any other non-child NOT_CHILD, an unknown one NOT_FOUND, too many TOO_LARGE; a refused registration registers nothing. UNAVAILABLE is transient. Route failures with an onError edge."
-        },
-        "suspension": "A run parked on the step is suspended with suspensionReason waiting_instances; pausing it pauses it at once, and finished children are seen after the resume.",
-        "example": {
-            "id": "waitApprovals",
-            "stepType": "WaitForInstances",
-            "name": "Wait for approvals",
-            "instanceIds": {
-                "valueType": "composite",
-                "value": [
-                    {"valueType": "reference", "value": "steps.startLegal.outputs.instanceId"},
-                    {"valueType": "reference", "value": "steps.startFinance.outputs.instanceId"}
-                ]
-            },
-            "mode": "all",
-            "timeoutMs": {"valueType": "immediate", "value": 86400000}
-        }
-    })
-}
-
-/// The SetState/GetState reference advertised in the authoring schema.
-fn run_state_step_shapes() -> serde_json::Value {
-    serde_json::json!({
-        "SetState": {
-            "required": ["id", "stepType", "values"],
-            "values": "Map of stateSchema field name to MappingValue. The merge is shallow: a given field replaces its value, null clears it, arrays are replaced; fields not given are kept.",
-            "rules": "Every field must be declared in the workflow's stateSchema (E134 without one, E135 for an undeclared field); immediate values are type, format and enum checked (E023/E024), every value again at run time (STATE_INVALID_VALUE). Datetimes are stored as UTC. A write applies once, so a replay changes nothing. The output is the values written.",
-            "local": "Only the outer durable run publishes state. A workflow running embedded (W083) or as a published workflow-agent, and a non-durable workflow (W082), keeps local state: SetState and GetState work the same, scoped to that invocation, but readers never see it.",
-            "example": {
-                "id": "markApproved",
-                "stepType": "SetState",
-                "values": {
-                    "stage": {"valueType": "immediate", "value": "approved"},
-                    "decidedBy": {"valueType": "reference", "value": "steps.approve.outputs.user"}
-                }
-            }
-        },
-        "GetState": {
-            "required": ["id", "stepType"],
-            "outputs": "steps.<id>.outputs is the state object; steps.<id>.outputs.<field> for a declared field (absent until written).",
-            "replay": "The read is checkpointed: a replay sees what the first execution read, so read-modify-write loops are replay-safe.",
-            "example": {"id": "current", "stepType": "GetState"}
-        },
-        "readingOtherRuns": "Other workflows read a run's state with the control agent: get-state for one run, query with a state filter to list runs. Neither wakes the run."
-    })
-}
-
-/// Build the canonical workflow-authoring schema returned by
-/// `get_workflow_authoring_schema`. Extracted as a pure function so the advertised
-/// condition-operator enum can be drift-tested against `ConditionOperator`
-/// (SYN-451).
-pub(crate) fn workflow_authoring_schema(agent_id: &str, capability_id: &str) -> serde_json::Value {
+/// The workflow language reference: what `get_workflow_authoring_schema`
+/// answers. The text is `runtara_dsl::lisp::language_reference`, the
+/// built-in namespace docs the REPL's `:doc` shows included.
+pub(crate) fn workflow_authoring_schema() -> serde_json::Value {
     let runtime_variables: serde_json::Map<String, serde_json::Value> =
         runtara_dsl::PUBLIC_RUNTIME_VARIABLES
             .iter()
-            .map(|(name, meaning)| (format!("variables.{name}"), (*meaning).into()))
+            .map(|(name, meaning)| ((*name).to_string(), (*meaning).into()))
             .collect();
     serde_json::json!({
-        "schema": "workflow-authoring",
-        // Version of this authoring document's own format; the DSL it
-        // describes is `dslVersion`.
-        "version": 1,
+        "schema": "workflow-language",
         "dslVersion": runtara_dsl::DSL_VERSION,
-        "purpose": "Canonical workflow JSON shapes for MCP clients and LLM authors.",
-        "graphShape": {
-            "required": ["name", "entryPoint", "steps", "executionPlan"],
-            "shape": {
-                "name": "Workflow name",
-                "description": "optional",
-                "entryPoint": "stepId",
-                "steps": {
-                    "stepId": {
-                        "id": "stepId",
-                        "stepType": "Agent | Conditional | Finish | Split | Switch | EmbedWorkflow | While | Log | Error | Filter | GroupBy | Delay | WaitForSignal | WaitForInstances | SetState | GetState | AiAgent",
-                        "name": "Human label",
-                        "stepSpecificFields": "Use stepShapes below or get_step_type_schema. inputMapping is not a universal step field."
-                    }
-                },
-                "executionPlan": [{"fromStep": "stepId", "toStep": "nextStepId"}],
-                "inputSchema": "optional; map of field name to SchemaField",
-                "outputSchema": "optional; map of field name to SchemaField",
-                "stateSchema": {
-                    "fieldName": {"type": "string | number | integer | boolean | array | object | file | connection", "label": "Display label", "format": "optional display hint", "enum": ["optional allowed values"]}
-                },
-                "conditionalBranches": [
-                    {"fromStep": "conditionalStepId", "toStep": "whenTrueStepId", "label": "true"},
-                    {"fromStep": "conditionalStepId", "toStep": "whenFalseStepId", "label": "false"}
-                ]
-            },
-            "notes": [
-                "steps is a map keyed by step ID, not an array",
-                "For step types that declare it, use inputMapping, not inputMappings",
-                "Error steps do not accept inputMapping; put static error fields directly on the step and dynamic mappings in context",
-                "executionPlan edges use fromStep/toStep",
-                "Step ids are unique per graph, and a WaitForSignal onWait graph runs at its wait step's position: a step there that keeps checkpoints (anything but Finish, Log, Error, Conditional, Switch, Filter and GroupBy without a breakpoint) needs an id no such step of the graph around it or of its other onWait graphs uses (E152), or the steps share checkpoints",
-                "Conditional outgoing edges must use label 'true' or 'false'; do not put condition on those edges",
-                "stateSchema (optional, root graph only) declares the typed state a run exposes, as SchemaField rows with label, format (string: date, datetime, email, url, ...; number/integer: currency) and enum. State starts empty and is written by SetState steps (read back with GetState; see stepShapes), so required, default and visibleWhen have no effect (W081). Edit it with get_state_schema/set_state_schema."
-            ]
-        },
-        "stepShapes": {
-            "inputMapping": {
-                "appliesOnlyWhenDeclaredByStepSchema": true,
-                "shape": {
-                    "fieldName": {"valueType": "reference", "value": "data.foo"}
-                },
-                "discovery": "Call get_step_type_schema for the exact fields accepted by a built-in step type."
-            },
-            "Finish": {
-                "optionalFields": ["inputMapping"],
-                "executionLabels": "Pass run_label to execute_workflow, execute_workflow_sync or execute_workflow_wait. Finish cannot assign execution labels.",
-                "example": {
-                    "id": "finish",
-                    "stepType": "Finish",
-                    "inputMapping": {"success": {"valueType": "immediate", "value": true}}
-                }
-            },
-            "Error": {
-                "required": ["id", "stepType", "code", "message"],
-                "doesNotAccept": ["inputMapping"],
-                "staticTopLevelFields": ["code", "message", "category", "severity"],
-                "messageSemantics": "message must be a literal JSON string; reference objects and template interpolation are not supported",
-                "dynamicField": "context is an input mapping whose values may be reference, immediate, composite, or template mappings",
-                "example": {
-                    "id": "fail",
-                    "stepType": "Error",
-                    "code": "PROSPECT_PREP_FAILED",
-                    "message": "Prospect preparation failed after safe shadow-run cleanup",
-                    "category": "permanent",
-                    "context": {
-                        "original_error": {
-                            "valueType": "reference",
-                            "value": "steps.__error"
-                        }
-                    }
-                },
-                "onErrorContext": {
-                    "canonicalReference": "steps.__error",
-                    "fields": ["code", "message", "category", "severity", "attributes", "stepId"],
-                    "lifetime": "The captured envelope remains available through successful handler steps. If a later handled step fails, steps.__error is replaced by that newer error; persist or snapshot the original first when it must survive cleanup failures.",
-                    "rethrowSemantics": "An Error step emits a new error envelope. Referencing steps.__error from context preserves the original as metadata; it does not replace the new error's top-level static code or message."
-                }
-            },
-            "WaitForInstances": wait_for_instances_step_shape(),
-            "SetState": run_state_step_shapes()["SetState"],
-            "GetState": run_state_step_shapes()["GetState"],
-            "runState": run_state_step_shapes()["readingOtherRuns"]
-        },
-        "mappingValue": {
-            "reference": {"valueType": "reference", "value": "data.foo"},
-            "immediate": {"valueType": "immediate", "value": "literal or JSON value"},
-            "template": {"valueType": "template", "value": "Hello {{data.name}}"},
-            "compositeObject": {"valueType": "composite", "value": {"field": {"valueType": "reference", "value": "data.foo"}}},
-            "compositeArray": {"valueType": "composite", "value": [{"valueType": "reference", "value": "data.foo"}]},
-            "referencePrefixes": ["data.<workflowInput>", "variables.<name>", "steps.<stepId>.outputs.<field>", "steps.__error.<field> on onError paths"],
-            "runtimeVariables": runtime_variables,
-            "conditionalOutput": {
-                "reference": "steps.<conditionalStepId>.outputs.result",
-                "type": "boolean",
-                "note": "Available after a Conditional step for inspection and later mappings only. Do not use it to route that Conditional's outgoing edges; use true/false labels."
-            }
-        },
-        "conditions": {
-            "conditionExpressionShape": {
-                "type": "operation",
-                "op": "AND | OR | NOT | EQ | NE | GT | GTE | LT | LTE | STARTS_WITH | ENDS_WITH | CONTAINS | IN | NOT_IN | LENGTH | IS_DEFINED | IS_EMPTY | IS_NOT_EMPTY",
-                "queryOnlyOps": "SIMILARITY_GTE | MATCH | COSINE_DISTANCE_LTE | L2_DISTANCE_LTE — valid only inside object-model query conditions; rejected in plain workflow/Conditional conditions.",
-                "arguments": [
-                    {"valueType": "reference", "value": "data.status"},
-                    {"valueType": "immediate", "value": "active"}
-                ]
-            },
-            "rules": [
-                "Top-level ConditionExpression must include type: operation.",
-                "Operation arguments are bare MappingValue objects.",
-                "Do not wrap operation arguments in composite.",
-                "Do not encode a field reference as an immediate whose value is another MappingValue.",
-                "For Conditional steps, put the predicate in the step.condition field and route with executionPlan labels 'true' and 'false'."
-            ],
-            "objectModelBulkUpdateCanonicalArgs": {
-                "field": {"valueType": "reference", "value": "category_leaf_id"},
-                "value": {"valueType": "reference", "value": "data.selected_category"},
-                "literal": {"valueType": "immediate", "value": true}
-            }
-        },
-        "avoid": [
-            {
-                "name": "bare string mapping",
-                "bad": {"category_leaf_id": "data.selected_category"},
-                "good": {"category_leaf_id": {"valueType": "reference", "value": "data.selected_category"}}
-            },
-            {
-                "name": "immediate wrapping nested reference for a field arg",
-                "bad": {"field": {"valueType": "immediate", "value": {"valueType": "reference", "value": "category_leaf_id"}}},
-                "good": {"field": {"valueType": "reference", "value": "category_leaf_id"}}
-            },
-            {
-                "name": "composite-wrapped condition args",
-                "bad": {"type": "operation", "op": "EQ", "arguments": [{"valueType": "composite", "value": {"field": {"valueType": "reference", "value": "category_leaf_id"}}}]},
-                "good": {"type": "operation", "op": "EQ", "arguments": [{"valueType": "reference", "value": "category_leaf_id"}, {"valueType": "immediate", "value": "expected"}]}
-            },
-            {
-                "name": "Conditional branches via edge conditions",
-                "bad": {
-                    "executionPlan": [
-                        {"fromStep": "check_empty", "toStep": "empty_finish", "condition": {"type": "value", "valueType": "reference", "value": "steps.check_empty.outputs.result"}}
-                    ]
-                },
-                "good": {
-                    "steps": {
-                        "check_empty": {
-                            "id": "check_empty",
-                            "stepType": "Conditional",
-                            "condition": {"type": "operation", "op": "IS_EMPTY", "arguments": [{"valueType": "reference", "value": "data.items"}]}
-                        }
-                    },
-                    "executionPlan": [
-                        {"fromStep": "check_empty", "toStep": "empty_finish", "label": "true"},
-                        {"fromStep": "check_empty", "toStep": "non_empty_step", "label": "false"}
-                    ]
-                }
-            }
-        ],
-        "operationScopedSteps": runtara_dsl::step_context_rules::step_context_rules_json(),
+        "reference": runtara_dsl::lisp::language_reference(),
+        "runtimeVariables": runtime_variables,
         "controlAgent": control_agent_reference(),
-        "completeExamples": {
-            "conditionalBranching": {
-                "name": "Route empty input",
-                "entryPoint": "check_empty",
-                "steps": {
-                    "check_empty": {
-                        "id": "check_empty",
-                        "stepType": "Conditional",
-                        "name": "Check empty input",
-                        "condition": {
-                            "type": "operation",
-                            "op": "IS_EMPTY",
-                            "arguments": [{"valueType": "reference", "value": "data.items"}]
-                        }
-                    },
-                    "empty_finish": {
-                        "id": "empty_finish",
-                        "stepType": "Finish",
-                        "inputMapping": {"result": {"valueType": "immediate", "value": "empty"}}
-                    },
-                    "non_empty_finish": {
-                        "id": "non_empty_finish",
-                        "stepType": "Finish",
-                        "inputMapping": {"result": {"valueType": "immediate", "value": "not_empty"}}
-                    }
-                },
-                "executionPlan": [
-                    {"fromStep": "check_empty", "toStep": "empty_finish", "label": "true"},
-                    {"fromStep": "check_empty", "toStep": "non_empty_finish", "label": "false"}
-                ]
-            },
-            "objectModelBulkUpdateAgentStepInWorkflow": {
-                "name": "Bulk assign selected category",
-                "entryPoint": "bulk_update_category",
-                "steps": {
-                    "bulk_update_category": {
-                        "id": "bulk_update_category",
-                        "stepType": "Agent",
-                        "name": "Bulk update category",
-                        "agentId": agent_id,
-                        "capabilityId": capability_id,
-                        "inputMapping": {
-                            "schema_name": {"valueType": "immediate", "value": "Product"},
-                            "condition": {
-                                "valueType": "immediate",
-                                "value": {
-                                    "type": "operation",
-                                    "op": "EQ",
-                                    "arguments": [
-                                        {"valueType": "reference", "value": "category_leaf_id"},
-                                        {"valueType": "reference", "value": "data.selected_category"}
-                                    ]
-                                }
-                            },
-                            "properties": {
-                                "valueType": "composite",
-                                "value": {
-                                    "category_leaf_id": {"valueType": "reference", "value": "data.selected_category"},
-                                    "reviewed": {"valueType": "immediate", "value": true}
-                                }
-                            }
-                        }
-                    }
-                },
-                "executionPlan": []
-            },
-            "rawSqlRebuildDerived": {
-                "note": "Canonical derived-table rebuild for a CRON trigger: one object-model:execute-sql step with an advisory-locked, atomic full-replace statement. The lock CTE serializes overlapping runs (the platform does not); the single statement makes replay idempotent (execute-sql runs AT LEAST ONCE across drain/restart). Never split into TRUNCATE then INSERT — a failure or replay between the steps strands an empty table. CRITICAL ordering rule: data-modifying CTEs execute unordered unless referenced — the DELETE must end with RETURNING 1 and the INSERT's WHERE must reference it ((SELECT count(*) FROM del) >= 0), or the primary-key check races the delete and fails with 23505 duplicate key on every non-empty rebuild.",
-                "name": "Rebuild derived stock velocity",
-                "entryPoint": "rebuild_derived",
-                "steps": {
-                    "rebuild_derived": {
-                        "id": "rebuild_derived",
-                        "stepType": "Agent",
-                        "name": "Rebuild derived table",
-                        "agentId": "object-model",
-                        "capabilityId": "execute-sql",
-                        "connectionId": "tenant-db-connection-id",
-                        "inputMapping": {
-                            "sql": {
-                                "valueType": "immediate",
-                                "value": "WITH lock AS (SELECT pg_advisory_xact_lock(hashtext('rebuild:sku_velocity'))), del AS (DELETE FROM sku_velocity WHERE (SELECT true FROM lock) RETURNING 1) INSERT INTO sku_velocity (sku, in_stock, last_stocked) SELECT sku, SUM(qty) FILTER (WHERE qty > 0), MAX(snapshot_date) FILTER (WHERE qty > 0) FROM stock_snapshot WHERE snapshot_date >= $1 AND (SELECT count(*) FROM del) >= 0 GROUP BY sku"
-                            },
-                            "params": {
-                                "valueType": "immediate",
-                                "value": [{"type": "timestamp", "value": "2026-06-27T00:00:00Z"}]
-                            }
-                        }
-                    },
-                    "finish": {
-                        "id": "finish",
-                        "stepType": "Finish",
-                        "inputMapping": {
-                            "rows_rebuilt": {"valueType": "reference", "value": "steps.rebuild_derived.outputs.rows_affected"}
-                        }
-                    }
-                },
-                "executionPlan": [{"fromStep": "rebuild_derived", "toStep": "finish"}]
-            },
-            "rawSqlPagedReadStep": {
-                "note": "object-model:query-sql errors (never truncates) past the server row cap. For reads that may exceed it, page with LIMIT/OFFSET params — mix immediate and reference items freely; wrap in a While subgraph (loop.index, _previousOutputs) to walk pages, or keyset-paginate on an indexed column.",
-                "step": {
-                    "id": "fetch_page",
-                    "stepType": "Agent",
-                    "name": "Fetch one page",
-                    "agentId": "object-model",
-                    "capabilityId": "query-sql",
-                    "connectionId": "tenant-db-connection-id",
-                    "inputMapping": {
-                        "sql": {"valueType": "immediate", "value": "SELECT sku, qty FROM stock_snapshot ORDER BY sku LIMIT $1 OFFSET $2"},
-                        "params": {
-                            "valueType": "composite",
-                            "value": [
-                                {"valueType": "immediate", "value": {"type": "integer", "value": 500}},
-                                {
-                                    "valueType": "composite",
-                                    "value": {
-                                        "type": {"valueType": "immediate", "value": "integer"},
-                                        "value": {"valueType": "reference", "value": "data.offset"}
-                                    }
-                                }
-                            ]
-                        }
-                    }
-                },
-                "outputs": "steps.fetch_page.outputs.rows / .row_count — loop until row_count < limit"
-            }
-        },
-        "workflowToolHints": [
-            "Call get_agent/get_capability when you need exact agentId/capabilityId and input names.",
-            "Prefer mutation tools such as add_agent_step and set_mapping for incremental edits.",
-            "Call validate_graph before deploying raw graph JSON.",
-            "Call preflight_compile to check graph, mappings, and child workflows without compiling.",
-            "Call deploy_latest after mutation tools to compile and set the current version.",
-            "Use inspect_step after an execution to inspect resolved inputs, outputs, and errors."
-        ]
     })
 }
 
@@ -1042,54 +607,34 @@ pub async fn get_workflow(
         &format!("/api/runtime/workflows/{}{}", params.workflow_id, qs),
     )
     .await?;
-
-    if params.compact != Some(false) {
-        for pointer in ["/data/definition/executionGraph", "/data/executionGraph"] {
-            if let Some(graph) = result.pointer_mut(pointer) {
-                truncate_large_strings_in_graph(graph);
-                break;
-            }
+    // The workflow's logic is its source (read_source): no graph here.
+    if let Some(data) = result.get_mut("data").and_then(|d| d.as_object_mut()) {
+        data.remove("executionGraph");
+        if let Some(definition) = data.get_mut("definition").and_then(|d| d.as_object_mut()) {
+            definition.remove("executionGraph");
         }
     }
-
+    let mut source_path = format!("/api/runtime/workflows/{}/source", params.workflow_id);
+    if let Some(v) = params.version {
+        source_path.push_str(&format!("?version={v}"));
+    }
+    if let Ok(stored) = api_get(server, &source_path).await
+        && let Some(data) = result.get_mut("data").and_then(|d| d.as_object_mut())
+    {
+        let d = &stored["data"];
+        data.insert(
+            "source".to_string(),
+            serde_json::json!({
+                "version": d["version"],
+                "checksum": d["checksum"],
+                "isLatest": d["isLatest"],
+                "isCurrent": d["isCurrent"],
+                "compiled": d["compiled"],
+                "lines": d["source"].as_str().map(|s| s.lines().count()),
+            }),
+        );
+    }
     json_result(result)
-}
-
-/// Walk an execution graph and replace any string value >512 bytes with a truncated
-/// preview. Catches large immediate mapping values (HTML templates, JSON blobs pasted
-/// as strings) without losing the structural outline the caller needs.
-fn truncate_large_strings_in_graph(graph: &mut serde_json::Value) {
-    const MAX: usize = 512;
-    const PREVIEW: usize = 256;
-
-    fn walk(v: &mut serde_json::Value, max: usize, preview: usize) {
-        match v {
-            serde_json::Value::String(s) if s.len() > max => {
-                let mut cut = preview.min(s.len());
-                while cut > 0 && !s.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                *v = serde_json::json!({
-                    "_truncated": true,
-                    "_originalSize": s.len(),
-                    "_preview": &s[..cut],
-                });
-            }
-            serde_json::Value::Array(a) => {
-                for item in a {
-                    walk(item, max, preview);
-                }
-            }
-            serde_json::Value::Object(o) => {
-                for (_, child) in o.iter_mut() {
-                    walk(child, max, preview);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    walk(graph, MAX, PREVIEW);
 }
 
 pub async fn create_workflow(
@@ -1106,7 +651,54 @@ pub async fn create_workflow(
         obj.insert("slug".to_string(), serde_json::json!(slug));
     }
     let result = api_post(server, "/api/runtime/workflows/create", Some(body)).await?;
-    json_result(result)
+    let Some(source) = params.source else {
+        return json_result(result);
+    };
+    let workflow_id = result
+        .pointer("/data/id")
+        .or_else(|| result.pointer("/data/workflowId"))
+        .or_else(|| result.pointer("/data/workflow_id"))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| err("create returned no workflow id"))?
+        .to_string();
+    // Creating a workflow stores an empty first version: the source replaces
+    // it, with that version as its base.
+    let mut body = serde_json::json!({ "source": source });
+    if let Ok(stored) = api_get(
+        server,
+        &format!("/api/runtime/workflows/{}/source", workflow_id),
+    )
+    .await
+        && let (Some(version), Some(checksum)) = (
+            stored.pointer("/data/version").and_then(|v| v.as_i64()),
+            stored.pointer("/data/checksum").and_then(|v| v.as_str()),
+        )
+    {
+        body["base"] = serde_json::json!({ "version": version, "checksum": checksum });
+    }
+    let (status, saved) = super::internal_api::api_request_raw(
+        server,
+        axum::http::Method::PUT,
+        &format!("/api/runtime/workflows/{}/source", workflow_id),
+        Some(body),
+    )
+    .await?;
+    if !status.is_success() {
+        return answer_result(serde_json::json!({
+            "success": false,
+            "workflowId": workflow_id,
+            "message": "The workflow was created, but its source was not saved: it does not validate. Fix it and save it with write_source (read_source gives the base).",
+            "diagnostics": saved.get("validationErrors").cloned().unwrap_or(saved),
+        }));
+    }
+    json_result(serde_json::json!({
+        "success": true,
+        "workflowId": workflow_id,
+        "workflow": result.get("data"),
+        "version": saved.pointer("/data/version"),
+        "checksum": saved.pointer("/data/checksum"),
+        "warnings": saved.pointer("/data/warnings"),
+    }))
 }
 
 pub async fn publish_workflow_agent(
@@ -1152,34 +744,6 @@ pub async fn set_workflow_slug(
     let result = api_put(
         server,
         &format!("/api/runtime/workflows/{}/slug", params.workflow_id),
-        Some(body),
-    )
-    .await?;
-    json_result(result)
-}
-
-pub async fn update_workflow(
-    server: &SmoMcpServer,
-    params: UpdateWorkflowParams,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    validate_path_param("workflow_id", &params.workflow_id)?;
-    let execution_graph = normalize_json_arg(params.execution_graph, "execution_graph")?;
-    let mut body = serde_json::json!({
-        "executionGraph": execution_graph,
-    });
-    let tier = match params.memory_tier {
-        Some(tier) => Some(
-            crate::types::MemoryTier::parse(&tier)
-                .ok_or_else(|| err(format!("Unknown memory tier '{tier}': use S, M, L or XL")))?,
-        ),
-        None => None,
-    };
-    if let Some(memory_mb) = crate::types::requested_memory_mb(params.memory_mb, tier) {
-        body["memoryMb"] = memory_mb.into();
-    }
-    let result = api_post(
-        server,
-        &format!("/api/runtime/workflows/{}/update", params.workflow_id),
         Some(body),
     )
     .await?;
@@ -1272,50 +836,57 @@ pub async fn set_current_version(
     json_result(result)
 }
 
-/// Saves `version`'s graph (with its memory and event tracking) as a new
-/// version, so the latest is that graph again: what graph edits start from
-/// once a draft has gone wrong. Versions are never renumbered or removed; the
-/// draft stays in the history.
+/// Saves `version`'s source (and its layout sidecar) as the latest, through
+/// the validation gate and the `base` check: a new version when the latest
+/// is the current one, else over the latest draft. Versions are never
+/// renumbered or removed.
 pub async fn restore_version(
     server: &SmoMcpServer,
     params: RestoreVersionParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", &params.workflow_id)?;
-    let source = api_get(
+    let stored = api_get(
         server,
         &format!(
-            "/api/runtime/workflows/{}?versionNumber={}",
+            "/api/runtime/workflows/{}/source?version={}&includeSidecar=true",
             params.workflow_id, params.version
         ),
     )
     .await?;
-    let data = source.get("data").unwrap_or(&source);
-    let graph = data
-        .pointer("/definition/executionGraph")
-        .or_else(|| data.get("executionGraph"))
-        .cloned()
-        .ok_or_else(|| {
-            rmcp::ErrorData::invalid_params(
-                format!(
-                    "Workflow '{}' has no version {}",
-                    params.workflow_id, params.version
-                ),
-                None,
-            )
-        })?;
-    let mut body = serde_json::json!({ "executionGraph": graph });
-    for field in ["memoryMb", "trackEvents"] {
-        if let Some(value) = data.get(field).filter(|value| !value.is_null()) {
-            body[field] = value.clone();
-        }
+    let source = stored
+        .pointer("/data/source")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let mut body = serde_json::json!({
+        "source": source,
+        "base": { "version": params.base.version, "checksum": params.base.checksum },
+    });
+    if let Some(sidecar) = stored
+        .pointer("/data/layoutSidecarJson")
+        .filter(|v| !v.is_null())
+    {
+        body["layoutSidecar"] = sidecar.clone();
     }
-    let result = api_post(
+    let (status, saved) = super::internal_api::api_request_raw(
         server,
-        &format!("/api/runtime/workflows/{}/update", params.workflow_id),
+        axum::http::Method::PUT,
+        &format!("/api/runtime/workflows/{}/source", params.workflow_id),
         Some(body),
     )
     .await?;
-    json_result(result)
+    if !status.is_success() {
+        let mut refusal = saved;
+        refusal["success"] = serde_json::json!(false);
+        return answer_result(refusal);
+    }
+    json_result(serde_json::json!({
+        "success": true,
+        "restoredFrom": params.version,
+        "version": saved.pointer("/data/version"),
+        "createdVersion": saved.pointer("/data/createdVersion"),
+        "checksum": saved.pointer("/data/checksum"),
+        "warnings": saved.pointer("/data/warnings"),
+    }))
 }
 
 pub async fn move_workflow(
@@ -1357,318 +928,57 @@ pub async fn list_workflow_folders(
 
 /// Extract EmbedWorkflow step references from an execution graph JSON,
 /// including those nested inside subgraphs (Split, While, etc.).
-fn extract_child_refs(graph: &serde_json::Value) -> Vec<ChildWorkflowRef> {
-    let mut refs = Vec::new();
-    extract_child_refs_recursive(graph, &mut refs);
-    refs
-}
-
-fn extract_child_refs_recursive(graph: &serde_json::Value, refs: &mut Vec<ChildWorkflowRef>) {
-    let Some(steps) = graph.get("steps").and_then(|v| v.as_object()) else {
-        return;
-    };
-    for (step_id, step_def) in steps {
-        if step_def.get("stepType").and_then(|v| v.as_str()) == Some("EmbedWorkflow")
-            && let Some(child_id) = step_def.get("childWorkflowId").and_then(|v| v.as_str())
-        {
-            let version = step_def
-                .get("childVersion")
-                .map(|v| match v {
-                    serde_json::Value::String(s) => {
-                        runtara_workflows::dependency_analysis::canonical_child_version(s)
-                    }
-                    serde_json::Value::Number(n) => n.to_string(),
-                    _ => "latest".to_string(),
-                })
-                .unwrap_or_else(|| "latest".to_string());
-            refs.push(ChildWorkflowRef {
-                step_id: step_id.clone(),
-                child_workflow_id: child_id.to_string(),
-                child_version: version,
-            });
-        }
-        // Recurse into subgraphs (Split, While, etc.)
-        if let Some(subgraph) = step_def.get("subgraph") {
-            extract_child_refs_recursive(subgraph, refs);
-        }
-    }
-}
-
-struct ChildWorkflowRef {
-    step_id: String,
-    child_workflow_id: String,
-    child_version: String,
-}
-
-async fn validate_child_workflow_refs(
-    server: &SmoMcpServer,
-    child_refs: &[ChildWorkflowRef],
-) -> Result<Vec<serde_json::Value>, rmcp::ErrorData> {
-    let mut child_dependencies = Vec::new();
-    let mut seen_children = std::collections::BTreeMap::<(String, String), Vec<String>>::new();
-
-    for child_ref in child_refs {
-        seen_children
-            .entry((
-                child_ref.child_workflow_id.clone(),
-                child_ref.child_version.clone(),
-            ))
-            .or_default()
-            .push(child_ref.step_id.clone());
-    }
-
-    for ((child_workflow_id, child_version), step_ids) in seen_children {
-        validate_path_param("child_workflow_id", &child_workflow_id)?;
-
-        let child_result = api_get(
-            server,
-            &format!("/api/runtime/workflows/{}", child_workflow_id),
-        )
-        .await
-        .map_err(|_| {
-            err(format!(
-                "Child workflow '{}' (referenced by EmbedWorkflow step '{}') not found. \
-                 Deploy the child workflow first, then retry deploying the parent.",
-                child_workflow_id,
-                step_ids.first().map(String::as_str).unwrap_or("unknown")
-            ))
-        })?;
-
-        let resolved_version =
-            resolve_child_version(&child_version, &child_result).ok_or_else(|| {
-                err(format!(
-                    "Cannot resolve version '{}' for child workflow '{}'. \
-                 The child workflow may not have a '{}' version set.",
-                    child_version, child_workflow_id, child_version
-                ))
-            })?;
-
-        let _ = api_get(
-            server,
-            &format!(
-                "/api/runtime/workflows/{}?versionNumber={}",
-                child_workflow_id, resolved_version
-            ),
-        )
-        .await
-        .map_err(|_| {
-            err(format!(
-                "Child workflow '{}' version {} (requested as '{}') not found. \
-                 Fix the EmbedWorkflow reference, then retry deploying the parent.",
-                child_workflow_id, resolved_version, child_version
-            ))
-        })?;
-
-        child_dependencies.push(serde_json::json!({
-            "childWorkflowId": child_workflow_id,
-            "requestedVersion": child_version,
-            "resolvedVersion": resolved_version,
-            "stepIds": step_ids,
-            "mode": "embedded",
-            "compiledSeparately": false,
-        }));
-    }
-
-    Ok(child_dependencies)
-}
-
-/// Resolve a version string ("latest", "current", or numeric) against a workflow's metadata.
-fn resolve_child_version(version_str: &str, workflow_data: &serde_json::Value) -> Option<i32> {
-    let version_str = version_str.trim();
-    match version_str.to_ascii_lowercase().as_str() {
-        "latest" => workflow_data
-            .pointer("/data/latestVersion")
-            .or_else(|| workflow_data.pointer("/data/latest_version"))
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32),
-        "current" => workflow_data
-            .pointer("/data/currentVersion")
-            .or_else(|| workflow_data.pointer("/data/current_version"))
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32),
-        _ => version_str.parse::<i32>().ok(),
-    }
-}
-
-/// The workflow at the version a deploy or preflight works on, and that
-/// version: the requested one, else the latest. Without a requested version
-/// the endpoint returns the current version, which lags the latest while an
-/// undeployed draft exists, so the latest is then fetched by number.
-async fn fetch_target_version(
+/// The version a deploy or preflight works on (the requested one, else the
+/// latest) and its source, through the source route.
+async fn fetch_target_source(
     server: &SmoMcpServer,
     workflow_id: &str,
     requested: Option<i32>,
-) -> Result<(serde_json::Value, Option<i32>), rmcp::ErrorData> {
-    let qs = match requested {
-        Some(v) => format!("?versionNumber={}", v),
-        None => String::new(),
-    };
-    let workflow = api_get(
-        server,
-        &format!("/api/runtime/workflows/{}{}", workflow_id, qs),
-    )
-    .await?;
-    let version_at = |pointers: &[&str]| {
-        pointers
-            .iter()
-            .find_map(|p| workflow.pointer(p))
-            .and_then(|v| v.as_i64())
-            .map(|v| v as i32)
-    };
-    let current = ["/data/currentVersionNumber", "/data/current_version_number"];
-    let version = requested.or_else(|| {
-        version_at(&[
-            "/data/latestVersion",
-            "/data/latest_version",
-            "/data/lastVersionNumber",
-            "/data/last_version_number",
-            current[0],
-            current[1],
-        ])
-    });
-    let fetched = requested.or_else(|| version_at(&current));
-    match version {
-        Some(v) if fetched != Some(v) => {
-            let workflow = api_get(
-                server,
-                &format!("/api/runtime/workflows/{}?versionNumber={}", workflow_id, v),
-            )
-            .await?;
-            Ok((workflow, version))
-        }
-        _ => Ok((workflow, version)),
+) -> Result<(i32, String), rmcp::ErrorData> {
+    let mut path = format!("/api/runtime/workflows/{}/source", workflow_id);
+    if let Some(v) = requested {
+        path.push_str(&format!("?version={v}"));
     }
-}
-
-/// The graph validate endpoint for a graph of `workflow_id`, which it then
-/// validates under that id, as saving does.
-pub(crate) fn graph_validate_path(workflow_id: &str) -> String {
-    format!(
-        "/api/runtime/workflows/graph/validate?workflowId={}",
-        urlencoding::encode(workflow_id)
-    )
-}
-
-pub async fn deploy_workflow(
-    server: &SmoMcpServer,
-    params: DeployWorkflowParams,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    validate_path_param("workflow_id", &params.workflow_id)?;
-    let execution_graph = normalize_json_arg(params.execution_graph, "execution_graph")?;
-
-    // Step 0a: Validate graph structure before doing anything. A validation
-    // call that fails is an error, not a pass.
-    let graph_validation = api_post(
-        server,
-        &graph_validate_path(&params.workflow_id),
-        Some(execution_graph.clone()),
-    )
-    .await?;
-
-    let has_graph_errors = graph_validation
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .is_some_and(|a| !a.is_empty());
-
-    if has_graph_errors {
-        return json_result(serde_json::json!({
-            "success": false,
-            "message": "Execution graph has validation errors — fix before deploying",
-            "workflowId": params.workflow_id,
-            "compiled": false,
-            "validationErrors": {
-                "graph": graph_validation,
-            },
-        }));
-    }
-
-    // Step 0b: Detect and validate child workflow references (EmbedWorkflow steps).
-    // Children are embedded from their definitions during parent compilation, so
-    // they do not need standalone compilation before deploying the parent.
-    let child_refs = extract_child_refs(&execution_graph);
-    let child_dependencies = validate_child_workflow_refs(server, &child_refs).await?;
-
-    // Step 1: Update parent workflow
-    let update_body = serde_json::json!({
-        "executionGraph": execution_graph,
-    });
-    let update_result = api_post(
-        server,
-        &format!("/api/runtime/workflows/{}/update", params.workflow_id),
-        Some(update_body),
-    )
-    .await?;
-
-    let version = update_result
-        .get("version")
+    let stored = api_get(server, &path).await?;
+    let version = stored
+        .pointer("/data/version")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| err("Could not determine the version"))? as i32;
+    let source = stored
+        .pointer("/data/source")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| err("Update succeeded but no version returned"))?;
+        .unwrap_or_default()
+        .to_string();
+    Ok((version, source))
+}
 
-    let version_num = version
-        .parse::<i32>()
-        .map_err(|_| err(format!("Update returned invalid version '{}'", version)))?;
-
-    // Step 2: Compile parent. This goes through the queue with an MCP-safe wait
-    // window so large embedded parents can continue compiling after the tool
-    // call returns.
-    let compile_result =
-        compile_workflow_for_mcp(server, &params.workflow_id, version_num, false).await?;
-    if !compile_result.completed {
-        let mut response = serde_json::json!({
-            "success": false,
-            "status": "compiling",
-            "message": format!("Workflow version {} is still compiling; current version was not changed yet.", version),
-            "workflowId": params.workflow_id,
-            "version": version,
-            "compilation": compile_result.value,
-            "warnings": update_result.get("warnings"),
-        });
-
-        if !child_dependencies.is_empty() {
-            response["childWorkflows"] = serde_json::json!({
-                "count": child_dependencies.len(),
-                "dependencies": child_dependencies,
-                "compiledSeparately": false,
-            });
-        }
-
-        return json_result(response);
-    }
-
-    let compile_result = compile_result.value;
-
-    // Step 3: Set current version
-    let _ = api_post(
+/// Run `source` through the validation gate without saving: the diagnostics
+/// when it does not validate, else its warnings.
+async fn check_source(
+    server: &SmoMcpServer,
+    workflow_id: &str,
+    source: &str,
+) -> Result<Result<serde_json::Value, serde_json::Value>, rmcp::ErrorData> {
+    let (status, body) = super::internal_api::api_request_raw(
         server,
-        &format!(
-            "/api/runtime/workflows/{}/versions/{}/set-current",
-            params.workflow_id, version
-        ),
-        None,
+        axum::http::Method::PUT,
+        &format!("/api/runtime/workflows/{}/source", workflow_id),
+        Some(serde_json::json!({ "source": source, "checkOnly": true })),
     )
     .await?;
-
-    let mut response = serde_json::json!({
-        "success": true,
-        "message": format!("Workflow deployed successfully (version {})", version),
-        "workflowId": params.workflow_id,
-        "version": version,
-        "compilation": {
-            "binarySize": compile_result.get("binarySize"),
-            "binaryChecksum": compile_result.get("binaryChecksum"),
-        },
-        "warnings": update_result.get("warnings"),
-    });
-
-    if !child_dependencies.is_empty() {
-        response["childWorkflows"] = serde_json::json!({
-            "count": child_dependencies.len(),
-            "dependencies": child_dependencies,
-            "compiledSeparately": false,
-        });
+    if status.is_success() {
+        return Ok(Ok(body
+            .pointer("/data/warnings")
+            .cloned()
+            .unwrap_or(serde_json::json!([]))));
     }
-
-    json_result(response)
+    if let Some(errors) = body.get("validationErrors") {
+        return Ok(Err(errors.clone()));
+    }
+    Ok(Err(serde_json::json!([{
+        "code": body.get("code").cloned().unwrap_or(serde_json::json!("validation_error")),
+        "message": body.get("message").cloned().unwrap_or(body.clone()),
+    }])))
 }
 
 pub async fn deploy_latest(
@@ -1676,105 +986,41 @@ pub async fn deploy_latest(
     params: DeployLatestParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", &params.workflow_id)?;
+    let (version, source) =
+        fetch_target_source(server, &params.workflow_id, params.version).await?;
 
-    // Fetch the workflow at the version to deploy, so the graph checked below
-    // is the one compiled.
-    let (workflow, version) =
-        fetch_target_version(server, &params.workflow_id, params.version).await?;
-    let version = version.ok_or_else(|| err("Could not determine version to deploy"))?;
+    // The source compiled is the one checked, through the same gate as a save.
+    let warnings = match check_source(server, &params.workflow_id, &source).await? {
+        Ok(warnings) => warnings,
+        Err(diagnostics) => {
+            return json_result(serde_json::json!({
+                "success": false,
+                "message": "The source has validation errors — fix them (edit_source) before deploying",
+                "workflowId": params.workflow_id,
+                "version": version,
+                "compiled": false,
+                "diagnostics": diagnostics,
+            }));
+        }
+    };
 
-    let graph = workflow
-        .pointer("/data/definition/executionGraph")
-        .or_else(|| workflow.pointer("/data/executionGraph"))
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
-
-    // Validate graph; a validation call that fails is an error, not a pass.
-    let graph_validation = api_post(
-        server,
-        &graph_validate_path(&params.workflow_id),
-        Some(graph.clone()),
-    )
-    .await?;
-
-    let has_graph_errors = graph_validation
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .is_some_and(|a| !a.is_empty());
-
-    if has_graph_errors {
-        return json_result(serde_json::json!({
-            "success": false,
-            "message": "Graph has validation errors — fix before deploying",
-            "workflowId": params.workflow_id,
-            "version": version,
-            "compiled": false,
-            "validationErrors": { "graph": graph_validation },
-        }));
-    }
-
-    // Validate mappings; as with the graph, a call that fails is an error.
-    let mapping_validation = api_post(
-        server,
-        &format!(
-            "/api/runtime/workflows/{}/validate-mappings?versionNumber={}",
-            params.workflow_id, version
-        ),
-        None,
-    )
-    .await?;
-
-    let has_mapping_errors = mapping_validation
-        .get("errorCount")
-        .and_then(|c| c.as_u64())
-        .is_some_and(|c| c > 0);
-
-    if has_mapping_errors {
-        return json_result(serde_json::json!({
-            "success": false,
-            "message": format!("Version {} has mapping errors — fix before deploying", version),
-            "workflowId": params.workflow_id,
-            "version": version,
-            "compiled": false,
-            "validationErrors": { "mappings": mapping_validation },
-        }));
-    }
-
-    // Validate embedded child workflow references. Parent compilation loads child
-    // definitions and emits them into the parent binary, so standalone child
-    // compilation is not required here.
-    let child_refs = extract_child_refs(&graph);
-    let child_dependencies = validate_child_workflow_refs(server, &child_refs).await?;
-
-    // Compile through the queue without force-recompiling on retries. Graph
-    // mutations already invalidate the latest version, and avoiding force here
-    // prevents a retry from deleting a successful long-running parent compile.
+    // Compile through the queue without force-recompiling on retries: a
+    // source edit already invalidates the version it changes, and avoiding
+    // force prevents a retry from deleting a successful long compile.
     let compile_result =
         compile_workflow_for_mcp(server, &params.workflow_id, version, false).await?;
     if !compile_result.completed {
-        let mut response = serde_json::json!({
+        return json_result(serde_json::json!({
             "success": false,
             "status": "compiling",
             "message": format!("Workflow version {} is still compiling; current version was not changed yet.", version),
             "workflowId": params.workflow_id,
             "version": version,
             "compilation": compile_result.value,
-        });
-
-        if !child_dependencies.is_empty() {
-            response["childWorkflows"] = serde_json::json!({
-                "count": child_dependencies.len(),
-                "dependencies": child_dependencies,
-                "compiledSeparately": false,
-            });
-        }
-
-        return json_result(response);
+        }));
     }
-
     let compile_result = compile_result.value;
 
-    // Set current version
     let _ = api_post(
         server,
         &format!(
@@ -1785,30 +1031,19 @@ pub async fn deploy_latest(
     )
     .await?;
 
-    let mut response = serde_json::json!({
+    json_result(serde_json::json!({
         "success": true,
         "message": format!("Workflow deployed successfully (version {})", version),
         "workflowId": params.workflow_id,
         "version": version,
-        "recompiled": true,
-        "staleBinaryPrevented": true,
+        "warnings": warnings,
         "compilation": {
             "binarySize": compile_result.get("binarySize"),
             "binaryChecksum": compile_result.get("binaryChecksum"),
             "imageId": compile_result.get("imageId"),
             "message": compile_result.get("message"),
         },
-    });
-
-    if !child_dependencies.is_empty() {
-        response["childWorkflows"] = serde_json::json!({
-            "count": child_dependencies.len(),
-            "dependencies": child_dependencies,
-            "compiledSeparately": false,
-        });
-    }
-
-    json_result(response)
+    }))
 }
 
 pub async fn preflight_compile(
@@ -1816,275 +1051,34 @@ pub async fn preflight_compile(
     params: PreflightCompileParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", &params.workflow_id)?;
-
-    // Fetch the workflow at the version to check, so its graph and its
-    // mappings are checked together.
-    let (workflow, version) =
-        fetch_target_version(server, &params.workflow_id, params.version).await?;
-    let version = version.ok_or_else(|| err("Could not determine version to check"))?;
-
-    let graph = workflow
-        .pointer("/data/definition/executionGraph")
-        .or_else(|| workflow.pointer("/data/executionGraph"))
-        .cloned()
-        .unwrap_or(serde_json::json!({}));
-
-    let mut blockers = Vec::new();
-
-    // 1. Validate graph structure. A validation call that fails is an error,
-    // not a pass.
-    let graph_validation = api_post(
-        server,
-        &graph_validate_path(&params.workflow_id),
-        Some(graph.clone()),
-    )
-    .await?;
-
-    let graph_errors = graph_validation
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .map(|a| a.len())
-        .unwrap_or(0);
-    if graph_errors > 0 {
-        blockers.push(format!("{} graph validation error(s)", graph_errors));
-    }
-
-    // 2. Validate mappings; a call that fails is an error, not a pass.
-    let mapping_validation = api_post(
-        server,
-        &format!(
-            "/api/runtime/workflows/{}/validate-mappings?versionNumber={}",
-            params.workflow_id, version
-        ),
-        None,
-    )
-    .await?;
-
-    let mapping_errors = mapping_validation
-        .get("errorCount")
-        .and_then(|c| c.as_u64())
-        .unwrap_or(0);
-    if mapping_errors > 0 {
-        blockers.push(format!("{} mapping validation error(s)", mapping_errors));
-    }
-
-    // 3. Check child workflow dependencies
-    let child_refs = extract_child_refs(&graph);
-    let mut child_reports = Vec::new();
-    let mut seen_children = std::collections::HashSet::new();
-
-    for child_ref in &child_refs {
-        if !seen_children.insert(child_ref.child_workflow_id.clone()) {
-            continue;
-        }
-
-        let child_result = api_get(
-            server,
-            &format!("/api/runtime/workflows/{}", child_ref.child_workflow_id),
-        )
-        .await;
-
-        match child_result {
-            Ok(child_data) => {
-                let resolved = resolve_child_version(&child_ref.child_version, &child_data);
-                let mut report = serde_json::json!({
-                    "stepId": child_ref.step_id,
-                    "childWorkflowId": child_ref.child_workflow_id,
-                    "requestedVersion": child_ref.child_version,
-                    "resolvedVersion": resolved,
-                });
-
-                if let Some(rv) = resolved {
-                    // Check if compiled
-                    let compile_check = api_get(
-                        server,
-                        &format!(
-                            "/api/runtime/workflows/{}?versionNumber={}",
-                            child_ref.child_workflow_id, rv
-                        ),
-                    )
-                    .await
-                    .ok();
-
-                    let has_image = compile_check
-                        .as_ref()
-                        .and_then(|v| v.pointer("/data/compilationStatus"))
-                        .and_then(|s| s.as_str())
-                        .is_some_and(|s| s == "compiled");
-
-                    report["compiled"] = serde_json::json!(has_image);
-                } else {
-                    blockers.push(format!(
-                        "Cannot resolve version '{}' for child workflow '{}'",
-                        child_ref.child_version, child_ref.child_workflow_id
-                    ));
-                }
-
-                child_reports.push(report);
-            }
-            Err(_) => {
-                blockers.push(format!(
-                    "Child workflow '{}' (step '{}') not found",
-                    child_ref.child_workflow_id, child_ref.step_id
-                ));
-                child_reports.push(serde_json::json!({
-                    "stepId": child_ref.step_id,
-                    "childWorkflowId": child_ref.child_workflow_id,
-                    "requestedVersion": child_ref.child_version,
-                    "error": "not found",
-                }));
-            }
-        }
-    }
-
+    let (version, source) =
+        fetch_target_source(server, &params.workflow_id, params.version).await?;
+    let checked = check_source(server, &params.workflow_id, &source).await?;
+    let embedded: Vec<serde_json::Value> = runtara_dsl::lisp::parse_workflow(&source)
+        .map(|wf| {
+            wf.collect_embed_steps()
+                .into_iter()
+                .map(|e| {
+                    serde_json::json!({
+                        "stepId": e.step_id,
+                        "childWorkflowId": e.child_workflow_id,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let (ready, diagnostics, warnings) = match checked {
+        Ok(warnings) => (true, serde_json::json!([]), warnings),
+        Err(diagnostics) => (false, diagnostics, serde_json::json!([])),
+    };
     json_result(serde_json::json!({
         "workflowId": params.workflow_id,
         "version": version,
-        "ready": blockers.is_empty(),
-        "graphValidation": graph_validation,
-        "mappingValidation": mapping_validation,
-        "childWorkflows": child_reports,
-        "blockers": blockers,
+        "ready": ready,
+        "diagnostics": diagnostics,
+        "warnings": warnings,
+        "childWorkflows": embedded,
     }))
-}
-
-pub async fn diff_workflow_versions(
-    server: &SmoMcpServer,
-    params: DiffWorkflowVersionsParams,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    validate_path_param("workflow_id", &params.workflow_id)?;
-    // Fetch both versions
-    let result_a = api_get(
-        server,
-        &format!(
-            "/api/runtime/workflows/{}?versionNumber={}",
-            params.workflow_id, params.version_a
-        ),
-    )
-    .await?;
-    let result_b = api_get(
-        server,
-        &format!(
-            "/api/runtime/workflows/{}?versionNumber={}",
-            params.workflow_id, params.version_b
-        ),
-    )
-    .await?;
-
-    let graph_a = result_a
-        .pointer("/data/definition/executionGraph")
-        .or_else(|| result_a.pointer("/data/executionGraph"))
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-    let graph_b = result_b
-        .pointer("/data/definition/executionGraph")
-        .or_else(|| result_b.pointer("/data/executionGraph"))
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-
-    // Extract steps from both graphs
-    let steps_a = extract_steps(&graph_a);
-    let steps_b = extract_steps(&graph_b);
-
-    let mut added = Vec::new();
-    let mut removed = Vec::new();
-    let mut changed = Vec::new();
-
-    // Find added and changed steps
-    for (id, step_b) in &steps_b {
-        match steps_a.get(id.as_str()) {
-            None => added.push(serde_json::json!({
-                "stepId": id,
-                "stepName": step_b.get("name").or_else(|| step_b.get("stepName")),
-                "stepType": step_b.get("type").or_else(|| step_b.get("stepType")),
-            })),
-            Some(step_a) => {
-                if step_a != step_b {
-                    let diffs = diff_step(step_a, step_b);
-                    if !diffs.is_empty() {
-                        changed.push(serde_json::json!({
-                            "stepId": id,
-                            "stepName": step_b.get("name").or_else(|| step_b.get("stepName")),
-                            "changedFields": diffs,
-                        }));
-                    }
-                }
-            }
-        }
-    }
-
-    // Find removed steps
-    for (id, step_a) in &steps_a {
-        if !steps_b.contains_key(id.as_str()) {
-            removed.push(serde_json::json!({
-                "stepId": id,
-                "stepName": step_a.get("name").or_else(|| step_a.get("stepName")),
-                "stepType": step_a.get("type").or_else(|| step_a.get("stepType")),
-            }));
-        }
-    }
-
-    // Check for top-level graph changes (inputSchema, outputSchema, stateSchema, name, etc.)
-    let mut graph_changes = Vec::new();
-    for key in [
-        "name",
-        "description",
-        "inputSchema",
-        "outputSchema",
-        "stateSchema",
-    ] {
-        let val_a = graph_a.get(key);
-        let val_b = graph_b.get(key);
-        if val_a != val_b {
-            graph_changes.push(key);
-        }
-    }
-
-    let response = serde_json::json!({
-        "success": true,
-        "workflowId": params.workflow_id,
-        "versionA": params.version_a,
-        "versionB": params.version_b,
-        "summary": format!(
-            "{} added, {} removed, {} changed",
-            added.len(), removed.len(), changed.len()
-        ),
-        "graphChanges": graph_changes,
-        "addedSteps": added,
-        "removedSteps": removed,
-        "changedSteps": changed,
-    });
-    json_result(response)
-}
-
-/// Extract steps from an execution graph as a map of stepId -> step JSON.
-fn extract_steps(
-    graph: &serde_json::Value,
-) -> std::collections::HashMap<String, &serde_json::Value> {
-    let mut map = std::collections::HashMap::new();
-    if let Some(steps) = graph.get("steps").and_then(|s| s.as_object()) {
-        for (id, step) in steps {
-            map.insert(id.clone(), step);
-        }
-    }
-    map
-}
-
-/// Compare two step JSON objects and return a list of changed top-level field names.
-fn diff_step(a: &serde_json::Value, b: &serde_json::Value) -> Vec<String> {
-    let mut changed = Vec::new();
-    let empty = serde_json::Map::new();
-    let obj_a = a.as_object().unwrap_or(&empty);
-    let obj_b = b.as_object().unwrap_or(&empty);
-
-    let all_keys: std::collections::HashSet<&String> = obj_a.keys().chain(obj_b.keys()).collect();
-
-    for key in all_keys {
-        if obj_a.get(key) != obj_b.get(key) {
-            changed.push(key.clone());
-        }
-    }
-    changed
 }
 
 #[cfg(test)]
@@ -2092,288 +1086,22 @@ mod tests {
     use super::*;
     use schemars::JsonSchema;
 
-    /// A graph-validation call that fails stops a deploy instead of counting
-    /// as a graph with no errors.
-    #[tokio::test]
-    async fn deploy_tools_stop_when_graph_validation_fails_to_run() {
-        use std::sync::{Arc, Mutex};
-
-        use axum::Json;
-        use axum::http::{StatusCode, Uri};
-        use axum::routing::{get, post};
-
-        let graph = serde_json::json!({
-            "name": "Parent",
-            "steps": {"finish": {"stepType": "Finish", "id": "finish", "inputMapping": {}}},
-            "entryPoint": "finish",
-            "executionPlan": [],
-            "variables": {},
-            "inputSchema": {},
-            "outputSchema": {}
-        });
-        // Every request past the validation call: saves, compiles, mapping checks.
-        let reached = Arc::new(Mutex::new(Vec::<String>::new()));
-        let router = {
-            let (stored, reached) = (graph.clone(), reached.clone());
-            axum::Router::new()
-                .route(
-                    "/api/runtime/workflows/graph/validate",
-                    post(|| async {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({"error": "Failed to load child workflows"})),
-                        )
-                    }),
-                )
-                .route(
-                    "/api/runtime/workflows/{workflow_id}",
-                    get(move || {
-                        let graph = stored.clone();
-                        async move {
-                            Json(serde_json::json!({"data": {
-                                "lastVersionNumber": 1,
-                                "currentVersionNumber": 1,
-                                "definition": {"executionGraph": graph}
-                            }}))
-                        }
-                    }),
-                )
-                .fallback(move |uri: Uri| {
-                    reached.lock().unwrap().push(uri.path().to_string());
-                    async { StatusCode::NOT_FOUND }
-                })
-        };
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/runtara_mcp_deploy_validation_test")
-            .unwrap();
-        let server = SmoMcpServer::new(
-            pool,
-            crate::engine::without_runtime(),
-            "deploy-validation-tenant".into(),
-            router,
-        );
-        fn by_id<T: serde::de::DeserializeOwned>() -> T {
-            serde_json::from_value(serde_json::json!({"workflow_id": "parent"})).unwrap()
-        }
-
-        let results = [
-            (
-                "deploy_workflow",
-                deploy_workflow(
-                    &server,
-                    DeployWorkflowParams {
-                        workflow_id: "parent".into(),
-                        execution_graph: graph.clone(),
-                    },
-                )
-                .await,
-            ),
-            ("deploy_latest", deploy_latest(&server, by_id()).await),
-            (
-                "preflight_compile",
-                preflight_compile(&server, by_id()).await,
-            ),
-        ];
-        for (tool, result) in results {
-            assert!(result.is_err(), "{tool} went on: {result:?}");
-        }
-        assert!(
-            reached.lock().unwrap().is_empty(),
-            "no tool went past validation: {:?}",
-            reached.lock().unwrap()
-        );
-    }
-
-    /// `deploy_latest` and `preflight_compile` validate the graph and the
-    /// mappings of the version they work on, the graph under the workflow's
-    /// id, and a mapping check that fails to run stops them.
-    #[tokio::test]
-    async fn deploy_tools_check_the_version_they_work_on() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Mutex};
-
-        use axum::Json;
-        use axum::extract::Query;
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
-        use axum::routing::{get, post};
-
-        type Params = Query<std::collections::HashMap<String, String>>;
-        // The `workflowId` and graph of each graph validation, and the
-        // `versionNumber` of each mapping check.
-        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-        let mappings_fail = Arc::new(AtomicBool::new(false));
-        let router = {
-            let (validated, mapped, fail) = (calls.clone(), calls.clone(), mappings_fail.clone());
-            axum::Router::new()
-                .route(
-                    "/api/runtime/workflows/{workflow_id}",
-                    // Version 2 is deployed and version 3 is a draft: without
-                    // a version number the endpoint returns version 2.
-                    get(|Query(query): Params| async move {
-                        let name = match query.get("versionNumber").map(String::as_str) {
-                            Some("3") => "Draft",
-                            None | Some("2") => "Deployed",
-                            Some(other) => panic!("no version {other}"),
-                        };
-                        Json(serde_json::json!({"data": {
-                            "currentVersionNumber": 2,
-                            "lastVersionNumber": 3,
-                            "definition": {"executionGraph": {"name": name}}
-                        }}))
-                    }),
-                )
-                .route(
-                    "/api/runtime/workflows/graph/validate",
-                    post(
-                        move |Query(query): Params, Json(graph): Json<serde_json::Value>| async move {
-                            validated.lock().unwrap().push(format!(
-                                "workflowId={} {}",
-                                query["workflowId"], graph["name"]
-                            ));
-                            Json(serde_json::json!({"valid": true, "errors": []}))
-                        },
-                    ),
-                )
-                .route(
-                    "/api/runtime/workflows/{workflow_id}/validate-mappings",
-                    post(move |Query(query): Params| async move {
-                        mapped
-                            .lock()
-                            .unwrap()
-                            .push(format!("versionNumber={}", query["versionNumber"]));
-                        if fail.load(Ordering::SeqCst) {
-                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-                        }
-                        Json(serde_json::json!({"errorCount": 1, "issues": []})).into_response()
-                    }),
-                )
-        };
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/runtara_mcp_deploy_version_test")
-            .unwrap();
-        let server = SmoMcpServer::new(
-            pool,
-            crate::engine::without_runtime(),
-            "deploy-version-tenant".into(),
-            router,
-        );
-        fn by_id<T: serde::de::DeserializeOwned>() -> T {
-            serde_json::from_value(serde_json::json!({"workflow_id": "parent"})).unwrap()
-        }
-        let json = |result: CallToolResult| -> serde_json::Value {
-            serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
-        };
-
-        let preflight = json(preflight_compile(&server, by_id()).await.unwrap());
-        assert_eq!(
-            (&preflight["version"], &preflight["blockers"]),
-            (
-                &serde_json::json!(3),
-                &serde_json::json!(["1 mapping validation error(s)"])
-            ),
-            "{preflight:#}"
-        );
-        let deploy = json(deploy_latest(&server, by_id()).await.unwrap());
-        assert_eq!(
-            (&deploy["success"], &deploy["version"]),
-            (&serde_json::json!(false), &serde_json::json!(3)),
-            "{deploy:#}"
-        );
-        // A requested version is checked as fetched.
-        let at_version_2 = || {
-            serde_json::from_value::<PreflightCompileParams>(
-                serde_json::json!({"workflow_id": "parent", "version": 2}),
-            )
-            .unwrap()
-        };
-        let preflight = json(preflight_compile(&server, at_version_2()).await.unwrap());
-        assert_eq!(preflight["version"], 2, "{preflight:#}");
-        assert_eq!(
-            *calls.lock().unwrap(),
-            [
-                r#"workflowId=parent "Draft""#,
-                "versionNumber=3",
-                r#"workflowId=parent "Draft""#,
-                "versionNumber=3",
-                r#"workflowId=parent "Deployed""#,
-                "versionNumber=2"
-            ]
-        );
-
-        mappings_fail.store(true, Ordering::SeqCst);
-        assert!(preflight_compile(&server, by_id()).await.is_err());
-        assert!(deploy_latest(&server, by_id()).await.is_err());
-    }
-
-    /// The authoring document names its DSL version, every state field type,
-    /// and only tools that exist.
-    #[test]
-    fn authoring_schema_matches_the_dsl_and_the_registered_tools() {
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        assert_eq!(schema["dslVersion"], runtara_dsl::DSL_VERSION);
-        let state_types = schema["graphShape"]["shape"]["stateSchema"]["fieldName"]["type"]
-            .as_str()
-            .unwrap();
-        for field_type in [
-            "string",
-            "number",
-            "integer",
-            "boolean",
-            "array",
-            "object",
-            "file",
-            "connection",
-        ] {
-            assert!(
-                state_types.contains(field_type),
-                "{field_type}: {state_types}"
-            );
-        }
-        let text = schema.to_string();
-        assert!(!text.contains("execute_workflow_and_wait"), "{text}");
-        let runtime_variables = schema["mappingValue"]["runtimeVariables"]
-            .as_object()
-            .unwrap();
-        assert_eq!(
-            runtime_variables.len(),
-            runtara_dsl::PUBLIC_RUNTIME_VARIABLES.len()
-        );
-        assert!(runtime_variables.contains_key("variables._index"));
-    }
-
-    #[test]
-    fn authoring_schema_describes_error_step_without_input_mapping() {
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        let generic_step = &schema["graphShape"]["shape"]["steps"]["stepId"];
-        let error = &schema["stepShapes"]["Error"];
-
-        assert!(
-            generic_step.get("inputMapping").is_none(),
-            "generic step shape must not advertise inputMapping as universal: {generic_step:#}"
-        );
-        assert_eq!(error["doesNotAccept"], serde_json::json!(["inputMapping"]));
-        assert!(
-            error["messageSemantics"]
-                .as_str()
-                .is_some_and(|text| text.contains("literal JSON string")),
-            "Error message guidance must state that mappings are unsupported: {error:#}"
-        );
-        assert_eq!(
-            error["example"]["context"]["original_error"]["value"],
-            "steps.__error"
-        );
-
-        serde_json::from_value::<runtara_dsl::Step>(error["example"].clone())
-            .expect("advertised Error example must parse as a real Error step");
-    }
-
     /// The control reference quotes the contract's numbers and codes, not
     /// copies of them: a changed cap or a new error code must show up here.
     #[test]
+    fn the_authoring_schema_is_the_language_reference() {
+        let schema = workflow_authoring_schema();
+        assert_eq!(schema["schema"], "workflow-language");
+        let reference = schema["reference"].as_str().unwrap();
+        assert_eq!(reference, runtara_dsl::lisp::language_reference());
+        assert!(reference.contains("edit_source"));
+        assert!(schema["runtimeVariables"].is_object());
+    }
+
+    #[test]
     fn control_reference_matches_the_contract() {
         use runtara_control_contract as c;
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
+        let schema = workflow_authoring_schema();
         let reference = &schema["controlAgent"];
         assert_eq!(reference, &control_agent_reference());
         let limits = &reference["limits"];
@@ -2474,245 +1202,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn advertised_step_type_lists_match_the_registry() {
-        use std::collections::BTreeSet;
-        let registry: BTreeSet<&str> = runtara_dsl::agent_meta::get_all_step_types()
-            .map(|meta| meta.id)
-            .collect();
-
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        let authoring: BTreeSet<&str> =
-            schema["graphShape"]["shape"]["steps"]["stepId"]["stepType"]
-                .as_str()
-                .unwrap()
-                .split(" | ")
-                .collect();
-        assert_eq!(authoring, registry, "authoring schema stepType list");
-
-        // The server instructions are built inline in `get_info`; check the
-        // advertised line in its source.
-        let instructions = include_str!("../server.rs");
-        let line = instructions
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("**Step types**: "))
-            .expect("server instructions list the step types");
-        let listed: BTreeSet<&str> = line
-            .split(" (no Start type).")
-            .next()
-            .unwrap()
-            .split(", ")
-            .collect();
-        assert_eq!(listed, registry, "server instructions step types");
-    }
-
-    #[test]
-    fn authoring_schema_documents_the_wait_for_instances_step() {
-        use crate::api::services::instance_waits as waits;
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        let step_types = schema["graphShape"]["shape"]["steps"]["stepId"]["stepType"]
-            .as_str()
-            .unwrap();
-        assert!(
-            step_types.split(" | ").any(|t| t == "WaitForInstances"),
-            "{step_types}"
-        );
-
-        let shape = &schema["stepShapes"]["WaitForInstances"];
-        assert_eq!(shape, &wait_for_instances_step_shape());
-        assert_eq!(
-            shape["required"],
-            serde_json::json!(["id", "stepType", "instanceIds"])
-        );
-        let parsed: runtara_dsl::Step = serde_json::from_value(shape["example"].clone())
-            .expect("advertised WaitForInstances example must parse as a real step");
-        let runtara_dsl::Step::WaitForInstances(step) = parsed else {
-            panic!("a WaitForInstances step");
-        };
-        assert_eq!(step.mode, runtara_dsl::WaitForInstancesMode::All);
-        assert!(step.timeout_ms.is_some());
-
-        // Every optional field is a real field and every refused one is
-        // refused by the step's deny_unknown_fields.
-        let mut full = shape["example"].clone();
-        full["breakpoint"] = serde_json::json!(true);
-        serde_json::from_value::<runtara_dsl::Step>(full.clone()).unwrap();
-        for refused in shape["doesNotAccept"].as_array().unwrap() {
-            let mut bad = full.clone();
-            bad[refused.as_str().unwrap()] = serde_json::json!(1);
-            assert!(
-                serde_json::from_value::<runtara_dsl::Step>(bad).is_err(),
-                "{refused} must be rejected"
-            );
-        }
-
-        let text = shape.to_string();
-        assert!(text.contains(&format!("1 to {} distinct", waits::MAX_WAIT_TARGETS)));
-        for needle in ["E028", "E131", "E133", "W075", "W076", "waiting_instances"] {
-            assert!(text.contains(needle), "{needle} missing from {text}");
-        }
-        let codes: Vec<_> = shape["errors"]["codes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|code| code.as_str().unwrap())
-            .collect();
-        assert_eq!(codes.len(), 9);
-        assert!(codes.iter().all(|code| code.starts_with("INSTANCE_WAIT_")));
-        for field in ["resolution", "finished", "remaining", "deadlineMs"] {
-            assert!(
-                shape["output"]["shape"].as_str().unwrap().contains(field),
-                "{field} missing from the output shape"
-            );
-        }
-    }
-
-    /// list_step_types and get_step_type_schema serve the DSL registry; the
-    /// step is there under its display name, with its output shape.
-    #[test]
-    fn step_type_catalog_exposes_wait_for_instances() {
-        let meta = runtara_dsl::agent_meta::get_all_step_types()
-            .find(|meta| meta.id == "WaitForInstances")
-            .expect("WaitForInstances is a registered step type");
-        assert_eq!(meta.display_name, "Wait for Instances");
-        assert_eq!(meta.category, "control");
-
-        let schema = runtara_dsl::spec::dsl_schema::get_step_type_schema("WaitForInstances")
-            .expect("get_step_type_schema serves WaitForInstances");
-        assert_eq!(schema["displayName"], "Wait for Instances");
-        let fields: Vec<_> = schema["outputShape"]["outputs"]["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|field| field["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(
-            fields,
-            ["mode", "resolution", "finished", "remaining", "deadlineMs"]
-        );
-        let properties = schema["schema"].to_string();
-        for field in ["instanceIds", "mode", "timeoutMs", "breakpoint"] {
-            assert!(
-                properties.contains(field),
-                "{field} missing from the schema"
-            );
-        }
-    }
-
-    #[test]
-    fn authoring_schema_describes_state_schema() {
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        let graph_shape = &schema["graphShape"];
-        assert!(graph_shape["shape"].get("stateSchema").is_some());
-        assert!(
-            !graph_shape["required"]
-                .as_array()
-                .unwrap()
-                .contains(&serde_json::json!("stateSchema"))
-        );
-        let notes = graph_shape["notes"].to_string();
-        for needle in ["stateSchema", "currency", "W081", "set_state_schema"] {
-            assert!(notes.contains(needle), "{needle} missing from {notes}");
-        }
-    }
-
-    #[test]
-    fn authoring_schema_renders_every_operation_scoped_rule() {
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        let section = &schema["operationScopedSteps"];
-        let rules = section["rules"].as_array().expect("rules");
-        let rendered: Vec<&str> = rules
-            .iter()
-            .map(|rule| rule["context"].as_str().expect("context key"))
-            .collect();
-        let expected: Vec<&str> = runtara_dsl::step_context_rules::STEP_CONTEXT_RULES
-            .iter()
-            .map(|rule| rule.key)
-            .collect();
-        assert_eq!(rendered, expected);
-        let text = section.to_string();
-        for code in [
-            "E028", "E029", "E131", "E132", "W074", "W075", "W076", "W077", "W078",
-        ] {
-            assert!(text.contains(code), "{code} missing from {text}");
-        }
-    }
-
-    /// SYN-451: the authoring schema's advertised condition `op` enum must list
-    /// every workflow-valid `ConditionOperator`, must not advertise the query-only
-    /// operators in the main list, and every advertised name must deserialize to a
-    /// real `ConditionOperator` (catches drift if a variant is added/renamed).
-    #[test]
-    fn authoring_schema_condition_ops_match_validator_enum() {
-        let schema = workflow_authoring_schema("object_model", "bulk-update-instances");
-        let shape = &schema["conditions"]["conditionExpressionShape"];
-
-        let advertised: Vec<String> = shape["op"]
-            .as_str()
-            .expect("op enum string")
-            .split('|')
-            .map(|s| s.trim().to_string())
-            .collect();
-
-        // Every workflow-valid operator is advertised.
-        let expected_workflow_ops = [
-            "AND",
-            "OR",
-            "NOT",
-            "EQ",
-            "NE",
-            "GT",
-            "GTE",
-            "LT",
-            "LTE",
-            "STARTS_WITH",
-            "ENDS_WITH",
-            "CONTAINS",
-            "IN",
-            "NOT_IN",
-            "LENGTH",
-            "IS_DEFINED",
-            "IS_EMPTY",
-            "IS_NOT_EMPTY",
-        ];
-        for op in expected_workflow_ops {
-            assert!(
-                advertised.iter().any(|a| a == op),
-                "authoring schema op enum is missing workflow-valid operator {op}: {advertised:?}"
-            );
-        }
-        assert_eq!(
-            advertised.len(),
-            expected_workflow_ops.len(),
-            "op enum advertises an unexpected set: {advertised:?}"
-        );
-
-        // Every advertised op is a real ConditionOperator wire name.
-        for op in &advertised {
-            serde_json::from_value::<runtara_dsl::ConditionOperator>(serde_json::json!(op))
-                .unwrap_or_else(|e| panic!("advertised op {op} is not a ConditionOperator: {e}"));
-        }
-
-        // Query-only operators are NOT in the main list and ARE documented separately.
-        let query_only = [
-            "SIMILARITY_GTE",
-            "MATCH",
-            "COSINE_DISTANCE_LTE",
-            "L2_DISTANCE_LTE",
-        ];
-        let query_only_note = shape["queryOnlyOps"].as_str().expect("queryOnlyOps note");
-        for op in query_only {
-            assert!(
-                !advertised.iter().any(|a| a == op),
-                "query-only operator {op} must not be advertised in the main op enum"
-            );
-            assert!(
-                query_only_note.contains(op),
-                "queryOnlyOps note should mention {op}: {query_only_note}"
-            );
-        }
-    }
-
     fn generated_property_schema<T: JsonSchema>(property: &str) -> serde_json::Value {
         let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
         schema
@@ -2720,161 +1209,6 @@ mod tests {
             .and_then(|properties| properties.get(property))
             .cloned()
             .unwrap_or_else(|| panic!("missing property schema for {property}: {schema:#}"))
-    }
-
-    #[test]
-    fn test_extract_child_refs_flat() {
-        let graph = serde_json::json!({
-            "steps": {
-                "s1": {
-                    "stepType": "EmbedWorkflow",
-                    "childWorkflowId": "child-a",
-                    "childVersion": "latest"
-                },
-                "s2": {
-                    "stepType": "EmbedWorkflow",
-                    "childWorkflowId": "child-b",
-                    "childVersion": 10
-                }
-            }
-        });
-
-        let refs = extract_child_refs(&graph);
-        assert_eq!(refs.len(), 2);
-
-        let r1 = refs.iter().find(|r| r.step_id == "s1").unwrap();
-        assert_eq!(r1.child_workflow_id, "child-a");
-        assert_eq!(r1.child_version, "latest");
-
-        let r2 = refs.iter().find(|r| r.step_id == "s2").unwrap();
-        assert_eq!(r2.child_workflow_id, "child-b");
-        assert_eq!(r2.child_version, "10");
-    }
-
-    #[test]
-    fn test_extract_child_refs_nested_subgraph() {
-        let graph = serde_json::json!({
-            "steps": {
-                "split1": {
-                    "stepType": "Split",
-                    "subgraph": {
-                        "steps": {
-                            "inner": {
-                                "stepType": "EmbedWorkflow",
-                                "childWorkflowId": "nested-child",
-                                "childVersion": "current"
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        let refs = extract_child_refs(&graph);
-        assert_eq!(refs.len(), 1);
-        assert_eq!(refs[0].step_id, "inner");
-        assert_eq!(refs[0].child_workflow_id, "nested-child");
-        assert_eq!(refs[0].child_version, "current");
-    }
-
-    #[test]
-    fn test_extract_child_refs_mixed_versions() {
-        let graph = serde_json::json!({
-            "steps": {
-                "s1": {
-                    "stepType": "EmbedWorkflow",
-                    "childWorkflowId": "c1",
-                    "childVersion": "latest"
-                },
-                "s2": {
-                    "stepType": "EmbedWorkflow",
-                    "childWorkflowId": "c2",
-                    "childVersion": "current"
-                },
-                "s3": {
-                    "stepType": "EmbedWorkflow",
-                    "childWorkflowId": "c3",
-                    "childVersion": 42
-                }
-            }
-        });
-
-        let refs = extract_child_refs(&graph);
-        assert_eq!(refs.len(), 3);
-
-        let r1 = refs.iter().find(|r| r.step_id == "s1").unwrap();
-        assert_eq!(r1.child_version, "latest");
-
-        let r2 = refs.iter().find(|r| r.step_id == "s2").unwrap();
-        assert_eq!(r2.child_version, "current");
-
-        let r3 = refs.iter().find(|r| r.step_id == "s3").unwrap();
-        assert_eq!(r3.child_version, "42");
-    }
-
-    #[test]
-    fn test_extract_child_refs_empty() {
-        let graph = serde_json::json!({
-            "steps": {
-                "a1": {
-                    "stepType": "Agent",
-                    "operatorId": "utils"
-                },
-                "a2": {
-                    "stepType": "Agent",
-                    "operatorId": "http"
-                }
-            }
-        });
-
-        let refs = extract_child_refs(&graph);
-        assert!(refs.is_empty());
-    }
-
-    #[test]
-    fn test_resolve_child_version_latest() {
-        let workflow_data = serde_json::json!({
-            "data": {
-                "latestVersion": 5
-            }
-        });
-        assert_eq!(resolve_child_version("latest", &workflow_data), Some(5));
-    }
-
-    #[test]
-    fn test_resolve_child_version_current() {
-        let workflow_data = serde_json::json!({
-            "data": {
-                "currentVersion": 3
-            }
-        });
-        assert_eq!(resolve_child_version("current", &workflow_data), Some(3));
-    }
-
-    #[test]
-    fn test_resolve_child_version_numeric() {
-        let workflow_data = serde_json::json!({
-            "data": {}
-        });
-        assert_eq!(resolve_child_version("7", &workflow_data), Some(7));
-    }
-
-    #[test]
-    fn test_resolve_child_version_invalid() {
-        let workflow_data = serde_json::json!({
-            "data": {}
-        });
-        assert_eq!(resolve_child_version("abc", &workflow_data), None);
-    }
-
-    #[test]
-    fn test_resolve_child_version_current_missing() {
-        let workflow_data = serde_json::json!({
-            "data": {
-                "latestVersion": 5
-            }
-        });
-        assert_eq!(resolve_child_version("current", &workflow_data), None);
     }
 
     #[test]
@@ -2930,22 +1264,6 @@ mod tests {
     }
 
     #[test]
-    fn workflow_graph_params_schema_declares_object() {
-        let update_graph = generated_property_schema::<UpdateWorkflowParams>("execution_graph");
-        let deploy_graph = generated_property_schema::<DeployWorkflowParams>("execution_graph");
-
-        assert_eq!(update_graph["type"], "object");
-        assert_eq!(deploy_graph["type"], "object");
-        for graph in [&update_graph, &deploy_graph] {
-            let description = graph["description"]
-                .as_str()
-                .expect("execution_graph description");
-            assert!(description.contains("Error steps use top-level"));
-            assert!(description.contains("do not accept inputMapping"));
-        }
-    }
-
-    #[test]
     fn move_workflow_params_schema_requires_id_and_path() {
         let schema = serde_json::to_value(schemars::schema_for!(MoveWorkflowParams)).unwrap();
         // deny_unknown_fields → additionalProperties: false
@@ -2981,71 +1299,6 @@ mod tests {
         assert!(
             has_no_required,
             "folder listing takes no inputs: {schema:#}"
-        );
-    }
-
-    /// Restoring a version saves its graph, memory and event tracking as a
-    /// new version: the latest is that graph again, whatever draft followed.
-    #[tokio::test]
-    async fn restore_version_saves_an_old_graph_as_the_latest() {
-        use std::sync::{Arc, Mutex};
-
-        use axum::Json;
-        use axum::extract::RawQuery;
-        use axum::routing::{get, post};
-
-        let good =
-            serde_json::json!({"name": "Good", "steps": {"a": {"id": "a", "stepType": "Finish"}}});
-        let asked: Arc<Mutex<Option<String>>> = Arc::default();
-        let saved: Arc<Mutex<Option<serde_json::Value>>> = Arc::default();
-        let (asked_in, saved_in, good_in) = (asked.clone(), saved.clone(), good.clone());
-        let routes = axum::Router::new()
-            .route(
-                "/api/runtime/workflows/{workflow_id}",
-                get(move |RawQuery(query): RawQuery| {
-                    *asked_in.lock().unwrap() = query;
-                    let graph = good_in.clone();
-                    async move {
-                        Json(serde_json::json!({"data": {
-                            "executionGraph": graph, "memoryMb": 128, "trackEvents": false
-                        }}))
-                    }
-                }),
-            )
-            .route(
-                "/api/runtime/workflows/{workflow_id}/update",
-                post(move |Json(body): Json<serde_json::Value>| {
-                    *saved_in.lock().unwrap() = Some(body);
-                    async move { Json(serde_json::json!({"success": true, "version": "9"})) }
-                }),
-            );
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/runtara_mcp_restore_test")
-            .unwrap();
-        let server = SmoMcpServer::new(
-            pool,
-            crate::engine::without_runtime(),
-            "acme".into(),
-            routes,
-        );
-        let result = restore_version(
-            &server,
-            RestoreVersionParams {
-                workflow_id: "wf".into(),
-                version: 4,
-            },
-        )
-        .await
-        .expect("restore succeeds");
-        assert_eq!(asked.lock().unwrap().as_deref(), Some("versionNumber=4"));
-        assert_eq!(
-            saved.lock().unwrap().clone().expect("a version was saved"),
-            serde_json::json!({"executionGraph": good, "memoryMb": 128, "trackEvents": false})
-        );
-        let text = result.content[0].as_text().unwrap().text.clone();
-        assert!(
-            text.contains("\"version\": \"9\"") || text.contains("\"version\":\"9\""),
-            "{text}"
         );
     }
 }

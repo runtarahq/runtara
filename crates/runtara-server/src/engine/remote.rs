@@ -321,6 +321,18 @@ impl From<Away> for AgentTestError {
     }
 }
 
+impl From<Away> for ReplEvalError {
+    fn from(away: Away) -> Self {
+        Self::ServiceUnavailable(away.to_string())
+    }
+}
+
+impl From<Away> for TableAssignmentError {
+    fn from(away: Away) -> Self {
+        Self::Database(away.to_string())
+    }
+}
+
 impl From<Away> for String {
     fn from(away: Away) -> Self {
         away.to_string()
@@ -763,6 +775,20 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn retry_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        from_step: i32,
+    ) -> Result<WorkflowInstanceDto, ExecutionError> {
+        self.ask(wire::RetryInstance {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+            from_step,
+        })
+        .await
+    }
+
     async fn get_execution(
         &self,
         tenant_id: &str,
@@ -899,6 +925,18 @@ impl Engine for RemoteEngine {
             tenant_id: tenant_id.to_owned(),
             instance_id: instance_id.to_owned(),
             options,
+        })
+        .await
+    }
+
+    async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, ExecutionError> {
+        self.ask(wire::ListStepAttempts {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
         })
         .await
     }
@@ -1167,6 +1205,7 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn submit_workflow_action(
         &self,
         auth: &crate::auth::AuthContext,
@@ -1175,6 +1214,7 @@ impl Engine for RemoteEngine {
         request_id: &str,
         operation_id: &str,
         payload: &Value,
+        note: Option<&str>,
     ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError> {
         self.ask(wire::SubmitWorkflowAction {
             auth: auth.clone(),
@@ -1183,6 +1223,7 @@ impl Engine for RemoteEngine {
             request_id: request_id.to_owned(),
             operation_id: operation_id.to_owned(),
             payload: payload.clone(),
+            note: note.map(str::to_owned),
         })
         .await
     }
@@ -1194,6 +1235,7 @@ impl Engine for RemoteEngine {
         request_id: &str,
         operation_id: &str,
         payload: &Value,
+        note: Option<&str>,
     ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError> {
         self.ask(wire::SubmitAuthenticatedInput {
             auth: auth.clone(),
@@ -1201,6 +1243,7 @@ impl Engine for RemoteEngine {
             request_id: request_id.to_owned(),
             operation_id: operation_id.to_owned(),
             payload: payload.clone(),
+            note: note.map(str::to_owned),
         })
         .await
     }
@@ -1211,6 +1254,54 @@ impl Engine for RemoteEngine {
     ) -> Result<Vec<OperationQueue>, WorkflowRuntimeError> {
         self.ask(wire::OperationQueues {
             tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn operation_decision_queues(
+        &self,
+        auth: &crate::auth::AuthContext,
+        for_whom: &str,
+    ) -> Result<DecisionQuestionsResponseDto, WorkflowRuntimeError> {
+        self.ask(wire::OperationDecisionQueues {
+            auth: auth.clone(),
+            for_whom: for_whom.to_owned(),
+        })
+        .await
+    }
+
+    async fn query_operation_decisions(
+        &self,
+        auth: &crate::auth::AuthContext,
+        body: &QueryOperationRequests,
+    ) -> Result<DecisionsResponseDto, WorkflowRuntimeError> {
+        self.ask(wire::QueryOperationDecisions {
+            auth: auth.clone(),
+            body: body.clone(),
+        })
+        .await
+    }
+
+    async fn get_operation_decision(
+        &self,
+        auth: &crate::auth::AuthContext,
+        request_id: &str,
+    ) -> Result<DecisionDto, WorkflowRuntimeError> {
+        self.ask(wire::GetOperationDecision {
+            auth: auth.clone(),
+            request_id: request_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn submit_operation_decisions_batch(
+        &self,
+        auth: &crate::auth::AuthContext,
+        body: &SubmitBatchRequestDto,
+    ) -> Result<AnswerManyResultDto, WorkflowRuntimeError> {
+        self.ask(wire::SubmitOperationDecisionsBatch {
+            auth: auth.clone(),
+            body: body.clone(),
         })
         .await
     }
@@ -1299,12 +1390,14 @@ impl Engine for RemoteEngine {
         root_workflow_id: &str,
         root: runtara_dsl::ExecutionGraph,
         children: Vec<runtara_workflows::ClosureChildGraph>,
+        lisp: Option<runtara_workflows::LispClosureValidationInput>,
     ) -> Result<runtara_workflows::ClosureValidationReport, String> {
         self.ask(wire::ValidateClosure {
             tenant_id: tenant_id.to_owned(),
             root_workflow_id: root_workflow_id.to_owned(),
             root,
             children,
+            lisp,
         })
         .await
     }
@@ -1391,6 +1484,68 @@ impl Engine for RemoteEngine {
     async fn tenant_connections(&self, tenant_id: &str) -> Result<Vec<ConnectionRef>, String> {
         self.ask(wire::TenantConnections {
             tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn space_connections(&self, tenant_id: &str) -> Result<Vec<SpaceConnectionInfo>, String> {
+        self.ask(wire::SpaceConnections {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn space_tables(&self, tenant_id: &str) -> Result<Vec<SpaceTableInfo>, String> {
+        self.ask(wire::SpaceTables {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn space_runtime_telemetry(
+        &self,
+        tenant_id: &str,
+        window_start_utc: chrono::DateTime<chrono::Utc>,
+        hour_buckets_utc: Vec<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String> {
+        self.ask(wire::SpaceRuntimeTelemetry {
+            tenant_id: tenant_id.to_owned(),
+            window_start_utc,
+            hour_buckets_utc,
+        })
+        .await
+    }
+
+    async fn assign_tables_space(
+        &self,
+        tenant_id: &str,
+        expected_source_space_id: &str,
+        top_space_id: &str,
+        assignments: Vec<TableSpaceGroupAssignment>,
+    ) -> Result<usize, TableAssignmentError> {
+        self.ask(wire::AssignTablesSpace {
+            tenant_id: tenant_id.to_owned(),
+            expected_source_space_id: expected_source_space_id.to_owned(),
+            top_space_id: top_space_id.to_owned(),
+            assignments,
+        })
+        .await
+    }
+
+    async fn vacate_space(
+        &self,
+        tenant_id: &str,
+        space_id: &str,
+        home_to: &str,
+        tag_to: Option<&str>,
+        dry_run: bool,
+    ) -> Result<SpaceVacated, String> {
+        self.ask(wire::VacateSpace {
+            tenant_id: tenant_id.to_owned(),
+            space_id: space_id.to_owned(),
+            home_to: home_to.to_owned(),
+            tag_to: tag_to.map(str::to_owned),
+            dry_run,
         })
         .await
     }
@@ -1501,12 +1656,56 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn eval_lisp_repl(
+        &self,
+        tenant_id: &str,
+        request: ReplEvalRequest,
+    ) -> Result<ReplEvalResponse, ReplEvalError> {
+        self.ask_within(
+            wire::EvalLispRepl {
+                tenant_id: tenant_id.to_owned(),
+                request,
+            },
+            HELD,
+        )
+        .await
+    }
+
+    async fn dry_run(
+        &self,
+        tenant_id: &str,
+        request: crate::api::dto::dry_run::DryRunRequest,
+    ) -> Result<crate::api::dto::dry_run::DryRunResponse, ReplEvalError> {
+        self.ask_within(
+            wire::DryRun {
+                tenant_id: tenant_id.to_owned(),
+                request,
+            },
+            HELD,
+        )
+        .await
+    }
+
     async fn finish_oauth_redirect(
         &self,
         path_and_query: String,
         cookie: Option<String>,
     ) -> Result<HandedBack, String> {
         self.oauth_redirect_for_anyone(path_and_query, cookie).await
+    }
+
+    async fn record_pending_trigger_sample(
+        &self,
+        tenant_id: &str,
+        trigger_id: &str,
+        payload: Value,
+    ) -> Result<bool, String> {
+        self.ask(wire::RecordPendingTriggerSample {
+            tenant_id: tenant_id.to_owned(),
+            trigger_id: trigger_id.to_owned(),
+            payload,
+        })
+        .await
     }
 
     async fn serve(&self, part: Served, request: axum::extract::Request) -> Response {
@@ -2139,6 +2338,26 @@ mod tests {
         for name in wire::ASKED_BY_INTAKE {
             assert!(wire::NAMES.contains(name), "{name}");
         }
+        // RecordPendingTriggerSample is asked by intake, not by API.
+        let sample_payload = r#"{"tenant_id":"acme","trigger_id":"t1","payload":{"ok":true}}"#;
+        assert!(
+            ask(
+                "RecordPendingTriggerSample",
+                sample_payload,
+                wire::Peer::Intake
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(
+            ask(
+                "RecordPendingTriggerSample",
+                sample_payload,
+                wire::Peer::Api
+            )
+            .await,
+            Err(wire::Refused::NotThePeers)
+        );
     }
 
     /// Every operation says what it needs. The few that need nothing are
@@ -2164,7 +2383,8 @@ mod tests {
                 "AgentNamed",
                 "ComponentsStatusOf",
                 "ApiKeyByHash",
-                "ConversationTokenByHash"
+                "ConversationTokenByHash",
+                "RecordPendingTriggerSample"
             ]
         );
     }
@@ -2179,6 +2399,19 @@ mod tests {
         use http::Method;
         let get = |path: &str| permission_for(&Method::GET, path).unwrap();
         let post = |path: &str| permission_for(&Method::POST, path).unwrap();
+        let delete = |path: &str| permission_for(&Method::DELETE, path).unwrap();
+        let patch = |path: &str| permission_for(&Method::PATCH, path).unwrap();
+        // The routes that change spaces, which publish live events read with
+        // the space views' operations.
+        let changing_spaces = || {
+            vec![
+                post("/api/runtime/spaces"),
+                post("/api/runtime/spaces:batch"),
+                patch("/api/runtime/spaces/{spaceId}"),
+                delete("/api/runtime/spaces/{spaceId}"),
+                post("/api/runtime/spaces/{spaceId}/grouping:apply"),
+            ]
+        };
         // Each operation, and the routes whose handlers ask it.
         let asked_by: &[(&str, Vec<crate::authz::Permission>)] = &[
             (
@@ -2198,6 +2431,7 @@ mod tests {
                 vec![
                     get("/api/runtime/executions"),
                     post("/api/runtime/executions/query"),
+                    get("/api/runtime/search"),
                 ],
             ),
             (
@@ -2215,6 +2449,22 @@ mod tests {
             (
                 "OperationQueues",
                 vec![get("/api/runtime/operations/queues")],
+            ),
+            (
+                "OperationDecisionQueues",
+                vec![get("/api/runtime/operations/queues")],
+            ),
+            (
+                "QueryOperationDecisions",
+                vec![post("/api/runtime/operations/requests/query")],
+            ),
+            (
+                "GetOperationDecision",
+                vec![get("/api/runtime/operations/requests/{requestId}")],
+            ),
+            (
+                "SubmitOperationDecisionsBatch",
+                vec![post("/api/runtime/operations/requests/submit-batch")],
             ),
             ("QueryRuns", vec![post("/api/runtime/runs/query")]),
             (
@@ -2365,8 +2615,63 @@ mod tests {
                     post("/api/runtime/workflows/{workflowId}/validate-mappings"),
                     post("/api/runtime/workflows/create"),
                     post("/api/runtime/workflows/{id}/update"),
+                    get("/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps"),
                 ],
             ),
+            (
+                "RetryInstance",
+                vec![post("/api/runtime/workflows/instances/{instanceId}/retry")],
+            ),
+            (
+                "ListStepAttempts",
+                vec![get(
+                    "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
+                )],
+            ),
+            ("EvalLispRepl", vec![post("/api/runtime/repl/eval")]),
+            ("DryRun", vec![post("/api/runtime/workflows/dry-run")]),
+            (
+                "SpaceConnections",
+                [
+                    vec![
+                        get("/api/runtime/spaces/{spaceId}/overview"),
+                        get("/api/runtime/spaces/{spaceId}/rollup"),
+                        get("/api/runtime/spaces/{spaceId}/groups"),
+                    ],
+                    changing_spaces(),
+                ]
+                .concat(),
+            ),
+            (
+                "SpaceTables",
+                [
+                    vec![
+                        get("/api/runtime/spaces/{spaceId}/overview"),
+                        get("/api/runtime/spaces/{spaceId}/rollup"),
+                        get("/api/runtime/spaces/{spaceId}/groups"),
+                        get("/api/runtime/spaces/{spaceId}/grouping-suggestion"),
+                    ],
+                    changing_spaces(),
+                ]
+                .concat(),
+            ),
+            (
+                "SpaceRuntimeTelemetry",
+                [
+                    vec![
+                        get("/api/runtime/spaces/{spaceId}/overview"),
+                        get("/api/runtime/spaces/{spaceId}/rollup"),
+                        get("/api/runtime/spaces/{spaceId}/groups"),
+                    ],
+                    changing_spaces(),
+                ]
+                .concat(),
+            ),
+            (
+                "AssignTablesSpace",
+                vec![post("/api/runtime/spaces/{spaceId}/grouping:apply")],
+            ),
+            ("VacateSpace", vec![delete("/api/runtime/spaces/{spaceId}")]),
         ];
         for (name, routes) in asked_by {
             let needs = wire::NEEDS
@@ -2398,6 +2703,7 @@ mod tests {
             request_id: "r".to_owned(),
             operation_id: "o".to_owned(),
             payload: serde_json::Value::Null,
+            note: None,
         };
         let mut found = caller("acme", "ann");
         found.role = Some(crate::authz::Role::Viewer);

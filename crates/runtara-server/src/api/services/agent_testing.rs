@@ -194,7 +194,7 @@ impl AgentTestingService {
     /// # Arguments
     /// * `tenant_id` - The tenant identifier
     /// * `agent_name` - The agent module name (e.g., "utils", "http")
-    /// * `capability_id` - The capability ID (e.g., "random-double", "hash")
+    /// * `capability_id` - The capability ID (e.g., "http-request", "hash")
     /// * `input` - The agent-specific input as JSON
     /// * `connection_id` - Optional connection ID for agents requiring credentials
     /// * `engine` - Preferred execution backend (Auto, Components, or Legacy)

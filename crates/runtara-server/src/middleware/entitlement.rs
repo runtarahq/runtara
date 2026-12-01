@@ -197,6 +197,37 @@ pub fn walk_closure_for_agents<'a>(
     Ok(())
 }
 
+/// Walk a Lisp DSL 4.0 workflow AST and return the first `AGENT_NOT_ENABLED`
+/// denial for any agent call not permitted by the tenant's allowlist.
+pub fn walk_lisp_for_agents(
+    snapshot: &EntitlementSnapshot,
+    wf: &runtara_dsl::lisp::LispWorkflow,
+    exempt_agents: &std::collections::HashSet<String>,
+) -> Result<(), EntitlementDenial> {
+    for agent_id in wf.collect_agent_ids() {
+        if !snapshot.is_registered_agent(&agent_id) && exempt_agents.contains(&agent_id) {
+            continue;
+        }
+        agent_decision(snapshot, &agent_id)?;
+    }
+    Ok(())
+}
+
+/// Walk a Lisp root workflow and every resolved embedded Lisp child workflow
+/// against the tenant's per-agent allowlist.
+pub fn walk_lisp_closure_for_agents<'a>(
+    snapshot: &EntitlementSnapshot,
+    root: &runtara_dsl::lisp::LispWorkflow,
+    children: impl IntoIterator<Item = &'a runtara_dsl::lisp::LispWorkflow>,
+    exempt_agents: &std::collections::HashSet<String>,
+) -> Result<(), EntitlementDenial> {
+    walk_lisp_for_agents(snapshot, root, exempt_agents)?;
+    for child in children {
+        walk_lisp_for_agents(snapshot, child, exempt_agents)?;
+    }
+    Ok(())
+}
+
 /// Compose an infra-shared limit with the tenant's tier cap, using the
 /// stricter of the two:
 /// `effective_limit = min(configured_infra_limit, entitlement_limit)`.

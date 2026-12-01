@@ -177,6 +177,7 @@ pub struct OAuthService {
     /// seal, if this deployment seals: the tokens a flow brings are sealed
     /// as they are stored.
     sealed: Arc<crate::sealed::SealedCredentials>,
+    host_hooks: Arc<dyn crate::config::ConnectionHostHooks>,
 }
 
 impl OAuthService {
@@ -195,7 +196,16 @@ impl OAuthService {
             tenantless_callback: true,
             apps: None,
             sealed,
+            host_hooks: Arc::new(crate::config::NoOpConnectionHostHooks),
         }
+    }
+
+    pub fn with_host_hooks(
+        mut self,
+        host_hooks: Arc<dyn crate::config::ConnectionHostHooks>,
+    ) -> Self {
+        self.host_hooks = host_hooks;
+        self
     }
 
     /// A connection's parameters as they are stored: with its tokens sealed,
@@ -264,7 +274,8 @@ impl OAuthService {
             state.sealed.clone(),
         )
         .with_tenantless_callback(state.oauth.tenantless_callback)
-        .with_apps(state.oauth.apps.clone());
+        .with_apps(state.oauth.apps.clone())
+        .with_host_hooks(state.host_hooks.clone());
         match &state.redis_manager {
             Some(valkey) => service.with_flows(valkey.clone()),
             None => service,
@@ -675,6 +686,18 @@ impl OAuthService {
             .await
             .map_err(|e| OAuthError::Internal(e.to_string()))?;
 
+        let _ = self
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                &flow.connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
+
         Ok(CompletedFlow {
             connection_id: flow.connection_id,
             pending_confirmation: status == ConnectionStatus::PendingConfirmation,
@@ -773,6 +796,17 @@ impl OAuthService {
             )
             .await
             .map_err(|e| OAuthError::Internal(e.to_string()))?;
+        let _ = self
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
         Ok(())
     }
 
@@ -853,6 +887,18 @@ impl OAuthService {
             .update_parameters_and_status(connection_id, tenant_id, &params, status.as_str())
             .await
             .map_err(|e| OAuthError::Internal(e.to_string()))?;
+
+        let _ = self
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await;
 
         let integration_id = self
             .connection_repo

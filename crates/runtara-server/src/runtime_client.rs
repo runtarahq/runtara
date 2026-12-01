@@ -431,6 +431,64 @@ impl RuntimeClient {
             .await
     }
 
+    /// Cross-instance tenant-scoped lookup by `request_id`.
+    pub async fn get_input_by_request_id(
+        &self,
+        tenant: &str,
+        request: &str,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        runtara_core::persistence::inputs::InputRequest,
+    > {
+        self.client.get_input_by_request_id(tenant, request).await
+    }
+
+    /// Look up a persisted batch submission receipt for `(tenant, operation_id)`.
+    pub async fn get_input_batch_receipt(
+        &self,
+        tenant: &str,
+        operation_id: &str,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        Option<runtara_core::persistence::inputs::InputBatchReceipt>,
+    > {
+        self.client
+            .get_input_batch_receipt(tenant, operation_id)
+            .await
+    }
+
+    /// Save or verify a persisted batch submission receipt.
+    pub async fn save_input_batch_receipt(
+        &self,
+        receipt: &runtara_core::persistence::inputs::InputBatchReceipt,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        runtara_core::persistence::inputs::InputBatchReceipt,
+    > {
+        self.client.save_input_batch_receipt(receipt).await
+    }
+
+    /// Look up a single cross-workflow decision source row by `request_id`.
+    pub async fn get_decision_source(
+        &self,
+        tenant: &str,
+        request_id: &str,
+    ) -> Result<Option<runtara_environment::operations::DecisionSourceRow>, RuntimeError> {
+        self.client
+            .get_decision_source(tenant, request_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
+    /// List open (or open + answered) decision source rows across all workflows in `tenant`.
+    pub async fn list_decision_sources(
+        &self,
+        tenant: &str,
+        include_answered: bool,
+    ) -> Result<Vec<runtara_environment::operations::DecisionSourceRow>, RuntimeError> {
+        self.client
+            .list_decision_sources(tenant, include_answered)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     /// Submit through the same validated acceptance path for all transports.
     /// The `control:` operation prefix is reserved for control's own answers.
     pub async fn submit_input_response(
@@ -461,21 +519,47 @@ impl RuntimeClient {
     ) -> runtara_core::persistence::inputs::InputResult<
         runtara_core::persistence::inputs::InputReceipt,
     > {
+        self.submit_authenticated_input_response_with_note(
+            auth, instance, request, operation, payload, None,
+        )
+        .await
+    }
+
+    /// Attribute a direct response to the authenticated caller, persisting `note`
+    /// and actor attribution atomically with acceptance.
+    pub async fn submit_authenticated_input_response_with_note(
+        &self,
+        auth: &crate::auth::AuthContext,
+        instance: &str,
+        request: &str,
+        operation: &str,
+        payload: &Value,
+        note: Option<&str>,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        runtara_core::persistence::inputs::InputReceipt,
+    > {
         refuse_reserved_operation(operation)?;
         let context = runtara_core::persistence::inputs::InputAcceptanceContext::new(
             "user",
             &auth.user_id,
-            &serde_json::json!({"tenantId": auth.org_id}),
+            &serde_json::json!({
+                "tenantId": auth.org_id,
+                "userId": auth.user_id,
+                "name": auth.name,
+                "email": auth.email,
+            }),
             payload,
         )?;
         self.client
-            .submit_contextual_input_response(
+            .submit_contextual_input_response_with_note(
                 &auth.org_id,
                 instance,
                 request,
                 operation,
                 payload,
                 &context,
+                note,
+                Some(auth.user_id.clone()),
             )
             .await
     }
@@ -641,6 +725,7 @@ impl RuntimeClient {
         }
         // The workflow's label settings, from the definition the engine
         // approved; Environment consumes them before the guest sees its env.
+        options.max_lifetime_seconds = label_policy.max_lifetime_seconds;
         if label_policy.concurrency != runtara_dsl::LabelConcurrency::Allow {
             options = options.with_env_var(
                 runtara_environment::launch_queue::LABEL_CONCURRENCY_LAUNCH_ENV,
@@ -1018,6 +1103,27 @@ impl RuntimeClient {
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
 
+    pub async fn execution_display_counts(
+        &self,
+        options: &ListInstancesOptions,
+    ) -> Result<Vec<(String, i64)>, RuntimeError> {
+        self.client
+            .execution_display_counts(options)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
+    pub async fn open_decision_ids_for_instances(
+        &self,
+        tenant_id: &str,
+        instance_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, RuntimeError> {
+        self.client
+            .open_decision_ids_for_instances(tenant_id, instance_ids)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     pub async fn operation_failures(
         &self,
         tenant: &str,
@@ -1085,6 +1191,18 @@ impl RuntimeClient {
     ) -> Result<Vec<(String, Option<Value>)>, RuntimeError> {
         self.client
             .operation_state_projection(tenant, ids, fields)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
+    pub async fn space_runtime_telemetry(
+        &self,
+        tenant: &str,
+        window_start_utc: chrono::DateTime<chrono::Utc>,
+        hour_buckets_utc: &[chrono::DateTime<chrono::Utc>],
+    ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, RuntimeError> {
+        self.client
+            .space_runtime_telemetry(tenant, window_start_utc, hour_buckets_utc)
             .await
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
@@ -1357,6 +1475,29 @@ impl RuntimeClient {
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }
 
+    /// Retry a failed instance from a 1-based step number.
+    pub async fn retry_instance(
+        &self,
+        request: runtara_environment::handlers::RetryInstanceRequest,
+    ) -> Result<runtara_environment::handlers::RetryInstanceOutcome, RuntimeError> {
+        self.client
+            .retry_instance(request)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
+    /// List archived step attempts preserved across manual retries.
+    pub async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, RuntimeError> {
+        self.client
+            .list_step_attempts(tenant_id, instance_id)
+            .await
+            .map_err(|e| RuntimeError::SdkError(e.to_string()))
+    }
+
     /// Get ancestor scopes for a given scope ID
     ///
     /// Returns the chain of parent scopes from the given scope up to the root,
@@ -1424,6 +1565,8 @@ mod classify_observed_status_tests {
             termination_reason: None,
             suspension_reason: None,
             exit_code: None,
+            retried_at: None,
+            retried_from_step: None,
         }
     }
 

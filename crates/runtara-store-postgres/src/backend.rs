@@ -1507,6 +1507,620 @@ impl Persistence for PostgresPersistence {
     ) -> Result<u64, CoreError> {
         Self::op_delete_paired_events_older_than(&self.pool, vocabulary, older_than, limit).await
     }
+
+    async fn prepare_retry_from_step(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        plan: &runtara_core::persistence::RetryTruncationPlan,
+        vocabulary: &EventVocabulary,
+    ) -> Result<runtara_core::persistence::RetryPrepareOutcome, CoreError> {
+        use crate::dialect::{Dialect, PostgresDialect};
+        use crate::ops_common::row::{
+            decode_json_text, error_from_output_envelope, parse_record_status,
+        };
+        use runtara_core::persistence::{PairedRecordStatus, checkpoint_scope};
+        use sqlx::Row;
+        use std::collections::{HashMap, HashSet};
+
+        if plan.from_step < 1 {
+            return Err(CoreError::ValidationError {
+                field: "fromStep".into(),
+                message: "fromStep must be >= 1".into(),
+            });
+        }
+
+        let mut tx = self.pool.begin().await.db()?;
+        let row: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT status::text, retried_at FROM instances \
+             WHERE instance_id = $1 AND tenant_id = $2 FOR UPDATE",
+        )
+        .bind(instance_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .db()?;
+
+        let Some((status, prev_retried_at)) = row else {
+            return Err(CoreError::InstanceNotFound {
+                instance_id: instance_id.to_string(),
+            });
+        };
+        if status != "failed" {
+            return Err(CoreError::InvalidInstanceState {
+                instance_id: instance_id.to_string(),
+                expected: "failed".to_string(),
+                actual: status,
+            });
+        }
+
+        let target_steps: HashSet<&str> = plan.target_step_ids.iter().map(String::as_str).collect();
+        let use_scopes = !plan.target_step_scopes.is_empty();
+        let target_scopes = &plan.target_step_scopes;
+        let sql_vocabulary = crate::vocabulary::SqlVocabulary::new(vocabulary)?;
+        let start_subtype = sql_vocabulary.start_subtype().to_string();
+        let end_subtype = sql_vocabulary.end_subtype().to_string();
+        let correlation_key = sql_vocabulary.correlation_key().to_string();
+
+        // Build scope ancestry from step/scope events on this instance.
+        let scope_subtypes = vec![
+            start_subtype.clone(),
+            end_subtype.clone(),
+            "scope_enter".to_string(),
+            "scope_exit".to_string(),
+        ];
+        let event_rows: Vec<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT id, subtype, convert_from(payload, 'UTF8') AS payload_text \
+             FROM instance_events \
+             WHERE instance_id = $1 AND subtype = ANY($2) \
+             ORDER BY id ASC",
+        )
+        .bind(instance_id)
+        .bind(&scope_subtypes)
+        .fetch_all(&mut *tx)
+        .await
+        .db()?;
+
+        let mut scope_parent: HashMap<String, Option<String>> = HashMap::new();
+        let mut scope_step: HashMap<String, String> = HashMap::new();
+        for (_, subtype, payload_text) in &event_rows {
+            if let Some(text) = payload_text
+                && let Ok(json) = serde_json::from_str::<serde_json::Value>(text)
+                && let Some(scope_id) = json.get("scope_id").and_then(|v| v.as_str())
+            {
+                let parent = json
+                    .get("parent_scope_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                scope_parent.entry(scope_id.to_string()).or_insert(parent);
+                if matches!(subtype.as_deref(), Some("scope_enter" | "scope_exit"))
+                    && let Some(step_id) = json
+                        .get(&correlation_key)
+                        .or_else(|| json.get("step_id"))
+                        .and_then(|v| v.as_str())
+                {
+                    scope_step
+                        .entry(scope_id.to_string())
+                        .or_insert_with(|| step_id.to_string());
+                }
+            }
+        }
+        let is_target_scope = |scope_id: &str| -> bool {
+            if use_scopes {
+                return target_scopes.iter().any(|t| {
+                    checkpoint_scope::scope_id_passes_through_target(
+                        scope_id,
+                        t,
+                        Some(&scope_parent),
+                        Some(&scope_step),
+                    )
+                });
+            }
+            let mut cur = Some(scope_id.to_string());
+            let mut hops = 0;
+            while let Some(id) = cur {
+                if hops > 64 {
+                    break;
+                }
+                hops += 1;
+                let parent = scope_parent.get(&id).and_then(|p| p.clone());
+                if scope_step
+                    .get(&id)
+                    .is_some_and(|sid| target_steps.contains(sid.as_str()))
+                {
+                    return true;
+                }
+                if parent.is_none() {
+                    break;
+                }
+                cur = parent;
+            }
+            false
+        };
+        let is_scoped_record_target = |step_id: &str, scope_id: Option<&str>| -> bool {
+            if !use_scopes {
+                return target_steps.contains(step_id) || scope_id.is_some_and(is_target_scope);
+            }
+            match scope_id {
+                None => target_scopes
+                    .iter()
+                    .any(|t| t.step_id == step_id && t.loop_path.is_empty()),
+                Some(sid) => target_scopes.iter().any(|t| {
+                    (t.step_id == step_id
+                        && !t.loop_path.is_empty()
+                        && checkpoint_scope::scope_id_matches_loop_path(
+                            sid,
+                            &t.loop_path,
+                            Some(&scope_parent),
+                            Some(&scope_step),
+                        ))
+                        || checkpoint_scope::scope_id_passes_through_target(
+                            sid,
+                            t,
+                            Some(&scope_parent),
+                            Some(&scope_step),
+                        )
+                }),
+            }
+        };
+        let is_checkpoint_target = |cid: &str| -> bool {
+            if use_scopes {
+                checkpoint_scope::checkpoint_matches_targets(cid, target_scopes)
+            } else {
+                checkpoint_scope::root_step_id(cid)
+                    .is_some_and(|sid| target_steps.contains(sid.as_str()))
+            }
+        };
+
+        // 1. Snapshot paired step summaries for target steps into instance_step_attempts.
+        let paired_sql = PostgresDialect::sql_list_paired_records(&sql_vocabulary, "ASC");
+        let paired_rows = sqlx::query(&paired_sql)
+            .bind(instance_id)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(false)
+            .bind(10_000_i64)
+            .bind(0_i64)
+            .bind(None::<&str>)
+            .fetch_all(&mut *tx)
+            .await
+            .db()?;
+
+        let mut archived_attempts = 0usize;
+        let is_manual_retry = prev_retried_at.is_some();
+        for prow in paired_rows {
+            let step_id: String = prow.get("correlation_id");
+            let scope_id: Option<String> = prow.get("scope_id");
+            let matches_target = plan.from_step == 1
+                || is_scoped_record_target(step_id.as_str(), scope_id.as_deref());
+            if !matches_target {
+                continue;
+            }
+            let status_str: &str = prow.get("status");
+            let parsed_status = parse_record_status(status_str);
+            let outputs = decode_json_text(prow.get("outputs"));
+            let error = decode_json_text(prow.get("error")).or_else(|| {
+                error_from_output_envelope(
+                    outputs.as_ref(),
+                    vocabulary.error_flag_key(),
+                    vocabulary.error_key(),
+                )
+            });
+            let archived_status = match parsed_status {
+                PairedRecordStatus::Completed if error.is_some() => "failed",
+                PairedRecordStatus::Completed => "completed",
+                PairedRecordStatus::Failed | PairedRecordStatus::Running => "failed",
+            };
+            let error_text = error.as_ref().map(|e| {
+                e.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| e.to_string())
+            });
+            let step_name: Option<String> = prow.get("label");
+            let step_type: String = prow.get::<Option<String>, _>("kind").unwrap_or_default();
+            let parent_scope_id: Option<String> = prow.get("parent_scope_id");
+            let started_at: DateTime<Utc> = prow.get("started_at");
+            let completed_at: Option<DateTime<Utc>> = prow.get("completed_at");
+            let duration_ms: Option<i64> = prow.get("duration_ms");
+
+            sqlx::query(
+                "INSERT INTO instance_step_attempts \
+                     (tenant_id, instance_id, step_id, scope_id, parent_scope_id, \
+                      step_name, step_type, attempt, status, started_at, completed_at, \
+                      duration_ms, waited_ms_before, manual, error) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, \
+                         COALESCE((SELECT MAX(attempt) FROM instance_step_attempts \
+                                   WHERE instance_id = $2 AND step_id = $3 \
+                                     AND COALESCE(scope_id, '') = COALESCE($4, '')), 0) + 1, \
+                         $8, $9, $10, $11, NULL, $12, $13)",
+            )
+            .bind(tenant_id)
+            .bind(instance_id)
+            .bind(&step_id)
+            .bind(&scope_id)
+            .bind(&parent_scope_id)
+            .bind(&step_name)
+            .bind(&step_type)
+            .bind(archived_status)
+            .bind(started_at)
+            .bind(completed_at)
+            .bind(duration_ms)
+            .bind(is_manual_retry)
+            .bind(&error_text)
+            .execute(&mut *tx)
+            .await
+            .db()?;
+            archived_attempts += 1;
+        }
+
+        // 2. Truncate checkpoints belonging to target steps and collect SHA-256
+        // operation IDs for any deleted `state` / `state-local` checkpoints.
+        const BASELINE_STATE_OPERATION_ID: &str =
+            "0000000000000000000000000000000000000000000000000000000000000000";
+        let mut doomed_state_ops: HashSet<String> = plan
+            .state_operation_ids
+            .iter()
+            .filter(|op| op.as_str() != BASELINE_STATE_OPERATION_ID)
+            .cloned()
+            .collect();
+        if plan.from_step == 1 {
+            let ckpt_ids: Vec<String> =
+                sqlx::query_scalar("SELECT checkpoint_id FROM checkpoints WHERE instance_id = $1")
+                    .bind(instance_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .db()?;
+            for cid in &ckpt_ids {
+                if checkpoint_scope::is_state_checkpoint_kind(cid) {
+                    let op_id = checkpoint_scope::state_operation_id_hash(cid);
+                    if op_id != BASELINE_STATE_OPERATION_ID {
+                        doomed_state_ops.insert(op_id);
+                    }
+                }
+            }
+            sqlx::query("DELETE FROM checkpoints WHERE instance_id = $1")
+                .bind(instance_id)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+        } else {
+            let ckpt_ids: Vec<String> =
+                sqlx::query_scalar("SELECT checkpoint_id FROM checkpoints WHERE instance_id = $1")
+                    .bind(instance_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .db()?;
+            let doomed_ckpts: Vec<String> = ckpt_ids
+                .into_iter()
+                .filter(|cid| is_checkpoint_target(cid))
+                .collect();
+            for cid in &doomed_ckpts {
+                if checkpoint_scope::is_state_checkpoint_kind(cid) {
+                    let op_id = checkpoint_scope::state_operation_id_hash(cid);
+                    if op_id != BASELINE_STATE_OPERATION_ID {
+                        doomed_state_ops.insert(op_id);
+                    }
+                }
+            }
+            if !doomed_ckpts.is_empty() {
+                sqlx::query(
+                    "DELETE FROM checkpoints WHERE instance_id = $1 AND checkpoint_id = ANY($2)",
+                )
+                .bind(instance_id)
+                .bind(&doomed_ckpts)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            }
+        }
+        let remaining_checkpoint_id: Option<String> = sqlx::query_scalar(
+            "SELECT checkpoint_id FROM checkpoints \
+             WHERE instance_id = $1 \
+             ORDER BY created_at DESC, checkpoint_id COLLATE \"C\" DESC \
+             LIMIT 1",
+        )
+        .bind(instance_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .db()?;
+
+        // 3. Truncate step debug/scope events for target steps.
+        let doomed_event_ids: Vec<i64> = event_rows
+            .into_iter()
+            .filter_map(|(id, _subtype, payload_text)| {
+                if plan.from_step == 1 {
+                    return Some(id);
+                }
+                let text = payload_text?;
+                let json = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+                let ev_step_id = json
+                    .get(&correlation_key)
+                    .or_else(|| json.get("step_id"))
+                    .and_then(|v| v.as_str());
+                let ev_scope_id = json.get("scope_id").and_then(|v| v.as_str());
+                let ev_parent_scope_id = json.get("parent_scope_id").and_then(|v| v.as_str());
+                if use_scopes {
+                    let direct_match =
+                        ev_step_id.is_some_and(|sid| is_scoped_record_target(sid, ev_scope_id));
+                    let scope_match = ev_scope_id.is_some_and(is_target_scope);
+                    let parent_match = ev_parent_scope_id.is_some_and(is_target_scope);
+                    (direct_match || scope_match || parent_match).then_some(id)
+                } else {
+                    let step_match = ev_step_id.is_some_and(|sid| target_steps.contains(sid));
+                    let scope_match = ev_scope_id.is_some_and(is_target_scope);
+                    let parent_match = ev_parent_scope_id.is_some_and(is_target_scope);
+                    (step_match || scope_match || parent_match).then_some(id)
+                }
+            })
+            .collect();
+        if !doomed_event_ids.is_empty() {
+            sqlx::query("DELETE FROM instance_events WHERE instance_id = $1 AND id = ANY($2)")
+                .bind(instance_id)
+                .bind(&doomed_event_ids)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+        }
+
+        // 4. Truncate instance_state_writes for target SetState steps (or all non-baseline
+        // writes when from_step == 1) and rebuild instance_state.
+        let deleted = if plan.from_step == 1 {
+            sqlx::query(
+                "DELETE FROM instance_state_writes \
+                 WHERE instance_id = $1 AND operation_id <> $2",
+            )
+            .bind(instance_id)
+            .bind(BASELINE_STATE_OPERATION_ID)
+            .execute(&mut *tx)
+            .await
+            .db()?
+            .rows_affected()
+        } else {
+            let doomed_state_ops_vec: Vec<String> = doomed_state_ops.into_iter().collect();
+            if doomed_state_ops_vec.is_empty() {
+                0
+            } else {
+                sqlx::query(
+                    "DELETE FROM instance_state_writes \
+                     WHERE instance_id = $1 AND operation_id = ANY($2) AND operation_id <> $3",
+                )
+                .bind(instance_id)
+                .bind(&doomed_state_ops_vec)
+                .bind(BASELINE_STATE_OPERATION_ID)
+                .execute(&mut *tx)
+                .await
+                .db()?
+                .rows_affected()
+            }
+        };
+        if deleted > 0 || plan.from_step == 1 {
+            let remaining_patches: Vec<serde_json::Value> = sqlx::query_scalar(
+                "SELECT patch FROM instance_state_writes \
+                 WHERE instance_id = $1 \
+                 ORDER BY applied_at ASC, operation_id COLLATE \"C\" ASC",
+            )
+            .bind(instance_id)
+            .fetch_all(&mut *tx)
+            .await
+            .db()?;
+            if remaining_patches.is_empty() {
+                sqlx::query("DELETE FROM instance_state WHERE instance_id = $1")
+                    .bind(instance_id)
+                    .execute(&mut *tx)
+                    .await
+                    .db()?;
+            } else {
+                let mut rebuilt = serde_json::Map::new();
+                for patch_val in remaining_patches {
+                    if let Some(obj) = patch_val.as_object() {
+                        for (k, v) in obj {
+                            if v.is_null() {
+                                rebuilt.remove(k);
+                            } else {
+                                rebuilt.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+                sqlx::query(
+                    "INSERT INTO instance_state (instance_id, tenant_id, state, state_updated_at) \
+                     VALUES ($1, $2, $3, clock_timestamp()) \
+                     ON CONFLICT (instance_id) DO UPDATE \
+                     SET state = EXCLUDED.state, state_updated_at = clock_timestamp()",
+                )
+                .bind(instance_id)
+                .bind(tenant_id)
+                .bind(serde_json::Value::Object(rebuilt))
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            }
+        }
+
+        // 5. Clear continuations, parks, lifecycle signals, and target waits / input requests.
+        sqlx::query("DELETE FROM instance_agent_continuations WHERE instance_id = $1")
+            .bind(instance_id)
+            .execute(&mut *tx)
+            .await
+            .db()?;
+        sqlx::query("DELETE FROM instance_input_parks WHERE instance_id = $1")
+            .bind(instance_id)
+            .execute(&mut *tx)
+            .await
+            .db()?;
+        sqlx::query("DELETE FROM pending_signals WHERE instance_id = $1")
+            .bind(instance_id)
+            .execute(&mut *tx)
+            .await
+            .db()?;
+
+        if plan.from_step == 1 {
+            sqlx::query("DELETE FROM pending_checkpoint_signals WHERE instance_id = $1")
+                .bind(instance_id)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            sqlx::query("DELETE FROM instance_input_requests WHERE instance_id = $1")
+                .bind(instance_id)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            sqlx::query("DELETE FROM instance_waits WHERE waiter_instance_id = $1")
+                .bind(instance_id)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+        } else {
+            let ckpt_sig_ids: Vec<String> = sqlx::query_scalar(
+                "SELECT checkpoint_id FROM pending_checkpoint_signals WHERE instance_id = $1",
+            )
+            .bind(instance_id)
+            .fetch_all(&mut *tx)
+            .await
+            .db()?;
+            let doomed_sigs: Vec<String> = ckpt_sig_ids
+                .into_iter()
+                .filter(|cid| is_checkpoint_target(cid))
+                .collect();
+            if !doomed_sigs.is_empty() {
+                sqlx::query(
+                    "DELETE FROM pending_checkpoint_signals WHERE instance_id = $1 AND checkpoint_id = ANY($2)",
+                )
+                .bind(instance_id)
+                .bind(&doomed_sigs)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            }
+
+            let reqs: Vec<(String, String)> = sqlx::query_as(
+                "SELECT request_id, signal_id FROM instance_input_requests WHERE instance_id = $1",
+            )
+            .bind(instance_id)
+            .fetch_all(&mut *tx)
+            .await
+            .db()?;
+            let doomed_reqs: Vec<String> = reqs
+                .into_iter()
+                .filter(|(_, sig)| is_checkpoint_target(sig))
+                .map(|(rid, _)| rid)
+                .collect();
+            if !doomed_reqs.is_empty() {
+                sqlx::query(
+                    "DELETE FROM instance_input_requests WHERE instance_id = $1 AND request_id = ANY($2)",
+                )
+                .bind(instance_id)
+                .bind(&doomed_reqs)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            }
+
+            let wait_ids: Vec<String> = sqlx::query_scalar(
+                "SELECT wait_id FROM instance_waits WHERE waiter_instance_id = $1",
+            )
+            .bind(instance_id)
+            .fetch_all(&mut *tx)
+            .await
+            .db()?;
+            let doomed_waits: Vec<String> = wait_ids
+                .into_iter()
+                .filter(|wid| is_checkpoint_target(wid))
+                .collect();
+            if !doomed_waits.is_empty() {
+                sqlx::query(
+                    "DELETE FROM instance_waits WHERE waiter_instance_id = $1 AND wait_id = ANY($2)",
+                )
+                .bind(instance_id)
+                .bind(&doomed_waits)
+                .execute(&mut *tx)
+                .await
+                .db()?;
+            }
+        }
+
+        // 6. Reset instance to Suspended + ManualResume for LaunchKind::Resume.
+        sqlx::query(
+            "UPDATE instances \
+             SET status = 'suspended'::instance_status, \
+                 wake_reason = 'manual_resume', \
+                 termination_reason = NULL, \
+                 exit_code = NULL, \
+                 error = NULL, \
+                 output = NULL, \
+                 stderr = NULL, \
+                 finished_at = NULL, \
+                 sleep_until = NULL, \
+                 checkpoint_id = $3, \
+                 recovery_attempts = 0, \
+                 recovery_marker = NULL, \
+                 retried_at = $4, \
+                 retried_from_step = $5 \
+             WHERE instance_id = $1 AND tenant_id = $2",
+        )
+        .bind(instance_id)
+        .bind(tenant_id)
+        .bind(&remaining_checkpoint_id)
+        .bind(plan.retried_at)
+        .bind(plan.from_step)
+        .execute(&mut *tx)
+        .await
+        .db()?;
+
+        tx.commit().await.db()?;
+
+        Ok(runtara_core::persistence::RetryPrepareOutcome {
+            checkpoint_id: remaining_checkpoint_id,
+            retried_at: plan.retried_at,
+            archived_attempts,
+        })
+    }
+
+    async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, CoreError> {
+        use sqlx::Row;
+
+        let rows = sqlx::query(
+            "SELECT a.instance_id, a.step_id, a.scope_id, a.parent_scope_id, \
+                    a.step_name, a.step_type, a.attempt, a.status, \
+                    a.started_at, a.completed_at, a.duration_ms, a.waited_ms_before, \
+                    a.manual, a.error \
+             FROM instance_step_attempts a \
+             JOIN instances i ON i.instance_id = a.instance_id \
+             WHERE a.instance_id = $1 AND i.tenant_id = $2 \
+             ORDER BY a.attempt ASC, a.id ASC",
+        )
+        .bind(instance_id)
+        .bind(tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .db()?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| runtara_core::persistence::StepAttemptRecord {
+                instance_id: r.get("instance_id"),
+                step_id: r.get("step_id"),
+                scope_id: r.get("scope_id"),
+                parent_scope_id: r.get("parent_scope_id"),
+                step_name: r.get("step_name"),
+                step_type: r.get("step_type"),
+                attempt: r.get("attempt"),
+                status: r.get("status"),
+                started_at: r.get("started_at"),
+                completed_at: r.get("completed_at"),
+                duration_ms: r.get("duration_ms"),
+                waited_ms_before: r.get("waited_ms_before"),
+                manual: r.get("manual"),
+                error: r.get("error"),
+            })
+            .collect())
+    }
 }
 
 // `get_terminal_instances_older_than`, `delete_instances_batch`,
@@ -4525,18 +5139,18 @@ mod tests {
     /// collapse deletes, and neighbours it must keep.
     fn split_fixture() -> (String, Vec<String>, Vec<String>) {
         use serde_json::json;
-        let split = v2_key("split", json!([]), json!(["s"]));
+        let split = v2_key("split", json!([]), json!([[], "s"]));
         let inside = (0..12)
-            .map(|i| v2_key("agent", json!([["Split", "s", i]]), json!(["u", "c", "x"])))
+            .map(|i| v2_key("agent", json!([["Split", "s", i]]), json!([[], "x"])))
             .chain([
                 format!("{split}::attempt::1"),
-                v2_key("loop-complete", json!([]), json!(["Split", "root", "s"])),
+                v2_key("split-complete", json!([]), json!([[], "s"])),
             ])
             .collect();
         let outside = vec![
-            v2_key("agent", json!([]), json!(["u", "c", "a"])),
-            v2_key("agent", json!([["Split", "s2", 0]]), json!(["u", "c", "x"])),
-            v2_key("agent", json!([["Split", "r", 0]]), json!(["u", "c", "x"])),
+            v2_key("agent", json!([]), json!([[], "a"])),
+            v2_key("agent", json!([["Split", "s2", 0]]), json!([[], "x"])),
+            v2_key("agent", json!([["Split", "r", 0]]), json!([[], "x"])),
             "wf::agent::u::c::x::[0]".to_string(),
         ];
         (split, inside, outside)
@@ -4552,9 +5166,9 @@ mod tests {
         create_test_instance(&pool, uuid, "scope-tenant").await;
         let id = uuid.to_string();
 
-        let result = v2_key("agent", json!([["Split", "s", 2]]), json!(["u", "c", "x"]));
-        let saved = v2_key("delay", json!([]), json!(["d"]));
-        let sleep = v2_key("delay", json!([]), json!(["nap"]));
+        let result = v2_key("agent", json!([["Split", "s", 2]]), json!([[], "x"]));
+        let saved = v2_key("delay", json!([]), json!([[], "d"]));
+        let sleep = v2_key("delay", json!([]), json!([[], "nap"]));
         let legacy = "wf::agent::u::c::x::[2]";
         backend
             .record_checkpoint(&id, &result, b"r", None)

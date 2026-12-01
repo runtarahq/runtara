@@ -104,7 +104,7 @@ fn refused(error: ConversationError) -> Response {
     };
     (
         status,
-        Json(json!({"success": false, "code": code, "message": message})),
+        Json(json!({"success": false, "error": code, "code": code, "message": message})),
     )
         .into_response()
 }
@@ -525,6 +525,7 @@ pub async fn conversation_events(
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({
                 "success": false,
+                "error": "CONVERSATION_STREAMS_FULL",
                 "code": "CONVERSATION_STREAMS_FULL",
                 "message": "This tenant holds as many conversation streams open as it may",
             })),

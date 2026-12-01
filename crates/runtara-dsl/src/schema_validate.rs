@@ -180,6 +180,7 @@ mod tests {
             example: None,
             items: None,
             enum_values: None,
+            enum_options: None,
             integration: None,
             label: None,
             placeholder: None,

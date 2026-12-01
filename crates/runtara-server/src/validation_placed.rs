@@ -208,6 +208,7 @@ mod tests {
             .unwrap(),
             catalog: Default::default(),
             children: vec![],
+            lisp: None,
         }
     }
 

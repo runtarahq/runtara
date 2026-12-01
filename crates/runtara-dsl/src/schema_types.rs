@@ -184,7 +184,10 @@ pub struct ExecutionGraph {
     /// An embedded workflow uses its own setting.
     /// Default: 60 000 (1 minute).  Set higher for workflows that make many
     /// calls through a slow rate limit (e.g. 3 600 000 for 1 hour).
-    #[serde(default = "default_rate_limit_budget_ms", skip_serializing_if = "is_default_rate_limit_budget")]
+    #[serde(
+        default = "default_rate_limit_budget_ms",
+        skip_serializing_if = "is_default_rate_limit_budget"
+    )]
     pub rate_limit_budget_ms: u64,
 
     /// Maximum wall-clock time (in seconds) an execution of this workflow may
@@ -233,50 +236,6 @@ pub struct ExecutionGraph {
     /// state on. Only the workflow's own graph is read (W084).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carry_state_forward: Option<bool>,
-}
-
-/// What a start does when its run label is held by another run of the same
-/// workflow, which it is from that run's start until it ends.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum LabelConcurrency {
-    /// Start regardless: runs with the same label may overlap.
-    #[default]
-    Allow,
-    /// Wait, in the order started, until no earlier run holds the label.
-    Queue,
-    /// Refuse the start while another run holds the label. Of several
-    /// starts at the same moment, one wins: the first to reach the engine,
-    /// not necessarily the first sent. Use [`Self::Queue`] when order matters.
-    Refuse,
-    /// Refuse it too once a run with the label has completed: each label
-    /// completes once. A failed or cancelled run does not use it up.
-    Once,
-}
-
-impl LabelConcurrency {
-    /// The setting's spelling, as the definition writes it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Allow => "allow",
-            Self::Queue => "queue",
-            Self::Refuse => "refuse",
-            Self::Once => "once",
-        }
-    }
-
-    /// The setting spelled `text`, if it is one.
-    pub fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "allow" => Self::Allow,
-            "queue" => Self::Queue,
-            "refuse" => Self::Refuse,
-            "once" => Self::Once,
-            _ => return None,
-        })
-    }
 }
 
 /// Read an empty edge label as no label, so `""` and an absent label are the
@@ -413,59 +372,6 @@ pub struct ExecutionPlanEdge {
     pub priority: Option<i32>,
 }
 
-/// Visual annotation for workflow editor UI
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-pub struct Note {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<Position>,
-
-    /// Sizing metadata (width/height) written by the workflow editor UI.
-    /// Not used in compilation or execution.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<NoteMetadata>,
-}
-
-/// Sizing and placement metadata for a note, managed by the workflow editor UI
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-pub struct NoteMetadata {
-    /// Note width in pixels
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub width: Option<f64>,
-
-    /// Note height in pixels
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub height: Option<f64>,
-
-    /// Step the note is attached to. When set, the note's `position` is an
-    /// offset from that step's laid-out position, so the note follows the step
-    /// as the editor re-lays out the graph. Unset means `position` is absolute.
-    #[serde(
-        rename = "anchorStepId",
-        alias = "anchor_step_id",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub anchor_step_id: Option<String>,
-}
-
-/// Position coordinates for UI elements
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-pub struct Position {
-    pub x: f64,
-    pub y: f64,
-}
-
 // ============================================================================
 // Step Types
 // ============================================================================
@@ -598,7 +504,7 @@ pub struct AgentStep {
     /// Agent name (e.g., "utils", "transform", "http", "mcp")
     pub agent_id: String,
 
-    /// Capability name (e.g., "random-double", "group-by", "http-request")
+    /// Capability name (e.g., "http-request", "group-by", "http-request")
     pub capability_id: String,
 
     /// Connection ID for agents requiring authentication.
@@ -633,7 +539,12 @@ pub struct AgentStep {
     pub max_retries: Option<u32>,
 
     /// Base delay between retries in milliseconds (default: 1000)
-    #[serde(rename = "retryDelayMs", alias = "retryDelay", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "retryDelayMs",
+        alias = "retryDelay",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub retry_delay: Option<u64>,
 
     /// Cooperative guest deadline in milliseconds, including preparation,
@@ -643,7 +554,12 @@ pub struct AgentStep {
     /// emergency whole-workflow abort. External effects are not rolled back.
     /// A step whose capability suspends must set it above zero (E029): it is
     /// the step's hard deadline, parked time included.
-    #[serde(rename = "timeoutMs", alias = "timeout", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "timeoutMs",
+        alias = "timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timeout: Option<u64>,
 
     /// When true, execution pauses before this step in debug mode
@@ -794,14 +710,24 @@ pub struct EmbedWorkflowStep {
     pub max_retries: Option<u32>,
 
     /// Base delay between retries in milliseconds (default: 1000)
-    #[serde(rename = "retryDelayMs", alias = "retryDelay", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "retryDelayMs",
+        alias = "retryDelay",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub retry_delay: Option<u64>,
 
     /// Cooperative guest deadline for the inline child, in milliseconds,
     /// including retries and durable suspension. Zero prevents child execution;
     /// absence leaves only enclosing deadlines. Cleanup can extend beyond the
     /// budget, and uncooperative code may require whole-workflow abort.
-    #[serde(rename = "timeoutMs", alias = "timeout", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "timeoutMs",
+        alias = "timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timeout: Option<u64>,
 
     /// When true, execution pauses before this step in debug mode
@@ -912,7 +838,12 @@ pub struct WhileConfig {
     /// Step timeout in milliseconds. If exceeded, step fails. `0` means no
     /// timeout here (unlike an Agent's `timeoutMs`, where 0 fails the step;
     /// W091 flags both).
-    #[serde(rename = "timeoutMs", alias = "timeout", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "timeoutMs",
+        alias = "timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timeout: Option<u64>,
 }
 
@@ -1044,44 +975,6 @@ pub struct ErrorStep {
 }
 
 /// Error category for structured errors.
-/// Determines retry behavior.
-///
-/// Two categories:
-/// - **Transient**: Auto-retry likely to succeed (network, timeout, rate limit)
-/// - **Permanent**: Don't auto-retry (validation, not found, auth, business rules)
-///
-/// To distinguish technical vs business errors within Permanent, use:
-/// - `code`: e.g., `VALIDATION_*` vs `BUSINESS_*` or `CREDIT_LIMIT_EXCEEDED`
-/// - `severity`: `error` for technical, `warning` for expected business outcomes
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ErrorCategory {
-    /// Transient error - retry is likely to succeed (network, timeout, rate limit)
-    Transient,
-    /// Permanent error - don't retry (validation, not found, authorization, business rules)
-    #[default]
-    Permanent,
-}
-
-/// Error severity for logging and alerting.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum ErrorSeverity {
-    /// Informational - expected errors
-    Info,
-    /// Warning - degraded but functional
-    Warning,
-    /// Error - operation failed (default)
-    #[default]
-    Error,
-    /// Critical - system-level failure
-    Critical,
-}
-
 /// Filter step - filters an array using a condition expression
 ///
 /// The condition is evaluated for each item in the array, with `item.*`
@@ -1373,6 +1266,108 @@ pub struct WaitForSignalStep {
     pub breakpoint: Option<bool>,
 }
 
+/// Structured warning rule evaluated against action context facts.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActionWarningRule {
+    pub fact: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    pub text: String,
+}
+
+/// Optional warning banner configuration on a wait-for-signal action.
+///
+/// Accepts either a runtime `MappingValue` (shown when it evaluates to non-empty
+/// text) or a structured rule object (`{ fact, op, value?, text }`).
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(untagged)]
+pub enum ActionWarningConfig {
+    Mapping(MappingValue),
+    Rule(ActionWarningRule),
+}
+
+/// Kind of assignee targeted by a wait-for-signal action.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum AssigneeKind {
+    Person,
+    Team,
+}
+
+/// Dynamic assignee resolved from a mapping expression at runtime.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DynamicAssignee {
+    pub kind: AssigneeKind,
+    pub id: MappingValue,
+}
+
+/// Static person assignee on a wait-for-signal action.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PersonAssignee {
+    pub person_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Static team assignee on a wait-for-signal action.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamAssignee {
+    pub team_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
+}
+
+/// Static person or team assignee shape (`{ kind: "person", personId, name? }` or `{ kind: "team", teamId, teamName? }`).
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum StaticAssignee {
+    Person(PersonAssignee),
+    Team(TeamAssignee),
+}
+
+/// Assignee configuration on a wait-for-signal action.
+///
+/// Accepts both dynamic runtime mappings (`{ kind: "person" | "team", id: MappingValue }`)
+/// and static assignee objects (`{ kind: "person", personId, name? }` / `{ kind: "team", teamId, teamName? }`).
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(untagged)]
+pub enum ActionAssigneeConfig {
+    Dynamic(DynamicAssignee),
+    Static(StaticAssignee),
+}
+
+/// Behavior when `WaitForSignalStep.timeoutMs` elapses without a response.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ActionTimeoutBehavior {
+    #[default]
+    Fail,
+    Remind,
+}
+
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -1390,6 +1385,18 @@ pub struct WaitForSignalActionConfig {
     /// Optional non-authoritative display/query context.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub context: HashMap<String, MappingValue>,
+
+    /// Optional warning configuration (either a `MappingValue` or a structured rule).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<ActionWarningConfig>,
+
+    /// Optional assignee (person or team; absent means anyone can answer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<ActionAssigneeConfig>,
+
+    /// Optional timeout behavior (`fail` | `remind`); defaults to `fail` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_timeout: Option<ActionTimeoutBehavior>,
 }
 
 /// Park the run, without holding a runner, until direct child runs of this
@@ -1453,29 +1460,6 @@ pub struct WaitForInstancesStep {
     /// When true, execution pauses before this step in debug mode
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breakpoint: Option<bool>,
-}
-
-/// When a WaitForInstances step settles.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "lowercase")]
-pub enum WaitForInstancesMode {
-    /// Every run has finished.
-    #[default]
-    All,
-    /// The first run has finished.
-    Any,
-}
-
-impl WaitForInstancesMode {
-    /// The mode's spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Any => "any",
-        }
-    }
 }
 
 /// Merge values into the run's state, declared by the workflow's
@@ -1704,7 +1688,11 @@ pub struct AiAgentConfig {
     pub max_retries: Option<u32>,
 
     /// Base delay between retries in milliseconds (default: 1000).
-    #[serde(rename = "retryDelayMs", alias = "retryDelay", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "retryDelayMs",
+        alias = "retryDelay",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub retry_delay: Option<u64>,
 
     /// Maximum duration of a single LLM "brain" turn, per attempt, in
@@ -1718,7 +1706,11 @@ pub struct AiAgentConfig {
     /// preempting in-guest compute. Agent tools use their own cooperative
     /// per-step `timeoutMs` budget. A capability's documented transport timeout
     /// input remains separate from that guest deadline.
-    #[serde(rename = "turnTimeoutMs", alias = "turnTimeout", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "turnTimeoutMs",
+        alias = "turnTimeout",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub turn_timeout: Option<u64>,
 
     /// Conversation memory configuration.
@@ -2136,6 +2128,21 @@ pub struct Variable {
     pub description: Option<String>,
 }
 
+/// Named option with optional effect description for an enum/boolean schema field.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EnumOption {
+    /// Raw enum/boolean value matching an entry in `SchemaField.enum_values` (or boolean).
+    pub value: serde_json::Value,
+    /// Human-readable display label shown on decision/form option cards.
+    pub label: String,
+    /// Optional description / side-effect hint shown beneath the label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 /// A field definition for input/output schemas.
 ///
 /// Used to define the structure of workflow inputs and outputs.
@@ -2184,6 +2191,10 @@ pub struct SchemaField {
     #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
     pub enum_values: Option<Vec<serde_json::Value>>,
 
+    /// Optional display labels and descriptions for enum/boolean values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enum_options: Option<Vec<EnumOption>>,
+
     /// For `type: "connection"` — the integration id the bound connection must
     /// belong to (e.g. `hubspot`, `s3`). Drives the connection-picker filter in
     /// the editor and tenant-ownership + integration validation at bind time.
@@ -2191,7 +2202,6 @@ pub struct SchemaField {
     pub integration: Option<String>,
 
     // -- Form rendering extensions (all optional, backward-compatible) --
-
     /// Short display label for form rendering.
     /// Falls back to the humanized field key name if not provided.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2404,9 +2414,7 @@ fn condition_from_object(
         object.remove("type");
     }
     if !object.contains_key("valueType") {
-        return Err(
-            "a condition needs `op` (an operation) or `valueType` (a value)".to_string(),
-        );
+        return Err("a condition needs `op` (an operation) or `valueType` (a value)".to_string());
     }
     serde_json::from_value(serde_json::Value::Object(object))
         .map(ConditionExpression::Value)
@@ -2427,8 +2435,7 @@ impl Serialize for ConditionExpression {
             // A hinted reference keeps its hint in `type`, so it goes untagged.
             ConditionExpression::Value(
                 value @ MappingValue::Reference(ReferenceValue {
-                    type_hint: Some(_),
-                    ..
+                    type_hint: Some(_), ..
                 }),
             ) => (None, serde_json::to_value(value).map_err(S::Error::custom)?),
             ConditionExpression::Value(value) => (
@@ -2441,7 +2448,10 @@ impl Serialize for ConditionExpression {
             _ => return Err(S::Error::custom("condition must serialize to an object")),
         };
         if let Some(tag) = tag {
-            object.insert("type".to_string(), serde_json::Value::String(tag.to_string()));
+            object.insert(
+                "type".to_string(),
+                serde_json::Value::String(tag.to_string()),
+            );
         }
         object.serialize(serializer)
     }
@@ -2699,13 +2709,23 @@ pub struct SplitConfig {
     pub max_retries: Option<u32>,
 
     /// Base delay between retries in milliseconds (default: 1000)
-    #[serde(rename = "retryDelayMs", alias = "retryDelay", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "retryDelayMs",
+        alias = "retryDelay",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub retry_delay: Option<u64>,
 
     /// Step timeout in milliseconds. If exceeded, step fails. `0` means no
     /// timeout here (unlike an Agent's `timeoutMs`, where 0 fails the step;
     /// W091 flags both).
-    #[serde(rename = "timeoutMs", alias = "timeout", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "timeoutMs",
+        alias = "timeout",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timeout: Option<u64>,
 
     /// Allow null values as input (default: false).
@@ -2762,6 +2782,7 @@ mod connection_field_tests {
             example: None,
             items: None,
             enum_values: None,
+            enum_options: None,
             label: None,
             placeholder: None,
             order: None,
@@ -2771,7 +2792,7 @@ mod connection_field_tests {
             pattern: None,
             properties: None,
             visible_when: None,
-        required_when: None,
+            required_when: None,
             nullable: None,
         };
         let json = serde_json::to_value(&field).expect("serializes");
@@ -2779,30 +2800,157 @@ mod connection_field_tests {
         assert_eq!(json["integration"], "s3");
         assert_eq!(SchemaFieldType::Connection.as_str(), "connection");
         // A non-connection field omits `integration`.
-        assert!(serde_json::to_value(SchemaField {
-            field_type: SchemaFieldType::String,
-            integration: None,
-            required: false,
-            description: None,
-            default: None,
-            example: None,
-            items: None,
-            enum_values: None,
-            label: None,
-            placeholder: None,
-            order: None,
-            format: None,
-            min: None,
-            max: None,
-            pattern: None,
-            properties: None,
-            visible_when: None,
-        required_when: None,
-            nullable: None,
-        })
-        .expect("serializes")
-        .get("integration")
-        .is_none());
+        assert!(
+            serde_json::to_value(SchemaField {
+                field_type: SchemaFieldType::String,
+                integration: None,
+                required: false,
+                description: None,
+                default: None,
+                example: None,
+                items: None,
+                enum_values: None,
+                enum_options: None,
+                label: None,
+                placeholder: None,
+                order: None,
+                format: None,
+                min: None,
+                max: None,
+                pattern: None,
+                properties: None,
+                visible_when: None,
+                required_when: None,
+                nullable: None,
+            })
+            .expect("serializes")
+            .get("integration")
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn schema_field_enum_options_round_trips_and_omits_when_none() {
+        let with_options: SchemaField = serde_json::from_value(serde_json::json!({
+            "type": "string",
+            "required": true,
+            "enum": ["approve", "reject"],
+            "enumOptions": [
+                { "value": "approve", "label": "Approve", "description": "Pays the invoice" },
+                { "value": "reject", "label": "Reject" }
+            ]
+        }))
+        .expect("enumOptions parses");
+        let opts = with_options.enum_options.as_ref().expect("enumOptions set");
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0].label, "Approve");
+        assert_eq!(opts[0].description.as_deref(), Some("Pays the invoice"));
+        assert_eq!(opts[1].description, None);
+
+        let serialized = serde_json::to_value(&with_options).unwrap();
+        assert_eq!(serialized["enumOptions"][0]["label"], "Approve");
+        assert!(serialized["enumOptions"][1].get("description").is_none());
+
+        let without_options: SchemaField =
+            serde_json::from_value(serde_json::json!({ "type": "boolean" })).unwrap();
+        assert!(without_options.enum_options.is_none());
+        let serialized_min = serde_json::to_value(&without_options).unwrap();
+        assert!(serialized_min.get("enumOptions").is_none());
+    }
+
+    #[test]
+    fn wait_for_signal_action_config_parses_warning_assignee_and_on_timeout() {
+        // Backward compatibility: existing minimal config still parses.
+        let minimal: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
+            "key": "review",
+            "correlation": {},
+            "context": {}
+        }))
+        .expect("minimal action parses");
+        assert!(minimal.warning.is_none());
+        assert!(minimal.assignee.is_none());
+        assert!(minimal.on_timeout.is_none());
+
+        // MappingValue warning + dynamic person assignee + onTimeout=remind
+        let dynamic: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
+            "key": "review",
+            "warning": { "valueType": "template", "value": "Over {{ data.limit }}" },
+            "assignee": {
+                "kind": "person",
+                "id": { "valueType": "reference", "value": "data.ownerId" }
+            },
+            "onTimeout": "remind"
+        }))
+        .expect("dynamic warning and assignee parse");
+        assert!(matches!(
+            dynamic.warning,
+            Some(ActionWarningConfig::Mapping(_))
+        ));
+        assert!(matches!(
+            dynamic.assignee,
+            Some(ActionAssigneeConfig::Dynamic(DynamicAssignee {
+                kind: AssigneeKind::Person,
+                ..
+            }))
+        ));
+        assert_eq!(dynamic.on_timeout, Some(ActionTimeoutBehavior::Remind));
+
+        // Structured warning rule + static team assignee + onTimeout=fail
+        let static_cfg: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
+            "warning": {
+                "fact": "amount",
+                "op": "gt",
+                "value": 1000,
+                "text": "High value order"
+            },
+            "assignee": {
+                "kind": "team",
+                "teamId": "team_finance",
+                "teamName": "Finance"
+            },
+            "onTimeout": "fail"
+        }))
+        .expect("rule warning and static team assignee parse");
+        assert!(matches!(
+            static_cfg.warning,
+            Some(ActionWarningConfig::Rule(_))
+        ));
+        assert!(matches!(
+            static_cfg.assignee,
+            Some(ActionAssigneeConfig::Static(StaticAssignee::Team(_)))
+        ));
+        assert_eq!(static_cfg.on_timeout, Some(ActionTimeoutBehavior::Fail));
+
+        // Null values deserialize to None.
+        let nulls: WaitForSignalActionConfig = serde_json::from_value(serde_json::json!({
+            "warning": null,
+            "assignee": null,
+            "onTimeout": null
+        }))
+        .expect("null fields parse");
+        assert!(nulls.warning.is_none());
+        assert!(nulls.assignee.is_none());
+        assert!(nulls.on_timeout.is_none());
+
+        // Unknown fields remain rejected on config and nested structs.
+        assert!(
+            serde_json::from_value::<WaitForSignalActionConfig>(serde_json::json!({
+                "unknown": true
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<WaitForSignalActionConfig>(serde_json::json!({
+                "warning": { "fact": "a", "op": "gt", "text": "x", "extra": 1 }
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<WaitForSignalActionConfig>(serde_json::json!({
+                "assignee": { "kind": "person", "personId": "u1", "extra": 1 }
+            }))
+            .is_err()
+        );
     }
 }
 
@@ -2958,9 +3106,10 @@ mod edge_label_tests {
 
     #[test]
     fn an_empty_edge_label_is_no_label() {
-        let edge: ExecutionPlanEdge =
-            serde_json::from_value(serde_json::json!({"fromStep": "a", "toStep": "b", "label": ""}))
-                .unwrap();
+        let edge: ExecutionPlanEdge = serde_json::from_value(
+            serde_json::json!({"fromStep": "a", "toStep": "b", "label": ""}),
+        )
+        .unwrap();
         assert_eq!(edge.label, None);
         let edge: ExecutionPlanEdge = serde_json::from_value(
             serde_json::json!({"fromStep": "a", "toStep": "b", "label": "onError"}),
@@ -2980,11 +3129,23 @@ mod child_version_tests {
 
     #[test]
     fn every_spelling_of_a_child_version_resolves_the_same_way() {
-        assert!(matches!(parse(serde_json::json!(3)), ChildVersion::Specific(3)));
-        assert!(matches!(parse(serde_json::json!("3")), ChildVersion::Specific(3)));
-        assert!(matches!(parse(serde_json::json!("LATEST")), ChildVersion::Latest(v) if v == "latest"));
-        assert!(matches!(parse(serde_json::json!(" Current ")), ChildVersion::Latest(v) if v == "current"));
-        assert!(matches!(parse(serde_json::json!("newest")), ChildVersion::Latest(v) if v == "newest"));
+        assert!(matches!(
+            parse(serde_json::json!(3)),
+            ChildVersion::Specific(3)
+        ));
+        assert!(matches!(
+            parse(serde_json::json!("3")),
+            ChildVersion::Specific(3)
+        ));
+        assert!(
+            matches!(parse(serde_json::json!("LATEST")), ChildVersion::Latest(v) if v == "latest")
+        );
+        assert!(
+            matches!(parse(serde_json::json!(" Current ")), ChildVersion::Latest(v) if v == "current")
+        );
+        assert!(
+            matches!(parse(serde_json::json!("newest")), ChildVersion::Latest(v) if v == "newest")
+        );
     }
 }
 
@@ -3025,13 +3186,26 @@ mod condition_tag_tests {
     #[test]
     fn the_tag_is_optional_and_still_written() {
         for (input, tag) in [
-            (json!({"op": "IS_DEFINED", "arguments": [{"valueType": "reference", "value": "data.x"}]}), "operation"),
-            (json!({"type": "operation", "op": "IS_DEFINED", "arguments": [{"valueType": "reference", "value": "data.x"}]}), "operation"),
+            (
+                json!({"op": "IS_DEFINED", "arguments": [{"valueType": "reference", "value": "data.x"}]}),
+                "operation",
+            ),
+            (
+                json!({"type": "operation", "op": "IS_DEFINED", "arguments": [{"valueType": "reference", "value": "data.x"}]}),
+                "operation",
+            ),
             (json!({"valueType": "immediate", "value": true}), "value"),
-            (json!({"type": "value", "valueType": "immediate", "value": true}), "value"),
+            (
+                json!({"type": "value", "valueType": "immediate", "value": true}),
+                "value",
+            ),
         ] {
             let condition = parse(input.clone()).unwrap_or_else(|e| panic!("{input}: {e}"));
-            assert_eq!(serde_json::to_value(&condition).unwrap()["type"], tag, "{input}");
+            assert_eq!(
+                serde_json::to_value(&condition).unwrap()["type"],
+                tag,
+                "{input}"
+            );
         }
     }
 
@@ -3073,9 +3247,15 @@ mod condition_tag_tests {
     #[test]
     fn malformed_conditions_say_what_is_missing() {
         let error = parse(json!({"value": "data.x"})).unwrap_err();
-        assert!(error.contains("`op` (an operation) or `valueType`"), "{error}");
+        assert!(
+            error.contains("`op` (an operation) or `valueType`"),
+            "{error}"
+        );
         let error = parse(json!({"op": "EQ", "type": "value", "arguments": []})).unwrap_err();
-        assert!(error.contains("its `type` must be \"operation\""), "{error}");
+        assert!(
+            error.contains("its `type` must be \"operation\""),
+            "{error}"
+        );
         let error = parse(json!({"op": "NOPE", "arguments": []})).unwrap_err();
         assert!(error.contains("NOPE"), "{error}");
         let error = parse(json!(true)).unwrap_err();

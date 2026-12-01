@@ -3482,22 +3482,22 @@ mod tests {
             "steps": {
                 "start": {
                     "stepType": "Agent", "id": "start", "name": "Start",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 },
                 "left": {
                     "stepType": "Agent", "id": "left", "name": "Left",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 0, "retryDelay": 1000
                 },
                 "right": {
                     "stepType": "Agent", "id": "right", "name": "Right",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 0, "retryDelay": 1000
                 },
                 "join": {
                     "stepType": "Agent", "id": "join", "name": "Join",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 }
             },
@@ -3527,13 +3527,13 @@ mod tests {
             "steps": {
                 "fetch": {
                     "stepType": "Agent", "id": "fetch", "name": "Fetch",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 },
                 "note": { "stepType": "Log", "id": "note", "level": "info", "message": "noted" },
                 "store": {
                     "stepType": "Agent", "id": "store", "name": "Store",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 }
             },
@@ -3564,17 +3564,17 @@ mod tests {
             "steps": {
                 "start": {
                     "stepType": "Agent", "id": "start", "name": "Start",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 },
                 "left": {
                     "stepType": "Agent", "id": "left", "name": "Left",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 },
                 "right": {
                     "stepType": "Agent", "id": "right", "name": "Right",
-                    "agentId": "utils", "capabilityId": "random-double",
+                    "agentId": "testkit", "capabilityId": "random-double",
                     "maxRetries": 1, "retryDelay": 1000
                 }
             },
@@ -3744,7 +3744,7 @@ mod tests {
                         "steps": {
                             "retry": {
                                 "stepType": "Agent", "id": "retry",
-                                "agentId": "utils", "capabilityId": "return-input",
+                                "agentId": "testkit", "capabilityId": "return-input",
                                 "inputMapping": {}
                             },
                             "item_finish": {"stepType": "Finish", "id": "item_finish"}
@@ -3771,16 +3771,16 @@ mod tests {
             "durable": true,
             "steps": {
                 "start": {
-                    "stepType": "Agent", "id": "start", "agentId": "utils",
+                    "stepType": "Agent", "id": "start", "agentId": "testkit",
                     "capabilityId": "return-input", "maxRetries": 0,
                     "inputMapping": {"value": {"valueType": "immediate", "value": "start"}}
                 },
                 "retry": {
-                    "stepType": "Agent", "id": "retry", "agentId": "utils",
+                    "stepType": "Agent", "id": "retry", "agentId": "testkit",
                     "capabilityId": "return-input", "inputMapping": {}
                 },
                 "safe": {
-                    "stepType": "Agent", "id": "safe", "agentId": "utils",
+                    "stepType": "Agent", "id": "safe", "agentId": "testkit",
                     "capabilityId": "return-input", "maxRetries": 0, "inputMapping": {}
                 },
                 "finish": {"stepType": "Finish", "id": "finish"}
@@ -4348,7 +4348,7 @@ mod tests {
                 { "fromStep": "parse_alias", "toStep": "finish" }
               ],
               "steps": {
-                "now_ts": { "id": "now_ts", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {} },
+                "now_ts": { "id": "now_ts", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {} },
                 "finish": { "id": "finish", "stepType": "Finish", "inputMapping": { "ts": { "value": "steps.now_ts.outputs", "valueType": "reference" } } }
               }
             }"##,
@@ -4395,7 +4395,7 @@ mod handler_step_on_error_tests {
     }
     fn agent(id: &str) -> String {
         format!(
-            r##""{id}": {{ "id": "{id}", "stepType": "Agent", "agentId": "utils", "capabilityId": "get-current-iso-datetime", "inputMapping": {{}} }}"##
+            r##""{id}": {{ "id": "{id}", "stepType": "Agent", "agentId": "testkit", "capabilityId": "get-current-iso-datetime", "inputMapping": {{}} }}"##
         )
     }
     fn finish(id: &str) -> String {
@@ -4723,7 +4723,7 @@ mod handler_step_on_error_tests {
                 "tool_agent": {
                     "stepType": "Agent",
                     "id": "tool_agent",
-                    "agentId": "utils",
+                    "agentId": "testkit",
                     "capabilityId": "return-input",
                     "inputMapping": {}
                 },
@@ -4781,7 +4781,7 @@ mod handler_step_on_error_tests {
                     "stepType": "Agent",
                     "id": "tool_agent",
                     "name": "echo",
-                    "agentId": "utils",
+                    "agentId": "testkit",
                     "capabilityId": "return-input",
                     "inputMapping": {}
                 },
@@ -4851,7 +4851,7 @@ mod handler_step_on_error_tests {
     fn agent_source_conditioned_edges_with_two_defaults_rejected() {
         let graph: ExecutionGraph = serde_json::from_value(serde_json::json!({
             "steps": {
-                "echo": { "stepType": "Agent", "id": "echo", "agentId": "utils",
+                "echo": { "stepType": "Agent", "id": "echo", "agentId": "testkit",
                     "capabilityId": "return-input", "inputMapping": {} },
                 "finish_a": { "stepType": "Finish", "id": "finish_a" },
                 "finish_b": { "stepType": "Finish", "id": "finish_b" },

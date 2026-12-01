@@ -1013,7 +1013,7 @@ async fn a_lost_result_checkpoint_replays_with_the_continuation() -> anyhow::Res
     assert_eq!(parked_at(&first), PROBE_WAKE_AT);
     // Fail only the save of the step's result (its lookup is a read).
     *host.checkpoint_fault.lock().unwrap() = Some(CheckpointFault {
-        pattern: r#"["once-probe","pause","pause"]]"#.into(),
+        pattern: r#"[[],"pause"]]"#.into(),
         write: true,
         skip: 0,
         remaining: 1,

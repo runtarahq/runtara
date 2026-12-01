@@ -162,6 +162,17 @@ pub async fn import_csv(
     .await
     .map_err(import_error_to_response)?;
 
+    if result.affected_rows > 0 {
+        crate::api::handlers::object_model::emit_table_changed(
+            &state,
+            &tenant_id,
+            &schema_name,
+            None,
+            &[],
+        )
+        .await;
+    }
+
     Ok((StatusCode::OK, Json(result)))
 }
 
@@ -203,37 +214,46 @@ async fn extract_csv_and_config(
     }
 }
 
+fn bad_request_error(code: &str, message: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "success": false,
+            "error": code,
+            "code": code,
+            "message": message.into(),
+        })),
+    )
+}
+
 /// Extract CSV bytes from a multipart form upload (for preview).
 async fn extract_csv_from_multipart(
     request: Request,
 ) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
     let mut multipart = Multipart::from_request(request, &()).await.map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Invalid multipart request: {}", e)})),
+        bad_request_error(
+            "invalid_multipart",
+            format!("Invalid multipart request: {}", e),
         )
     })?;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Failed to read multipart field: {}", e)})),
+        bad_request_error(
+            "invalid_multipart",
+            format!("Failed to read multipart field: {}", e),
         )
     })? {
         if field.name() == Some("file") {
             let data = field.bytes().await.map_err(|e| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"success": false, "error": format!("Failed to read file: {}", e)})),
-                )
+                bad_request_error("invalid_file", format!("Failed to read file: {}", e))
             })?;
             return Ok(data.to_vec());
         }
     }
 
-    Err((
-        StatusCode::BAD_REQUEST,
-        Json(json!({"success": false, "error": "Missing 'file' field in multipart request"})),
+    Err(bad_request_error(
+        "missing_file",
+        "Missing 'file' field in multipart request",
     ))
 }
 
@@ -243,26 +263,14 @@ async fn extract_csv_from_json_preview(
 ) -> Result<Vec<u8>, (StatusCode, Json<Value>)> {
     let body = axum::body::to_bytes(request.into_body(), 50 * 1024 * 1024)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"success": false, "error": format!("Failed to read body: {}", e)})),
-            )
-        })?;
+        .map_err(|e| bad_request_error("invalid_body", format!("Failed to read body: {}", e)))?;
 
-    let json_req: CsvPreviewJsonRequest = serde_json::from_slice(&body).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Invalid JSON: {}", e)})),
-        )
-    })?;
+    let json_req: CsvPreviewJsonRequest = serde_json::from_slice(&body)
+        .map_err(|e| bad_request_error("invalid_json", format!("Invalid JSON: {}", e)))?;
 
-    BASE64.decode(&json_req.data).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Invalid base64: {}", e)})),
-        )
-    })
+    BASE64
+        .decode(&json_req.data)
+        .map_err(|e| bad_request_error("invalid_base64", format!("Invalid base64: {}", e)))
 }
 
 /// Extract CSV bytes and config from multipart (for import).
@@ -270,9 +278,9 @@ async fn extract_csv_and_config_from_multipart(
     request: Request,
 ) -> Result<(Vec<u8>, CsvImportConfig), (StatusCode, Json<Value>)> {
     let mut multipart = Multipart::from_request(request, &()).await.map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Invalid multipart request: {}", e)})),
+        bad_request_error(
+            "invalid_multipart",
+            format!("Invalid multipart request: {}", e),
         )
     })?;
 
@@ -280,33 +288,24 @@ async fn extract_csv_and_config_from_multipart(
     let mut config: Option<CsvImportConfig> = None;
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Failed to read multipart field: {}", e)})),
+        bad_request_error(
+            "invalid_multipart",
+            format!("Failed to read multipart field: {}", e),
         )
     })? {
         match field.name() {
             Some("file") => {
                 let data = field.bytes().await.map_err(|e| {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"success": false, "error": format!("Failed to read file: {}", e)})),
-                    )
+                    bad_request_error("invalid_file", format!("Failed to read file: {}", e))
                 })?;
                 csv_data = Some(data.to_vec());
             }
             Some("config") => {
                 let text = field.text().await.map_err(|e| {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"success": false, "error": format!("Failed to read config: {}", e)})),
-                    )
+                    bad_request_error("invalid_config", format!("Failed to read config: {}", e))
                 })?;
                 config = Some(serde_json::from_str(&text).map_err(|e| {
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"success": false, "error": format!("Invalid config JSON: {}", e)})),
-                    )
+                    bad_request_error("invalid_config_json", format!("Invalid config JSON: {}", e))
                 })?);
             }
             _ => {}
@@ -314,16 +313,13 @@ async fn extract_csv_and_config_from_multipart(
     }
 
     let csv_data = csv_data.ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": "Missing 'file' field in multipart request"})),
-        )
+        bad_request_error("missing_file", "Missing 'file' field in multipart request")
     })?;
 
     let config = config.ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": "Missing 'config' field in multipart request"})),
+        bad_request_error(
+            "missing_config",
+            "Missing 'config' field in multipart request",
         )
     })?;
 
@@ -336,26 +332,14 @@ async fn extract_csv_and_config_from_json(
 ) -> Result<(Vec<u8>, CsvImportConfig), (StatusCode, Json<Value>)> {
     let body = axum::body::to_bytes(request.into_body(), 50 * 1024 * 1024)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"success": false, "error": format!("Failed to read body: {}", e)})),
-            )
-        })?;
+        .map_err(|e| bad_request_error("invalid_body", format!("Failed to read body: {}", e)))?;
 
-    let json_req: CsvImportJsonRequest = serde_json::from_slice(&body).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Invalid JSON: {}", e)})),
-        )
-    })?;
+    let json_req: CsvImportJsonRequest = serde_json::from_slice(&body)
+        .map_err(|e| bad_request_error("invalid_json", format!("Invalid JSON: {}", e)))?;
 
-    let csv_data = BASE64.decode(&json_req.data).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": format!("Invalid base64: {}", e)})),
-        )
-    })?;
+    let csv_data = BASE64
+        .decode(&json_req.data)
+        .map_err(|e| bad_request_error("invalid_base64", format!("Invalid base64: {}", e)))?;
 
     let config = CsvImportConfig {
         column_mapping: json_req.column_mapping,
@@ -375,19 +359,27 @@ fn service_error_to_response(err: ServiceError) -> (StatusCode, Json<Value>) {
     match err {
         ServiceError::ValidationError(msg) => (
             StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
+            Json(
+                json!({"success": false, "error": "validation_error", "code": "validation_error", "message": msg}),
+            ),
         ),
         ServiceError::NotFound(msg) => (
             StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
+            Json(
+                json!({"success": false, "error": "not_found", "code": "not_found", "message": msg}),
+            ),
         ),
         ServiceError::Conflict(msg) => (
             StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
+            Json(
+                json!({"success": false, "error": "conflict", "code": "conflict", "message": msg}),
+            ),
         ),
         ServiceError::DatabaseError(msg) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
+            Json(
+                json!({"success": false, "error": "internal_error", "code": "internal_error", "message": msg}),
+            ),
         ),
     }
 }
@@ -397,10 +389,14 @@ fn import_error_to_response(err: CsvImportError) -> (StatusCode, Json<Value>) {
         CsvImportError::Service(service_err) => service_error_to_response(service_err),
         CsvImportError::Validation(validation_err) => (
             StatusCode::BAD_REQUEST,
-            Json(
-                serde_json::to_value(validation_err)
-                    .unwrap_or_else(|_| json!({"success": false, "error": "Validation failed"})),
-            ),
+            Json(serde_json::to_value(validation_err).unwrap_or_else(|_| {
+                json!({
+                    "success": false,
+                    "error": "validation_error",
+                    "code": "validation_error",
+                    "message": "Validation failed"
+                })
+            })),
         ),
     }
 }

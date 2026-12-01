@@ -41,6 +41,7 @@ use crate::persistence::{
 #[derive(Default)]
 struct Store {
     input_requests: HashMap<(String, String), crate::persistence::inputs::InputRequest>,
+    input_batch_receipts: HashMap<(String, String), crate::persistence::inputs::InputBatchReceipt>,
     input_parks: HashMap<String, inputs::InputPark>,
     invocation_leases: HashMap<String, (crate::persistence::invocations::InvocationLease, bool)>,
     /// The lease whose execution gave up the root through an owned transition,
@@ -78,6 +79,10 @@ struct Store {
     run_state: HashMap<String, crate::persistence::run_state::RunStateRecord>,
     /// The state write log: `(instance_id, operation_id)` pairs applied.
     run_state_writes: std::collections::HashSet<(String, String)>,
+    /// Ordered patches for `run_state_writes` so retry truncation can rebuild `run_state`.
+    run_state_write_log: Vec<(String, String, crate::persistence::run_state::StatePatch)>,
+    /// Archived step attempts recorded across retries.
+    step_attempts: Vec<crate::persistence::StepAttemptRecord>,
     /// Stands in for a sequence: the only monotonic id source a store without
     /// one has to invent.
     next_id: i64,
@@ -120,7 +125,25 @@ impl Store {
         self.events.push(stored);
     }
 
+    /// Stamp a checkpoint write strictly after every existing checkpoint on
+    /// this instance so back-to-back writes inside one clock tick preserve
+    /// write order instead of falling back to lexicographical id tie-breaks.
+    fn next_checkpoint_timestamp(&self, instance_id: &str) -> DateTime<Utc> {
+        let now = Utc::now();
+        let max_existing = self
+            .checkpoints
+            .iter()
+            .filter(|c| c.instance_id == instance_id)
+            .map(|c| c.created_at)
+            .max();
+        match max_existing {
+            Some(prev) if now <= prev => prev + chrono::Duration::microseconds(1),
+            _ => now,
+        }
+    }
+
     fn upsert_checkpoint(&mut self, instance_id: &str, checkpoint_id: &str, state: &[u8]) {
+        let stamp = self.next_checkpoint_timestamp(instance_id);
         if let Some(existing) = self
             .checkpoints
             .iter_mut()
@@ -129,14 +152,14 @@ impl Store {
             existing.state = state.to_vec();
             // A refresh restamps: the trait dates a checkpoint by when its
             // state was written, and `list_checkpoints` pages on that field.
-            existing.created_at = Utc::now();
+            existing.created_at = stamp;
             return;
         }
         self.checkpoints.push(CheckpointRecord {
             instance_id: instance_id.to_string(),
             checkpoint_id: checkpoint_id.to_string(),
             state: state.to_vec(),
-            created_at: Utc::now(),
+            created_at: stamp,
         });
     }
 
@@ -351,6 +374,11 @@ impl Store {
     }
 }
 
+/// Synthetic non-truncatable `operation_id` used to preserve `carryStateForward`
+/// baseline state across `prepare_retry_from_step`.
+pub const BASELINE_STATE_OPERATION_ID: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// A `Persistence` implementation backed by process memory.
 #[derive(Default)]
 pub struct InMemoryPersistence {
@@ -364,6 +392,48 @@ impl InMemoryPersistence {
     /// An empty store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Seed initial `carryStateForward` baseline state for an instance that has
+    /// not written state yet, recording a non-truncatable baseline write row so
+    /// `prepare_retry_from_step` preserves carried keys.
+    pub fn seed_carried_state(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        carried: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), CoreError> {
+        let mut store = self.store.lock().unwrap();
+        let matches = store
+            .instances
+            .get(instance_id)
+            .is_some_and(|inst| inst.tenant_id == tenant_id);
+        if !matches {
+            return Err(CoreError::InstanceNotFound {
+                instance_id: instance_id.to_string(),
+            });
+        }
+        if store.run_state.contains_key(instance_id) {
+            return Ok(());
+        }
+        let patch = crate::persistence::run_state::StatePatch::from_object(&carried);
+        store.run_state.insert(
+            instance_id.to_owned(),
+            crate::persistence::run_state::RunStateRecord {
+                state: carried,
+                updated_at: Utc::now(),
+            },
+        );
+        store.run_state_writes.insert((
+            instance_id.to_owned(),
+            BASELINE_STATE_OPERATION_ID.to_owned(),
+        ));
+        store.run_state_write_log.push((
+            instance_id.to_owned(),
+            BASELINE_STATE_OPERATION_ID.to_owned(),
+            patch,
+        ));
+        Ok(())
     }
 
     /// Test hook: forget a parked waiter's wake as a crash before its stamp
@@ -472,6 +542,7 @@ fn prune_instance(store: &mut Store, id: &str) -> bool {
     // a terminal run never replays.
     let n = store.run_state_writes.len();
     store.run_state_writes.retain(|(inst, _)| inst != id);
+    store.run_state_write_log.retain(|(inst, _, _)| inst != id);
     note(n, store.run_state_writes.len());
     if let Some(instance) = store.instances.get_mut(id)
         && instance.input.take().is_some()
@@ -610,6 +681,8 @@ impl Persistence for InMemoryPersistence {
                 recovery_attempts: 0,
                 recovery_marker: None,
                 parent: None,
+                retried_at: None,
+                retried_from_step: None,
             },
         );
         Ok(true)
@@ -674,6 +747,8 @@ impl Persistence for InMemoryPersistence {
                 recovery_attempts: 0,
                 recovery_marker: None,
                 parent: Some(parent.clone()),
+                retried_at: None,
+                retried_from_step: None,
             },
         );
         Ok(true)
@@ -861,12 +936,13 @@ impl Persistence for InMemoryPersistence {
         {
             return Ok(CheckpointWrite::Existing(existing.state.clone()));
         }
+        let stamp = store.next_checkpoint_timestamp(instance_id);
         store.instance_mut(instance_id)?.checkpoint_id = Some(checkpoint_id.to_string());
         store.checkpoints.push(CheckpointRecord {
             instance_id: instance_id.to_string(),
             checkpoint_id: checkpoint_id.to_string(),
             state: state.to_vec(),
-            created_at: Utc::now(),
+            created_at: stamp,
         });
         store.collapse_checkpoints(instance_id, checkpoint_id);
         Ok(CheckpointWrite::Recorded)
@@ -1570,6 +1646,9 @@ impl Persistence for InMemoryPersistence {
             store
                 .run_state_writes
                 .retain(|(instance, _)| instance != id);
+            store
+                .run_state_write_log
+                .retain(|(instance, _, _)| instance != id);
             store.invocation_leases.remove(id);
         }
         Ok(deleted)
@@ -1672,6 +1751,423 @@ impl Persistence for InMemoryPersistence {
             }
         }
         Ok(claimed)
+    }
+
+    async fn prepare_retry_from_step(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        plan: &crate::persistence::RetryTruncationPlan,
+        vocabulary: &EventVocabulary,
+    ) -> Result<crate::persistence::RetryPrepareOutcome, CoreError> {
+        use std::collections::{HashMap, HashSet};
+
+        if plan.from_step < 1 {
+            return Err(CoreError::ValidationError {
+                field: "fromStep".into(),
+                message: "fromStep must be >= 1".into(),
+            });
+        }
+
+        let mut store = self.store.lock().unwrap();
+        let instance = store
+            .instances
+            .get(instance_id)
+            .filter(|inst| inst.tenant_id == tenant_id)
+            .ok_or_else(|| CoreError::InstanceNotFound {
+                instance_id: instance_id.to_string(),
+            })?;
+        if instance.status != CoreInstanceStatus::Failed {
+            return Err(CoreError::InvalidInstanceState {
+                instance_id: instance_id.to_string(),
+                expected: "failed".to_string(),
+                actual: format!("{:?}", instance.status).to_lowercase(),
+            });
+        }
+
+        let target_steps: HashSet<&str> = plan.target_step_ids.iter().map(String::as_str).collect();
+        let use_scopes = !plan.target_step_scopes.is_empty();
+        let target_scopes = &plan.target_step_scopes;
+        let mut state_ops: HashSet<String> = plan
+            .state_operation_ids
+            .iter()
+            .filter(|op| op.as_str() != BASELINE_STATE_OPERATION_ID)
+            .cloned()
+            .collect();
+
+        // Build scope ancestry map from all events on this instance so child scopes
+        // opened by a target root step (e.g., Split / While / EmbedWorkflow) are
+        // identified and truncated alongside the root step.
+        // Only `scope_enter` / `scope_exit` events record the scope's own container
+        // `step_id`; child step events record the child step executing inside the scope.
+        let mut scope_parent: HashMap<String, Option<String>> = HashMap::new();
+        let mut scope_step: HashMap<String, String> = HashMap::new();
+        for ev in store.events.iter().filter(|e| e.instance_id == instance_id) {
+            if let Some(json) = payload_json(ev)
+                && let Some(scope_id) = json.get("scope_id").and_then(|v| v.as_str())
+            {
+                let parent = json
+                    .get("parent_scope_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                scope_parent.entry(scope_id.to_string()).or_insert(parent);
+                if matches!(ev.subtype.as_deref(), Some("scope_enter" | "scope_exit"))
+                    && let Some(step_id) = json
+                        .get(vocabulary.correlation_key())
+                        .or_else(|| json.get("step_id"))
+                        .and_then(|v| v.as_str())
+                {
+                    scope_step
+                        .entry(scope_id.to_string())
+                        .or_insert_with(|| step_id.to_string());
+                }
+            }
+        }
+        let is_target_scope = |scope_id: &str| -> bool {
+            if use_scopes {
+                return target_scopes.iter().any(|t| {
+                    checkpoint_scope::scope_id_passes_through_target(
+                        scope_id,
+                        t,
+                        Some(&scope_parent),
+                        Some(&scope_step),
+                    )
+                });
+            }
+            let mut cur = Some(scope_id.to_string());
+            let mut hops = 0;
+            while let Some(id) = cur {
+                if hops > 64 {
+                    break;
+                }
+                hops += 1;
+                let parent = scope_parent.get(&id).and_then(|p| p.clone());
+                if parent.is_none() {
+                    return scope_step
+                        .get(&id)
+                        .is_some_and(|sid| target_steps.contains(sid.as_str()));
+                }
+                if scope_step
+                    .get(&id)
+                    .is_some_and(|sid| target_steps.contains(sid.as_str()))
+                {
+                    return true;
+                }
+                cur = parent;
+            }
+            false
+        };
+        let is_scoped_record_target = |step_id: &str, scope_id: Option<&str>| -> bool {
+            if !use_scopes {
+                return target_steps.contains(step_id) || scope_id.is_some_and(is_target_scope);
+            }
+            match scope_id {
+                None => target_scopes
+                    .iter()
+                    .any(|t| t.step_id == step_id && t.loop_path.is_empty()),
+                Some(sid) => target_scopes.iter().any(|t| {
+                    (t.step_id == step_id
+                        && !t.loop_path.is_empty()
+                        && checkpoint_scope::scope_id_matches_loop_path(
+                            sid,
+                            &t.loop_path,
+                            Some(&scope_parent),
+                            Some(&scope_step),
+                        ))
+                        || checkpoint_scope::scope_id_passes_through_target(
+                            sid,
+                            t,
+                            Some(&scope_parent),
+                            Some(&scope_step),
+                        )
+                }),
+            }
+        };
+        let is_checkpoint_target = |cid: &str| -> bool {
+            if use_scopes {
+                checkpoint_scope::checkpoint_matches_targets(cid, target_scopes)
+            } else {
+                checkpoint_scope::root_step_id(cid)
+                    .is_some_and(|sid| target_steps.contains(sid.as_str()))
+            }
+        };
+
+        // 1. Archive existing paired step records for target steps before truncating events.
+        let paired = pair_records(&store, instance_id, vocabulary);
+        let mut archived_attempts = 0usize;
+        let is_manual_retry = store
+            .instances
+            .get(instance_id)
+            .is_some_and(|inst| inst.retried_at.is_some());
+        for rec in paired {
+            let matches_target = plan.from_step == 1
+                || is_scoped_record_target(rec.correlation_id.as_str(), rec.scope_id.as_deref());
+            if !matches_target {
+                continue;
+            }
+            let next_attempt = store
+                .step_attempts
+                .iter()
+                .filter(|a| {
+                    a.instance_id == instance_id
+                        && a.step_id == rec.correlation_id
+                        && a.scope_id == rec.scope_id
+                })
+                .map(|a| a.attempt)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let status_str = match rec.status {
+                PairedRecordStatus::Completed => "completed",
+                PairedRecordStatus::Failed => "failed",
+                PairedRecordStatus::Running => "failed",
+            };
+            let effective_error = rec.error.clone().or_else(|| {
+                let outputs = rec.outputs.as_ref()?;
+                if outputs
+                    .get(vocabulary.error_flag_key())
+                    .and_then(|v| v.as_bool())
+                    != Some(true)
+                {
+                    return None;
+                }
+                Some(
+                    outputs
+                        .get(vocabulary.error_key())
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            serde_json::json!(format!(
+                                "Output reported {}=true",
+                                vocabulary.error_flag_key()
+                            ))
+                        }),
+                )
+            });
+            let error_text = effective_error.as_ref().map(|e| {
+                e.as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| e.to_string())
+            });
+            store
+                .step_attempts
+                .push(crate::persistence::StepAttemptRecord {
+                    instance_id: instance_id.to_string(),
+                    step_id: rec.correlation_id,
+                    scope_id: rec.scope_id,
+                    parent_scope_id: rec.parent_scope_id,
+                    step_name: rec.label,
+                    step_type: rec.kind,
+                    attempt: next_attempt,
+                    status: status_str.to_string(),
+                    started_at: rec.started_at,
+                    completed_at: rec.completed_at,
+                    duration_ms: rec.duration_ms,
+                    waited_ms_before: None,
+                    manual: is_manual_retry,
+                    error: error_text,
+                });
+            archived_attempts += 1;
+        }
+
+        // 2. Truncate checkpoints belonging to target_step_ids (or all when from_step == 1),
+        // and collect SHA-256 operation IDs for any deleted `state` / `state-local` checkpoints.
+        store.checkpoints.retain(|cp| {
+            if cp.instance_id != instance_id {
+                return true;
+            }
+            let doomed = plan.from_step == 1 || is_checkpoint_target(&cp.checkpoint_id);
+            if doomed && checkpoint_scope::is_state_checkpoint_kind(&cp.checkpoint_id) {
+                let op_id = checkpoint_scope::state_operation_id_hash(&cp.checkpoint_id);
+                if op_id != BASELINE_STATE_OPERATION_ID {
+                    state_ops.insert(op_id);
+                }
+            }
+            !doomed
+        });
+        let remaining_checkpoint_id = store
+            .checkpoints
+            .iter()
+            .filter(|cp| cp.instance_id == instance_id)
+            .max_by(|a, b| {
+                a.created_at
+                    .cmp(&b.created_at)
+                    .then_with(|| a.checkpoint_id.cmp(&b.checkpoint_id))
+            })
+            .map(|cp| cp.checkpoint_id.clone());
+
+        // 3. Truncate paired debug events / scope events belonging to target_step_ids.
+        let paired_subtypes = [vocabulary.start_subtype(), vocabulary.end_subtype()];
+        store.events.retain(|ev| {
+            if ev.instance_id != instance_id {
+                return true;
+            }
+            let is_step_or_scope = ev.subtype.as_deref().is_some_and(|s| {
+                paired_subtypes.contains(&s) || s == "scope_enter" || s == "scope_exit"
+            });
+            if !is_step_or_scope {
+                return true;
+            }
+            if plan.from_step == 1 {
+                return false;
+            }
+            let Some(json) = payload_json(ev) else {
+                return true;
+            };
+            let ev_step_id = json
+                .get(vocabulary.correlation_key())
+                .or_else(|| json.get("step_id"))
+                .and_then(|v| v.as_str());
+            let ev_scope_id = json.get("scope_id").and_then(|v| v.as_str());
+            let ev_parent_scope_id = json.get("parent_scope_id").and_then(|v| v.as_str());
+            if use_scopes {
+                let direct_match =
+                    ev_step_id.is_some_and(|sid| is_scoped_record_target(sid, ev_scope_id));
+                let scope_match = ev_scope_id.is_some_and(is_target_scope);
+                let parent_match = ev_parent_scope_id.is_some_and(is_target_scope);
+                !(direct_match || scope_match || parent_match)
+            } else {
+                let step_match = ev_step_id.is_some_and(|sid| target_steps.contains(sid));
+                let scope_match = ev_scope_id.is_some_and(is_target_scope);
+                let parent_match = ev_parent_scope_id.is_some_and(is_target_scope);
+                !(step_match || scope_match || parent_match)
+            }
+        });
+
+        // 4. Truncate instance_state_writes for target SetState steps (or all non-baseline
+        // writes when from_step == 1) and rebuild run_state.
+        let mut deleted_any = false;
+        if plan.from_step == 1 {
+            store.run_state_writes.retain(|(iid, op)| {
+                if iid == instance_id && op != BASELINE_STATE_OPERATION_ID {
+                    deleted_any = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            store
+                .run_state_write_log
+                .retain(|(iid, op, _)| !(iid == instance_id && op != BASELINE_STATE_OPERATION_ID));
+        } else if !state_ops.is_empty() {
+            store.run_state_writes.retain(|(iid, op)| {
+                if iid == instance_id
+                    && op != BASELINE_STATE_OPERATION_ID
+                    && state_ops.contains(op.as_str())
+                {
+                    deleted_any = true;
+                    false
+                } else {
+                    true
+                }
+            });
+            store.run_state_write_log.retain(|(iid, op, _)| {
+                !(iid == instance_id
+                    && op != BASELINE_STATE_OPERATION_ID
+                    && state_ops.contains(op.as_str()))
+            });
+        }
+        if deleted_any || plan.from_step == 1 {
+            let mut rebuilt = serde_json::Map::new();
+            let mut has_remaining = false;
+            for (iid, _, patch) in &store.run_state_write_log {
+                if iid == instance_id {
+                    has_remaining = true;
+                    patch.apply_to(&mut rebuilt);
+                }
+            }
+            if has_remaining {
+                store.run_state.insert(
+                    instance_id.to_string(),
+                    crate::persistence::run_state::RunStateRecord {
+                        state: rebuilt,
+                        updated_at: Utc::now(),
+                    },
+                );
+            } else {
+                store.run_state.remove(instance_id);
+            }
+        }
+
+        // 5. Clear continuations, parks, signals, and target waits / input requests.
+        store
+            .agent_continuations
+            .retain(|(iid, _), _| iid != instance_id);
+        store.input_parks.remove(instance_id);
+        store.signals.remove(instance_id);
+        store.custom_signals.retain(|(iid, cid), _| {
+            if iid != instance_id {
+                return true;
+            }
+            if plan.from_step == 1 {
+                return false;
+            }
+            !is_checkpoint_target(cid)
+        });
+        store.input_requests.retain(|(iid, _), req| {
+            if iid != instance_id {
+                return true;
+            }
+            if plan.from_step == 1 {
+                return false;
+            }
+            !is_checkpoint_target(&req.spec.signal_id)
+        });
+        store.instance_waits.retain(|(waiter, wait_id), _| {
+            if waiter != instance_id {
+                return true;
+            }
+            if plan.from_step == 1 {
+                return false;
+            }
+            !is_checkpoint_target(wait_id)
+        });
+
+        // 6. Reset instance status to Suspended with ManualResume so LaunchKind::Resume
+        // can re-enqueue it without violating single-instance/image bindings.
+        let inst = store.instances.get_mut(instance_id).unwrap();
+        inst.status = CoreInstanceStatus::Suspended;
+        inst.wake_reason = Some(crate::domain::WakeReason::ManualResume);
+        inst.termination_reason = None;
+        inst.exit_code = None;
+        inst.error = None;
+        inst.output = None;
+        inst.finished_at = None;
+        inst.sleep_until = None;
+        inst.checkpoint_id = remaining_checkpoint_id.clone();
+        inst.recovery_attempts = 0;
+        inst.recovery_marker = None;
+        inst.retried_at = Some(plan.retried_at);
+        inst.retried_from_step = Some(plan.from_step);
+        store.revoke_inactive_execution(instance_id);
+
+        Ok(crate::persistence::RetryPrepareOutcome {
+            checkpoint_id: remaining_checkpoint_id,
+            retried_at: plan.retried_at,
+            archived_attempts,
+        })
+    }
+
+    async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<crate::persistence::StepAttemptRecord>, CoreError> {
+        let store = self.store.lock().unwrap();
+        if !store
+            .instances
+            .get(instance_id)
+            .is_some_and(|i| i.tenant_id == tenant_id)
+        {
+            return Err(CoreError::InstanceNotFound {
+                instance_id: instance_id.to_string(),
+            });
+        }
+        Ok(store
+            .step_attempts
+            .iter()
+            .filter(|a| a.instance_id == instance_id)
+            .cloned()
+            .collect())
     }
 }
 
@@ -1919,14 +2415,14 @@ mod tests {
         for id in ["run", "other"] {
             backend.register_instance(id, "collapse").await.unwrap();
         }
-        let split = v2("split", json!([]), json!(["s"]));
+        let split = v2("split", json!([]), json!([[], "s"]));
         let inside: Vec<String> = (0..3)
-            .map(|i| v2("agent", json!([["Split", "s", i]]), json!(["u", "c", "x"])))
+            .map(|i| v2("agent", json!([["Split", "s", i]]), json!([[], "x"])))
             .chain([format!("{split}::attempt::1")])
             .collect();
         let outside = [
-            v2("agent", json!([]), json!(["u", "c", "a"])),
-            v2("agent", json!([["Split", "s2", 0]]), json!(["u", "c", "x"])),
+            v2("agent", json!([]), json!([[], "a"])),
+            v2("agent", json!([["Split", "s2", 0]]), json!([[], "x"])),
             "wf::agent::u::c::x::[0]".to_string(),
         ];
         for id in inside.iter().chain(&outside) {
@@ -2401,5 +2897,797 @@ mod tests {
             subtypes.contains(&"step_debug_start"),
             "a foreign vocabulary must not sweep the DSL's own subtypes"
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_retry_from_step_truncates_from_step_and_archives_attempts() {
+        use crate::persistence::RetryTruncationPlan;
+
+        let backend = InMemoryPersistence::new();
+        backend.register_instance("inst", "t").await.unwrap();
+        let vocabulary = foreign_vocabulary();
+
+        let cp1 = r#"runtara:v2:["agent","wf",[],null,[[],"step-1"]]"#;
+        let cp2 = r#"runtara:v2:["agent","wf",[],null,[[],"step-2"]]"#;
+        backend.save_checkpoint("inst", cp1, b"cp1").await.unwrap();
+        backend.save_checkpoint("inst", cp2, b"cp2").await.unwrap();
+        append(
+            &backend,
+            "unit_open",
+            serde_json::json!({"unit_id": "step-1", "flavour": "step", "caption": "S1"}),
+        )
+        .await;
+        append(
+            &backend,
+            "unit_close",
+            serde_json::json!({"unit_id": "step-1", "produced": {"ok": true}}),
+        )
+        .await;
+        append(
+            &backend,
+            "unit_open",
+            serde_json::json!({"unit_id": "step-2", "flavour": "step", "caption": "S2"}),
+        )
+        .await;
+        append(
+            &backend,
+            "unit_close",
+            serde_json::json!({"unit_id": "step-2", "trouble": "boom", "_broke": true}),
+        )
+        .await;
+
+        backend
+            .update_instance_status("inst", CoreInstanceStatus::Failed, None)
+            .await
+            .unwrap();
+
+        let err = backend
+            .prepare_retry_from_step(
+                "other-tenant",
+                "inst",
+                &RetryTruncationPlan {
+                    from_step: 2,
+                    target_step_ids: vec!["step-2".into()],
+                    target_step_scopes: vec![],
+                    state_operation_ids: vec![],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InstanceNotFound { .. }));
+
+        let outcome = backend
+            .prepare_retry_from_step(
+                "t",
+                "inst",
+                &RetryTruncationPlan {
+                    from_step: 2,
+                    target_step_ids: vec!["step-2".into()],
+                    target_step_scopes: vec![],
+                    state_operation_ids: vec![],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.checkpoint_id.as_deref(), Some(cp1));
+        assert_eq!(outcome.archived_attempts, 1);
+
+        // Non-failed instance must now be rejected.
+        let non_failed = backend
+            .prepare_retry_from_step(
+                "t",
+                "inst",
+                &RetryTruncationPlan {
+                    from_step: 2,
+                    target_step_ids: vec!["step-2".into()],
+                    target_step_scopes: vec![],
+                    state_operation_ids: vec![],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(non_failed, CoreError::InvalidInstanceState { .. }));
+
+        // Step 2 checkpoint removed, step 1 preserved.
+        let cps = backend
+            .list_checkpoints("inst", None, 10, 0, None, None)
+            .await
+            .unwrap();
+        assert_eq!(cps.len(), 1);
+        assert_eq!(cps[0].checkpoint_id, cp1);
+
+        // Archived attempt recorded for step-2, and step-2 live paired record removed.
+        let attempts = backend.list_step_attempts("t", "inst").await.unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].step_id, "step-2");
+        assert_eq!(attempts[0].status, "failed");
+        assert_eq!(attempts[0].error.as_deref(), Some("boom"));
+
+        let paired = backend
+            .list_paired_records(
+                "inst",
+                &vocabulary,
+                &ListPairedRecordsFilter::default(),
+                50,
+                0,
+            )
+            .await
+            .unwrap();
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired[0].correlation_id, "step-1");
+
+        let inst = backend.get_instance_meta("inst").await.unwrap().unwrap();
+        assert_eq!(inst.status, CoreInstanceStatus::Suspended);
+        assert_eq!(inst.checkpoint_id.as_deref(), Some(cp1));
+        assert_eq!(inst.retried_from_step, Some(2));
+        assert!(inst.retried_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn prepare_retry_from_step_extracts_error_from_output_envelope() {
+        use crate::domain::EventType;
+        use crate::persistence::{EventRecord, RetryTruncationPlan};
+
+        let backend = InMemoryPersistence::new();
+        backend.register_instance("inst-err", "t").await.unwrap();
+        backend
+            .update_instance_status("inst-err", CoreInstanceStatus::Running, None)
+            .await
+            .unwrap();
+        let vocabulary = foreign_vocabulary();
+        backend
+            .insert_event(&EventRecord {
+                id: None,
+                instance_id: "inst-err".to_string(),
+                event_type: EventType::Custom,
+                checkpoint_id: None,
+                payload: Some(
+                    serde_json::to_vec(&serde_json::json!({
+                        "unit_id": "s1",
+                        "flavour": "Agent",
+                        "caption": "Step 1",
+                    }))
+                    .unwrap(),
+                ),
+                created_at: Utc::now(),
+                subtype: Some("unit_open".to_string()),
+            })
+            .await
+            .unwrap();
+        backend
+            .insert_event(&EventRecord {
+                id: None,
+                instance_id: "inst-err".to_string(),
+                event_type: EventType::Custom,
+                checkpoint_id: None,
+                payload: Some(
+                    serde_json::to_vec(&serde_json::json!({
+                        "unit_id": "s1",
+                        "produced": {
+                            "_broke": true,
+                            "trouble": { "message": "HTTP 502 upstream" }
+                        }
+                    }))
+                    .unwrap(),
+                ),
+                created_at: Utc::now(),
+                subtype: Some("unit_close".to_string()),
+            })
+            .await
+            .unwrap();
+        backend
+            .update_instance_status("inst-err", CoreInstanceStatus::Failed, None)
+            .await
+            .unwrap();
+
+        backend
+            .prepare_retry_from_step(
+                "t",
+                "inst-err",
+                &RetryTruncationPlan {
+                    from_step: 1,
+                    target_step_ids: vec!["s1".to_string()],
+                    target_step_scopes: vec![],
+                    state_operation_ids: vec![],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap();
+
+        let attempts = backend.list_step_attempts("t", "inst-err").await.unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].status, "failed");
+        assert!(
+            attempts[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("HTTP 502 upstream")),
+            "expected extracted _error envelope message, got {:?}",
+            attempts[0].error
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_retry_from_step_truncates_looped_state_checkpoints_and_preserves_carried_baseline()
+     {
+        use crate::persistence::RetryTruncationPlan;
+        use crate::persistence::run_state::{RunState, StatePatch, StateWrite};
+
+        let backend = InMemoryPersistence::new();
+        backend.register_instance("inst-carry", "t").await.unwrap();
+        backend
+            .update_instance_status("inst-carry", CoreInstanceStatus::Running, None)
+            .await
+            .unwrap();
+
+        // Seed carryStateForward baseline before any step runs.
+        let baseline = serde_json::json!({"cursor": "abc", "count": 10})
+            .as_object()
+            .unwrap()
+            .clone();
+        backend
+            .seed_carried_state("t", "inst-carry", baseline)
+            .unwrap();
+
+        // Step 2: looped SetState inside While loop writes via checkpoint key + apply_state.
+        let loop_state_cp = r#"runtara:v2:["state","wf",[],[["While","loop",0]],[[],"loop_set"]]"#
+            .replace(", ", ",");
+        let loop_state_op = checkpoint_scope::state_operation_id_hash(&loop_state_cp);
+        backend
+            .save_checkpoint("inst-carry", &loop_state_cp, b"{}")
+            .await
+            .unwrap();
+        let patch2 = StatePatch::from_object(
+            serde_json::json!({"stage": "looped", "count": 99})
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(
+            backend
+                .apply_state("t", "inst-carry", &loop_state_op, &patch2)
+                .await
+                .unwrap(),
+            StateWrite::Applied
+        );
+
+        backend
+            .update_instance_status("inst-carry", CoreInstanceStatus::Failed, None)
+            .await
+            .unwrap();
+
+        let vocabulary = foreign_vocabulary();
+        // Notice state_operation_ids is intentionally empty — truncation of the looped
+        // state write is derived from the deleted `state` checkpoint belonging to `"loop"`.
+        backend
+            .prepare_retry_from_step(
+                "t",
+                "inst-carry",
+                &RetryTruncationPlan {
+                    from_step: 2,
+                    target_step_ids: vec!["loop".to_string()],
+                    target_step_scopes: vec![],
+                    state_operation_ids: vec![],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap();
+
+        // Baseline keys must survive, while looped step 2 keys must be reverted!
+        let st = backend
+            .get_state("t", "inst-carry")
+            .await
+            .unwrap()
+            .expect("baseline state must survive retry truncation");
+        assert_eq!(st.state.get("cursor"), Some(&serde_json::json!("abc")));
+        assert_eq!(st.state.get("count"), Some(&serde_json::json!(10)));
+        assert!(!st.state.contains_key("stage"));
+
+        // Re-running the looped SetState step after retry must apply cleanly (not Replayed).
+        backend
+            .update_instance_status("inst-carry", CoreInstanceStatus::Running, None)
+            .await
+            .unwrap();
+        let patch2_retry = StatePatch::from_object(
+            serde_json::json!({"stage": "retried-ok", "count": 42})
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(
+            backend
+                .apply_state("t", "inst-carry", &loop_state_op, &patch2_retry)
+                .await
+                .unwrap(),
+            StateWrite::Applied
+        );
+        let st2 = backend.get_state("t", "inst-carry").await.unwrap().unwrap();
+        assert_eq!(st2.state.get("cursor"), Some(&serde_json::json!("abc")));
+        assert_eq!(
+            st2.state.get("stage"),
+            Some(&serde_json::json!("retried-ok"))
+        );
+        assert_eq!(st2.state.get("count"), Some(&serde_json::json!(42)));
+    }
+
+    #[tokio::test]
+    async fn prepare_retry_from_step_from_step_1_clears_unlisted_loop_state_writes_preserving_baseline()
+     {
+        use crate::persistence::RetryTruncationPlan;
+        use crate::persistence::run_state::{RunState, StatePatch, StateWrite};
+
+        let backend = InMemoryPersistence::new();
+        backend
+            .register_instance("inst-carry-s1", "t")
+            .await
+            .unwrap();
+        backend
+            .update_instance_status("inst-carry-s1", CoreInstanceStatus::Running, None)
+            .await
+            .unwrap();
+
+        let baseline = serde_json::json!({"cursor": "c1", "keep": true})
+            .as_object()
+            .unwrap()
+            .clone();
+        backend
+            .seed_carried_state("t", "inst-carry-s1", baseline)
+            .unwrap();
+
+        // Published looped SetState writes directly via apply_state with NO checkpoint row.
+        let unlisted_loop_op =
+            checkpoint_scope::state_operation_id_hash("runtara:v2:unlisted_loop_set_state");
+        let mutated_patch = StatePatch::from_object(
+            serde_json::json!({"cursor": "mutated_by_loop", "extra": 99})
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(
+            backend
+                .apply_state("t", "inst-carry-s1", &unlisted_loop_op, &mutated_patch)
+                .await
+                .unwrap(),
+            StateWrite::Applied
+        );
+
+        backend
+            .update_instance_status("inst-carry-s1", CoreInstanceStatus::Failed, None)
+            .await
+            .unwrap();
+
+        let vocabulary = foreign_vocabulary();
+        backend
+            .prepare_retry_from_step(
+                "t",
+                "inst-carry-s1",
+                &RetryTruncationPlan {
+                    from_step: 1,
+                    target_step_ids: vec!["loop".to_string()],
+                    target_step_scopes: vec![],
+                    state_operation_ids: vec![],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap();
+
+        // Baseline must be restored and unlisted loop mutation cleared.
+        let st = backend
+            .get_state("t", "inst-carry-s1")
+            .await
+            .unwrap()
+            .expect("baseline state must be restored on from_step=1");
+        assert_eq!(st.state.get("cursor"), Some(&serde_json::json!("c1")));
+        assert_eq!(st.state.get("keep"), Some(&serde_json::json!(true)));
+        assert!(!st.state.contains_key("extra"));
+
+        // Re-applying the same operation ID after retry must return Applied, NOT Replayed!
+        backend
+            .update_instance_status("inst-carry-s1", CoreInstanceStatus::Running, None)
+            .await
+            .unwrap();
+        let retry_patch =
+            StatePatch::from_object(serde_json::json!({"cursor": "c2"}).as_object().unwrap());
+        assert_eq!(
+            backend
+                .apply_state("t", "inst-carry-s1", &unlisted_loop_op, &retry_patch)
+                .await
+                .unwrap(),
+            StateWrite::Applied
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_retry_from_step_preserves_root_step_when_subgraph_reuses_step_id() {
+        use crate::domain::EventType;
+        use crate::persistence::run_state::{RunState, StatePatch, StateWrite};
+        use crate::persistence::{EventRecord, RetryStepTarget, RetryTruncationPlan};
+
+        let backend = InMemoryPersistence::new();
+        backend.register_instance("inst-dup", "t").await.unwrap();
+        backend
+            .update_instance_status("inst-dup", CoreInstanceStatus::Running, None)
+            .await
+            .unwrap();
+
+        let vocabulary = foreign_vocabulary();
+        let start_sub = vocabulary.start_subtype().to_string();
+        let end_sub = vocabulary.end_subtype().to_string();
+        let corr = vocabulary.correlation_key().to_string();
+        let err_flag = vocabulary.error_flag_key().to_string();
+        let err_key = vocabulary.error_key().to_string();
+
+        // Step 1 (root): SetState "dup"
+        let root_cp = r#"runtara:v2:["state","wf-dup",[],null,[[],"dup"]]"#;
+        let root_op = checkpoint_scope::state_operation_id_hash(root_cp);
+        backend
+            .save_checkpoint("inst-dup", root_cp, b"{}")
+            .await
+            .unwrap();
+        assert_eq!(
+            backend
+                .apply_state(
+                    "t",
+                    "inst-dup",
+                    &root_op,
+                    &StatePatch::from_object(
+                        serde_json::json!({"root_val": "keep"}).as_object().unwrap()
+                    ),
+                )
+                .await
+                .unwrap(),
+            StateWrite::Applied
+        );
+        for (sub, extra) in [
+            (
+                &start_sub,
+                serde_json::json!({ &corr: "dup", "kind": "SetState" }),
+            ),
+            (
+                &end_sub,
+                serde_json::json!({ &corr: "dup", "kind": "SetState" }),
+            ),
+        ] {
+            backend
+                .insert_event(&EventRecord {
+                    id: None,
+                    instance_id: "inst-dup".into(),
+                    event_type: EventType::Custom,
+                    subtype: Some(sub.clone()),
+                    checkpoint_id: None,
+                    payload: Some(serde_json::to_vec(&extra).unwrap()),
+                    created_at: Utc::now(),
+                })
+                .await
+                .unwrap();
+        }
+
+        // Step 2 (root): Split "split_1"; Step 3 (inside split_1): SetState "dup" (failed)
+        let split_cp = r#"runtara:v2:["split","wf-dup",[],null,[[],"split_1"]]"#;
+        let loop_cp = r#"runtara:v2:["state","wf-dup",[],[["Split","split_1",0]],[[],"dup"]]"#;
+        let loop_op = checkpoint_scope::state_operation_id_hash(loop_cp);
+        backend
+            .save_checkpoint("inst-dup", split_cp, b"{}")
+            .await
+            .unwrap();
+        backend
+            .save_checkpoint("inst-dup", loop_cp, b"{}")
+            .await
+            .unwrap();
+        assert_eq!(
+            backend
+                .apply_state(
+                    "t",
+                    "inst-dup",
+                    &loop_op,
+                    &StatePatch::from_object(
+                        serde_json::json!({"loop_val": "drop"}).as_object().unwrap()
+                    ),
+                )
+                .await
+                .unwrap(),
+            StateWrite::Applied
+        );
+        for (sub, extra) in [
+            (
+                &start_sub,
+                serde_json::json!({ &corr: "split_1", "kind": "Split" }),
+            ),
+            (
+                &start_sub,
+                serde_json::json!({ &corr: "dup", "scope_id": "sc_split_1_0", "kind": "SetState" }),
+            ),
+            (
+                &end_sub,
+                serde_json::json!({
+                    &corr: "dup",
+                    "scope_id": "sc_split_1_0",
+                    "kind": "SetState",
+                    "outcomes": { &err_flag: true, &err_key: "loop dup boom" }
+                }),
+            ),
+        ] {
+            backend
+                .insert_event(&EventRecord {
+                    id: None,
+                    instance_id: "inst-dup".into(),
+                    event_type: EventType::Custom,
+                    subtype: Some(sub.clone()),
+                    checkpoint_id: None,
+                    payload: Some(serde_json::to_vec(&extra).unwrap()),
+                    created_at: Utc::now(),
+                })
+                .await
+                .unwrap();
+        }
+
+        backend
+            .update_instance_status("inst-dup", CoreInstanceStatus::Failed, None)
+            .await
+            .unwrap();
+
+        let outcome = backend
+            .prepare_retry_from_step(
+                "t",
+                "inst-dup",
+                &RetryTruncationPlan {
+                    from_step: 2,
+                    target_step_ids: vec!["dup".to_string(), "split_1".to_string()],
+                    target_step_scopes: vec![
+                        RetryStepTarget {
+                            step_id: "split_1".to_string(),
+                            loop_path: vec![],
+                        },
+                        RetryStepTarget {
+                            step_id: "dup".to_string(),
+                            loop_path: vec![("Split".to_string(), "split_1".to_string())],
+                        },
+                    ],
+                    state_operation_ids: vec![loop_op],
+                    retried_at: Utc::now(),
+                },
+                &vocabulary,
+            )
+            .await
+            .unwrap();
+
+        // Root step 1's checkpoint, state write, and events MUST remain intact.
+        assert_eq!(outcome.checkpoint_id.as_deref(), Some(root_cp));
+        let cps = backend
+            .list_checkpoints("inst-dup", None, 10, 0, None, None)
+            .await
+            .unwrap();
+        assert_eq!(cps.len(), 1);
+        assert_eq!(cps[0].checkpoint_id, root_cp);
+
+        let st = backend.get_state("t", "inst-dup").await.unwrap().unwrap();
+        assert_eq!(st.state.get("root_val"), Some(&serde_json::json!("keep")));
+        assert!(!st.state.contains_key("loop_val"));
+
+        // Only split_1 and scoped dup should be archived; root dup remains active.
+        let attempts = backend.list_step_attempts("t", "inst-dup").await.unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert!(
+            attempts
+                .iter()
+                .all(|a| !(a.step_id == "dup" && a.scope_id.is_none()))
+        );
+        assert!(
+            attempts
+                .iter()
+                .any(|a| a.step_id == "dup" && a.scope_id.as_deref() == Some("sc_split_1_0"))
+        );
+
+        let remaining_paired = backend
+            .list_paired_records("inst-dup", &vocabulary, &Default::default(), 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(remaining_paired.len(), 1);
+        assert_eq!(remaining_paired[0].correlation_id, "dup");
+        assert_eq!(remaining_paired[0].scope_id, None);
+    }
+
+    #[tokio::test]
+    async fn prepare_retry_from_step_preserves_prior_split_step_1_when_retrying_prefix_step() {
+        use crate::domain::EventType;
+        use crate::persistence::{EventRecord, RetryStepTarget, RetryTruncationPlan};
+
+        for with_scope_enter in [false, true] {
+            let backend = InMemoryPersistence::new();
+            let inst_id = if with_scope_enter {
+                "inst-prefix-ctx"
+            } else {
+                "inst-prefix-no-ctx"
+            };
+            backend.register_instance(inst_id, "t").await.unwrap();
+            backend
+                .update_instance_status(inst_id, CoreInstanceStatus::Running, None)
+                .await
+                .unwrap();
+
+            let vocabulary = foreign_vocabulary();
+            let start_sub = vocabulary.start_subtype().to_string();
+            let end_sub = vocabulary.end_subtype().to_string();
+            let corr = vocabulary.correlation_key().to_string();
+            let err_flag = vocabulary.error_flag_key().to_string();
+            let err_key = vocabulary.error_key().to_string();
+
+            // Step 1: Split "step_1" with child "x" inside scope "sc_step_1_0"
+            if with_scope_enter {
+                backend
+                    .insert_event(&EventRecord {
+                        id: None,
+                        instance_id: inst_id.into(),
+                        event_type: EventType::Custom,
+                        subtype: Some("scope_enter".to_string()),
+                        checkpoint_id: None,
+                        payload: Some(
+                            serde_json::to_vec(&serde_json::json!({
+                                "scope_id": "sc_step_1_0",
+                                "parent_scope_id": null,
+                                "step_id": "step_1",
+                            }))
+                            .unwrap(),
+                        ),
+                        created_at: Utc::now(),
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            let split_cp = r#"runtara:v2:["split","wf-prefix",[],null,[[],"step_1"]]"#;
+            let child_cp = r#"runtara:v2:["state","wf-prefix",[],[["Split","step_1",0]],[[],"x"]]"#;
+            backend
+                .save_checkpoint(inst_id, child_cp, b"{}")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            backend
+                .save_checkpoint(inst_id, split_cp, b"{}")
+                .await
+                .unwrap();
+
+            for (sub, extra) in [
+                (
+                    &start_sub,
+                    serde_json::json!({ &corr: "step_1", "kind": "Split" }),
+                ),
+                (
+                    &start_sub,
+                    serde_json::json!({ &corr: "x", "scope_id": "sc_step_1_0", "kind": "SetState" }),
+                ),
+                (
+                    &end_sub,
+                    serde_json::json!({ &corr: "x", "scope_id": "sc_step_1_0", "kind": "SetState" }),
+                ),
+                (
+                    &end_sub,
+                    serde_json::json!({ &corr: "step_1", "kind": "Split" }),
+                ),
+                // Step 2: SetState "step" (failed)
+                (
+                    &start_sub,
+                    serde_json::json!({ &corr: "step", "kind": "SetState" }),
+                ),
+                (
+                    &end_sub,
+                    serde_json::json!({
+                        &corr: "step",
+                        "kind": "SetState",
+                        "outcomes": { &err_flag: true, &err_key: "step 2 failed" }
+                    }),
+                ),
+            ] {
+                backend
+                    .insert_event(&EventRecord {
+                        id: None,
+                        instance_id: inst_id.into(),
+                        event_type: EventType::Custom,
+                        subtype: Some(sub.clone()),
+                        checkpoint_id: None,
+                        payload: Some(serde_json::to_vec(&extra).unwrap()),
+                        created_at: Utc::now(),
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            backend
+                .update_instance_status(inst_id, CoreInstanceStatus::Failed, None)
+                .await
+                .unwrap();
+
+            let outcome = backend
+                .prepare_retry_from_step(
+                    "t",
+                    inst_id,
+                    &RetryTruncationPlan {
+                        from_step: 2,
+                        target_step_ids: vec!["step".to_string()],
+                        target_step_scopes: vec![RetryStepTarget {
+                            step_id: "step".to_string(),
+                            loop_path: vec![],
+                        }],
+                        state_operation_ids: vec![],
+                        retried_at: Utc::now(),
+                    },
+                    &vocabulary,
+                )
+                .await
+                .unwrap();
+
+            assert_eq!(outcome.archived_attempts, 1);
+            assert_eq!(outcome.checkpoint_id.as_deref(), Some(split_cp));
+
+            let attempts = backend.list_step_attempts("t", inst_id).await.unwrap();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].step_id, "step");
+            assert_eq!(attempts[0].scope_id, None);
+
+            let remaining_paired = backend
+                .list_paired_records(inst_id, &vocabulary, &Default::default(), 10, 0)
+                .await
+                .unwrap();
+            assert_eq!(remaining_paired.len(), 2);
+            assert!(
+                remaining_paired
+                    .iter()
+                    .any(|r| r.correlation_id == "step_1" && r.scope_id.is_none())
+            );
+            assert!(
+                remaining_paired.iter().any(
+                    |r| r.correlation_id == "x" && r.scope_id.as_deref() == Some("sc_step_1_0")
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn save_checkpoint_back_to_back_preserves_write_order_and_manual_tie_breaks_bytewise() {
+        let backend = InMemoryPersistence::new();
+        backend.register_instance("inst-order", "t").await.unwrap();
+        backend
+            .save_checkpoint("inst-order", "z-first", b"1")
+            .await
+            .unwrap();
+        backend
+            .save_checkpoint("inst-order", "a-second", b"2")
+            .await
+            .unwrap();
+
+        let cps = backend
+            .list_checkpoints("inst-order", None, 10, 0, None, None)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = cps.iter().map(|c| c.checkpoint_id.as_str()).collect();
+        assert_eq!(ids, ["a-second", "z-first"]);
+        assert!(cps[0].created_at > cps[1].created_at);
+
+        // When two checkpoints are explicitly forced to share the same
+        // `created_at`, tie-breaking falls back deterministically to bytewise id.
+        let shared = Utc::now();
+        {
+            let mut store = backend.store.lock().unwrap();
+            for cp in &mut store.checkpoints {
+                if cp.instance_id == "inst-order" {
+                    cp.created_at = shared;
+                }
+            }
+        }
+        let tied = backend
+            .list_checkpoints("inst-order", None, 10, 0, None, None)
+            .await
+            .unwrap();
+        let tied_ids: Vec<&str> = tied.iter().map(|c| c.checkpoint_id.as_str()).collect();
+        assert_eq!(tied_ids, ["z-first", "a-second"]);
     }
 }

@@ -83,6 +83,8 @@ pub async fn get_workflow_metrics(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(json!({
                             "success": false,
+                            "error": "internal_error",
+                            "code": "internal_error",
                             "message": format!("Failed to retrieve metrics: {}", e),
                             "data": null
                         })),
@@ -120,6 +122,8 @@ pub async fn get_workflow_metrics(
                         StatusCode::INTERNAL_SERVER_ERROR,
                         Json(json!({
                             "success": false,
+                            "error": "internal_error",
+                            "code": "internal_error",
                             "message": format!("Failed to retrieve metrics: {}", e),
                             "data": null
                         })),
@@ -175,6 +179,8 @@ pub async fn get_workflow_stats(
             StatusCode::NOT_FOUND,
             Json(json!({
                 "success": false,
+                "error": "not_found",
+                "code": "not_found",
                 "message": "No statistics found for this workflow",
                 "data": null
             })),
@@ -183,6 +189,8 @@ pub async fn get_workflow_stats(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to retrieve statistics: {}", e),
                 "data": null
             })),
@@ -219,6 +227,8 @@ pub async fn get_tenant_metrics(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "success": false,
+                "error": "service_unavailable",
+                "code": "service_unavailable",
                 "message": "Runtara environment not configured. Tenant metrics require runtara-environment connection.",
                 "data": null
             })),
@@ -280,6 +290,8 @@ pub async fn get_tenant_metrics(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to retrieve tenant metrics: {}", e),
                 "data": null
             })),
@@ -293,8 +305,50 @@ fn bad_request(message: String) -> (StatusCode, Json<Value>) {
         StatusCode::BAD_REQUEST,
         Json(json!({
             "success": false,
+            "error": "invalid_request",
+            "code": "invalid_request",
             "message": message,
             "data": null
         })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+
+    #[tokio::test]
+    async fn get_workflow_metrics_error_envelopes_include_error_code_and_message() {
+        let pool = PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+            .expect("lazy pool");
+
+        for granularity in [Some("hourly".to_string()), Some("daily".to_string()), None] {
+            let (status, Json(body)) = get_workflow_metrics(
+                crate::middleware::tenant_auth::OrgId("acme".to_string()),
+                State(pool.clone()),
+                Path("wf_1".to_string()),
+                Query(MetricsQuery {
+                    start_time: None,
+                    end_time: None,
+                    version: None,
+                    granularity,
+                }),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(body["success"], json!(false));
+            assert_eq!(body["error"], json!("internal_error"));
+            assert_eq!(body["code"], json!("internal_error"));
+            assert!(
+                body["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("Failed to retrieve metrics:"))
+            );
+            assert!(body["data"].is_null());
+        }
+    }
 }

@@ -49,6 +49,7 @@ mod edge_route;
 mod embed_retry;
 mod embed_workflow;
 mod error_step;
+mod journal;
 mod log;
 mod loop_deadline;
 mod mapping;
@@ -580,6 +581,9 @@ pub struct DirectCompilationResult {
     ///. Re-emit paths must thread this so
     /// the world/wac keep the phantom pool imports the module actually calls.
     pub parallel_pools: std::collections::BTreeMap<String, u32>,
+    /// The agents a dry-run build composes as the mock agent
+    /// ([`DryRunCompile`]); empty for every other build.
+    pub dry_run_mocked_agents: std::collections::BTreeSet<String>,
 }
 
 /// Compose a direct workflow logic component with prebuilt shared components.
@@ -634,10 +638,20 @@ fn compose_direct_workflow_in(
         components_dir,
         &result.component_artifacts.shared_components,
     )?;
+    // A dry-run build composes the mock agent in place of each mocked agent;
+    // only the agents it keeps real are resolved as agents.
+    let mocked = result.dry_run_mocked_agents.clone();
+    let real_components: Vec<_> = result
+        .component_artifacts
+        .agent_components
+        .iter()
+        .filter(|component| !mocked.contains(&component.agent_id))
+        .cloned()
+        .collect();
     let agent_components = resolve_agent_component_dependencies(
         components_dir,
         extra_component_dirs,
-        &result.component_artifacts.agent_components,
+        &real_components,
         &result.workflow_agents,
         &result.agent_capability_sites,
     )?;
@@ -664,7 +678,17 @@ fn compose_direct_workflow_in(
         .world_wit
         .contains(runtara_wit::api::PREFIX);
     let mut shared_components = shared_components;
-    let mut wac_source = result.component_artifacts.wac_source.clone();
+    let mut wac_source = if mocked.is_empty() {
+        result.component_artifacts.wac_source.clone()
+    } else {
+        let agents: Vec<String> = result
+            .component_artifacts
+            .agent_components
+            .iter()
+            .map(|component| component.agent_id.clone())
+            .collect();
+        super::component::emit_wac_with_mocks(&agents, &result.parallel_pools, &mocked)
+    };
     if entry || with_api {
         let mut adapters = if entry {
             super::component::WORKFLOW_API_ADAPTER_REQUIREMENTS.to_vec()
@@ -700,6 +724,22 @@ fn compose_direct_workflow_in(
     }
     for component in &agent_components {
         overrides.insert(component.package.clone(), component.wasm_path.clone());
+    }
+    if !mocked.is_empty() {
+        let mock_path = components_dir.join(DRY_RUN_MOCK_WASM);
+        let mock = crate::compile_fs::read(&mock_path).map_err(|error| {
+            component_error(format!(
+                "a dry run needs the mock agent at {}: {error}",
+                mock_path.display()
+            ))
+        })?;
+        for agent in &mocked {
+            let copy =
+                runtara_wit::dry_run::with_agent_id(&mock, agent).map_err(component_error)?;
+            let path = result.build_dir.join(format!("dry-run-mock-{agent}.wasm"));
+            crate::compile_fs::write(&path, &copy)?;
+            overrides.insert(dry_run_mock_package(agent), path);
+        }
     }
 
     let compose_start = Instant::now();
@@ -1050,6 +1090,241 @@ fn ensure_supported_production_workflow_abi_raw(
     }
 }
 
+/// A build for a dry run: the workflow compiled as deploy compiles it, but
+/// with every agent not in [`Self::real_agents`] composed as the mock agent
+/// (`runtara_dry_run_mock.wasm` in the components directory, copied per agent
+/// with the agent's id written into it). The mock agent imports
+/// `runtara:dry-run/mocks`, which only a dry run's host links, so a dry-run
+/// artifact does not run as a normal run.
+///
+/// The build also emits step events and runs Split bodies and futures groups
+/// branches one at a time: a dry run keys each mock by the step that started
+/// last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DryRunCompile {
+    /// Agents (canonical component ids, e.g. `http`) composed for real.
+    #[serde(default)]
+    pub real_agents: std::collections::BTreeSet<String>,
+}
+
+/// The mock agent's file in the components directory.
+pub const DRY_RUN_MOCK_WASM: &str = "runtara_dry_run_mock.wasm";
+
+/// The composition package a mocked agent's copy of the mock agent is known by.
+pub(crate) fn dry_run_mock_package(agent: &str) -> String {
+    format!("runtara:dry-run-mock-{agent}")
+}
+
+/// Compile a parsed DSL 4.0 [`runtara_dsl::lisp::LispWorkflow`] directly into
+/// a `workflow-logic.wasm` component without ever constructing a DSL 3.9 `ExecutionGraph`.
+pub fn compile_direct_lisp_workflow(
+    input: super::DirectLispCompilationInput,
+    abi: super::component::WorkflowRole,
+    omit_runtime: bool,
+) -> Result<DirectCompilationResult, DirectCompileError> {
+    compile_direct_lisp_workflow_with(input, abi, omit_runtime, None)
+}
+
+/// [`compile_direct_lisp_workflow`], for a dry run when `dry_run` is set
+/// ([`DryRunCompile`]): [`compose_direct_workflow`] then composes the mock
+/// agent in place of each agent it does not keep real.
+pub fn compile_direct_lisp_workflow_with(
+    input: super::DirectLispCompilationInput,
+    abi: super::component::WorkflowRole,
+    omit_runtime: bool,
+    dry_run: Option<&DryRunCompile>,
+) -> Result<DirectCompilationResult, DirectCompileError> {
+    let dry_run = dry_run.cloned();
+    #[cfg(target_os = "wasi")]
+    {
+        compile_direct_lisp_workflow_inner(input, abi, omit_runtime, dry_run)
+    }
+    #[cfg(not(target_os = "wasi"))]
+    {
+        let span = tracing::Span::current();
+        let memory = crate::compile_fs::current();
+        let stdlib = super::component::DirectStdlibMode::current();
+        let handle = std::thread::Builder::new()
+            .name("direct-lisp-compile".to_string())
+            .stack_size(DIRECT_COMPILE_STACK_SIZE)
+            .spawn(move || {
+                let _span = span.entered();
+                let compile =
+                    || compile_direct_lisp_workflow_inner(input, abi, omit_runtime, dry_run);
+                stdlib.scope(|| match memory {
+                    Some(memory) => crate::compile_fs::in_memory(memory, compile),
+                    None => compile(),
+                })
+            })
+            .map_err(DirectCompileError::Io)?;
+        match handle.join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}
+
+fn compile_direct_lisp_workflow_inner(
+    mut input: super::DirectLispCompilationInput,
+    abi: super::component::WorkflowRole,
+    omit_runtime_requested: bool,
+    dry_run: Option<DryRunCompile>,
+) -> Result<DirectCompilationResult, DirectCompileError> {
+    // A dry run follows the run by its step events.
+    input.track_events |= dry_run.is_some();
+    let agent_catalog = input.agent_catalog.as_deref();
+    let (lowered, omit_runtime) =
+        super::lisp_lower::with_sequential_effects(dry_run.is_some(), || {
+            super::lisp_lower::lower_lisp_workflow(
+                &input.workflow,
+                &input.child_workflows,
+                &input.agent_id_map,
+                agent_catalog,
+                input.track_events,
+                abi,
+                omit_runtime_requested,
+            )
+        })?;
+
+    let export_agent_id = match abi {
+        super::component::WorkflowRole::PublishedAgent => {
+            let slug = match input.agent_slug.as_deref() {
+                Some(slug) => {
+                    runtara_dsl::agent_meta::validate_workflow_slug(slug).map_err(|e| {
+                        DirectCompileError::Component(format!(
+                            "workflow slug {slug:?} is not a valid capability id: {e}"
+                        ))
+                    })?;
+                    slug.to_string()
+                }
+                None => runtara_dsl::agent_meta::generate_workflow_slug(
+                    &input.workflow.name,
+                    &input.workflow_id,
+                ),
+            };
+            Some(slug)
+        }
+        _ => None,
+    };
+
+    agent_suspend::check_sites(&lowered.manifest, omit_runtime, agent_catalog.is_some())?;
+    let manifest_json = lowered.manifest.to_canonical_json()?;
+    let support_json = serde_json::to_vec(&lowered.support_report)?;
+    let (wasm, parallel_pools) = emit_direct_artifact_with_plan(
+        &lowered.manifest,
+        &manifest_json,
+        &support_json,
+        lowered.run_plan,
+        input.track_events,
+        &input.workflow_id,
+        abi,
+        omit_runtime,
+        export_agent_id.as_deref(),
+    )?;
+    let wasm_checksum = sha256_hex(&wasm);
+    let support_report_checksum = sha256_hex(&support_json);
+    let has_connections = lowered.manifest.graph.agents.iter().any(|agent| {
+        agent
+            .connection_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty())
+            || agent.connection_ref.is_some()
+    });
+    let component_artifacts = super::component::emit_direct_component_artifacts_scoped(
+        &lowered.manifest.feature_summary.agent_ids,
+        abi,
+        omit_runtime,
+        export_agent_id.as_deref(),
+        &parallel_pools,
+        has_connections,
+        &lowered.manifest.suspending_agent_ids(),
+        lowered.manifest.has_operation_scoped_sites(),
+        super::plan::needs_cooperative_timers(&lowered.manifest),
+        super::manifest::needs_monotonic_clock(
+            &lowered.manifest.graph,
+            &lowered.manifest.child_workflows,
+        ),
+    )
+    .with_wait_instances(lowered.manifest.has_wait_for_instances())
+    .with_child_runs(lowered.manifest.has_child_runs())
+    .with_run_state(lowered.manifest.publishes_state())
+    .with_random(lowered.manifest.draws_random());
+
+    let build_dir = input.output_dir.join(format!(
+        "{}-v{}-direct",
+        sanitize_path_segment(&input.workflow_id),
+        input.version
+    ));
+    crate::compile_fs::create_dir_all(&build_dir)?;
+    crate::compile_fs::create_dir_all(build_dir.join("wit"))?;
+
+    let wasm_path = build_dir.join("workflow-logic.wasm");
+    let manifest_path = build_dir.join("manifest.json");
+    let support_report_path = build_dir.join("support-report.json");
+    let artifact_metadata_path = build_dir.join(DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME);
+    let world_wit_path = build_dir.join("wit/world.wit");
+    let wac_path = build_dir.join("workflow.wac");
+    let artifact_metadata = initial_artifact_metadata(InitialArtifactMetadataInput {
+        workflow_id: &input.workflow_id,
+        workflow_version: input.version,
+        source_checksum: input.source_checksum.as_deref(),
+        manifest_checksum: lowered.manifest.checksum(),
+        support_report_checksum: &support_report_checksum,
+        workflow_logic_checksum: &wasm_checksum,
+        workflow_logic_size: wasm.len(),
+        direct_abi_version: workflow_abi_version(abi),
+        entry_abi: workflow_abi_tag(abi),
+        workflow_agent_safety: &lowered.workflow_agent_safety,
+        component_artifacts: &component_artifacts,
+        child_workflows: &lowered.child_workflow_metadata,
+    });
+
+    crate::compile_fs::write(&wasm_path, &wasm)?;
+    crate::compile_fs::write(&manifest_path, &manifest_json)?;
+    crate::compile_fs::write(&support_report_path, &support_json)?;
+    write_artifact_metadata(&artifact_metadata_path, &artifact_metadata)?;
+    crate::compile_fs::write(&world_wit_path, &component_artifacts.world_wit)?;
+    crate::compile_fs::write(&wac_path, &component_artifacts.wac_source)?;
+
+    Ok(DirectCompilationResult {
+        workflow_agents: lowered.manifest.workflow_agent_ids(),
+        agent_capability_sites: lowered.manifest.agent_capability_sites(),
+        wasm_path,
+        workflow_logic_wasm_path: build_dir.join("workflow-logic.wasm"),
+        manifest_path,
+        support_report_path,
+        artifact_metadata_path,
+        world_wit_path,
+        wac_path,
+        build_dir,
+        wasm_size: wasm.len(),
+        wasm_checksum: wasm_checksum.clone(),
+        workflow_logic_wasm_size: wasm.len(),
+        workflow_logic_wasm_checksum: wasm_checksum,
+        composed_wasm_path: None,
+        composed_wasm_size: None,
+        composed_wasm_checksum: None,
+        manifest_checksum: lowered.manifest.checksum().to_string(),
+        support_report: lowered.support_report,
+        component_artifacts,
+        artifact_metadata,
+        omit_runtime,
+        parallel_pools,
+        dry_run_mocked_agents: dry_run
+            .map(|dry_run| {
+                lowered
+                    .manifest
+                    .feature_summary
+                    .agent_ids
+                    .iter()
+                    .filter(|agent| !dry_run.real_agents.contains(*agent))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default(),
+    })
+}
+
 /// [`compile_direct_workflow`] with an explicit [`super::component::WorkflowRole`].
 ///
 /// Production callers use [`compile_direct_workflow`], which compiles a root.
@@ -1228,7 +1503,8 @@ fn compile_direct_workflow_inner(
     )
     .with_wait_instances(manifest.has_wait_for_instances())
     .with_child_runs(manifest.has_child_runs())
-    .with_run_state(manifest.publishes_state());
+    .with_run_state(manifest.publishes_state())
+    .with_random(manifest.draws_random());
 
     let build_dir = input.output_dir.join(format!(
         "{}-v{}-direct",
@@ -1290,6 +1566,7 @@ fn compile_direct_workflow_inner(
         artifact_metadata,
         omit_runtime,
         parallel_pools,
+        dry_run_mocked_agents: std::collections::BTreeSet::new(),
     })
 }
 
@@ -1312,6 +1589,32 @@ fn emit_direct_artifact(
     omit_runtime: bool,
     export_agent_id: Option<&str>,
 ) -> Result<(Vec<u8>, std::collections::BTreeMap<String, u32>), DirectCompileError> {
+    let run_plan = direct_run_plan(manifest)?;
+    emit_direct_artifact_with_plan(
+        manifest,
+        manifest_json,
+        support_json,
+        run_plan,
+        track_events,
+        workflow_id,
+        abi,
+        omit_runtime,
+        export_agent_id,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_direct_artifact_with_plan(
+    manifest: &DirectWorkflowManifest,
+    manifest_json: &[u8],
+    support_json: &[u8],
+    run_plan: DirectRunPlan,
+    track_events: bool,
+    workflow_id: &str,
+    abi: super::component::WorkflowRole,
+    omit_runtime: bool,
+    export_agent_id: Option<&str>,
+) -> Result<(Vec<u8>, std::collections::BTreeMap<String, u32>), DirectCompileError> {
     let entry_id = super::component::entry_agent_id(abi, export_agent_id);
     let abi_json = serde_json::to_vec(&serde_json::json!({
         "abiVersion": DIRECT_WORKFLOW_INVOKE_ABI_VERSION,
@@ -1328,9 +1631,10 @@ fn emit_direct_artifact(
         "note": "every workflow exports capabilities.invoke(\"run\", input) -> result<outcome, error-info>; a published workflow-agent under its slug, a top-level run under the reserved entry id"
     }))?;
 
-    let (mut component, parallel_pools) = emit_direct_component(
+    let (mut component, parallel_pools) = emit_direct_component_with_plan(
         manifest,
         manifest_json,
+        run_plan,
         track_events,
         workflow_id,
         abi,
@@ -1353,19 +1657,25 @@ fn emit_direct_artifact(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_direct_component(
+fn emit_direct_component_with_plan(
     manifest: &DirectWorkflowManifest,
     manifest_json: &[u8],
+    run_plan: DirectRunPlan,
     track_events: bool,
     workflow_id: &str,
     abi: super::component::WorkflowRole,
     omit_runtime: bool,
     export_agent_id: Option<&str>,
 ) -> Result<(Vec<u8>, std::collections::BTreeMap<String, u32>), DirectCompileError> {
-    let core_config =
-        DirectCoreConfig::new_with_workflow_id(manifest, manifest_json, track_events, workflow_id)?
-            .with_abi(abi)
-            .with_omit_runtime(omit_runtime);
+    let core_config = DirectCoreConfig::new_with_run_plan(
+        manifest,
+        manifest_json,
+        run_plan,
+        track_events,
+        workflow_id,
+    )?
+    .with_abi(abi)
+    .with_omit_runtime(omit_runtime);
     // Parallel-split instance pools: each
     // pooled agent contributes phantom world imports (`…-par<n>`) that the wac
     // composition satisfies with extra instantiations of the SAME package.
@@ -1386,6 +1696,7 @@ fn emit_direct_component(
         manifest.has_wait_for_instances(),
         manifest.publishes_state(),
         manifest.has_child_runs(),
+        manifest.draws_random(),
     )?;
     let mut core_module = emit_direct_core_module(&resolve, world, &core_config)?;
     if abi == super::component::WorkflowRole::PublishedAgent {
@@ -1506,6 +1817,7 @@ fn build_direct_component_resolve_scoped(
         false,
         false,
         false,
+        false,
     )
 }
 
@@ -1527,6 +1839,7 @@ fn build_direct_component_resolve_with_waits(
     wait_instances: bool,
     run_state: bool,
     child_runs: bool,
+    draws_random: bool,
 ) -> Result<(Resolve, WorldId), DirectCompileError> {
     // Control sites need the scope without any suspending agent.
     let operation_scope = operation_scope || !suspending_agents.is_empty();
@@ -1611,6 +1924,9 @@ fn build_direct_component_resolve_with_waits(
     }
     if run_state {
         workflow_wit.push_str(&format!("    import {};\n", runtara_wit::api::STATE));
+    }
+    if draws_random {
+        workflow_wit.push_str(&format!("    import {};\n", runtara_wit::wasi::RANDOM));
     }
     for agent in agents {
         let interface = "capabilities";

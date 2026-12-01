@@ -1,0 +1,342 @@
+// Copyright (C) 2025 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Compile Runtara Lisp workflows against hierarchical `<ns>/<id>.wasm` + `.meta.json`
+//! agent directories into self-contained composed `workflow.wasm` components.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use runtara_dsl::agent_meta::{AgentCatalog, AgentInfo, canonical_agent_id};
+use runtara_dsl::lisp::{DiagnosticSeverity, parse_workflow, validate_workflow};
+use sha2::{Digest, Sha256};
+
+use crate::compile::{ChildDependency, NativeCompilationResult, WorkflowCompilerMode};
+use crate::direct_wasm::{
+    DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DirectLispCompilationInput, DirectStdlibMode,
+    WorkflowRole, compile_direct_lisp_workflow, compose_direct_workflow_with_extra_dirs,
+    default_lisp_variables, resolve_lisp_child_workflows, trusted_artifact_pins,
+};
+
+/// One discovered agent component under a hierarchical agents directory.
+#[derive(Debug, Clone)]
+pub struct DiscoveredLispAgent {
+    /// Dot-separated Lisp namespace (e.g. `common.utils`, `premium.shopify`, `my-agent`).
+    pub namespace: String,
+    /// Underlying canonical component ID matching the WIT export (e.g. `utils`, `shopify`).
+    pub component_id: String,
+    /// Path to the `.wasm` binary.
+    pub wasm_path: PathBuf,
+    /// Path to the sibling `.meta.json` file.
+    pub meta_path: PathBuf,
+    /// Parsed agent metadata with `id` normalized to `component_id`.
+    pub component_info: AgentInfo,
+    /// Parsed agent metadata with `id` normalized to `namespace`.
+    pub namespace_info: AgentInfo,
+}
+
+/// Options for compiling a Runtara Lisp workflow into a composed `workflow.wasm`.
+#[derive(Debug, Clone)]
+pub struct LispCompileOptions {
+    /// Directory where build artifacts and the composed `workflow.wasm` are written.
+    pub output_dir: PathBuf,
+    /// Directory containing shared runtime components (`runtara_workflow_stdlib.wasm`,
+    /// `runtara_api_component.wasm`, and their `.meta.json` sidecars).
+    pub runtime_components_dir: PathBuf,
+    /// One or more hierarchical agent directories (`<id>.wasm` or `<ns>/<id>.wasm` + `.meta.json`).
+    pub agents_dirs: Vec<PathBuf>,
+    /// Workflow identifier used in artifact metadata.
+    pub workflow_id: String,
+    /// Tenant identifier used in build layout.
+    pub tenant_id: String,
+    /// Workflow version number.
+    pub version: u32,
+    /// Enable debug step-event tracking.
+    pub track_events: bool,
+    /// Stdlib linking mode (`Fused` for self-contained artifacts, `Linked` for host-linked stdlib).
+    pub stdlib: Option<DirectStdlibMode>,
+}
+
+/// Discover all `<id>.wasm` + `<id>.meta.json` and `<ns>/<id>.wasm` + `<ns>/<id>.meta.json`
+/// pairs recursively across `dirs` (later dirs override earlier dirs on the same namespace).
+pub fn discover_lisp_agents(dirs: &[PathBuf]) -> Result<Vec<DiscoveredLispAgent>, String> {
+    let mut by_ns: BTreeMap<String, DiscoveredLispAgent> = BTreeMap::new();
+    for dir in dirs {
+        let mut seen = HashSet::new();
+        walk_agents_dir(dir, dir, &mut seen, &mut by_ns)?;
+    }
+    Ok(by_ns.into_values().collect())
+}
+
+fn walk_agents_dir(
+    root: &Path,
+    cur: &Path,
+    seen: &mut HashSet<String>,
+    out: &mut BTreeMap<String, DiscoveredLispAgent>,
+) -> Result<(), String> {
+    let entries =
+        fs::read_dir(cur).map_err(|e| format!("failed to read {}: {e}", cur.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("dir entry error in {}: {e}", cur.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            walk_agents_dir(root, &path, seen, out)?;
+            continue;
+        }
+        if path.extension().and_then(|s| s.to_str()) != Some("wasm") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if stem.starts_with("runtara_workflow_") || stem.starts_with("runtara_api_") {
+            continue;
+        }
+        let leaf_raw = stem.strip_prefix("runtara_agent_").unwrap_or(stem);
+        let component_id = canonical_agent_id(leaf_raw);
+
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        let mut segs: Vec<String> = rel
+            .parent()
+            .into_iter()
+            .flat_map(|p| p.components())
+            .filter_map(|c| match c {
+                std::path::Component::Normal(os) => os.to_str().map(canonical_agent_id),
+                _ => None,
+            })
+            .collect();
+        segs.push(component_id.clone());
+        let namespace = segs.join(".");
+
+        if !seen.insert(namespace.clone()) {
+            return Err(format!(
+                "duplicate agent namespace `{namespace}` inside {}",
+                root.display()
+            ));
+        }
+
+        let meta_path = path.with_extension("meta.json");
+        let meta_bytes = fs::read(&meta_path).map_err(|e| {
+            format!(
+                "agent `{namespace}`: missing sidecar metadata at {}: {e}",
+                meta_path.display()
+            )
+        })?;
+        let raw_info: AgentInfo = serde_json::from_slice(&meta_bytes).map_err(|e| {
+            format!(
+                "agent `{namespace}`: invalid metadata at {}: {e}",
+                meta_path.display()
+            )
+        })?;
+        let meta_canonical = canonical_agent_id(&raw_info.id);
+        if meta_canonical != component_id && meta_canonical != namespace {
+            return Err(format!(
+                "agent `{namespace}`: meta.id `{}` does not match `{component_id}` or `{namespace}`",
+                raw_info.id
+            ));
+        }
+
+        let mut component_info = raw_info.clone();
+        component_info.id = component_id.clone();
+        let mut namespace_info = raw_info;
+        namespace_info.id = namespace.clone();
+
+        out.insert(
+            namespace.clone(),
+            DiscoveredLispAgent {
+                namespace,
+                component_id,
+                wasm_path: path,
+                meta_path,
+                component_info,
+                namespace_info,
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Parse, validate, lower, and compile a Runtara Lisp workflow (plus optional embedded
+/// child `.rt` workflows) into a composed `workflow.wasm` artifact.
+pub fn compile_lisp_workflow(
+    source: &str,
+    child_lisp_sources: &HashMap<String, String>,
+    options: LispCompileOptions,
+) -> Result<NativeCompilationResult, String> {
+    let discovered = discover_lisp_agents(&options.agents_dirs)?;
+
+    let lisp_catalog = AgentCatalog::from_agents(
+        discovered
+            .iter()
+            .map(|a| a.namespace_info.clone())
+            .collect(),
+    );
+    let compiler_catalog = Arc::new(AgentCatalog::from_agents(
+        discovered
+            .iter()
+            .map(|a| a.component_info.clone())
+            .collect(),
+    ));
+    let agent_id_map: HashMap<String, String> = discovered
+        .iter()
+        .map(|a| (a.namespace.clone(), a.component_id.clone()))
+        .collect();
+
+    // Parse & validate root workflow.
+    let root_wf = parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
+    let root_diags = validate_workflow(&root_wf, Some(&lisp_catalog));
+    let root_errors: Vec<String> = root_diags
+        .iter()
+        .filter(|d| d.severity == DiagnosticSeverity::Error)
+        .map(ToString::to_string)
+        .collect();
+    if !root_errors.is_empty() {
+        return Err(format!(
+            "workflow validation failed:\n{}",
+            root_errors.join("\n")
+        ));
+    }
+
+    // Parse and validate any provided child `.rt` workflows directly (zero DSL 3.9).
+    let mut provided_children = HashMap::new();
+    for (child_id, child_src) in child_lisp_sources {
+        let cwf = parse_workflow(child_src)
+            .map_err(|d| format!("child workflow `{child_id}` parse error: {d}"))?;
+        let cdiags = validate_workflow(&cwf, Some(&lisp_catalog));
+        let cerrors: Vec<String> = cdiags
+            .iter()
+            .filter(|d| d.severity == DiagnosticSeverity::Error)
+            .map(ToString::to_string)
+            .collect();
+        if !cerrors.is_empty() {
+            return Err(format!(
+                "child workflow `{child_id}` validation failed:\n{}",
+                cerrors.join("\n")
+            ));
+        }
+        provided_children.insert(child_id.clone(), cwf);
+    }
+
+    let child_workflows = resolve_lisp_child_workflows(&root_wf, &provided_children)?;
+
+    // Stage shared runtime components + discovered hierarchical agents using the
+    // `runtara_agent_<snake>.wasm` naming expected by `direct_wasm` composition.
+    let stage_dir = options.output_dir.join("_lisp_component_stage");
+    fs::create_dir_all(&stage_dir)
+        .map_err(|e| format!("failed to create stage dir {}: {e}", stage_dir.display()))?;
+
+    stage_shared_runtime(&options.runtime_components_dir, &stage_dir)?;
+    for agent in &discovered {
+        let snake = agent.component_id.replace('-', "_");
+        let staged_wasm = stage_dir.join(format!("runtara_agent_{snake}.wasm"));
+        let staged_meta = stage_dir.join(format!("runtara_agent_{snake}.meta.json"));
+        stage_file(&agent.wasm_path, &staged_wasm)?;
+        stage_file(&agent.meta_path, &staged_meta)?;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(source.as_bytes());
+    let checksum = format!("{:x}", hasher.finalize());
+
+    let default_variables = default_lisp_variables(&root_wf);
+    let stdlib_mode = options.stdlib.unwrap_or_else(DirectStdlibMode::current);
+    let direct_input = DirectLispCompilationInput {
+        workflow_id: options.workflow_id,
+        version: options.version,
+        source_checksum: Some(checksum),
+        workflow: root_wf,
+        child_workflows,
+        agent_id_map,
+        output_dir: options.output_dir,
+        track_events: options.track_events,
+        agent_catalog: Some(compiler_catalog),
+        agent_slug: None,
+    };
+
+    stdlib_mode.scope(|| {
+        let mut direct_result =
+            compile_direct_lisp_workflow(direct_input, WorkflowRole::Root, false)
+                .map_err(|e| format!("compilation failed: {e}"))?;
+        compose_direct_workflow_with_extra_dirs(&mut direct_result, &stage_dir, &[])
+            .map_err(|e| format!("composition failed: {e}"))?;
+
+        let child_dependencies = direct_result
+            .artifact_metadata
+            .child_workflows
+            .iter()
+            .map(|c| ChildDependency {
+                step_id: c.step_id.clone(),
+                child_workflow_id: c.workflow_id.clone(),
+                child_version_requested: c.version_requested.clone(),
+                child_version_resolved: c.version_resolved,
+            })
+            .collect();
+        let package_size = [
+            "workflow-logic.wasm",
+            "manifest.json",
+            "support-report.json",
+            DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME,
+            "wit/world.wit",
+            "workflow.wac",
+        ]
+        .iter()
+        .filter_map(|rel| fs::metadata(direct_result.build_dir.join(rel)).ok())
+        .map(|m| m.len() as usize)
+        .sum();
+        let wasm_bytes = fs::read(&direct_result.wasm_path)
+            .map_err(|e| format!("failed to read composed wasm: {e}"))?;
+        let trusted_pins = trusted_artifact_pins(&wasm_bytes)
+            .map_err(|e| format!("failed to inspect trusted pins: {e}"))?
+            .into_iter()
+            .collect();
+
+        Ok(NativeCompilationResult {
+            binary_path: direct_result.wasm_path,
+            binary_size: direct_result.wasm_size,
+            binary_checksum: direct_result.wasm_checksum,
+            build_dir: direct_result.build_dir,
+            package_size,
+            child_dependencies,
+            default_variables,
+            compiler_mode: WorkflowCompilerMode::DirectWasm,
+            trusted_pins,
+        })
+    })
+}
+
+fn stage_shared_runtime(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
+    for base in [
+        "runtara_workflow_stdlib",
+        "runtara_api_component",
+        "runtara_workflow_api_run",
+    ] {
+        for ext in ["wasm", "meta.json"] {
+            let src = src_dir.join(format!("{base}.{ext}"));
+            if src.exists() {
+                let dst = dst_dir.join(format!("{base}.{ext}"));
+                stage_file(&src, &dst)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stage_file(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() || dst.symlink_metadata().is_ok() {
+        let _ = fs::remove_file(dst);
+    }
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(src, dst).is_ok() {
+            return Ok(());
+        }
+    }
+    fs::copy(src, dst).map(|_| ()).map_err(|e| {
+        format!(
+            "failed to stage {} -> {}: {e}",
+            src.display(),
+            dst.display()
+        )
+    })
+}

@@ -79,6 +79,67 @@ pub trait RunStateHost: Send + Sync {
     -> Result<Map<String, Value>, RunStateError>;
 }
 
+/// In-memory [`RunStateHost`] for ephemeral calls with no durable run behind
+/// them (e.g. WASM REPL evals). Starts with an optional initial snapshot and
+/// enforces per-`operation_id` idempotency without touching any database.
+#[derive(Default)]
+pub struct EphemeralRunStateHost {
+    state: std::sync::Mutex<Map<String, Value>>,
+    seen_ops: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+impl EphemeralRunStateHost {
+    pub fn new(initial: Map<String, Value>) -> Self {
+        Self {
+            state: std::sync::Mutex::new(initial),
+            seen_ops: std::sync::Mutex::default(),
+        }
+    }
+
+    pub fn snapshot(&self) -> Map<String, Value> {
+        self.state
+            .lock()
+            .expect("ephemeral run state poisoned")
+            .clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl RunStateHost for EphemeralRunStateHost {
+    async fn set(
+        &self,
+        _authority: &RunStateAuthority,
+        operation_id: &str,
+        patch: Map<String, Value>,
+    ) -> Result<(), RunStateError> {
+        {
+            let mut seen = self
+                .seen_ops
+                .lock()
+                .expect("ephemeral run state ops poisoned");
+            if !seen.insert(operation_id.to_owned()) {
+                return Ok(());
+            }
+        }
+        let mut state = self.state.lock().expect("ephemeral run state poisoned");
+        for (k, v) in patch {
+            if v.is_null() {
+                state.remove(&k);
+            } else {
+                state.insert(k, v);
+            }
+        }
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        _authority: &RunStateAuthority,
+    ) -> Result<Map<String, Value>, RunStateError> {
+        Ok(self.snapshot())
+    }
+}
+
 /// Prefix of a canonical v2 durable key.
 const DURABLE_KEY_V2_PREFIX: &str = "runtara:v2:";
 
@@ -89,7 +150,7 @@ pub const STATE_READ_KEY_KIND: &str = "state-read";
 
 /// The write identity of a SetState step: the operation hash of its canonical
 /// v2 `state` key (`runtara:v2:["state", workflow, namespace, loop-path,
-/// [step]]`), so it differs per loop iteration and is the same on every
+/// [scope, step]]`), so it differs per loop iteration and is the same on every
 /// replay. Fails closed on any other key.
 pub fn state_operation_id(key: &str) -> Result<String, String> {
     check_state_key(key, STATE_KEY_KIND)?;
@@ -125,7 +186,7 @@ fn check_state_key(key: &str, kind: &str) -> Result<(), String> {
         .filter(|parts| parts.len() == 5)
         .ok_or_else(malformed)?;
     let step = parts[4].as_array().and_then(|site| match site.as_slice() {
-        [Value::String(step)] if !step.is_empty() => Some(step),
+        [Value::Array(_), Value::String(step)] if !step.is_empty() => Some(step),
         _ => None,
     });
     if parts[0].as_str() != Some(kind) || step.is_none() {
@@ -153,13 +214,13 @@ mod tests {
 
     #[test]
     fn state_keys_hash_to_operation_ids() {
-        let a = key(serde_json::json!(["state", "root", [], [], ["set"]]));
+        let a = key(serde_json::json!(["state", "root", [], [], [[], "set"]]));
         let b = key(serde_json::json!([
             "state",
             "root",
             [],
             [["while", "loop", 1]],
-            ["set"]
+            [[], "set"]
         ]));
         let id = state_operation_id(&a).unwrap();
         assert_eq!(id.len(), 64);
@@ -177,10 +238,11 @@ mod tests {
                 "root",
                 [],
                 [],
-                ["set"]
+                [[], "set"]
             ])),
             key(serde_json::json!(["state", "root", [], [], []])),
-            key(serde_json::json!(["state", "root", [], [], ["a", "b"]])),
+            key(serde_json::json!(["state", "root", [], [], ["set"]])),
+            key(serde_json::json!(["state", "root", [], [], [[], "a", "b"]])),
             key(serde_json::json!(["state", "root", [], []])),
             key(serde_json::json!(["state-read", "root", [], [], ["get"]])),
             key(serde_json::json!([
@@ -188,9 +250,9 @@ mod tests {
                 "child",
                 [["child", "root", [], ["embed"]]],
                 [],
-                ["set"]
+                [[], "set"]
             ])),
-            "runtara:v2:[\"state\", \"root\", [], [], [\"set\"]]".to_string(),
+            "runtara:v2:[\"state\", \"root\", [], [], [[], \"set\"]]".to_string(),
         ] {
             assert!(state_operation_id(&bad).is_err(), "{bad}");
         }
@@ -198,16 +260,22 @@ mod tests {
 
     #[test]
     fn reads_take_a_get_state_key_of_the_outer_run() {
-        let read = key(serde_json::json!(["state-read", "root", [], [], ["get"]]));
+        let read = key(serde_json::json!([
+            "state-read",
+            "root",
+            [],
+            [],
+            [[], "get"]
+        ]));
         assert!(check_state_key(&read, STATE_READ_KEY_KIND).is_ok());
-        let write = key(serde_json::json!(["state", "root", [], [], ["set"]]));
+        let write = key(serde_json::json!(["state", "root", [], [], [[], "set"]]));
         assert!(check_state_key(&write, STATE_READ_KEY_KIND).is_err());
         let nested = key(serde_json::json!([
             "state-read",
             "child",
             [["child", "root", [], ["embed"]]],
             [],
-            ["get"]
+            [[], "get"]
         ]));
         assert!(
             check_state_key(&nested, STATE_READ_KEY_KIND)

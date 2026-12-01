@@ -3,7 +3,7 @@
 #
 # One parent, twenty children, half of them asleep:
 #
-#   1. PUBLISH — `maybe-sleep` sleeps (a durable Delay) when its input says
+#   1. PUBLISH — `maybe-sleep` sleeps (a durable `wf/delay`) when its input says
 #      so, and otherwise finishes at once. It may park, so its staged meta
 #      binds it to its version with `workflowRun.parks`.
 #   2. FAN OUT — a durable parent Splits twenty items over `maybe-sleep` with
@@ -14,7 +14,7 @@
 #   3. JOIN — every wake replays the Split, which finds the same twenty
 #      children (no duplicates), and the parent completes once all have ended,
 #      with each item's result in order.
-#   4. BRANCHES — a fan-out of two branches, each calling `maybe-sleep` to
+#   4. BRANCHES — two futures in one `let`, each calling `maybe-sleep` to
 #      sleep, starts both children before parking on the first, and finds
 #      the same two when it completes.
 #
@@ -93,14 +93,14 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"fan-out e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -191,58 +191,25 @@ print_step "1. Publish maybe-sleep, a workflow-agent that parks..."
 RESP=$(api_post /workflows/create '{"name":"Maybe Sleep","description":"fan-out e2e","slug":"maybe-sleep"}')
 CHILD_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${CHILD_ID}" ] || { print_error "child create failed: ${RESP}"; exit 1; }
-CHILD_GRAPH='{
-  "name": "Maybe Sleep",
-  "durable": true,
-  "steps": {
-    "check": {
-      "stepType": "Conditional",
-      "id": "check",
-      "condition": {
-        "type": "operation",
-        "op": "EQ",
-        "arguments": [
-          { "valueType": "reference", "value": "data.sleep" },
-          { "valueType": "immediate", "value": true }
-        ]
-      }
-    },
-    "nap": {
-      "stepType": "Delay",
-      "id": "nap",
-      "durationMs": { "valueType": "immediate", "value": '"${SLEEP_MS}"' }
-    },
-    "slept": {
-      "stepType": "Finish",
-      "id": "slept",
-      "inputMapping": {
-        "slept": { "valueType": "immediate", "value": true },
-        "item": { "valueType": "reference", "value": "data.item" }
-      }
-    },
-    "awake": {
-      "stepType": "Finish",
-      "id": "awake",
-      "inputMapping": {
-        "slept": { "valueType": "immediate", "value": false },
-        "item": { "valueType": "reference", "value": "data.item" }
-      }
-    }
-  },
-  "entryPoint": "check",
-  "executionPlan": [
-    { "fromStep": "check", "toStep": "nap", "label": "true" },
-    { "fromStep": "check", "toStep": "awake", "label": "false" },
-    { "fromStep": "nap", "toStep": "slept" }
-  ],
-  "variables": {},
-  "inputSchema": {
-    "item": { "type": "integer", "required": true },
-    "sleep": { "type": "boolean", "required": true }
-  },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${CHILD_ID}/update" "{\"executionGraph\": ${CHILD_GRAPH}}")
+CHILD_SOURCE=$(cat <<LISP
+(ns workflow.maybe-sleep
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Maybe Sleep"
+   :durable true
+   :inputs {:item {:type :integer :required true}
+            :sleep {:type :boolean :required true}}})
+
+(defn run [data]
+  (if (= (:sleep data) true)
+    (do
+      (wf/delay ${SLEEP_MS} {:id "nap"})
+      {:slept true :item (:item data)})
+    {:slept false :item (:item data)}))
+LISP
+)
+RESP=$(api_post "/workflows/${CHILD_ID}/update" "$(jq -nc --arg src "${CHILD_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "child update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${CHILD_ID}/publish-agent" "" 900)
@@ -258,58 +225,24 @@ echo "  maybe-sleep published; its version parks (workflowRun.parks) ✓"
 
 #-------------------------------------------------------------------------
 print_step "2. A parallel Split starts twenty children at once..."
-PARENT_GRAPH='{
-  "name": "Fan Out Maybe Sleep",
-  "durable": true,
-  "steps": {
-    "split": {
-      "stepType": "Split",
-      "id": "split",
-      "config": {
-        "value": { "valueType": "reference", "value": "data.items" },
-        "parallelism": 20,
-        "maxRetries": 0
-      },
-      "subgraph": {
-        "name": "Call Maybe Sleep",
-        "steps": {
-          "call": {
-            "stepType": "Agent",
-            "id": "call",
-            "agentId": "maybe-sleep",
-            "capabilityId": "run",
-            "maxRetries": 0,
-            "inputMapping": {
-              "item": { "valueType": "reference", "value": "data.item" },
-              "sleep": { "valueType": "reference", "value": "data.sleep" }
-            }
-          },
-          "done": {
-            "stepType": "Finish",
-            "id": "done",
-            "inputMapping": {
-              "item": { "valueType": "reference", "value": "steps.call.outputs.item" },
-              "slept": { "valueType": "reference", "value": "steps.call.outputs.slept" }
-            }
-          }
-        },
-        "entryPoint": "call",
-        "executionPlan": [{ "fromStep": "call", "toStep": "done" }]
-      }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": { "results": { "valueType": "reference", "value": "steps.split.outputs" } }
-    }
-  },
-  "entryPoint": "split",
-  "executionPlan": [{ "fromStep": "split", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": { "items": { "type": "array", "required": true } },
-  "outputSchema": {}
-}'
-PARENT_ID=$(create_and_compile "Fan Out Maybe Sleep" "${PARENT_GRAPH}")
+PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.fan-out-maybe-sleep
+  (:require [runtara.core :as wf]
+            [maybe-sleep :as maybe-sleep]))
+
+(def config
+  {:name "Fan Out Maybe Sleep"
+   :durable true
+   :inputs {:items {:type :array :required true}}})
+
+(defn run [data]
+  (let [split ^{:parallelism 20 :max-retries 0} (map-indexed (fn [idx item] (let [call (maybe-sleep/run {:item (:item item) :sleep (:sleep item)}
+                                              {:max-retries 0})]
+                    {:item (:item call) :slept (:slept call)})) (:items data))]
+    {:results split}))
+LISP
+)
+PARENT_ID=$(create_and_compile "Fan Out Maybe Sleep" "${PARENT_SOURCE}")
 ITEMS=$(jq -nc '[range(20) | {item: ., sleep: (. % 2 == 1)}]')
 RESP=$(api_post "/workflows/${PARENT_ID}/execute" "{\"inputs\": {\"data\": {\"items\": ${ITEMS}}}}")
 PARENT=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
@@ -325,7 +258,7 @@ for _ in {1..60}; do
     COMPLETED=$(echo "${SNAPSHOT}" | jq '[.[] | select(.status == "completed")] | length')
     TOTAL=$(echo "${SNAPSHOT}" | jq 'length')
     PARENT_STATUS=$(curl -sS "${API}/workflows/instances/${PARENT}" | jq -r '.data.status // empty')
-    case "${PARENT_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     [ "${TOTAL}" = "20" ] && [ "${COMPLETED}" -ge 10 ] && break
     sleep 0.5
 done
@@ -354,7 +287,7 @@ print_step "3. The parent completes once all twenty children have ended..."
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
     PARENT_STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARENT_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${PARENT_STATUS}" = "completed" ] \
@@ -374,48 +307,23 @@ echo "  replays found the same twenty children (no duplicates), all completed �
 
 #-------------------------------------------------------------------------
 print_step "4. Parallel branches start their children together..."
-BRANCH_GRAPH='{
-  "name": "Branch Maybe Sleep",
-  "durable": true,
-  "steps": {
-    "start": { "stepType": "Log", "id": "start", "message": "fan out" },
-    "first": {
-      "stepType": "Agent", "id": "first", "agentId": "maybe-sleep", "capabilityId": "run",
-      "maxRetries": 0,
-      "inputMapping": {
-        "item": { "valueType": "immediate", "value": 1 },
-        "sleep": { "valueType": "immediate", "value": true }
-      }
-    },
-    "second": {
-      "stepType": "Agent", "id": "second", "agentId": "maybe-sleep", "capabilityId": "run",
-      "maxRetries": 0,
-      "inputMapping": {
-        "item": { "valueType": "immediate", "value": 2 },
-        "sleep": { "valueType": "immediate", "value": true }
-      }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": {
-        "first": { "valueType": "reference", "value": "steps.first.outputs.item" },
-        "second": { "valueType": "reference", "value": "steps.second.outputs.item" }
-      }
-    }
-  },
-  "entryPoint": "start",
-  "executionPlan": [
-    { "fromStep": "start", "toStep": "first" },
-    { "fromStep": "start", "toStep": "second" },
-    { "fromStep": "first", "toStep": "finish" },
-    { "fromStep": "second", "toStep": "finish" }
-  ],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-BRANCH_ID=$(create_and_compile "Branch Maybe Sleep" "${BRANCH_GRAPH}")
+BRANCH_SOURCE=$(cat <<'LISP'
+(ns workflow.branch-maybe-sleep
+  (:require [runtara.core :as wf]
+            [maybe-sleep :as maybe-sleep]))
+
+(def config
+  {:name "Branch Maybe Sleep"
+   :durable true})
+
+(defn run [data]
+  (wf/log :info "fan out" {:id "start"})
+  (let [par (let [first (future (maybe-sleep/run {:item 1 :sleep true} {:max-retries 0})) second (future (maybe-sleep/run {:item 2 :sleep true} {:max-retries 0}))] {:first @first :second @second})]
+    {:first (:item (:first par))
+     :second (:item (:second par))}))
+LISP
+)
+BRANCH_ID=$(create_and_compile "Branch Maybe Sleep" "${BRANCH_SOURCE}")
 RESP=$(api_post "/workflows/${BRANCH_ID}/execute" '{"inputs": {"data": {}}}')
 PARENT=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${PARENT}" ] || { print_error "branch parent execute failed: ${RESP}"; exit 1; }
@@ -433,7 +341,7 @@ echo "  both branch children started before either ended: $(echo "${SNAPSHOT}" |
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
     PARENT_STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARENT_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${PARENT_STATUS}" = "completed" ] \

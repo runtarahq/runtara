@@ -6,14 +6,21 @@ pub mod analytics;
 pub mod common;
 
 pub mod csv_import_export;
+pub mod dry_run;
 pub mod entitlements;
 pub mod executions;
+pub mod live;
 pub mod metrics;
 pub mod object_model;
+pub mod onboarding;
 pub mod operators;
+pub mod people;
+pub mod repl;
+pub mod spaces;
 pub mod trigger_event;
 pub mod triggers;
 pub mod workflows;
+pub mod workspace;
 
 #[allow(unused_imports)]
 #[allow(ambiguous_glob_reexports)]

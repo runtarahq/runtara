@@ -58,7 +58,7 @@ pub(super) fn random_chain(count: usize, durable: bool) -> Value {
         let id = format!("r{i}");
         steps.insert(
             id.clone(),
-            json!({"stepType":"Agent","id":id,"agentId":"utils",
+            json!({"stepType":"Agent","id":id,"agentId":"testkit",
             "capabilityId":"random-double","inputMapping":{},"maxRetries":0}),
         );
         outputs.insert(id.clone(), reference(&format!("steps.{id}.outputs")));
@@ -234,7 +234,7 @@ fn measure(smoke: bool) -> Value {
     }
     let components = shared_components_dir();
     let dependency_hashes: Vec<_> = [
-        "runtara_agent_utils.wasm",
+        "runtara_agent_testkit.wasm",
         "runtara_workflow_stdlib.wasm",
     ]
     .into_iter()
@@ -442,7 +442,7 @@ fn random_service(
     let agent = load_agent(
         engine,
         &linker,
-        components.join("runtara_agent_utils.wasm"),
+        components.join("runtara_agent_testkit.wasm"),
         "utils",
     )
     .unwrap();

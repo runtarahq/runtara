@@ -54,12 +54,12 @@ fn item(split: &str, index: u32, step: &str) -> String {
         "agent",
         json!([]),
         json!([["Split", split, index]]),
-        json!(["utils", "random-double", step]),
+        json!([[], step]),
     )
 }
 
 fn split(loops: Value, step: &str) -> String {
-    key("split", json!([]), loops, json!([step]))
+    key("split", json!([]), loops, json!([[], step]))
 }
 
 async fn save_all(p: &dyn Persistence, id: &str, keys: &[String]) {
@@ -94,38 +94,33 @@ pub async fn recording_a_split_result_collapses_its_iterations(p: &dyn Persisten
     let inside: Vec<String> = (0..12)
         .map(|i| item("items", i, "each"))
         .chain([
-            key("embed_workflow", json!([]), site.clone(), json!(["embed"])),
+            key(
+                "embed_workflow",
+                json!([]),
+                site.clone(),
+                json!([[], "embed"]),
+            ),
             key(
                 "agent",
-                json!([["child", "wf", site, ["embed"]]]),
+                json!([["child", "wf", site, [[], "embed"]]]),
                 json!([]),
-                json!(["utils", "random-double", "c1"]),
+                json!([[], "c1"]),
             ),
             format!("{result}::attempt::1"),
             format!("{result}::retry_sleep::2"),
-            key(
-                "loop-deadline",
-                json!([]),
-                json!([]),
-                json!(["Split", "root", "items"]),
-            ),
-            key(
-                "loop-complete",
-                json!([]),
-                json!([]),
-                json!(["Split", "root", "items"]),
-            ),
+            key("split-deadline", json!([]), json!([]), json!([[], "items"])),
+            key("split-complete", json!([]), json!([]), json!([[], "items"])),
         ])
         .collect();
     let outside = vec![
-        key(
-            "agent",
-            json!([]),
-            json!([]),
-            json!(["utils", "random-double", "before"]),
-        ),
+        key("agent", json!([]), json!([]), json!([[], "before"])),
         item("items2", 0, "each"),
-        key("wait", json!([]), json!([]), json!(["instance", "items"])),
+        key(
+            "wait",
+            json!([]),
+            json!([]),
+            json!([[], "items", "instance"]),
+        ),
         "wf::agent::utils::random-double::each::[0]".to_string(),
     ];
     save_all(p, &id, &inside).await;
@@ -160,59 +155,32 @@ pub async fn recording_a_split_result_collapses_its_iterations(p: &dyn Persisten
 /// rows. The rows around the loop and another While's iterations stay.
 pub async fn recording_a_while_result_collapses_its_iterations(p: &dyn Persistence) {
     let id = running(p, "while").await;
-    let result = key("while", json!([]), json!([]), json!(["poll"]));
+    let result = key("while", json!([]), json!([]), json!([[], "poll"]));
     let iteration = |index: u32| json!([["While", "poll", index]]);
     let inside: Vec<String> = (0..20)
-        .map(|i| {
-            key(
-                "agent",
-                json!([]),
-                iteration(i),
-                json!(["utils", "random-double", "check"]),
-            )
-        })
+        .map(|i| key("agent", json!([]), iteration(i), json!([[], "check"])))
         .chain([
-            key("split", json!([]), iteration(3), json!(["fan"])),
+            key("split", json!([]), iteration(3), json!([[], "fan"])),
             key(
                 "agent",
                 json!([]),
                 json!([["While", "poll", 3], ["Split", "fan", 1]]),
-                json!(["utils", "random-double", "each"]),
+                json!([[], "each"]),
             ),
-            key("state-local", json!([]), iteration(7), json!(["set"])),
-            key(
-                "loop-deadline",
-                json!([]),
-                json!([]),
-                json!(["While", "root", "poll"]),
-            ),
-            key(
-                "loop-complete",
-                json!([]),
-                json!([]),
-                json!(["While", "root", "poll"]),
-            ),
+            key("state-local", json!([]), iteration(7), json!([[], "set"])),
+            key("while-deadline", json!([]), json!([]), json!([[], "poll"])),
+            key("while-complete", json!([]), json!([]), json!([[], "poll"])),
         ])
         .collect();
     let outside = vec![
-        key(
-            "agent",
-            json!([]),
-            json!([]),
-            json!(["utils", "random-double", "before"]),
-        ),
+        key("agent", json!([]), json!([]), json!([[], "before"])),
         key(
             "agent",
             json!([]),
             json!([["While", "other", 0]]),
-            json!(["utils", "random-double", "check"]),
+            json!([[], "check"]),
         ),
-        key(
-            "loop-deadline",
-            json!([]),
-            json!([]),
-            json!(["Split", "root", "poll"]),
-        ),
+        key("split-deadline", json!([]), json!([]), json!([[], "poll"])),
     ];
     save_all(p, &id, &inside).await;
     save_all(p, &id, &outside).await;
@@ -259,7 +227,7 @@ pub async fn nested_splits_collapse_level_by_level(p: &dyn Persistence) {
                 "agent",
                 json!([]),
                 json!([["Split", "outer", 1], ["Split", "inner", j]]),
-                json!(["utils", "random-double", "y"]),
+                json!([[], "y"]),
             )
         })
         .collect();
@@ -310,21 +278,16 @@ pub async fn a_result_found_stored_collapses_nothing(p: &dyn Persistence) {
 /// The frame a child invoked by step `step` at loop path `loops` (an
 /// EmbedWorkflow's, or a workflow-agent's called from an Agent) writes under.
 fn child(loops: Value, step: &str) -> Value {
-    json!(["child", "wf", loops, [step]])
+    json!(["child", "wf", loops, [[], step]])
 }
 
 fn embed(loops: Value, step: &str) -> String {
-    key("embed_workflow", json!([]), loops, json!([step]))
+    key("embed_workflow", json!([]), loops, json!([[], step]))
 }
 
 /// The result row of Agent `step` inside `frames`.
 fn agent_in(frames: Value, loops: Value, step: &str) -> String {
-    key(
-        "agent",
-        frames,
-        loops,
-        json!(["utils", "random-double", step]),
-    )
+    key("agent", frames, loops, json!([[], step]))
 }
 
 /// Recording an EmbedWorkflow's result deletes its child's rows, a nested
@@ -339,7 +302,7 @@ pub async fn recording_an_embed_result_collapses_its_child(p: &dyn Persistence) 
     let inside = vec![
         agent_in(frame.clone(), json!([]), "c1"),
         agent_in(frame.clone(), json!([["Split", "items", 2]]), "each"),
-        key("split", frame, json!([]), json!(["items"])),
+        key("split", frame, json!([]), json!([[], "items"])),
         agent_in(
             json!([child(json!([]), "embed"), child(json!([]), "inner")]),
             json!([]),
@@ -348,12 +311,7 @@ pub async fn recording_an_embed_result_collapses_its_child(p: &dyn Persistence) 
         format!("{result}::attempt::1"),
         format!("{result}::retry::1"),
         format!("{result}::retry_sleep::2"),
-        key(
-            "embed-deadline",
-            json!([]),
-            json!([]),
-            json!(["EmbedWorkflow", "root", "embed"]),
-        ),
+        key("embed-deadline", json!([]), json!([]), json!([[], "embed"])),
     ];
     let outside = vec![
         agent_in(json!([]), json!([]), "before"),
@@ -368,7 +326,7 @@ pub async fn recording_an_embed_result_collapses_its_child(p: &dyn Persistence) 
             "embed-deadline",
             json!([]),
             json!([]),
-            json!(["EmbedWorkflow", "root", "embed2"]),
+            json!([[], "embed2"]),
         ),
     ];
     save_all(p, &id, &inside).await;
@@ -395,16 +353,12 @@ pub async fn recording_an_embed_result_collapses_its_child(p: &dyn Persistence) 
 
 /// Recording an Agent's result deletes its own attempt, retry and retry sleep
 /// rows and, for a workflow-agent, every row its child wrote under the call.
-/// Its deadline row (untagged), another Agent reusing its step id at the same
-/// position, and an AiAgent's tool and memory calls stay.
+/// Its deadline row has its position, so it goes too. An Agent reusing its
+/// step id in another graph (an onWait branch), and an AiAgent's tool and
+/// memory calls stay.
 pub async fn recording_an_agent_result_collapses_its_child_and_retries(p: &dyn Persistence) {
     let id = running(p, "agent").await;
-    let result = key(
-        "agent",
-        json!([]),
-        json!([]),
-        json!(["orders-sync", "run", "call"]),
-    );
+    let result = key("agent", json!([]), json!([]), json!([[], "call"]));
     let frame = json!([child(json!([]), "call")]);
     let inside = vec![
         key_in(
@@ -412,35 +366,36 @@ pub async fn recording_an_agent_result_collapses_its_child_and_retries(p: &dyn P
             "agent",
             frame.clone(),
             json!([]),
-            json!(["utils", "random-double", "c1"]),
+            json!([[], "c1"]),
         ),
-        key_in("orders-sync", "split", frame, json!([]), json!(["items"])),
+        key_in(
+            "orders-sync",
+            "split",
+            frame,
+            json!([]),
+            json!([[], "items"]),
+        ),
         format!("{result}::attempt::1"),
         format!("{result}::retry::1"),
         format!("{result}::retry_sleep::2"),
+        key("agent-deadline", json!([]), json!([]), json!([[], "call"])),
     ];
     let reused = key(
         "agent",
         json!([]),
         json!([]),
-        json!(["slack", "post", "call"]),
+        json!([[["onWait", "w"]], "call"]),
     );
     let outside = vec![
-        key(
-            "agent-deadline",
-            json!([]),
-            json!([]),
-            json!(["Agent", "root", "call"]),
-        ),
         reused.clone(),
         format!("{reused}::attempt::1"),
         agent_in(
-            json!([["tool-child", "wf", [], ["call", "lookup", 0]]]),
+            json!([["tool-child", "wf", [], [[], "call", "lookup", 0]]]),
             json!([]),
             "t1",
         ),
         agent_in(
-            json!([["agent-aux", "wf", [], ["call", "memory", "load-memory"]]]),
+            json!([["agent-aux", "wf", [], [[], "call", "load-memory"]]]),
             json!([]),
             "call",
         ),
@@ -481,8 +436,8 @@ pub async fn nested_child_scopes_collapse_level_by_level(p: &dyn Persistence) {
             )
         })
         .collect();
-    let split_result = key("split", frame.clone(), json!([]), json!(["items"]));
-    let inner_result = key("embed_workflow", frame, json!([]), json!(["inner"]));
+    let split_result = key("split", frame.clone(), json!([]), json!([[], "items"]));
+    let inner_result = key("embed_workflow", frame, json!([]), json!([[], "inner"]));
     let outer_result = embed(json!([]), "outer");
     let before = agent_in(json!([]), json!([]), "before");
     save_all(p, &id, &iterations).await;
@@ -549,12 +504,7 @@ pub async fn an_embed_in_a_split_iteration_collapses_into_the_split(p: &dyn Pers
 pub async fn an_unknown_run_keeps_every_child_namespace(p: &dyn Persistence) {
     let id = running_with(p, "unknown", None).await;
     let embed_result = embed(json!([]), "e");
-    let agent_result = key(
-        "agent",
-        json!([]),
-        json!([]),
-        json!(["orders-sync", "run", "call"]),
-    );
+    let agent_result = key("agent", json!([]), json!([]), json!([[], "call"]));
     let children = vec![
         agent_in(json!([child(json!([]), "e")]), json!([]), "c1"),
         agent_in(json!([child(json!([]), "call")]), json!([]), "c1"),
@@ -586,12 +536,7 @@ pub async fn a_listed_step_keeps_its_child_namespace(p: &dyn Persistence) {
     // namespace; `y` is called once.
     let shared_child = agent_in(json!([child(json!([]), "x")]), json!([]), "c1");
     let other_child = agent_in(json!([child(json!([]), "y")]), json!([]), "c1");
-    let x = key(
-        "agent",
-        json!([]),
-        json!([]),
-        json!(["utils", "random-double", "x"]),
-    );
+    let x = key("agent", json!([]), json!([]), json!([[], "x"]));
     let x_retry = format!("{x}::attempt::1");
     let y = embed(json!([]), "y");
     save_all(p, &id, &[shared_child.clone(), other_child, x_retry]).await;
@@ -627,19 +572,19 @@ pub async fn a_split_collapse_ignores_shared_steps(p: &dyn Persistence) {
 /// A row of AiAgent `ai`'s tool call `counter`, and one its tool's own child
 /// wrote, as the stdlib frames them.
 fn ai_tool_rows(loops: Value, counter: u32) -> [String; 2] {
-    let frame = json!(["tool-child", "wf", loops, ["ai", "lookup", counter]]);
+    let frame = json!(["tool-child", "wf", loops, [[], "ai", "lookup", counter]]);
     [
         key(
             "agent",
             json!([frame.clone()]),
             json!([]),
-            json!(["utils", "random-double", "lookup"]),
+            json!([[], "lookup"]),
         ),
         key(
             "agent",
-            json!([frame, ["child", "wf", [], ["lookup"]]]),
+            json!([frame, ["child", "wf", [], [[], "lookup"]]]),
             json!([]),
-            json!(["utils", "random-double", "inner"]),
+            json!([[], "inner"]),
         ),
     ]
 }
@@ -648,9 +593,9 @@ fn ai_tool_rows(loops: Value, counter: u32) -> [String; 2] {
 fn ai_memory_row(label: &str) -> String {
     key(
         "agent",
-        json!([["agent-aux", "wf", [], ["ai", "object-model", label]]]),
+        json!([["agent-aux", "wf", [], [[], "ai", label]]]),
         json!([]),
-        json!(["object-model", label, "mem"]),
+        json!([[], "mem"]),
     )
 }
 
@@ -666,20 +611,15 @@ fn ai_row(kind: &str, parts: Value) -> String {
 pub async fn an_ai_agent_keeps_its_latest_turn_then_one_row(p: &dyn Persistence) {
     let id = running(p, "ai-agent").await;
     let outside = vec![
-        key(
-            "agent",
-            json!([]),
-            json!([]),
-            json!(["utils", "random-double", "before"]),
-        ),
-        ai_row("ai_turn_response", json!(["ai2", 1])),
-        ai_row("ai_turn_slot", json!(["ai2", 1])),
-        ai_row("ai_turn", json!(["ai", 1])),
+        key("agent", json!([]), json!([]), json!([[], "before"])),
+        ai_row("ai_turn_response", json!([[], "ai2", 1])),
+        ai_row("ai_turn_slot", json!([[], "ai2", 1])),
+        ai_row("ai_turn", json!([[], "ai", 1])),
         key(
             "ai_turn_slot",
             json!([]),
             json!([["While", "w", 0]]),
-            json!(["ai", 1]),
+            json!([[], "ai", 1]),
         ),
     ];
     save_all(p, &id, &outside).await;
@@ -687,10 +627,10 @@ pub async fn an_ai_agent_keeps_its_latest_turn_then_one_row(p: &dyn Persistence)
 
     let mut slots = Vec::new();
     for turn in 1..=3u32 {
-        let response = ai_row("ai_turn_response", json!(["ai", turn]));
+        let response = ai_row("ai_turn_response", json!([[], "ai", turn]));
         save_all(p, &id, std::slice::from_ref(&response)).await;
         save_all(p, &id, &ai_tool_rows(json!([]), turn)).await;
-        let slot = ai_row("ai_turn_slot", json!(["ai", turn % 2]));
+        let slot = ai_row("ai_turn_slot", json!([[], "ai", turn % 2]));
         assert_eq!(
             p.record_checkpoint(&id, &slot, b"snapshot", None)
                 .await
@@ -710,13 +650,13 @@ pub async fn an_ai_agent_keeps_its_latest_turn_then_one_row(p: &dyn Persistence)
         p,
         &id,
         &[
-            ai_row("ai_turn_response", json!(["ai", 4])),
-            ai_row("ai_summary", json!(["ai"])),
+            ai_row("ai_turn_response", json!([[], "ai", 4])),
+            ai_row("ai_summary", json!([[], "ai"])),
             ai_memory_row("save-memory"),
         ],
     )
     .await;
-    let result = ai_row("ai_agent", json!(["ai"]));
+    let result = ai_row("ai_agent", json!([[], "ai"]));
     p.record_checkpoint(&id, &result, b"{}", None)
         .await
         .unwrap();
@@ -739,12 +679,12 @@ pub async fn an_unknown_run_keeps_an_ai_agents_calls(p: &dyn Persistence) {
         &id,
         &[
             memory.clone(),
-            ai_row("ai_turn_response", json!(["ai", 1])),
-            ai_row("ai_turn_slot", json!(["ai", 0])),
+            ai_row("ai_turn_response", json!([[], "ai", 1])),
+            ai_row("ai_turn_slot", json!([[], "ai", 0])),
         ],
     )
     .await;
-    let slot = ai_row("ai_turn_slot", json!(["ai", 1]));
+    let slot = ai_row("ai_turn_slot", json!([[], "ai", 1]));
     p.record_checkpoint(&id, &slot, b"snapshot", None)
         .await
         .unwrap();
@@ -753,7 +693,7 @@ pub async fn an_unknown_run_keeps_an_ai_agents_calls(p: &dyn Persistence) {
     expected.insert(slot);
     assert_eq!(stored(p, &id).await, expected);
 
-    let result = ai_row("ai_agent", json!(["ai"]));
+    let result = ai_row("ai_agent", json!([[], "ai"]));
     p.record_checkpoint(&id, &result, b"{}", None)
         .await
         .unwrap();

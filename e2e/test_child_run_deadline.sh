@@ -10,9 +10,11 @@
 #      child and fails the step with AGENT_TIMEOUT, well before the child
 #      would have woken.
 #   4. PARALLEL — a Split runs three nap calls at once (parallelism 3) under
-#      a 3s Agent timeout: one naps 1s, two nap 60s. The window parks on all
+#      a 25s Agent timeout: one naps 1s, two nap 60s. The window parks on all
 #      three and wakes at the deadline; it cancels the two still napping and
-#      the Split fails with AGENT_TIMEOUT.
+#      the Split fails with AGENT_TIMEOUT. Every durable Delay parks, so even
+#      the 1s child completes only after a wake-scheduler poll and a relaunch:
+#      the timeout leaves room for that, and is still far below 60s.
 #   5. ENCLOSING SPLIT — the same window with no Agent timeout under a 3s
 #      Split timeout. The window wakes at the Split's deadline and the Split
 #      fails with SPLIT_TIMEOUT; its children are cancelled once the parent
@@ -90,14 +92,14 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"deadline e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -186,28 +188,21 @@ print_step "1. Publish nap, a workflow-agent that parks..."
 RESP=$(api_post /workflows/create '{"name":"Nap","description":"deadline e2e","slug":"nap"}')
 CHILD_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${CHILD_ID}" ] || { print_error "child create failed: ${RESP}"; exit 1; }
-CHILD_GRAPH='{
-  "name": "Nap",
-  "durable": true,
-  "steps": {
-    "nap": {
-      "stepType": "Delay",
-      "id": "nap",
-      "durationMs": { "valueType": "reference", "value": "data.ms" }
-    },
-    "done": {
-      "stepType": "Finish",
-      "id": "done",
-      "inputMapping": { "slept": { "valueType": "reference", "value": "data.ms" } }
-    }
-  },
-  "entryPoint": "nap",
-  "executionPlan": [{ "fromStep": "nap", "toStep": "done" }],
-  "variables": {},
-  "inputSchema": { "ms": { "type": "integer", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${CHILD_ID}/update" "{\"executionGraph\": ${CHILD_GRAPH}}")
+CHILD_SOURCE=$(cat <<'LISP'
+(ns workflow.nap
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Nap"
+   :durable true
+   :inputs {:ms {:type :integer :required true}}})
+
+(defn run [data]
+  (wf/delay (:ms data) {:id "nap"})
+  {:slept (:ms data)})
+LISP
+)
+RESP=$(api_post "/workflows/${CHILD_ID}/update" "$(jq -nc --arg src "${CHILD_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "child update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${CHILD_ID}/publish-agent" "" 900)
@@ -219,36 +214,22 @@ jq -e '.capabilities[0].workflowRun.parks == true' "${META}" >/dev/null \
     || { print_error "nap must be bound to a version that parks: $(jq -c '.capabilities[0].workflowRun' "${META}")"; exit 1; }
 echo "  nap published; its version parks ✓"
 
-# A parent calling nap for `ms` under `timeoutMs`.
-parent_graph() {
+# A parent calling nap for `ms` under a `:timeout-ms` of `timeout_ms`.
+parent_source() {
     local ms="$1" timeout_ms="$2"
-    cat <<JSON
-{
-  "name": "Call Nap",
-  "durable": true,
-  "steps": {
-    "call": {
-      "stepType": "Agent",
-      "id": "call",
-      "agentId": "nap",
-      "capabilityId": "run",
-      "maxRetries": 0,
-      "timeoutMs": ${timeout_ms},
-      "inputMapping": { "ms": { "valueType": "immediate", "value": ${ms} } }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": { "slept": { "valueType": "reference", "value": "steps.call.outputs.slept" } }
-    }
-  },
-  "entryPoint": "call",
-  "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}
-JSON
+    cat <<LISP
+(ns workflow.call-nap
+  (:require [runtara.core :as wf]
+            [nap :as nap]))
+
+(def config
+  {:name "Call Nap"
+   :durable true})
+
+(defn run [data]
+  (let [call (nap/run {:ms ${ms}} {:max-retries 0 :timeout-ms ${timeout_ms}})]
+    {:slept (:slept call)}))
+LISP
 }
 
 # Run a parent to its end; echoes "<status> <seconds> <instance id>".
@@ -260,7 +241,7 @@ run_parent() {
     started=$(date +%s)
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${status} $(( $(date +%s) - started )) ${instance}"
@@ -268,7 +249,7 @@ run_parent() {
 
 #-------------------------------------------------------------------------
 print_step "2. A child that ends within the timeout..."
-IN_TIME_ID=$(create_and_compile "Nap In Time" "$(parent_graph 3000 60000)")
+IN_TIME_ID=$(create_and_compile "Nap In Time" "$(parent_source 3000 60000)")
 read -r STATUS ELAPSED PARENT <<<"$(run_parent "${IN_TIME_ID}")"
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
 [ "${STATUS}" = "completed" ] \
@@ -284,7 +265,7 @@ echo "  completed after ${ELAPSED}s with the child's output; the deadline did no
 
 #-------------------------------------------------------------------------
 print_step "3. A child that outlives the timeout..."
-TIMED_OUT_ID=$(create_and_compile "Nap Timed Out" "$(parent_graph 60000 3000)")
+TIMED_OUT_ID=$(create_and_compile "Nap Timed Out" "$(parent_source 60000 3000)")
 read -r STATUS ELAPSED PARENT <<<"$(run_parent "${TIMED_OUT_ID}")"
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
 [ "${STATUS}" = "failed" ] \
@@ -300,45 +281,31 @@ for _ in {1..20}; do
     echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("running", "suspended", "pending", "queued") | not)' >/dev/null && break
     sleep 0.5
 done
-echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("cancelled", "stopped"))' >/dev/null \
+echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("cancelled"))' >/dev/null \
     || { print_error "the timed-out child must be cancelled: ${KIDS}"; exit 1; }
 echo "  the child was cancelled ($(echo "${KIDS}" | jq -r '.[0].status')) ✓"
 
-# A parent fanning nap out over `items` ([{ms}]) at once, with an Agent
-# timeout (or none: 0) and a Split timeout (or none: 0).
-split_graph() {
-    local agent_timeout="$1" split_timeout="$2"
-    jq -n --argjson agent "${agent_timeout}" --argjson split "${split_timeout}" '{
-      name: "Fan Out Naps", durable: true,
-      steps: {
-        split: {
-          stepType: "Split", id: "split",
-          config: ({value: {valueType: "reference", value: "data.items"},
-                    parallelism: 3, maxRetries: 0}
-                   + (if $split > 0 then {timeoutMs: $split} else {} end)),
-          subgraph: {
-            name: "Nap Item",
-            steps: {
-              call: ({stepType: "Agent", id: "call", agentId: "nap", capabilityId: "run",
-                      maxRetries: 0,
-                      inputMapping: {ms: {valueType: "reference", value: "data.ms"}}}
-                     + (if $agent > 0 then {timeoutMs: $agent} else {} end)),
-              done: {stepType: "Finish", id: "done",
-                     inputMapping: {slept: {valueType: "reference", value: "steps.call.outputs.slept"}}}
-            },
-            entryPoint: "call",
-            executionPlan: [{fromStep: "call", toStep: "done"}]
-          }
-        },
-        finish: {stepType: "Finish", id: "finish",
-                 inputMapping: {results: {valueType: "reference", value: "steps.split.outputs"}}}
-      },
-      entryPoint: "split",
-      executionPlan: [{fromStep: "split", toStep: "finish"}],
-      variables: {},
-      inputSchema: {items: {type: "array", required: true}},
-      outputSchema: {}
-    }'
+# A parent fanning nap out over `items` ([{ms}]) at once, with an agent
+# timeout (or none: 0) and a split timeout (or none: 0).
+split_source() {
+    local agent_timeout="$1" split_timeout="$2" agent_opts="" split_opts=""
+    [ "${agent_timeout}" -gt 0 ] && agent_opts=" :timeout-ms ${agent_timeout}"
+    [ "${split_timeout}" -gt 0 ] && split_opts=" :timeout-ms ${split_timeout}"
+    cat <<LISP
+(ns workflow.fan-out-naps
+  (:require [runtara.core :as wf]
+            [nap :as nap]))
+
+(def config
+  {:name "Fan Out Naps"
+   :durable true
+   :inputs {:items {:type :array :required true}}})
+
+(defn run [data]
+  (let [split ^{:parallelism 3 :max-retries 0${split_opts}} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0${agent_opts}})]
+                    {:slept (:slept call)})) (:items data))]
+    {:results split}))
+LISP
 }
 ITEMS='{"inputs": {"data": {"items": [{"ms": 1000}, {"ms": 60000}, {"ms": 60000}]}}}'
 
@@ -351,7 +318,7 @@ run_fan_out() {
     started=$(date +%s)
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${status} $(( $(date +%s) - started )) ${instance}"
@@ -370,26 +337,26 @@ settled_children() {
 
 #-------------------------------------------------------------------------
 print_step "4. A parallel window under an Agent timeout..."
-PARALLEL_ID=$(create_and_compile "Parallel Naps Timed Out" "$(split_graph 3000 0)")
+PARALLEL_ID=$(create_and_compile "Parallel Naps Timed Out" "$(split_source 25000 0)")
 read -r STATUS ELAPSED PARENT <<<"$(run_fan_out "${PARALLEL_ID}")"
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
 [ "${STATUS}" = "failed" ] \
     || { print_error "the parallel parent ended '${STATUS}' after ${ELAPSED}s: $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "${RESP}" | jq -r '.data.error // empty' | grep -q "AGENT_TIMEOUT" \
     || { print_error "the Split must fail with AGENT_TIMEOUT: $(echo "${RESP}" | jq -c '.data.error')"; exit 1; }
-[ "${ELAPSED}" -lt 30 ] \
-    || { print_error "the window must wake at its 3s deadline, not after ${ELAPSED}s"; exit 1; }
+[ "${ELAPSED}" -lt 50 ] \
+    || { print_error "the window must wake at its 25s deadline, not after ${ELAPSED}s"; exit 1; }
 KIDS=$(settled_children "${PARENT}")
 echo "${KIDS}" | jq -e 'length == 3' >/dev/null || { print_error "three children expected: ${KIDS}"; exit 1; }
 echo "${KIDS}" | jq -e '[.[] | select(.status == "completed")] | length == 1' >/dev/null \
     || { print_error "the 1s child must complete: ${KIDS}"; exit 1; }
-echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled", "stopped"))] | length == 2' >/dev/null \
+echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled"))] | length == 2' >/dev/null \
     || { print_error "the two 60s children must be cancelled: ${KIDS}"; exit 1; }
 echo "  three children at once; failed with AGENT_TIMEOUT after ${ELAPSED}s; one completed, two cancelled ✓"
 
 #-------------------------------------------------------------------------
 print_step "5. A parallel window under an enclosing Split timeout..."
-ENCLOSING_ID=$(create_and_compile "Parallel Naps Split Timeout" "$(split_graph 0 3000)")
+ENCLOSING_ID=$(create_and_compile "Parallel Naps Split Timeout" "$(split_source 0 3000)")
 read -r STATUS ELAPSED PARENT <<<"$(run_fan_out "${ENCLOSING_ID}")"
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
 [ "${STATUS}" = "failed" ] \
@@ -399,7 +366,7 @@ echo "${RESP}" | jq -r '.data.error // empty' | grep -q "SPLIT_TIMEOUT" \
 [ "${ELAPSED}" -lt 30 ] \
     || { print_error "the window must wake at the Split's 3s deadline, not after ${ELAPSED}s"; exit 1; }
 KIDS=$(settled_children "${PARENT}")
-echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled", "stopped"))] | length == 2' >/dev/null \
+echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled"))] | length == 2' >/dev/null \
     || { print_error "the two 60s children must be cancelled once the parent ended: ${KIDS}"; exit 1; }
 echo "  failed with SPLIT_TIMEOUT after ${ELAPSED}s; the 60s children were cancelled ✓"
 

@@ -6,7 +6,7 @@
       "stepType": "Agent",
       "id": "simulate_failure",
       "name": "Simulate Network Check",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "inputMapping": {
         "value": {

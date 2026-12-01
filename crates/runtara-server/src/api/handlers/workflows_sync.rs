@@ -134,9 +134,12 @@ async fn run_sync_for(
         Err(error) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(
-                    json!({ "success": false, "error": format!("Failed to look up workflow: {error}") }),
-                ),
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": format!("Failed to look up workflow: {error}")
+                })),
             )
                 .into_response();
         }
@@ -144,7 +147,12 @@ async fn run_sync_for(
     let [tenant_id] = tenants.as_slice() else {
         return (
             StatusCode::NOT_FOUND,
-            Json(json!({ "success": false, "error": "Workflow not found" })),
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Workflow not found"
+            })),
         )
             .into_response();
     };
@@ -230,9 +238,12 @@ fn own_answer(own: &Value) -> Response {
     let refused = |why: &str| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(
-                json!({ "success": false, "error": format!("The workflow's httpResponse {why}") }),
-            ),
+            Json(json!({
+                "success": false,
+                "error": "invalid_http_response",
+                "code": "invalid_http_response",
+                "message": format!("The workflow's httpResponse {why}")
+            })),
         )
             .into_response()
     };

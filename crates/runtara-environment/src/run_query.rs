@@ -562,6 +562,10 @@ impl Build {
             }
         }
         match parse_target(path, self.unnest, true)? {
+            Target::Column(Column::Status) => {
+                check_statuses(op, operand)?;
+                column_leaf(q, Column::Status, path, op, operand)
+            }
             Target::Column(column) => column_leaf(q, column, path, op, operand),
             Target::Json {
                 root,
@@ -608,6 +612,49 @@ impl Build {
             }
         }
     }
+}
+
+/// Every status a run has, as its `status` reads.
+fn run_statuses() -> [&'static str; 6] {
+    use runtara_core::domain::InstanceStatus::*;
+    [Pending, Running, Suspended, Completed, Failed, Cancelled].map(crate::core_types::status_name)
+}
+
+/// A comparison of `status` names statuses a run has: one that names no status would match
+/// nothing, so it is refused, saying which word a run uses.
+fn check_statuses(op: &str, operand: Option<&Value>) -> Result<(), String> {
+    if !matches!(op, "EQ" | "NE" | "IN" | "NOT_IN") {
+        return Ok(());
+    }
+    let named: Vec<&Value> = match operand {
+        Some(Value::Array(values)) => values.iter().collect(),
+        Some(value) => vec![value],
+        None => Vec::new(),
+    };
+    let statuses = run_statuses();
+    for value in named {
+        let Some(text) = value.as_str() else {
+            return Err(format!("a run's status is text, not {value}"));
+        };
+        if !statuses.contains(&text) {
+            let hint = match text {
+                "finished" | "succeeded" | "success" | "done" => {
+                    " (a run that ended well is `completed`)"
+                }
+                "waiting" | "paused" | "parked" => {
+                    " (a run waiting for a signal or a child is `suspended`)"
+                }
+                "stopped" | "canceled" => " (a stopped run is `cancelled`)",
+                "error" | "errored" => " (a run that ended in an error is `failed`)",
+                _ => "",
+            };
+            return Err(format!(
+                "`{text}` is not a run status{hint}; a run is one of {}",
+                statuses.join(", ")
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn sub_condition(argument: &Value, op: &str) -> Result<Condition, String> {
@@ -1846,6 +1893,19 @@ mod tests {
             .is_ok()
         );
         assert!(build("t", "a:b", &RunQuery::default()).is_err());
+    }
+
+    #[test]
+    fn a_status_a_run_never_has_is_refused_with_the_word_it_uses() {
+        assert!(check_statuses("EQ", Some(&serde_json::json!("completed"))).is_ok());
+        assert!(check_statuses("IN", Some(&serde_json::json!(["failed", "cancelled"]))).is_ok());
+        let err = check_statuses("EQ", Some(&serde_json::json!("finished"))).unwrap_err();
+        assert!(err.contains("`completed`"), "{err}");
+        let err =
+            check_statuses("NOT_IN", Some(&serde_json::json!(["running", "waiting"]))).unwrap_err();
+        assert!(err.contains("`suspended`"), "{err}");
+        // Not a comparison of whole statuses: left to the query.
+        assert!(check_statuses("STARTS_WITH", Some(&serde_json::json!("fin"))).is_ok());
     }
 
     #[test]

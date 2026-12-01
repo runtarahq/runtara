@@ -96,14 +96,14 @@ connection_post() {
     python3 "${SCRIPT_DIR}/sealed_connection.py" --api "${API}" "$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"optional platform db e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -204,7 +204,7 @@ run_echo() {
     status=""
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
@@ -274,33 +274,22 @@ start_server
 LOCAL=$(create_connection "local" "${TENANT_DB_URL}?sslmode=disable")
 OUT=$(api_post_status "/object-model/schemas?connectionId=${LOCAL}" "${SCHEMA}")
 case "${OUT}" in 2??\ *) ;; *) print_error "schema create on the tenant connection failed: ${OUT}"; exit 1 ;; esac
-DEFINITION=$(jq -n --arg conn "${LOCAL}" '{
-  name: "Tenant SQL",
-  steps: {
-    add: {
-      stepType: "Agent", id: "add", agentId: "object_model", capabilityId: "create-instance",
-      connectionId: $conn,
-      inputMapping: {
-        schema_name: {valueType: "immediate", value: "Item"},
-        data: {valueType: "immediate", value: {sku: "A", qty: 5}}
-      }
-    },
-    total: {
-      stepType: "Agent", id: "total", agentId: "object_model", capabilityId: "query-sql",
-      connectionId: $conn,
-      inputMapping: {
-        sql: {valueType: "immediate", value: "SELECT COALESCE(SUM(qty), 0)::bigint AS total FROM optional_db_items"}
-      }
-    },
-    finish: {
-      stepType: "Finish", id: "finish",
-      inputMapping: { rows: {valueType: "reference", value: "steps.total.outputs.rows"} }
-    }
-  },
-  entryPoint: "add",
-  executionPlan: [{fromStep: "add", toStep: "total"}, {fromStep: "total", toStep: "finish"}],
-  variables: {}, inputSchema: {}, outputSchema: {}
-}')
+DEFINITION=$(cat <<LISP
+(ns workflow.tenant-sql
+  (:require [runtara.core :as wf]
+            [object-model :as om]))
+
+(def config
+  {:name "Tenant SQL"})
+
+(defn run [data]
+  (let [add (om/create-instance {:schema_name "Item" :data {:sku "A" :qty 5}}
+                                {:connection "${LOCAL}"})
+        total (om/query-sql {:sql "SELECT COALESCE(SUM(qty), 0)::bigint AS total FROM optional_db_items"}
+                            {:connection "${LOCAL}"})]
+    {:rows (:rows total)}))
+LISP
+)
 WF_ID=$(create_and_compile "Tenant SQL" "${DEFINITION}")
 RESP=$(api_post "/workflows/${WF_ID}/execute" '{"inputs": {"data": {}}}')
 INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
@@ -308,7 +297,7 @@ INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${INSTANCE}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 RESP=$(curl -sS "${API}/workflows/instances/${INSTANCE}")

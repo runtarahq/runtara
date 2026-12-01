@@ -28,7 +28,7 @@ pub struct TestAgentRequest {
     /// Input data for the agent (structure depends on the specific agent).
     /// Most agents expect an object with specific fields, or an empty object {}.
     /// If omitted, defaults to an empty object {}.
-    /// Example for random-double: {"input": {}}
+    /// Example for country-name-to-iso-code: {"input": {"country_name": "Poland"}}
     /// Example for calculate: {"input": {"expression": "2 + 2", "variables": {}}}
     #[schema(value_type = Object, example = json!({}))]
     #[serde(default = "default_empty_object")]

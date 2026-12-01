@@ -59,7 +59,9 @@ async fn create_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             integration_id VARCHAR(255) DEFAULT NULL,
             status VARCHAR(50) NOT NULL DEFAULT 'UNKNOWN',
             rate_limit_config JSONB DEFAULT NULL,
-            is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE
+            is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
+            space_id TEXT,
+            tags JSONB NOT NULL DEFAULT '[]'::jsonb
         )
         "#,
     )
@@ -315,6 +317,7 @@ async fn native_descriptions_and_resources_enforce_tenant_and_safe_metadata() {
         oauth: Default::default(),
         agent_access: Arc::new(runtara_connections::EveryAgent),
         sealed,
+        host_hooks: Arc::new(runtara_connections::NoOpConnectionHostHooks),
     });
     assert!(
         facade

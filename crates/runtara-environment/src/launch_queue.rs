@@ -370,6 +370,8 @@ pub struct InitialLaunchRequest {
     pub env: Option<HashMap<String, String>>,
     /// Bounded active-execution timeout persisted with the image binding.
     pub timeout_seconds: Option<i64>,
+    /// The workflow's lifetime: the binding's `lifetime_deadline` is now plus this.
+    pub lifetime_seconds: Option<i64>,
     /// The steps whose child checkpoint namespace another step of the run may
     /// share, read from the artifact's manifests; persisted on the instance so
     /// that collapsing a result keeps those namespaces. Unknown keeps them all.
@@ -1024,8 +1026,10 @@ impl LaunchRepository {
         sqlx::query(
             r#"
             INSERT INTO instance_images
-                (instance_id, image_id, tenant_id, env, timeout_seconds, created_at)
-            VALUES ($1, $2, $3, $4, $5, NOW())
+                (instance_id, image_id, tenant_id, env, timeout_seconds, created_at,
+                 lifetime_deadline)
+            VALUES ($1, $2, $3, $4, $5, NOW(),
+                    NOW() + make_interval(secs => $6::double precision))
             "#,
         )
         .bind(&request.launch.instance_id)
@@ -1033,6 +1037,7 @@ impl LaunchRepository {
         .bind(&request.launch.tenant_id)
         .bind(env)
         .bind(request.timeout_seconds)
+        .bind(request.lifetime_seconds)
         .execute(&mut *tx)
         .await?;
         // A run that starts now starts with its label's latest state; one
@@ -3057,6 +3062,7 @@ mod tests {
                 input: None,
                 env: None,
                 timeout_seconds: None,
+                lifetime_seconds: None,
                 shared_child_steps: shared,
             };
             assert!(matches!(
@@ -3108,6 +3114,7 @@ mod tests {
             input: None,
             env: None,
             timeout_seconds: None,
+            lifetime_seconds: None,
             shared_child_steps: Default::default(),
         };
         assert!(matches!(
@@ -3191,6 +3198,7 @@ mod tests {
                 input: None,
                 env: None,
                 timeout_seconds: None,
+                lifetime_seconds: None,
                 shared_child_steps: Default::default(),
             })
             .await

@@ -65,6 +65,7 @@ impl AuthzDenial {
     /// the wire shape matches the contracts doc and the admin UI vocabulary.
     pub fn json_body(&self) -> Value {
         json!({
+            "error": Self::CODE,
             "code": Self::CODE,
             "permission": self.permission.as_str(),
             "message": format!(
@@ -122,6 +123,7 @@ impl ScopeDenial {
     /// same way, and `permission` is present whenever the route has one.
     pub fn json_body(&self) -> Value {
         json!({
+            "error": Self::CODE,
             "code": Self::CODE,
             "scope": self.scope.as_str(),
             "permission": self.permission.map(|p| p.as_str()),
@@ -312,8 +314,9 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
     use Permission::{
         AnalyticsRead, ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
         DatabaseCreate, DatabaseDelete, DatabaseRead, DatabaseUpdate, InvocationHistoryRead,
-        TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate, WorkflowCreate, WorkflowDelete,
-        WorkflowExecute, WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
+        TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate, UserManagementAccess,
+        WorkflowCreate, WorkflowDelete, WorkflowExecute, WorkflowFolderRename, WorkflowRead,
+        WorkflowUpdate,
     };
 
     let m = method.as_str();
@@ -321,7 +324,10 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workflows: read ──────────────────────────────────────────────
         ("GET", "/api/runtime/workflows") => WorkflowRead,
         ("GET", "/api/runtime/workflows/{id}") => WorkflowRead,
+        ("GET", "/api/runtime/workflows/{id}/overview") => WorkflowRead,
         ("GET", "/api/runtime/workflows/{id}/versions") => WorkflowRead,
+        ("GET", "/api/runtime/workflows/{id}/source") => WorkflowRead,
+        ("GET", "/api/runtime/workflows/source/search") => WorkflowRead,
         ("GET", "/api/runtime/workflows/{id}/versions/{version}/compilation-progress") => {
             WorkflowRead
         }
@@ -329,6 +335,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/workflows/{id}/dependencies") => WorkflowRead,
         ("GET", "/api/runtime/workflows/{id}/dependents") => WorkflowRead,
         ("GET", "/api/runtime/workflows/folders") => WorkflowRead,
+        ("GET", "/api/runtime/search") => WorkflowRead,
         ("POST", "/api/runtime/workflows/graph/validate") => WorkflowRead,
         ("POST", "/api/runtime/workflows/{workflowId}/validate-mappings") => WorkflowRead,
         ("GET", "/api/runtime/steps") => WorkflowRead,
@@ -338,6 +345,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workflows: update (authoring) ────────────────────────────────
         ("POST", "/api/runtime/workflows/{id}/update") => WorkflowUpdate,
         ("PUT", "/api/runtime/workflows/{id}/versions/{version}/graph") => WorkflowUpdate,
+        ("PUT", "/api/runtime/workflows/{id}/source") => WorkflowUpdate,
         ("PUT", "/api/runtime/workflows/{id}/versions/{version}/track-events") => WorkflowUpdate,
         ("POST", "/api/runtime/workflows/{id}/versions/{versionNumber}/set-current") => {
             WorkflowUpdate
@@ -369,6 +377,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/workflows/instances/{instanceId}/pause") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/resume") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/replay") => WorkflowExecute,
+        ("POST", "/api/runtime/workflows/instances/{instanceId}/retry") => WorkflowExecute,
         (
             "POST",
             "/api/runtime/workflows/{workflowId}/instances/{instanceId}/actions/{actionId}/submit",
@@ -381,6 +390,9 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
             WorkflowExecute
         }
         ("POST", "/api/runtime/agents/{name}/capabilities/{capability_id}/test") => WorkflowExecute,
+        ("POST", "/api/runtime/repl/eval") => WorkflowExecute,
+        ("POST", "/api/runtime/workflows/dry-run/prepare") => WorkflowRead,
+        ("POST", "/api/runtime/workflows/dry-run") => WorkflowExecute,
         // ── Invocation history (runs, steps, events) ─────────────────────
         ("GET", "/api/runtime/executions") => InvocationHistoryRead,
         ("POST", "/api/runtime/executions/query" | "/api/runtime/executions/summary") => {
@@ -393,6 +405,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/operations/views") => WorkflowUpdate,
         ("PUT" | "DELETE", "/api/runtime/operations/views/{id}") => WorkflowUpdate,
         ("POST", "/api/runtime/operations/requests/query") => InvocationHistoryRead,
+        ("GET", "/api/runtime/operations/requests/{requestId}") => InvocationHistoryRead,
+        ("POST", "/api/runtime/operations/requests/submit-batch") => WorkflowExecute,
         ("POST", "/api/runtime/runs/query") => InvocationHistoryRead,
         ("GET", "/api/runtime/runs/state") => InvocationHistoryRead,
         // What was said in a conversation is its runs' history.
@@ -436,10 +450,13 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/triggers/{id}") => TriggerRead,
         ("PUT", "/api/runtime/triggers/{id}") => TriggerUpdate,
         ("DELETE", "/api/runtime/triggers/{id}") => TriggerDelete,
+        ("POST", "/api/runtime/triggers/{id}/sample") => TriggerCreate,
+        ("POST", "/api/runtime/triggers/{id}/workflow") => WorkflowCreate,
         // ── Object model (database) ──────────────────────────────────────
         ("POST", "/api/runtime/object-model/schemas") => DatabaseCreate,
         ("GET", "/api/runtime/object-model/schemas") => DatabaseRead,
         ("GET", "/api/runtime/object-model/schemas/{id}") => DatabaseRead,
+        ("GET", "/api/runtime/object-model/schemas/{id}/overview") => DatabaseRead,
         ("GET", "/api/runtime/object-model/schemas/name/{name}") => DatabaseRead,
         ("PUT", "/api/runtime/object-model/schemas/{id}") => DatabaseUpdate,
         ("DELETE", "/api/runtime/object-model/schemas/{id}") => DatabaseDelete,
@@ -476,6 +493,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         }
         ("GET", "/api/runtime/connections") | ("GET", "/connections") => ConnectionRead,
         ("GET", "/api/runtime/connections/{id}") | ("GET", "/connections/{id}") => ConnectionRead,
+        ("GET", "/api/runtime/connections/{id}/overview")
+        | ("GET", "/connections/{id}/overview") => ConnectionRead,
         ("GET", "/api/runtime/connections/{id}/metadata")
         | ("GET", "/connections/{id}/metadata")
         | ("POST", "/api/runtime/connections/{id}/resources")
@@ -512,6 +531,42 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         | ("GET", "/connections/{id}/rate-limit-history") => ConnectionRead,
         ("GET", "/api/runtime/connections/{id}/rate-limit-timeline")
         | ("GET", "/connections/{id}/rate-limit-timeline") => ConnectionRead,
+        // ── Workspace, spaces, dimensions, people & onboarding ────────────
+        ("GET", "/api/runtime/workspace") => WorkflowRead,
+        ("PATCH", "/api/runtime/workspace") => UserManagementAccess,
+        ("GET", "/api/runtime/spaces") => WorkflowRead,
+        ("POST", "/api/runtime/spaces") => WorkflowFolderRename,
+        ("PATCH", "/api/runtime/spaces/{spaceId}") => WorkflowFolderRename,
+        ("DELETE", "/api/runtime/spaces/{spaceId}") => WorkflowFolderRename,
+        ("POST", "/api/runtime/dimensions") => WorkflowFolderRename,
+        ("POST", "/api/runtime/spaces:batch") => WorkflowFolderRename,
+        ("GET", "/api/runtime/spaces/{spaceId}/overview") => WorkflowRead,
+        ("GET", "/api/runtime/spaces/{spaceId}/rollup") => WorkflowRead,
+        ("GET", "/api/runtime/spaces/{spaceId}/groups") => WorkflowRead,
+        ("GET", "/api/runtime/spaces/{spaceId}/grouping-suggestion") => DatabaseRead,
+        ("POST", "/api/runtime/spaces/{spaceId}/grouping:apply") => WorkflowFolderRename,
+        ("POST", "/api/runtime/spaces/{spaceId}/grouping:dismiss") => WorkflowFolderRename,
+        ("POST", "/api/runtime/people/invitations") => UserManagementAccess,
+        ("DELETE", "/api/runtime/people/invitations/{id}") => UserManagementAccess,
+        // `PATCH /api/onboarding/setup` and `POST /api/onboarding/setup/finish` are intentionally
+        // open to any authenticated tenant member (including `Viewer`) so users can advance and
+        // finish onboarding; `OnboardingService` and `PeopleService` enforce `UserManagementAccess`
+        // when `company` or non-empty `invitations` are patched or dispatched, while
+        // `ApiKeyScope::ReadOnly` is still rejected at Gate 1 (`scope_decision_for`).
+        ("POST", "/api/onboarding/organisation") => WorkflowFolderRename,
+        ("PUT", "/api/onboarding/ai-tool") => WorkflowUpdate,
+        ("GET", "/api/onboarding/getting-started") => WorkflowRead,
+        ("POST", "/api/onboarding/getting-started/dismiss") => WorkflowUpdate,
+        // ── Live SSE stream & client topic subscriptions ─────────────────
+        // `PUT /api/live/clients/{clientId}/topics` intentionally maps to `WorkflowRead` rather
+        // than a write permission: `GET /api/live/stream` always begins with `topics: []`, so
+        // `Role::Viewer` and `ApiKeyScope::ReadOnly` consumers must call `PUT .../topics` to
+        // subscribe to read-only events on their *own* SSE stream. Stream isolation by
+        // `(tenant_id, owner_key, client_id)` is enforced by `api::handlers::live` and
+        // `LiveEventBus` so no caller can detach or overwrite another principal/credential's
+        // stream, and `caller_has_permission` enforces per-topic `ApiKeyScope` and `Role`.
+        ("GET", "/api/live/stream") => WorkflowRead,
+        ("PUT", "/api/live/clients/{clientId}/topics") => WorkflowRead,
         // ── Event ingest ─────────────────────────────────────────────────
         // Both routes run a workflow, so they map to `workflow:execute`. On the public app they
         // are mounted with no auth layer at all — webhook ingest is authenticated by the
@@ -552,7 +607,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
 pub fn authorize(
     policy: MembershipPolicy,
 ) -> impl Clone + Send + Sync + 'static + Fn(Request, Next) -> BoxFuture<'static, Response> {
-    move |req: Request, next: Next| {
+    move |mut req: Request, next: Next| {
+        req.extensions_mut().insert(policy);
         // Snapshot the caller identity so denial logs are self-contained rather than relying on
         // parent-span field flattening. `role` and `scope` also drive the gate decisions.
         let (tenant_id, user_id, auth_method, role, scope) = req
@@ -1000,6 +1056,7 @@ mod tests {
             .await
             .expect("body bytes");
         let body: Value = serde_json::from_slice(&bytes).expect("json body");
+        assert_eq!(body["error"], AuthzDenial::CODE);
         assert_eq!(body["code"], AuthzDenial::CODE);
         assert_eq!(body["permission"], "workflow:delete");
     }
@@ -1061,6 +1118,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], AuthzDenial::CODE);
         assert_eq!(body["code"], AuthzDenial::CODE);
         assert_eq!(body["permission"], "workflow:delete");
     }
@@ -1377,6 +1435,11 @@ mod tests {
                 "/api/runtime/agents/{name}/capabilities/{capability_id}/test",
                 Permission::WorkflowExecute,
             ),
+            (
+                Method::POST,
+                "/api/runtime/repl/eval",
+                Permission::WorkflowExecute,
+            ),
         ];
         for (method, path, want) in cases {
             assert_eq!(permission_for(method, path), Some(*want), "{method} {path}");
@@ -1525,6 +1588,7 @@ mod tests {
         // MCP's error translation keys on `code`, so it must be present and stable.
         let body = ScopeDenial::forbidden(ApiKeyScope::ReadOnly, Some(Permission::WorkflowCreate))
             .json_body();
+        assert_eq!(body["error"], ScopeDenial::CODE);
         assert_eq!(body["code"], ScopeDenial::CODE);
         assert_ne!(ScopeDenial::CODE, AuthzDenial::CODE);
         assert_eq!(body["scope"], "read_only");
@@ -2249,14 +2313,34 @@ mod tests {
                 Method::POST,
                 "/api/runtime/agents/{name}/capabilities/{capability_id}/test",
             ),
+            (Method::POST, "/api/runtime/repl/eval"),
             (Method::POST, "/api/runtime/triggers"),
             (Method::PUT, "/api/runtime/triggers/{id}"),
             (Method::DELETE, "/api/runtime/triggers/{id}"),
+            (Method::POST, "/api/runtime/triggers/{id}/sample"),
+            (Method::POST, "/api/runtime/triggers/{id}/workflow"),
             (Method::POST, "/api/runtime/object-model/schemas"),
             (Method::DELETE, "/api/runtime/object-model/schemas/{id}"),
             (Method::POST, "/api/runtime/object-model/sql/execute"),
             (Method::POST, "/api/runtime/connections"),
             (Method::DELETE, "/api/runtime/connections/{id}"),
+            (Method::PATCH, "/api/runtime/workspace"),
+            (Method::POST, "/api/runtime/spaces"),
+            (Method::PATCH, "/api/runtime/spaces/{spaceId}"),
+            (Method::DELETE, "/api/runtime/spaces/{spaceId}"),
+            (Method::POST, "/api/runtime/dimensions"),
+            (Method::POST, "/api/runtime/spaces:batch"),
+            (Method::POST, "/api/runtime/spaces/{spaceId}/grouping:apply"),
+            (
+                Method::POST,
+                "/api/runtime/spaces/{spaceId}/grouping:dismiss",
+            ),
+            (Method::POST, "/api/runtime/people/invitations"),
+            (Method::DELETE, "/api/runtime/people/invitations/{id}"),
+            (
+                Method::POST,
+                "/api/runtime/operations/requests/submit-batch",
+            ),
             // API-key routes are deliberately NOT in this list: they are personal credentials
             // gated by ownership in the handler (filter on `issuing_user_id`), not by role.
         ];
@@ -2266,5 +2350,88 @@ mod tests {
                 "mutating route is ungated (fail-open): {method} {path}"
             );
         }
+    }
+
+    #[test]
+    fn m2_routes_have_expected_permissions() {
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/workspace"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(&Method::PATCH, "/api/runtime/workspace"),
+            Some(Permission::UserManagementAccess)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/spaces/{spaceId}/overview"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/spaces/{spaceId}/rollup"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/spaces/{spaceId}/groups"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(
+                &Method::GET,
+                "/api/runtime/spaces/{spaceId}/grouping-suggestion"
+            ),
+            Some(Permission::DatabaseRead)
+        );
+        assert_eq!(
+            permission_for(
+                &Method::POST,
+                "/api/runtime/spaces/{spaceId}/grouping:apply"
+            ),
+            Some(Permission::WorkflowFolderRename)
+        );
+        assert_eq!(permission_for(&Method::GET, "/api/runtime/people"), None);
+        assert_eq!(
+            permission_for(&Method::POST, "/api/runtime/people/invitations"),
+            Some(Permission::UserManagementAccess)
+        );
+        assert_eq!(
+            permission_for(&Method::DELETE, "/api/runtime/people/invitations/{id}"),
+            Some(Permission::UserManagementAccess)
+        );
+        assert_eq!(permission_for(&Method::GET, "/api/onboarding/setup"), None);
+        assert_eq!(
+            permission_for(&Method::PATCH, "/api/onboarding/setup"),
+            None
+        );
+        assert_eq!(
+            permission_for(&Method::POST, "/api/onboarding/setup/finish"),
+            None
+        );
+        assert_eq!(
+            permission_for(&Method::POST, "/api/onboarding/organisation"),
+            Some(Permission::WorkflowFolderRename)
+        );
+        assert_eq!(
+            permission_for(&Method::PUT, "/api/onboarding/ai-tool"),
+            Some(Permission::WorkflowUpdate)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/onboarding/getting-started"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(&Method::POST, "/api/onboarding/getting-started/dismiss"),
+            Some(Permission::WorkflowUpdate)
+        );
+        assert_eq!(
+            permission_for(&Method::GET, "/api/runtime/search"),
+            Some(Permission::WorkflowRead)
+        );
+        assert_eq!(
+            permission_for(
+                &Method::POST,
+                "/api/runtime/workflows/instances/{instanceId}/retry"
+            ),
+            Some(Permission::WorkflowExecute)
+        );
     }
 }

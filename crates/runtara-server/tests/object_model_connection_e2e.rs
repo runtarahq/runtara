@@ -118,7 +118,9 @@ async fn create_connection_schema(pool: &PgPool) -> Result<(), sqlx::Error> {
             integration_id VARCHAR(255) DEFAULT NULL,
             status VARCHAR(50) NOT NULL DEFAULT 'UNKNOWN',
             rate_limit_config JSONB DEFAULT NULL,
-            is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE
+            is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
+            space_id TEXT,
+            tags JSONB NOT NULL DEFAULT '[]'::jsonb
         )
         "#,
     )
@@ -173,6 +175,7 @@ fn facade(pool: PgPool) -> ConnectionsFacade {
         agent_catalog: test_agent_catalog(),
         connection_events: None,
         oauth: Default::default(),
+        host_hooks: None,
     }))
 }
 
@@ -190,6 +193,8 @@ fn schema_request(name: &str) -> CreateSchemaRequest {
             text_index: TextIndexKind::None,
         }],
         indexes: None,
+        space_id: None,
+        tags: None,
     }
 }
 
@@ -241,6 +246,8 @@ async fn object_model_routes_schemas_to_selected_connection_database() {
                 default_for: None,
                 connection_id: None,
                 sealed_secrets: None,
+                space_id: None,
+                tags: None,
             },
             tenant_id,
         )
@@ -339,6 +346,8 @@ async fn object_model_routes_schemas_to_selected_connection_database() {
                 default_for: None,
                 connection_id: None,
                 sealed_secrets: None,
+                space_id: None,
+                tags: None,
             },
             tenant_id,
         )

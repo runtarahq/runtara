@@ -129,11 +129,17 @@ def server(disabled=False):
 def workflow(tracked):
     created = http("/workflows/create", {"name": f"otel-{'tracked' if tracked else 'untracked'}", "description": "OTLP pipeline test"})
     workflow_id = created["data"]["id"]
-    graph = {"name": "otel-probe", "durable": False, "entryPoint": "finish",
-             "steps": {"finish": {"stepType": "Finish", "id": "finish",
-                                    "inputMapping": {"ok": {"valueType": "immediate", "value": True}}}},
-             "executionPlan": [], "variables": {}, "inputSchema": {}, "outputSchema": {}}
-    assert http(f"/workflows/{workflow_id}/update", {"executionGraph": graph, "trackEvents": tracked})["success"]
+    source = """(ns workflow.otel-probe
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "otel-probe"
+   :durable false})
+
+(defn run [data]
+  {:ok true})
+"""
+    assert http(f"/workflows/{workflow_id}/update", {"lispSource": source, "trackEvents": tracked})["success"]
     versions = http(f"/workflows/{workflow_id}/versions")["data"]
     version = max(v["versionNumber"] for v in versions)
     assert http(f"/workflows/{workflow_id}/versions/{version}/compile", {}, timeout=900)["success"]

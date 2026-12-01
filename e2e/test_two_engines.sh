@@ -94,19 +94,33 @@ wait_healthy() {
     print_error "The API did not become healthy"; exit 1
 }
 
-# Create, save and compile a workflow from a graph; echo its id.
+# Create, save and compile a workflow from its Lisp source; echo its id.
 workflow() {
-    local name="$1" graph="$2" resp wf version
+    local name="$1" source="$2" resp wf version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"two engines e2e\"}")
     wf=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update of ${name} failed: ${resp}"; exit 1; }
     version=$(latest_version "${wf}")
     resp=$(api_post "/workflows/${wf}/versions/${version}/compile" '{}' 900)
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Compile of ${name} failed: ${resp}"; exit 1; }
     api_post "/workflows/${wf}/versions/${version}/set-current" '{}' >/dev/null
     echo "${wf}"
+}
+# A workflow named `name` that answers `{answer: <value>}`.
+answer_source() {
+    local name="$1" value="$2"
+    cat <<LISP
+(ns workflow.${name}
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "${name}"})
+
+(defn run [data]
+  {:answer ${value}})
+LISP
 }
 latest_version() {
     curl -sS "${API}/workflows/$1/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1'
@@ -145,40 +159,39 @@ print_success "2 engines; each heard from ${RUNTARA_EXECUTORS} executors ✓"
 
 # --- 2. Compiles and runs -----------------------------------------------------
 print_step "Compiling the workflows..."
-ANSWER=$(workflow two-engines-answer "$(jq -n '{
-    name: "answer", entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-        answer: { valueType: "immediate", value: 42 } } } },
-    executionPlan: [], variables: {}, inputSchema: {}, outputSchema: {} }')")
-SLOW=$(workflow two-engines-slow "$(jq -n '{
-    name: "slow", durable: true, entryPoint: "hold",
-    steps: { hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 20000 } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 answer: { valueType: "immediate", value: "held" } } } },
-    executionPlan: [ { fromStep: "hold", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {} }')")
-piece() {
-    jq -n --arg id "$1" --arg text "$2" '{
-        id: $id, stepType: "Agent", agentId: "conversation", capabilityId: "reply", maxRetries: 0,
-        inputMapping: { text: { valueType: "immediate", value: $text },
-                        replyId: { valueType: "immediate", value: "story" },
-                        partial: { valueType: "immediate", value: true } } }'
-}
-short() { jq -n --arg id "$1" '{ id: $id, stepType: "Delay", durationMs: { valueType: "immediate", value: 700 } }'; }
-WRITER=$(workflow two-engines-writer "$(jq -n \
-    --argjson a "$(piece a "Once")" --argjson b "$(piece b " upon")" --argjson c "$(piece c " a time")" \
-    --argjson w1 "$(short w1)" --argjson w2 "$(short w2)" '{
-    name: "writer", durable: true, entryPoint: "a",
-    steps: { a: $a, w1: $w1, b: $b, w2: $w2, c: $c,
-             whole: { id: "whole", stepType: "Agent", agentId: "conversation", capabilityId: "reply", maxRetries: 0,
-                      inputMapping: { text: { valueType: "immediate", value: "Once upon a time." },
-                                      replyId: { valueType: "immediate", value: "story" } } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 response: { valueType: "immediate", value: "not said" } } } },
-    executionPlan: [ { fromStep: "a", toStep: "w1" }, { fromStep: "w1", toStep: "b" },
-                     { fromStep: "b", toStep: "w2" }, { fromStep: "w2", toStep: "c" },
-                     { fromStep: "c", toStep: "whole" }, { fromStep: "whole", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {} }')")
+ANSWER=$(workflow two-engines-answer "$(answer_source answer 42)")
+SLOW=$(workflow two-engines-slow "$(cat <<'LISP'
+(ns workflow.slow
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "slow"
+   :durable true})
+
+(defn run [data]
+  (wf/delay 20000 {:id "hold"})
+  {:answer "held"})
+LISP
+)")
+WRITER=$(workflow two-engines-writer "$(cat <<'LISP'
+(ns workflow.writer
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "writer"
+   :durable true})
+
+(defn run [data]
+  (conversation/reply {:text "Once" :replyId "story" :partial true} {:id "a" :max-retries 0})
+  (wf/delay 700 {:id "w1"})
+  (conversation/reply {:text " upon" :replyId "story" :partial true} {:id "b" :max-retries 0})
+  (wf/delay 700 {:id "w2"})
+  (conversation/reply {:text " a time" :replyId "story" :partial true} {:id "c" :max-retries 0})
+  (conversation/reply {:text "Once upon a time." :replyId "story"} {:id "whole" :max-retries 0})
+  {:response "not said"})
+LISP
+)")
 print_success "Compiled on the executors ✓"
 
 print_step "Runs started through the API are started by both engines..."
@@ -239,11 +252,7 @@ print_success "Piece by piece, in order, then whole (${SPREAD} ms from first to 
 # --- 4. Cron ------------------------------------------------------------------
 if [ "${SKIP_CRON:-0}" != "1" ]; then
     print_step "Cron starts each tick once (two minutes)..."
-    TICKED=$(workflow two-engines-cron "$(jq -n '{
-        name: "ticked", entryPoint: "finish",
-        steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-            answer: { valueType: "immediate", value: 1 } } } },
-        executionPlan: [], variables: {}, inputSchema: {}, outputSchema: {} }')")
+    TICKED=$(workflow two-engines-cron "$(answer_source ticked 1)")
     TRIGGER=$(api_post /triggers "{\"workflow_id\": \"${TICKED}\", \"trigger_type\": \"CRON\", \"active\": true, \"configuration\": {\"expression\": \"* * * * *\", \"timezone\": \"UTC\"}}" | jq -r '.data.id // .id // empty')
     [ -n "${TRIGGER}" ] || { print_error "The cron trigger was not made"; exit 1; }
     sleep 150
@@ -291,7 +300,7 @@ echo "  killed $(name_of "${VICTIM}"), which ran ${INSTANCE}"
 STATUS=""
 for _ in $(seq 1 120); do
     STATUS=$(instance_status "${INSTANCE}")
-    case "${STATUS}" in completed|failed|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|stopped) break ;; esac
     sleep 2
 done
 [ "${STATUS}" = "completed" ] || { print_error "The run is ${STATUS:-unknown} after its engine was killed"; exit 1; }
@@ -306,12 +315,9 @@ for _ in $(seq 1 30); do
     [ "$(psql_in runtara "SELECT count(*) FROM engine_members WHERE last_seen > now() - interval '30 seconds'")" -ge 2 ] && break
     sleep 2
 done
-GRAPH=$(jq -n '{ name: "answer", entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-        answer: { valueType: "immediate", value: 43 } } } },
-    executionPlan: [], variables: {}, inputSchema: {}, outputSchema: {} }')
+SOURCE=$(answer_source answer 43)
 SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-api_post "/workflows/${ANSWER}/update" "{\"executionGraph\": ${GRAPH}}" >/dev/null
+api_post "/workflows/${ANSWER}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')" >/dev/null
 VERSION=$(latest_version "${ANSWER}")
 VICTIM=""
 for _ in $(seq 1 200); do

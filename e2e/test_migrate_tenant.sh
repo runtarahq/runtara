@@ -122,12 +122,12 @@ start() {
 }
 stop() { kill "${SERVER_PID}"; wait "${SERVER_PID}" 2>/dev/null || true; SERVER_PID=""; }
 
-# compiled NAME GRAPH: a new workflow, saved and compiled; echoes its id.
+# compiled NAME SOURCE: a new workflow, saved and compiled; echoes its id.
 compiled() {
     local wf version
     wf=$(api POST /workflows/create "{\"name\":\"$1\",\"description\":\"migrate e2e\"}" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { print_error "$1: create failed"; exit 1; }
-    api POST "/workflows/${wf}/update" "{\"executionGraph\": $2}" | jq -e '.success == true' >/dev/null \
+    api POST "/workflows/${wf}/update" "$(jq -nc --arg src "$2" '{lispSource: $src}')" | jq -e '.success == true' >/dev/null \
         || { print_error "$1: update failed"; exit 1; }
     version=$(api GET "/workflows/${wf}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     api POST "/workflows/${wf}/versions/${version}/compile" '{}' | jq -e '.success == true' >/dev/null \
@@ -149,8 +149,30 @@ for db in from_server from_runtime to_server to_runtime; do
     psql_quiet -d postgres -c "CREATE DATABASE ${DB}_${db}" >/dev/null
 done
 
-ANSWER='{"name":"Answer","steps":{"finish":{"stepType":"Finish","id":"finish","inputMapping":{"answer":{"valueType":"immediate","value":42}}}},"entryPoint":"finish","executionPlan":[],"variables":{},"inputSchema":{},"outputSchema":{}}'
-NAP='{"name":"Nap","durable":true,"steps":{"nap":{"stepType":"Delay","id":"nap","durationMs":{"valueType":"immediate","value":20000}},"done":{"stepType":"Finish","id":"done","inputMapping":{"slept":{"valueType":"immediate","value":true}}}},"entryPoint":"nap","executionPlan":[{"fromStep":"nap","toStep":"done"}],"variables":{},"inputSchema":{},"outputSchema":{}}'
+ANSWER=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  {:answer 42})
+LISP
+)
+NAP=$(cat <<'LISP'
+(ns workflow.nap
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Nap"
+   :durable true})
+
+(defn run [data]
+  (let [nap (wf/delay 20000)]
+    {:slept true}))
+LISP
+)
 
 #-------------------------------------------------------------------------
 print_step "1. The tenant's own server: history, a parked run, a trigger, a connection, a key..."
@@ -159,14 +181,14 @@ KEY_TOKEN=$(api POST /api-keys '{"name":"moved"}' | jq -r '.key // .data.key // 
 [ -n "${KEY_TOKEN}" ] || { print_error "api key create failed"; exit 1; }
 ANSWER_WF=$(compiled Answer "${ANSWER}")
 DONE_RUN=$(api POST "/workflows/${ANSWER_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId')
-until_status "${DONE_RUN}" completed 60
+until_status "${DONE_RUN}" finished 60
 # A conversation with it, with a title, and something said in it.
 CHAT=$(api POST "/workflows/${ANSWER_WF}/conversations/moved-chat/messages?wait=60" '{"id":"m-1","text":"before the move"}')
 [ "$(echo "${CHAT}" | jq -r '.data.turn.settled')" = "true" ] || { print_error "the conversation's first turn did not settle: ${CHAT:0:300}"; exit 1; }
 api PUT "/workflows/${ANSWER_WF}/conversations/moved-chat" '{"title":"Moved with its tenant"}' >/dev/null
 NAP_WF=$(compiled Nap "${NAP}")
 NAP_RUN=$(api POST "/workflows/${NAP_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId')
-until_status "${NAP_RUN}" suspended 30
+until_status "${NAP_RUN}" waiting 30
 RESP=$(api POST /triggers "{\"workflow_id\": \"${ANSWER_WF}\", \"trigger_type\": \"HTTP\", \"active\": true}")
 TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty')
 [ -n "${TRIGGER}" ] || { print_error "trigger create failed: ${RESP:0:300}"; exit 1; }
@@ -198,8 +220,8 @@ start to "${OTHER}" "${MOVED}"
 AUTH=(-H "Authorization: Bearer ${KEY_TOKEN}")
 NAMES=$(api GET /workflows | jq -r '[(.data.content // .data // [])[] | .name] | sort | join(",")')
 [ "${NAMES}" = "Answer,Nap" ] || { print_error "the moved tenant's workflows are '${NAMES}'"; exit 1; }
-[ "$(status_of "${DONE_RUN}")" = completed ] || { print_error "the completed run is $(status_of "${DONE_RUN}")"; exit 1; }
-until_status "${NAP_RUN}" completed 90
+[ "$(status_of "${DONE_RUN}")" = finished ] || { print_error "the completed run is $(status_of "${DONE_RUN}")"; exit 1; }
+until_status "${NAP_RUN}" finished 90
 CODE=$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${MOVED}/events/http/${TRIGGER}/run")
 case "${CODE}" in 2??) ;; *) print_error "the moved webhook answered ${CODE}"; exit 1 ;; esac
 for _ in {1..120}; do
@@ -220,7 +242,7 @@ CHAT=$(api POST "/workflows/${ANSWER_WF}/conversations/moved-chat/messages?wait=
     || { print_error "the moved conversation's next message had no turn: ${CHAT:0:300}"; exit 1; }
 echo "  the conversation moved with its tenant, and goes on ✓"
 AUTH=()
-# Saving a graph names the workflow after it, so compare ids.
+# Saving a source names the workflow after it, so compare ids.
 IDS=$(api GET /workflows | jq -r '[(.data.content // .data // [])[] | .id] | join(",")')
 [ "${IDS}" = "${OTHER_WF}" ] || { print_error "the host tenant sees workflows '${IDS}', not only its own ${OTHER_WF}"; exit 1; }
 [ "$(http_status "${API}/workflows/instances/${DONE_RUN}")" = 404 ] || { print_error "the host tenant reads the moved run"; exit 1; }
@@ -258,7 +280,7 @@ start to "${OTHER}" "${MOVED},${NEAR}"
 AUTH=(-H "Authorization: Bearer ${NEAR_KEY}")
 RUN=$(api POST "/workflows/${NEAR_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId // empty')
 [ -n "${RUN}" ] || { print_error "the near tenant's workflow did not start"; exit 1; }
-until_status "${RUN}" completed 60
+until_status "${RUN}" finished 60
 AUTH=()
 stop
 echo "  only its artifacts copied ($(echo "${REPORT}" | jq -c '{artifacts, shared}')); the target ran its compiled workflow by its key ✓"

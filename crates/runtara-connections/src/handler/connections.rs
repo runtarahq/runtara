@@ -4,9 +4,9 @@
 //! SECURITY: All handlers exclude connection_parameters from responses
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
-    response::Json,
+    response::{IntoResponse, Json, Response},
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -46,8 +46,10 @@ pub async fn create_connection_handler(
     State(oauth): State<crate::config::OAuthOptions>,
     State(agent_access): State<Arc<dyn crate::config::AgentAccess>>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
-    Json(payload): Json<CreateConnectionRequest>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
+    payload: Result<Json<CreateConnectionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateConnectionResponse>), (StatusCode, Json<Value>)> {
+    let Json(payload) = payload.map_err(json_rejection_error)?;
     // A connection type an agent declared exists only for the tenants that
     // may use one of its agents; for any other it is an unknown type.
     if let Some(integration_id) = payload.integration_id.as_deref()
@@ -58,18 +60,16 @@ pub async fn create_connection_handler(
             integration_id,
         )
     {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "success": false,
-                "error": "CONNECTION_TYPE_NOT_FOUND",
-                "message": format!("Connection type '{integration_id}' not found")
-            })),
+        return Err(service_error_response(
+            ServiceError::UnknownType(format!("Connection type '{integration_id}' not found")),
+            "Failed to create connection",
         ));
     }
     // Create service with repository
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
-    let service = ConnectionService::new(repository, compatibility, sealed).with_oauth(&oauth);
+    let service = ConnectionService::new(repository, compatibility, sealed)
+        .with_oauth(&oauth)
+        .with_host_hooks(host_hooks);
 
     // Capture the integration id before `payload` is consumed by the service.
     let integration = payload.integration_id.clone();
@@ -92,32 +92,218 @@ pub async fn create_connection_handler(
                 }),
             ))
         }
-        Err(ServiceError::ValidationError(msg)) => Err((
+        Err(err) => Err(service_error_response(err, "Failed to create connection")),
+    }
+}
+
+fn json_rejection_error(err: JsonRejection) -> (StatusCode, Json<Value>) {
+    match err {
+        JsonRejection::JsonDataError(data_err) => {
+            let msg = data_err.body_text();
+            let code = if msg.contains("missing field `title`") {
+                "invalid_title"
+            } else {
+                "invalid_request"
+            };
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "success": false,
+                    "error": code,
+                    "code": code,
+                    "message": msg
+                })),
+            )
+        }
+        JsonRejection::JsonSyntaxError(syntax_err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "success": false,
-                "error": msg.clone(),
-                "message": Value::Null
+                "error": "invalid_json",
+                "code": "invalid_json",
+                "message": syntax_err.body_text()
             })),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
+        ),
+        other => (
+            other.status(),
             Json(json!({
                 "success": false,
-                "error": msg.clone(),
-                "message": Value::Null
+                "error": "invalid_request",
+                "code": "invalid_request",
+                "message": other.body_text()
             })),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
+        ),
+    }
+}
+
+fn host_invalid_code(msg: &str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("tag") {
+        "invalid_tags"
+    } else if lower.contains("space") {
+        "invalid_space"
+    } else {
+        "validation_error"
+    }
+}
+
+fn validation_error_code(msg: &str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("tag") {
+        "invalid_tags"
+    } else if lower.contains("space") {
+        "invalid_space"
+    } else if lower.contains("data.")
+        || lower.contains("parameter")
+        || lower.contains("field")
+        || lower.contains("url")
+        || lower.contains("sslmode")
+        || lower.contains("pem")
+    {
+        "invalid_parameter"
+    } else {
+        "validation_error"
+    }
+}
+
+fn conflict_error_code(msg: &str) -> &'static str {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("title") {
+        "duplicate_title"
+    } else if lower.contains("changed since") || lower.contains("version") {
+        "version_conflict"
+    } else if lower.contains("already exists") {
+        "already_exists"
+    } else {
+        "conflict"
+    }
+}
+
+fn host_hook_error_response(err: crate::config::ConnectionHostError) -> (StatusCode, Json<Value>) {
+    match err {
+        crate::config::ConnectionHostError::NotFound(msg) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": msg
+            })),
+        ),
+        crate::config::ConnectionHostError::Invalid(msg) => {
+            let code = host_invalid_code(&msg);
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "success": false,
+                    "error": code,
+                    "code": code,
+                    "message": msg
+                })),
+            )
+        }
+        crate::config::ConnectionHostError::Internal(msg) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "success": false,
-                "error": "Failed to create connection",
+                "error": "INTERNAL_ERROR",
+                "code": "INTERNAL_ERROR",
                 "message": msg
             })),
-        )),
-        Err(ServiceError::StaleOffer(msg)) => Err(stale_offer(msg)),
-        Err(ServiceError::NotFound(_)) => unreachable!("Create should not return NotFound"),
+        ),
+    }
+}
+
+fn service_error_response(error: ServiceError, _fallback_msg: &str) -> (StatusCode, Json<Value>) {
+    match error {
+        ServiceError::ValidationError(msg) => {
+            let code = validation_error_code(&msg);
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "success": false,
+                    "error": code,
+                    "code": code,
+                    "message": msg
+                })),
+            )
+        }
+        ServiceError::InvalidTitle(msg) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "error": "invalid_title",
+                "code": "invalid_title",
+                "message": msg
+            })),
+        ),
+        ServiceError::UnknownType(msg) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "error": "unknown_type",
+                "code": "unknown_type",
+                "message": msg
+            })),
+        ),
+        ServiceError::MissingField(msg) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "error": "missing_field",
+                "code": "missing_field",
+                "message": msg
+            })),
+        ),
+        ServiceError::SecretNotSealed(msg) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "success": false,
+                "error": "secret_not_sealed",
+                "code": "secret_not_sealed",
+                "message": msg
+            })),
+        ),
+        ServiceError::DuplicateTitle(msg) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "duplicate_title",
+                "code": "duplicate_title",
+                "message": msg
+            })),
+        ),
+        ServiceError::NotFound(msg) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": msg
+            })),
+        ),
+        ServiceError::Conflict(msg) => {
+            let code = conflict_error_code(&msg);
+            (
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "success": false,
+                    "error": code,
+                    "code": code,
+                    "message": msg
+                })),
+            )
+        }
+        ServiceError::StaleOffer(msg) => stale_offer(msg),
+        ServiceError::DatabaseError(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
+                "message": msg
+            })),
+        ),
     }
 }
 
@@ -130,33 +316,17 @@ fn stale_offer(message: String) -> (StatusCode, Json<Value>) {
         Json(json!({
             "success": false,
             "error": "OFFER_STALE",
+            "code": "OFFER_STALE",
             "message": message
         })),
     )
 }
 
 fn offer_error(error: ServiceError) -> (StatusCode, Json<Value>) {
-    let (status, message) = match error {
-        ServiceError::ValidationError(message) => (StatusCode::BAD_REQUEST, message),
-        ServiceError::NotFound(message) => (StatusCode::NOT_FOUND, message),
-        ServiceError::Conflict(message) => (StatusCode::CONFLICT, message),
-        ServiceError::StaleOffer(message) => return stale_offer(message),
-        ServiceError::DatabaseError(message) => {
-            tracing::error!(error = %message, "could not make an offer");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to make an offer".to_string(),
-            )
-        }
-    };
-    (
-        status,
-        Json(json!({
-            "success": false,
-            "error": message,
-            "message": message
-        })),
-    )
+    if matches!(error, ServiceError::DatabaseError(_)) {
+        tracing::error!(error = ?error, "could not make an offer");
+    }
+    service_error_response(error, "Failed to make an offer")
 }
 
 /// What to seal a new connection's secrets under
@@ -187,8 +357,10 @@ pub async fn offer_for_create_handler(
     State(oauth): State<crate::config::OAuthOptions>,
     State(agent_access): State<Arc<dyn crate::config::AgentAccess>>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
-    Json(payload): Json<CreateConnectionRequest>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
+    payload: Result<Json<CreateConnectionRequest>, JsonRejection>,
 ) -> Result<Json<ConnectionOfferResponse>, (StatusCode, Json<Value>)> {
+    let Json(payload) = payload.map_err(json_rejection_error)?;
     // As create: a type an agent declared exists only for its tenants.
     if let Some(integration_id) = payload.integration_id.as_deref()
         && runtara_agents::derived::find(integration_id).is_some()
@@ -198,13 +370,9 @@ pub async fn offer_for_create_handler(
             integration_id,
         )
     {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "success": false,
-                "error": "CONNECTION_TYPE_NOT_FOUND",
-                "message": format!("Connection type '{integration_id}' not found")
-            })),
+        return Err(service_error_response(
+            ServiceError::UnknownType(format!("Connection type '{integration_id}' not found")),
+            "Failed to make an offer",
         ));
     }
     if payload.sealed_secrets.is_some() {
@@ -214,7 +382,9 @@ pub async fn offer_for_create_handler(
         )));
     }
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
-    let service = ConnectionService::new(repository, compatibility, sealed).with_oauth(&oauth);
+    let service = ConnectionService::new(repository, compatibility, sealed)
+        .with_oauth(&oauth)
+        .with_host_hooks(host_hooks);
     service
         .offer_for_create(payload, &tenant_id)
         .await
@@ -252,9 +422,11 @@ pub async fn offer_for_update_handler(
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(oauth): State<crate::config::OAuthOptions>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Path(id): Path<String>,
-    Json(payload): Json<UpdateConnectionRequest>,
+    payload: Result<Json<UpdateConnectionRequest>, JsonRejection>,
 ) -> Result<Json<ConnectionOfferResponse>, (StatusCode, Json<Value>)> {
+    let Json(payload) = payload.map_err(json_rejection_error)?;
     if payload.sealed_secrets.is_some() {
         return Err(offer_error(ServiceError::ValidationError(
             "an offer is asked for before the secrets are sealed: leave sealedSecrets out"
@@ -262,7 +434,9 @@ pub async fn offer_for_update_handler(
         )));
     }
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
-    let service = ConnectionService::new(repository, compatibility, sealed).with_oauth(&oauth);
+    let service = ConnectionService::new(repository, compatibility, sealed)
+        .with_oauth(&oauth)
+        .with_host_hooks(host_hooks);
     service
         .offer_for_update(&id, &tenant_id, payload)
         .await
@@ -288,14 +462,55 @@ pub async fn offer_for_update_handler(
     ),
     tag = "connections-controller"
 ))]
+#[allow(clippy::too_many_arguments)] // axum extractors
 pub async fn list_connections_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
     State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Query(params): Query<ListConnectionsQuery>,
-) -> Result<Json<ListConnectionsResponse>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    if params.view.as_deref() == Some("summary") {
+        let query = crate::config::ConnectionSummaryQuery {
+            space_id: params.space_id,
+            cut: params.cut,
+            deep: params.deep,
+            q: params.q,
+            flag: params.flag,
+            sort: params.sort,
+            page: params.page,
+            size: params.size,
+        };
+        if let Some(payload) = host_hooks
+            .list_connection_summaries(&tenant_id, query.clone())
+            .await
+            .map_err(host_hook_error_response)?
+        {
+            return Ok((StatusCode::OK, Json(payload)).into_response());
+        }
+        let size = query.size.unwrap_or(50).clamp(1, 200);
+        let page = query.page.unwrap_or(0);
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "success": true,
+                "data": {
+                    "content": [],
+                    "number": page,
+                    "size": size,
+                    "totalElements": 0,
+                    "totalPages": 0,
+                    "first": page == 0,
+                    "last": true,
+                    "numberOfElements": 0
+                }
+            })),
+        )
+            .into_response());
+    }
+
     // Create service with repository
     let repository = Arc::new(ConnectionRepository::new(pool.clone(), cipher.clone()));
     let service = ConnectionService::new(repository.clone(), compatibility, sealed);
@@ -322,6 +537,7 @@ pub async fn list_connections_handler(
                         Json(json!({
                             "success": false,
                             "error": "INVALID_INTERVAL",
+                            "code": "INVALID_INTERVAL",
                             "message": msg
                         })),
                     ));
@@ -352,17 +568,10 @@ pub async fn list_connections_handler(
                 success: true,
                 connections,
                 count,
-            }))
+            })
+            .into_response())
         }
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "Failed to fetch connections",
-                "message": msg
-            })),
-        )),
-        Err(_) => unreachable!("List should only return DatabaseError"),
+        Err(err) => Err(service_error_response(err, "Failed to fetch connections")),
     }
 }
 
@@ -372,7 +581,8 @@ pub async fn list_connections_handler(
     get,
     path = "/api/runtime/connections/{id}",
     params(
-        ("id" = String, Path, description = "Connection ID")
+        ("id" = String, Path, description = "Connection ID"),
+        GetConnectionQuery
     ),
     responses(
         (status = 200, description = "Connection details (without sensitive connection_parameters)", body = ConnectionResponse),
@@ -381,40 +591,71 @@ pub async fn list_connections_handler(
     ),
     tag = "connections-controller"
 ))]
+#[allow(clippy::too_many_arguments)] // axum extractors
 pub async fn get_connection_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
     State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Path(id): Path<String>,
+    Query(_query): Query<GetConnectionQuery>,
 ) -> Result<Json<ConnectionResponse>, (StatusCode, Json<Value>)> {
     // Create service with repository
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
     let service = ConnectionService::new(repository, compatibility, sealed);
 
     match service.get_connection(&id, &tenant_id).await {
-        Ok(connection) => Ok(Json(ConnectionResponse {
-            success: true,
-            connection,
-        })),
-        Err(ServiceError::NotFound(msg)) => Err((
+        Ok(mut connection) => {
+            let used_by = host_hooks
+                .connection_used_by(&tenant_id, &id)
+                .await
+                .map_err(host_hook_error_response)?;
+            connection.used_by = Some(used_by);
+            Ok(Json(ConnectionResponse {
+                success: true,
+                connection,
+            }))
+        }
+        Err(err) => Err(service_error_response(err, "Failed to fetch connection")),
+    }
+}
+
+/// Get connection overview (R4 compat: connection summary + usedBy workflows)
+#[cfg_attr(feature = "utoipa", utoipa::path(
+    get,
+    path = "/api/runtime/connections/{id}/overview",
+    params(
+        ("id" = String, Path, description = "Connection ID")
+    ),
+    responses(
+        (status = 200, description = "Connection overview retrieved successfully", body = Value),
+        (status = 404, description = "Connection not found", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    ),
+    tag = "connections-controller"
+))]
+pub async fn get_connection_overview_handler(
+    crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    match host_hooks
+        .connection_overview(&tenant_id, &id)
+        .await
+        .map_err(host_hook_error_response)?
+    {
+        Some(payload) => Ok(Json(payload)),
+        None => Err((
             StatusCode::NOT_FOUND,
             Json(json!({
                 "success": false,
-                "error": msg.clone(),
-                "message": Value::Null
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Connection not found"
             })),
         )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "Failed to fetch connection",
-                "message": msg
-            })),
-        )),
-        Err(_) => unreachable!("Get should only return NotFound or DatabaseError"),
     }
 }
 
@@ -485,51 +726,23 @@ pub async fn update_connection_handler(
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(oauth): State<crate::config::OAuthOptions>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Path(id): Path<String>,
-    Json(payload): Json<UpdateConnectionRequest>,
+    payload: Result<Json<UpdateConnectionRequest>, JsonRejection>,
 ) -> Result<Json<ConnectionResponse>, (StatusCode, Json<Value>)> {
+    let Json(payload) = payload.map_err(json_rejection_error)?;
     // Create service with repository
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
-    let service = ConnectionService::new(repository, compatibility, sealed).with_oauth(&oauth);
+    let service = ConnectionService::new(repository, compatibility, sealed)
+        .with_oauth(&oauth)
+        .with_host_hooks(host_hooks);
 
     match service.update_connection(&id, &tenant_id, payload).await {
         Ok(connection) => Ok(Json(ConnectionResponse {
             success: true,
             connection,
         })),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "success": false,
-                "error": msg,
-                "message": msg
-            })),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "success": false,
-                "error": msg,
-                "message": msg
-            })),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "success": false,
-                "error": msg,
-                "message": msg
-            })),
-        )),
-        Err(ServiceError::StaleOffer(msg)) => Err(stale_offer(msg)),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "Failed to update connection",
-                "message": msg
-            })),
-        )),
+        Err(err) => Err(service_error_response(err, "Failed to update connection")),
     }
 }
 
@@ -556,11 +769,14 @@ pub async fn delete_connection_handler(
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(events): State<crate::events::ConnectionEvents>,
     State(oauth): State<crate::config::OAuthOptions>,
+    State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Path(id): Path<String>,
 ) -> Result<Json<DeleteConnectionResponse>, (StatusCode, Json<Value>)> {
     // Create service with repository
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
-    let service = ConnectionService::new(repository, compatibility, sealed).with_oauth(&oauth);
+    let service = ConnectionService::new(repository, compatibility, sealed)
+        .with_oauth(&oauth)
+        .with_host_hooks(host_hooks);
 
     match service.delete_connection(&id, &tenant_id).await {
         Ok(()) => {
@@ -576,23 +792,7 @@ pub async fn delete_connection_handler(
                 message: "Connection deleted successfully".to_string(),
             }))
         }
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "success": false,
-                "error": msg,
-                "message": Value::Null
-            })),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "success": false,
-                "error": "Failed to delete connection",
-                "message": msg
-            })),
-        )),
-        Err(_) => unreachable!("Delete should only return NotFound or DatabaseError"),
+        Err(err) => Err(service_error_response(err, "Failed to delete connection")),
     }
 }
 
@@ -642,6 +842,7 @@ pub async fn get_connections_by_operator_handler(
             Json(json!({
                 "success": false,
                 "error": "Agent not found",
+                "code": "Agent not found",
                 "message": format!("No agent '{}' in the runtime catalog", operator_name)
             })),
         ));
@@ -673,6 +874,7 @@ pub async fn get_connections_by_operator_handler(
             Json(json!({
                 "success": false,
                 "error": "Failed to fetch connections",
+                "code": "Failed to fetch connections",
                 "message": msg
             })),
         )),
@@ -864,6 +1066,7 @@ pub async fn get_connection_type_handler(
             Json(json!({
                 "success": false,
                 "error": "CONNECTION_TYPE_NOT_FOUND",
+                "code": "CONNECTION_TYPE_NOT_FOUND",
                 "message": format!("Connection type '{}' not found", integration_id)
             })),
         )),
@@ -901,6 +1104,7 @@ fn connection_resource_error(error: ConnectionsError) -> (StatusCode, Json<Value
         Json(json!({
             "success": false,
             "error": code,
+            "code": code,
             "message": message
         })),
     )
@@ -919,4 +1123,226 @@ async fn describe_connection(
         .ok_or_else(|| {
             connection_resource_error(ConnectionsError::NotFound("Connection not found".into()))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        ConnectionHostError, ConnectionHostHooks, ConnectionSummaryQuery, ConnectionsConfig,
+        EveryAgent, HostHookFuture, OAuthOptions,
+    };
+    use crate::crypto::noop::NoOpCipher;
+    use crate::integration_compatibility::IntegrationCompatibility;
+    use crate::router::connections_router;
+    use crate::sealed::mode::SealMode;
+    use crate::sealed::{Allowances, SealedCredentials};
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    struct RejectTagsHooks;
+    impl ConnectionHostHooks for RejectTagsHooks {
+        fn resolve_space_and_tags<'a>(
+            &'a self,
+            _tenant_id: &'a str,
+            _space_id: Option<&'a str>,
+            _tags: Option<&'a [String]>,
+            _default_to_top: bool,
+        ) -> HostHookFuture<'a, (Option<String>, Vec<String>)> {
+            Box::pin(async {
+                Err(ConnectionHostError::Invalid(
+                    "dimension 0 tags are not allowed".to_string(),
+                ))
+            })
+        }
+
+        fn connection_used_by<'a>(
+            &'a self,
+            _tenant_id: &'a str,
+            _connection_id: &'a str,
+        ) -> HostHookFuture<'a, Vec<Value>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+
+        fn list_connection_summaries<'a>(
+            &'a self,
+            _tenant_id: &'a str,
+            _query: ConnectionSummaryQuery,
+        ) -> HostHookFuture<'a, Option<Value>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn connection_overview<'a>(
+            &'a self,
+            _tenant_id: &'a str,
+            _connection_id: &'a str,
+        ) -> HostHookFuture<'a, Option<Value>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    fn test_router(host_hooks: Option<Arc<dyn ConnectionHostHooks>>) -> axum::Router {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://user:pass@127.0.0.1:5432/nonexistent")
+            .unwrap();
+        let seal_client = SealMode::Unix {
+            sockets: vec![PathBuf::from("/tmp/seal-unused-test.sock")],
+        }
+        .client()
+        .unwrap()
+        .unwrap();
+        let sealed = Arc::new(SealedCredentials::remote(
+            seal_client,
+            Allowances::default(),
+        ));
+        let config = ConnectionsConfig {
+            db_pool: pool,
+            redis_manager: None,
+            public_base_url: "https://api.example.com".to_string(),
+            oauth_complete_url: None,
+            http_client: reqwest::Client::new(),
+            cipher: Arc::new(NoOpCipher),
+            compatibility: Arc::new(IntegrationCompatibility::new(
+                std::collections::HashMap::new(),
+            )),
+            agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::default()),
+            connection_events: None,
+            oauth: OAuthOptions::default(),
+            agent_access: Arc::new(EveryAgent),
+            sealed,
+            host_hooks,
+        };
+        connections_router(config).layer(axum::middleware::from_fn(
+            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                req.extensions_mut()
+                    .insert(crate::tenant::TenantId("acme".to_string()));
+                next.run(req).await
+            },
+        ))
+    }
+
+    async fn send_raw(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> (StatusCode, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            panic!(
+                "expected JSON error body, got {}: {e}",
+                String::from_utf8_lossy(&bytes)
+            )
+        });
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn update_and_offer_for_update_return_json_on_json_rejection() {
+        let app = test_router(None);
+
+        for (method, uri) in [
+            ("POST", "/connections/c1/offer"),
+            ("PUT", "/connections/c1"),
+        ] {
+            let (status, body) = send_raw(&app, method, uri, "{bad").await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}: {body}");
+            assert_eq!(body["success"], false);
+            assert_eq!(body["error"], "invalid_json");
+            assert_eq!(body["code"], "invalid_json");
+            assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
+
+            let (status, body) = send_raw(
+                &app,
+                method,
+                uri,
+                r#"{"version": "2026-01-01T00:00:00Z", "connectionParameterPatch": "not-an-object"}"#,
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{method} {uri}: {body}"
+            );
+            assert_eq!(body["success"], false);
+            assert_eq!(body["error"], "invalid_request");
+            assert_eq!(body["code"], "invalid_request");
+            assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+    }
+
+    #[tokio::test]
+    async fn host_invalid_and_validation_errors_return_422_with_snake_case_codes() {
+        let app_reject_tags = test_router(Some(Arc::new(RejectTagsHooks)));
+        let (status, body) = send_raw(
+            &app_reject_tags,
+            "POST",
+            "/connections/offer",
+            r#"{"title":"Orders","integrationId":"stripe_api_key","tags":["bad"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["success"], false);
+        assert_eq!(body["error"], "invalid_tags");
+        assert_eq!(body["code"], "invalid_tags");
+        assert_eq!(body["message"], "dimension 0 tags are not allowed");
+
+        let app = test_router(None);
+        let (status, body) = send_raw(
+            &app,
+            "POST",
+            "/connections/offer",
+            r#"{"title":"Basic","integrationId":"http_basic","connectionParameters":{"base_url":"not-a-url","username":"u","password":{"$entered":true}}}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["success"], false);
+        assert_eq!(body["error"], "invalid_parameter");
+        assert_eq!(body["code"], "invalid_parameter");
+        assert!(body["message"].as_str().is_some_and(|s| s.contains("url")));
+    }
+
+    #[test]
+    fn service_error_conflict_and_host_invalid_use_machine_codes() {
+        let (status, Json(body)) = host_hook_error_response(ConnectionHostError::Invalid(
+            "invalid space specified".to_string(),
+        ));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid_space");
+        assert_eq!(body["code"], "invalid_space");
+        assert_eq!(body["message"], "invalid space specified");
+
+        let (status, Json(body)) = service_error_response(
+            ServiceError::Conflict(
+                "Connection changed since it was opened; review the latest version before saving"
+                    .to_string(),
+            ),
+            "Failed",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "version_conflict");
+        assert_eq!(body["code"], "version_conflict");
+    }
+
+    #[tokio::test]
+    async fn delete_connection_handler_mounts_with_host_hooks_state() {
+        let app = test_router(Some(Arc::new(RejectTagsHooks)));
+        let (status, body) = send_raw(&app, "DELETE", "/connections/conn-1", "").await;
+        // Lazy pool has no DB so service returns 500, proving State<Arc<dyn ConnectionHostHooks>>
+        // extracted cleanly rather than panicking/failing Axum state extraction.
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["success"], false);
+    }
 }

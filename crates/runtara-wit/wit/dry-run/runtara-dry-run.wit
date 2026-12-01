@@ -1,0 +1,28 @@
+// A dry run: a workflow compiled as deploy compiles it, run with every agent
+// call answered by a mock instead of the agent.
+//
+// The dry-run build composes the mock agent (`runtara-dry-run-mock`) in place
+// of each mocked agent. It imports `mocks`, and nothing else imports it: only
+// the dry-run host links it, so a dry-run artifact cannot run as a normal run.
+//
+// Released WIT is never edited, only versioned (see `runtara-wit`'s crate docs).
+package runtara:dry-run@1.0.0;
+
+interface mocks {
+    use runtara:agent/types@1.0.0.{error-info};
+
+    /// Answer one call of `capability-id` of the agent `agent-id` with the
+    /// mock the host holds for the step making it. `input` and the answer
+    /// are the capability's JSON bytes; an error is returned as the agent's.
+    answer: func(
+        agent-id: string,
+        capability-id: string,
+        input: list<u8>,
+    ) -> result<list<u8>, error-info>;
+}
+
+/// The mock agent: the reference capabilities shape, answered by `mocks`.
+world mock-agent {
+    import mocks;
+    export runtara:agent/capabilities@1.0.0;
+}

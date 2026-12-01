@@ -34,7 +34,11 @@ use serde_json::Value;
 
 use crate::api::dto::agent_testing::TestEngine;
 use crate::api::dto::executions::{ExecutionFilters, ExecutionSummary};
-use crate::api::dto::operations::OperationQueue;
+use crate::api::dto::operations::{
+    AnswerManyResultDto, DecisionDto, DecisionQuestionsResponseDto, DecisionsResponseDto,
+    OperationQueue, QueryOperationRequests, SubmitBatchRequestDto,
+};
+use crate::api::dto::repl::{ReplEvalError, ReplEvalRequest, ReplEvalResponse};
 use crate::api::dto::trigger_event::TriggerEvent;
 use crate::api::dto::workflows::{PageWorkflowInstanceHistoryDto, WorkflowInstanceDto};
 use crate::api::services::agent_testing::{
@@ -172,6 +176,13 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
     ) -> Result<ResumeOutcome, ExecutionError>;
 
+    async fn retry_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        from_step: i32,
+    ) -> Result<WorkflowInstanceDto, ExecutionError>;
+
     // ---- Runs, as the API shows them --------------------------------------
 
     async fn get_execution(
@@ -246,6 +257,12 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
         options: Option<ListStepSummariesOptions>,
     ) -> Result<ListStepSummariesResult, RuntimeError>;
+
+    async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, ExecutionError>;
 
     async fn get_scope_ancestors(
         &self,
@@ -396,6 +413,7 @@ pub trait Engine: Send + Sync {
         size: Option<i32>,
     ) -> Result<WorkflowRuntimeActionPage, WorkflowRuntimeError>;
 
+    #[allow(clippy::too_many_arguments)]
     async fn submit_workflow_action(
         &self,
         auth: &crate::auth::AuthContext,
@@ -404,6 +422,7 @@ pub trait Engine: Send + Sync {
         request_id: &str,
         operation_id: &str,
         payload: &Value,
+        note: Option<&str>,
     ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError>;
 
     async fn submit_authenticated_input(
@@ -413,6 +432,7 @@ pub trait Engine: Send + Sync {
         request_id: &str,
         operation_id: &str,
         payload: &Value,
+        note: Option<&str>,
     ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError>;
 
     /// The operation queues a tenant's workflows have work in.
@@ -420,6 +440,34 @@ pub trait Engine: Send + Sync {
         &self,
         tenant_id: &str,
     ) -> Result<Vec<OperationQueue>, WorkflowRuntimeError>;
+
+    /// Discovered M5 decision queues grouped by workflow question (`?for=me|team`).
+    async fn operation_decision_queues(
+        &self,
+        auth: &crate::auth::AuthContext,
+        for_whom: &str,
+    ) -> Result<DecisionQuestionsResponseDto, WorkflowRuntimeError>;
+
+    /// Cross-workflow inbox decision query (`POST /operations/requests/query`).
+    async fn query_operation_decisions(
+        &self,
+        auth: &crate::auth::AuthContext,
+        body: &QueryOperationRequests,
+    ) -> Result<DecisionsResponseDto, WorkflowRuntimeError>;
+
+    /// Single decision lookup across workflows (`GET /operations/requests/{requestId}`).
+    async fn get_operation_decision(
+        &self,
+        auth: &crate::auth::AuthContext,
+        request_id: &str,
+    ) -> Result<DecisionDto, WorkflowRuntimeError>;
+
+    /// Batch answer submission (`POST /operations/requests/submit-batch`).
+    async fn submit_operation_decisions_batch(
+        &self,
+        auth: &crate::auth::AuthContext,
+        body: &SubmitBatchRequestDto,
+    ) -> Result<AnswerManyResultDto, WorkflowRuntimeError>;
 
     // ---- Compilation --------------------------------------------------------
 
@@ -463,6 +511,7 @@ pub trait Engine: Send + Sync {
         root_workflow_id: &str,
         root: runtara_dsl::ExecutionGraph,
         children: Vec<runtara_workflows::ClosureChildGraph>,
+        lisp: Option<runtara_workflows::LispClosureValidationInput>,
     ) -> Result<runtara_workflows::ClosureValidationReport, String>;
 
     async fn workflow_agents(&self, tenant_id: &str) -> Vec<runtara_dsl::agent_meta::AgentInfo>;
@@ -536,6 +585,49 @@ pub trait Engine: Send + Sync {
     /// ids, kinds and titles, and nothing of what they hold.
     async fn tenant_connections(&self, tenant_id: &str) -> Result<Vec<ConnectionRef>, String>;
 
+    // ---- Space overview, rollup, and table grouping -----------------------
+
+    /// Connection summaries for SpaceOverview/Rollup/Groups (no credentials).
+    async fn space_connections(&self, tenant_id: &str) -> Result<Vec<SpaceConnectionInfo>, String>;
+
+    /// Object-model table summaries + space placements for SpaceOverview/Rollup/Groups.
+    async fn space_tables(&self, tenant_id: &str) -> Result<Vec<SpaceTableInfo>, String>;
+
+    /// Per-workflow runtime telemetry for SpaceOverview/Rollup/Groups/GettingStarted.
+    async fn space_runtime_telemetry(
+        &self,
+        tenant_id: &str,
+        window_start_utc: chrono::DateTime<chrono::Utc>,
+        hour_buckets_utc: Vec<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String>;
+
+    /// Assigns object-model tables to spaces atomically in `object_schema_placements`.
+    async fn assign_tables_space(
+        &self,
+        tenant_id: &str,
+        expected_source_space_id: &str,
+        top_space_id: &str,
+        assignments: Vec<TableSpaceGroupAssignment>,
+    ) -> Result<usize, TableAssignmentError>;
+
+    /// Moves what the engine keeps out of a space that is being removed:
+    /// connections, object-model tables and triggers whose home is `space_id`
+    /// go to `home_to`, and a tag of `space_id` becomes `tag_to`, or is
+    /// dropped when there is none. With `dry_run` it only counts them.
+    async fn vacate_space(
+        &self,
+        tenant_id: &str,
+        space_id: &str,
+        home_to: &str,
+        tag_to: Option<&str>,
+        dry_run: bool,
+    ) -> Result<SpaceVacated, String>;
+
+    /// Shared live event bus when running in-process on `Engine` (`LocalEngine`).
+    fn live_bus(&self) -> Option<Arc<crate::valkey::live_bus::LiveEventBus>> {
+        None
+    }
+
     // ---- Compilation, through the queue -------------------------------------
 
     /// Whether compiles are queued for a worker, and not done as they are
@@ -598,6 +690,23 @@ pub trait Engine: Send + Sync {
         engine: TestEngine,
     ) -> Result<TestResult, AgentTestError>;
 
+    /// Evaluates one Runtara Lisp REPL snippet / inline workflow inside an
+    /// isolated ephemeral WASM guest with no durable run or approval persisted.
+    async fn eval_lisp_repl(
+        &self,
+        tenant_id: &str,
+        request: ReplEvalRequest,
+    ) -> Result<ReplEvalResponse, ReplEvalError>;
+
+    /// Dry-runs a workflow source: compiled as deploy would, every agent call
+    /// answered by `request.mocks`, no durable state, nothing leaving the
+    /// sandbox but capabilities run for real.
+    async fn dry_run(
+        &self,
+        tenant_id: &str,
+        request: crate::api::dto::dry_run::DryRunRequest,
+    ) -> Result<crate::api::dto::dry_run::DryRunResponse, ReplEvalError>;
+
     // ---- Parts of the API the engine serves --------------------------------
 
     /// Answers a request for `part` of the API. The request carries what the
@@ -620,6 +729,16 @@ pub trait Engine: Send + Sync {
         path_and_query: String,
         cookie: Option<String>,
     ) -> Result<HandedBack, String>;
+
+    /// Record a real HTTP event payload onto a pending (`workflow_id IS NULL`)
+    /// start trigger. Intake asks this when an unattached trigger receives an
+    /// HTTP event; the engine writes `sample_status = 'received'`, `received_via = 'real'`.
+    async fn record_pending_trigger_sample(
+        &self,
+        tenant_id: &str,
+        trigger_id: &str,
+        payload: Value,
+    ) -> Result<bool, String>;
 }
 
 /// The longest redirect taken: a provider's answer is in its query.
@@ -682,6 +801,69 @@ pub fn is_an_oauth_redirect(path_and_query: &str) -> bool {
         && path_and_query.parse::<axum::http::Uri>().is_ok()
 }
 
+/// Connection metadata returned by `Engine::space_connections` (never includes secrets).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SpaceConnectionInfo {
+    pub id: String,
+    pub title: String,
+    pub integration_id: Option<String>,
+    pub status: String,
+    pub space_id: Option<String>,
+    pub tags: Vec<String>,
+    pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Object-model table metadata + placement returned by `Engine::space_tables`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SpaceTableInfo {
+    pub id: String,
+    pub name: String,
+    pub table_name: String,
+    pub space_id: Option<String>,
+    pub tags: Vec<String>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default)]
+    pub rows: i64,
+    #[serde(default)]
+    pub size_bytes: i64,
+    #[serde(default)]
+    pub last_written_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// One group's table-to-space move instruction for `Engine::assign_tables_space`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TableSpaceGroupAssignment {
+    pub group_name: String,
+    pub target_space_id: String,
+    pub table_ids: Vec<String>,
+}
+
+/// An item placed in spaces: its home and tags, as they were.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Placed {
+    pub id: String,
+    pub space_id: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// What `Engine::vacate_space` moved, or would move: each connection and
+/// table whose home or tags named the space, as it was placed before, and
+/// the number of triggers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpaceVacated {
+    pub connections: Vec<Placed>,
+    pub tables: Vec<Placed>,
+    pub triggers: i64,
+}
+
+/// Error from `Engine::assign_tables_space`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub enum TableAssignmentError {
+    EmptyGroup(String),
+    NotFound(String),
+    Database(String),
+}
+
 /// The engine in this process.
 pub struct LocalEngine {
     /// The workflow runtime, if this server has one.
@@ -699,6 +881,10 @@ pub struct LocalEngine {
     agents: AgentsService,
     /// Connections and their sealed secrets.
     connections: Option<Arc<runtara_connections::ConnectionsFacade>>,
+    /// Object-model store manager for tenant external Postgres databases.
+    object_store_manager: Option<Arc<crate::api::repositories::object_model::ObjectStoreManager>>,
+    /// Live SSE event bus (optional).
+    live_bus: Option<Arc<crate::valkey::live_bus::LiveEventBus>>,
     /// The parts of the API this engine serves, each a router of its own.
     /// They are built after the engine is, from what the engine holds.
     served: std::sync::RwLock<std::collections::HashMap<Served, axum::Router>>,
@@ -727,9 +913,28 @@ impl LocalEngine {
             agent_testing: None,
             agents: AgentsService::default(),
             connections: None,
+            object_store_manager: None,
+            live_bus: None,
             served: std::sync::RwLock::default(),
             runs_elsewhere: None,
         }
+    }
+
+    /// With the tenant object-model store manager.
+    #[must_use]
+    pub fn with_object_store_manager(
+        mut self,
+        manager: Arc<crate::api::repositories::object_model::ObjectStoreManager>,
+    ) -> Self {
+        self.object_store_manager = Some(manager);
+        self
+    }
+
+    /// Attach the shared live SSE event bus.
+    #[must_use]
+    pub fn with_live_bus(mut self, bus: Arc<crate::valkey::live_bus::LiveEventBus>) -> Self {
+        self.live_bus = Some(bus);
+        self
     }
 
     /// The conversations this engine keeps, for what carries them.
@@ -916,6 +1121,17 @@ impl Engine for LocalEngine {
         self.executions.resume(tenant_id, instance_id).await
     }
 
+    async fn retry_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        from_step: i32,
+    ) -> Result<WorkflowInstanceDto, ExecutionError> {
+        self.executions
+            .retry_instance(tenant_id, instance_id, from_step)
+            .await
+    }
+
     async fn get_execution(
         &self,
         tenant_id: &str,
@@ -1021,6 +1237,16 @@ impl Engine for LocalEngine {
     ) -> Result<ListStepSummariesResult, RuntimeError> {
         let runtime = self.runtime()?;
         scoped(tenant_id, runtime.list_step_summaries(instance_id, options)).await
+    }
+
+    async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, ExecutionError> {
+        self.executions
+            .list_step_attempts(tenant_id, instance_id)
+            .await
     }
 
     async fn get_scope_ancestors(
@@ -1237,6 +1463,7 @@ impl Engine for LocalEngine {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn submit_workflow_action(
         &self,
         auth: &crate::auth::AuthContext,
@@ -1245,8 +1472,9 @@ impl Engine for LocalEngine {
         request_id: &str,
         operation_id: &str,
         payload: &Value,
+        note: Option<&str>,
     ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError> {
-        crate::api::services::workflow_runtime::submit_workflow_action(
+        let receipt = crate::api::services::workflow_runtime::submit_workflow_action(
             &self.executions,
             self.actions()?,
             &self.pool,
@@ -1256,8 +1484,58 @@ impl Engine for LocalEngine {
             request_id,
             operation_id,
             payload,
+            note,
         )
-        .await
+        .await?;
+        if let Some(bus) = &self.live_bus {
+            if let Some(ref decision) = receipt.decision {
+                bus.publish(
+                    &auth.org_id,
+                    crate::valkey::live_bus::LiveBusEventPayload::DecisionAnswered {
+                        decision: decision.clone(),
+                    },
+                )
+                .await;
+            } else {
+                crate::api::services::live_events::publish_decision_by_id(
+                    &self.pool,
+                    self.runtime.as_deref(),
+                    bus,
+                    &auth.org_id,
+                    request_id,
+                    true,
+                )
+                .await;
+            }
+            crate::api::services::live_events::publish_waiting_count(
+                &self.pool,
+                self.runtime.as_deref(),
+                bus,
+                &auth.org_id,
+            )
+            .await;
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                self.runtime.as_deref(),
+                Some(self),
+                bus,
+                &auth.org_id,
+                instance_id,
+                false,
+            )
+            .await;
+            crate::api::services::live_events::publish_run_step(
+                &self.pool,
+                self.runtime.as_deref(),
+                Some(self),
+                bus,
+                &auth.org_id,
+                instance_id,
+                None,
+            )
+            .await;
+        }
+        Ok(receipt)
     }
 
     async fn submit_authenticated_input(
@@ -1267,17 +1545,69 @@ impl Engine for LocalEngine {
         request_id: &str,
         operation_id: &str,
         payload: &Value,
+        note: Option<&str>,
     ) -> Result<WorkflowActionReceipt, WorkflowRuntimeError> {
-        crate::api::services::workflow_runtime::submit_authenticated_input(
+        let receipt = crate::api::services::workflow_runtime::submit_authenticated_input_with_note(
             self.actions()?,
             &self.pool,
             auth,
+            None,
             instance_id,
             request_id,
             operation_id,
             payload,
+            note,
         )
-        .await
+        .await?;
+        if let Some(bus) = &self.live_bus {
+            if let Some(ref decision) = receipt.decision {
+                bus.publish(
+                    &auth.org_id,
+                    crate::valkey::live_bus::LiveBusEventPayload::DecisionAnswered {
+                        decision: decision.clone(),
+                    },
+                )
+                .await;
+            } else {
+                crate::api::services::live_events::publish_decision_by_id(
+                    &self.pool,
+                    self.runtime.as_deref(),
+                    bus,
+                    &auth.org_id,
+                    request_id,
+                    true,
+                )
+                .await;
+            }
+            crate::api::services::live_events::publish_waiting_count(
+                &self.pool,
+                self.runtime.as_deref(),
+                bus,
+                &auth.org_id,
+            )
+            .await;
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                self.runtime.as_deref(),
+                Some(self),
+                bus,
+                &auth.org_id,
+                instance_id,
+                false,
+            )
+            .await;
+            crate::api::services::live_events::publish_run_step(
+                &self.pool,
+                self.runtime.as_deref(),
+                Some(self),
+                bus,
+                &auth.org_id,
+                instance_id,
+                None,
+            )
+            .await;
+        }
+        Ok(receipt)
     }
 
     async fn operation_queues(
@@ -1290,6 +1620,107 @@ impl Engine for LocalEngine {
             tenant_id,
         )
         .await
+    }
+
+    async fn operation_decision_queues(
+        &self,
+        auth: &crate::auth::AuthContext,
+        for_whom: &str,
+    ) -> Result<DecisionQuestionsResponseDto, WorkflowRuntimeError> {
+        crate::api::services::operations::discover_decision_questions(
+            &self.pool,
+            self.actions()?,
+            auth,
+            for_whom,
+        )
+        .await
+    }
+
+    async fn query_operation_decisions(
+        &self,
+        auth: &crate::auth::AuthContext,
+        body: &QueryOperationRequests,
+    ) -> Result<DecisionsResponseDto, WorkflowRuntimeError> {
+        crate::api::services::operations::query_inbox_decisions(
+            &self.pool,
+            self.actions()?,
+            auth,
+            body,
+        )
+        .await
+    }
+
+    async fn get_operation_decision(
+        &self,
+        auth: &crate::auth::AuthContext,
+        request_id: &str,
+    ) -> Result<DecisionDto, WorkflowRuntimeError> {
+        crate::api::services::operations::get_single_decision(
+            &self.pool,
+            self.actions()?,
+            auth,
+            request_id,
+        )
+        .await
+    }
+
+    async fn submit_operation_decisions_batch(
+        &self,
+        auth: &crate::auth::AuthContext,
+        body: &SubmitBatchRequestDto,
+    ) -> Result<AnswerManyResultDto, WorkflowRuntimeError> {
+        let res = crate::api::services::operations::submit_decisions_batch(
+            &self.pool,
+            self.actions()?,
+            auth,
+            body,
+        )
+        .await?;
+        if let Some(bus) = &self.live_bus
+            && !res.answered.is_empty()
+        {
+            let mut seen_runs = std::collections::BTreeSet::new();
+            for decision in &res.answered {
+                bus.publish(
+                    &auth.org_id,
+                    crate::valkey::live_bus::LiveBusEventPayload::DecisionAnswered {
+                        decision: decision.clone(),
+                    },
+                )
+                .await;
+                seen_runs.insert(decision.run_id.clone());
+            }
+            for run_id in seen_runs {
+                crate::api::services::live_events::publish_run_lifecycle(
+                    &self.pool,
+                    self.runtime.as_deref(),
+                    Some(self),
+                    bus,
+                    &auth.org_id,
+                    &run_id,
+                    false,
+                )
+                .await;
+                crate::api::services::live_events::publish_run_step(
+                    &self.pool,
+                    self.runtime.as_deref(),
+                    Some(self),
+                    bus,
+                    &auth.org_id,
+                    &run_id,
+                    None,
+                )
+                .await;
+            }
+            crate::api::services::live_events::publish_waiting_count(
+                &self.pool,
+                self.runtime.as_deref(),
+                bus,
+                &auth.org_id,
+            )
+            .await;
+        }
+        Ok(res)
     }
 
     async fn compile_workflow(
@@ -1336,6 +1767,7 @@ impl Engine for LocalEngine {
         root_workflow_id: &str,
         root: runtara_dsl::ExecutionGraph,
         children: Vec<runtara_workflows::ClosureChildGraph>,
+        lisp: Option<runtara_workflows::LispClosureValidationInput>,
     ) -> Result<runtara_workflows::ClosureValidationReport, String> {
         // Published workflow-agents are visible to validation through the
         // tenant's overlay: a parent may target `agentId: <slug>`.
@@ -1347,17 +1779,27 @@ impl Engine for LocalEngine {
                 root,
                 catalog: (*catalog).clone(),
                 children,
+                lisp,
             };
             return crate::validation_placed::validate(tenant_id, &request).await;
         }
         let root_workflow_id = root_workflow_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            crate::validation_sandbox::validate_workflow_closure(
-                &root_workflow_id,
-                &root,
-                &catalog,
-                &children,
-            )
+            if let Some(lisp_in) = lisp {
+                crate::validation_sandbox::validate_lisp_workflow_closure(
+                    &root_workflow_id,
+                    &lisp_in.root_source,
+                    &catalog,
+                    &lisp_in.children,
+                )
+            } else {
+                crate::validation_sandbox::validate_workflow_closure(
+                    &root_workflow_id,
+                    &root,
+                    &catalog,
+                    &children,
+                )
+            }
         })
         .await
         .map_err(|error| format!("validating: {error}"))
@@ -1521,6 +1963,375 @@ impl Engine for LocalEngine {
             .collect())
     }
 
+    async fn space_connections(&self, tenant_id: &str) -> Result<Vec<SpaceConnectionInfo>, String> {
+        let rows: Vec<(
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            Value,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )> = sqlx::query_as(
+            "SELECT id, title, integration_id, status, space_id, \
+                    COALESCE(tags, '[]'::jsonb), valid_until \
+             FROM connection_data_entity \
+             WHERE tenant_id = $1 \
+             ORDER BY created_at DESC, id ASC",
+        )
+        .bind(tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        Ok(rows
+            .into_iter()
+            .map(
+                |(id, title, integration_id, status, space_id, tags_val, valid_until)| {
+                    let tags = serde_json::from_value::<Vec<String>>(tags_val).unwrap_or_default();
+                    SpaceConnectionInfo {
+                        id,
+                        title,
+                        integration_id,
+                        status,
+                        space_id,
+                        tags,
+                        valid_until,
+                    }
+                },
+            )
+            .collect())
+    }
+
+    async fn space_tables(&self, tenant_id: &str) -> Result<Vec<SpaceTableInfo>, String> {
+        use std::collections::HashMap;
+
+        let placement_rows: Vec<(String, Option<String>, Value, chrono::DateTime<chrono::Utc>)> =
+            sqlx::query_as(
+                "SELECT schema_id, space_id, COALESCE(tags, '[]'::jsonb), updated_at \
+                 FROM object_schema_placements \
+                 WHERE tenant_id = $1",
+            )
+            .bind(tenant_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut placements: HashMap<String, (Option<String>, Vec<String>)> = HashMap::new();
+        for (schema_id, space_id, tags_val, _) in placement_rows {
+            let tags = serde_json::from_value::<Vec<String>>(tags_val).unwrap_or_default();
+            placements.insert(schema_id, (space_id, tags));
+        }
+
+        let legacy_rows: Vec<(
+            String,
+            String,
+            String,
+            Option<String>,
+            Value,
+            chrono::DateTime<chrono::Utc>,
+        )> = sqlx::query_as(
+            "SELECT id, name, table_name, space_id, COALESCE(tags, '[]'::jsonb), updated_at \
+             FROM object_schema \
+             WHERE tenant_id = $1 \
+             ORDER BY name ASC, id ASC",
+        )
+        .bind(tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let mut tables_by_id: HashMap<String, SpaceTableInfo> = HashMap::new();
+        for (id, name, table_name, legacy_space_id, tags_val, updated_at) in legacy_rows {
+            let legacy_tags = serde_json::from_value::<Vec<String>>(tags_val).unwrap_or_default();
+            let (placed_space_id, placed_tags) =
+                placements.get(&id).cloned().unwrap_or((None, Vec::new()));
+            tables_by_id.insert(
+                id.clone(),
+                SpaceTableInfo {
+                    id,
+                    name,
+                    table_name,
+                    space_id: placed_space_id.or(legacy_space_id),
+                    tags: if placed_tags.is_empty() {
+                        legacy_tags
+                    } else {
+                        placed_tags
+                    },
+                    updated_at,
+                    rows: 0,
+                    size_bytes: 0,
+                    last_written_at: None,
+                },
+            );
+        }
+
+        if let (Some(manager), Some(connections)) = (&self.object_store_manager, &self.connections)
+        {
+            let schema_service = crate::api::services::object_model::SchemaService::new(
+                manager.clone(),
+                connections.clone(),
+            );
+            let stats_by_id = schema_service
+                .list_table_stats(tenant_id, None)
+                .await
+                .unwrap_or_default();
+            match schema_service
+                .list_schemas(tenant_id, 0, i64::MAX, None)
+                .await
+            {
+                Ok((schemas, _)) => {
+                    for s in schemas {
+                        let (placed_space_id, placed_tags) =
+                            placements.get(&s.id).cloned().unwrap_or((None, Vec::new()));
+                        let parsed_updated_at = chrono::DateTime::parse_from_rfc3339(&s.updated_at)
+                            .map(|dt| dt.with_timezone(&chrono::Utc))
+                            .unwrap_or_else(|_| chrono::Utc::now());
+                        let stats = stats_by_id.get(&s.id);
+                        let entry =
+                            tables_by_id
+                                .entry(s.id.clone())
+                                .or_insert_with(|| SpaceTableInfo {
+                                    id: s.id.clone(),
+                                    name: s.name.clone(),
+                                    table_name: s.table_name.clone(),
+                                    space_id: None,
+                                    tags: Vec::new(),
+                                    updated_at: parsed_updated_at,
+                                    rows: 0,
+                                    size_bytes: 0,
+                                    last_written_at: None,
+                                });
+                        entry.name = s.name;
+                        entry.table_name = s.table_name;
+                        entry.updated_at = parsed_updated_at;
+                        if let Some(st) = stats {
+                            entry.rows = st.rows;
+                            entry.size_bytes = st.size_bytes;
+                            entry.last_written_at = st.last_written_at;
+                        }
+                        if placed_space_id.is_some() {
+                            entry.space_id = placed_space_id;
+                        }
+                        if !placed_tags.is_empty() {
+                            entry.tags = placed_tags;
+                        }
+                    }
+                }
+                Err(crate::api::services::object_model::ServiceError::ValidationError(msg))
+                    if msg.contains(
+                        crate::api::repositories::object_model::NO_OBJECT_MODEL_DATABASE,
+                    ) => {}
+                Err(err) => {
+                    tracing::warn!(tenant = %tenant_id, error = %err, "space_tables object store unavailable, falling back to legacy/empty");
+                }
+            }
+        }
+
+        let mut out: Vec<SpaceTableInfo> = tables_by_id.into_values().collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn space_runtime_telemetry(
+        &self,
+        tenant_id: &str,
+        window_start_utc: chrono::DateTime<chrono::Utc>,
+        hour_buckets_utc: Vec<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry, String> {
+        let Some(runtime) = &self.runtime else {
+            return Ok(runtara_environment::operations::SpaceRuntimeTelemetry::default());
+        };
+        runtime
+            .space_runtime_telemetry(tenant_id, window_start_utc, &hour_buckets_utc)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn assign_tables_space(
+        &self,
+        tenant_id: &str,
+        expected_source_space_id: &str,
+        top_space_id: &str,
+        assignments: Vec<TableSpaceGroupAssignment>,
+    ) -> Result<usize, TableAssignmentError> {
+        if assignments.is_empty() {
+            return Ok(0);
+        }
+        let known_tables = self
+            .space_tables(tenant_id)
+            .await
+            .map_err(TableAssignmentError::Database)?;
+        let table_space_map: std::collections::HashMap<&str, &str> = known_tables
+            .iter()
+            .map(|t| (t.id.as_str(), t.space_id.as_deref().unwrap_or(top_space_id)))
+            .collect();
+
+        let mut validated: Vec<(&str, &str)> = Vec::new();
+        for group in &assignments {
+            let mut group_valid = 0usize;
+            for table_id in &group.table_ids {
+                if let Some(&current_space) = table_space_map.get(table_id.as_str())
+                    && current_space == expected_source_space_id
+                {
+                    validated.push((table_id.as_str(), group.target_space_id.as_str()));
+                    group_valid += 1;
+                }
+            }
+            if group_valid == 0 {
+                return Err(TableAssignmentError::EmptyGroup(format!(
+                    "{} has no tables.",
+                    group.group_name
+                )));
+            }
+        }
+
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
+        for (table_id, target_space_id) in &validated {
+            sqlx::query(
+                "UPDATE object_schema SET space_id = $3 \
+                 WHERE tenant_id = $1 AND id = $2",
+            )
+            .bind(tenant_id)
+            .bind(*table_id)
+            .bind(*target_space_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
+
+            sqlx::query(
+                "INSERT INTO object_schema_placements (tenant_id, schema_id, space_id, updated_at) \
+                 VALUES ($1, $2, $3, NOW()) \
+                 ON CONFLICT (tenant_id, schema_id) \
+                 DO UPDATE SET space_id = EXCLUDED.space_id, updated_at = NOW()",
+            )
+            .bind(tenant_id)
+            .bind(*table_id)
+            .bind(*target_space_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| TableAssignmentError::Database(e.to_string()))?;
+        if let Some(bus) = &self.live_bus {
+            let mut prev_tags_by_id: std::collections::HashMap<&str, Vec<String>> =
+                std::collections::HashMap::new();
+            for t in &known_tables {
+                prev_tags_by_id.insert(t.id.as_str(), t.tags.clone());
+            }
+            for (table_id, _) in &validated {
+                let prev_tags = prev_tags_by_id
+                    .get(table_id)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                crate::api::services::live_events::publish_table_changed(
+                    &self.pool,
+                    self,
+                    bus,
+                    tenant_id,
+                    table_id,
+                    Some(expected_source_space_id),
+                    prev_tags,
+                )
+                .await;
+            }
+        }
+        Ok(validated.len())
+    }
+
+    async fn vacate_space(
+        &self,
+        tenant_id: &str,
+        space_id: &str,
+        home_to: &str,
+        tag_to: Option<&str>,
+        dry_run: bool,
+    ) -> Result<SpaceVacated, String> {
+        use crate::api::repositories::spaces::{NAMES_SPACE as NAMES, VACATE_SPACE_SET};
+        type Row = (String, Option<String>, Value);
+        let placed = |rows: Vec<Row>| -> Vec<Placed> {
+            rows.into_iter()
+                .map(|(id, space_id, tags)| Placed {
+                    id,
+                    space_id,
+                    tags: serde_json::from_value(tags).unwrap_or_default(),
+                })
+                .collect()
+        };
+        let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+        let connections: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT id, space_id, COALESCE(tags, '[]'::jsonb) FROM connection_data_entity \
+             WHERE tenant_id = $1 AND {NAMES} ORDER BY id FOR UPDATE"
+        ))
+        .bind(tenant_id)
+        .bind(space_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        // A table may have a row in `object_schema` and a placement; the
+        // placement is what it is shown by, so it wins.
+        let tables: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT DISTINCT ON (id) id, space_id, tags FROM ( \
+                SELECT schema_id AS id, space_id, COALESCE(tags, '[]'::jsonb) AS tags, 0 AS rank \
+                  FROM object_schema_placements WHERE tenant_id = $1 AND {NAMES} \
+                UNION ALL \
+                SELECT id, space_id, COALESCE(tags, '[]'::jsonb), 1 \
+                  FROM object_schema WHERE tenant_id = $1 AND {NAMES}) moved \
+             ORDER BY id, rank"
+        ))
+        .bind(tenant_id)
+        .bind(space_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        let triggers: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM invocation_trigger WHERE tenant_id = $1 AND {NAMES}"
+        ))
+        .bind(tenant_id)
+        .bind(space_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        let vacated = SpaceVacated {
+            connections: placed(connections),
+            tables: placed(tables),
+            triggers,
+        };
+        if dry_run {
+            return Ok(vacated);
+        }
+
+        for table in [
+            "connection_data_entity",
+            "object_schema",
+            "object_schema_placements",
+            "invocation_trigger",
+        ] {
+            let sql =
+                format!("UPDATE {table} SET {VACATE_SPACE_SET} WHERE tenant_id = $1 AND {NAMES}");
+            sqlx::query(&sql)
+                .bind(tenant_id)
+                .bind(space_id)
+                .bind(home_to)
+                .bind(tag_to)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
+        Ok(vacated)
+    }
+
+    fn live_bus(&self) -> Option<Arc<crate::valkey::live_bus::LiveEventBus>> {
+        self.live_bus.clone()
+    }
+
     fn queues_compilations(&self) -> bool {
         self.compile_queue().is_some()
     }
@@ -1655,6 +2466,44 @@ impl Engine for LocalEngine {
             .await
     }
 
+    async fn eval_lisp_repl(
+        &self,
+        tenant_id: &str,
+        request: ReplEvalRequest,
+    ) -> Result<ReplEvalResponse, ReplEvalError> {
+        let base_catalog = self
+            .agent_catalog
+            .clone()
+            .unwrap_or_else(|| Arc::new(runtara_dsl::agent_meta::AgentCatalog::new()));
+        let catalog =
+            crate::workflow_agents::catalog_with_workflow_agents(&base_catalog, tenant_id);
+        let tenant_connections = self.tenant_connections(tenant_id).await.unwrap_or_default();
+        crate::repl_placed::eval_lisp_repl(
+            tenant_id,
+            request,
+            &self.pool,
+            catalog,
+            &tenant_connections,
+        )
+        .await
+    }
+
+    async fn dry_run(
+        &self,
+        tenant_id: &str,
+        request: crate::api::dto::dry_run::DryRunRequest,
+    ) -> Result<crate::api::dto::dry_run::DryRunResponse, ReplEvalError> {
+        let base_catalog = self
+            .agent_catalog
+            .clone()
+            .unwrap_or_else(|| Arc::new(runtara_dsl::agent_meta::AgentCatalog::new()));
+        let catalog =
+            crate::workflow_agents::catalog_with_workflow_agents(&base_catalog, tenant_id);
+        let tenant_connections = self.tenant_connections(tenant_id).await.unwrap_or_default();
+        crate::dry_run_placed::dry_run(tenant_id, request, &self.pool, catalog, &tenant_connections)
+            .await
+    }
+
     async fn serve(
         &self,
         part: Served,
@@ -1765,6 +2614,33 @@ impl Engine for LocalEngine {
                 .collect(),
             body: body.to_vec(),
         })
+    }
+
+    async fn record_pending_trigger_sample(
+        &self,
+        tenant_id: &str,
+        trigger_id: &str,
+        payload: Value,
+    ) -> Result<bool, String> {
+        if let Some(engine) = &self.runs_elsewhere {
+            return engine
+                .record_pending_trigger_sample(tenant_id, trigger_id, payload)
+                .await;
+        }
+        let updated = crate::api::repositories::triggers::TriggerRepository::new(self.pool.clone())
+            .record_sample(trigger_id, tenant_id, &payload, "real")
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(trigger) = updated {
+            if let Some(bus) = &self.live_bus {
+                let start = crate::api::handlers::triggers::pending_start_from_trigger(&trigger);
+                crate::api::services::live_events::publish_start_received(bus, tenant_id, start)
+                    .await;
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 }
 

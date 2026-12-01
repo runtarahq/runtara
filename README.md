@@ -172,30 +172,21 @@ integration tests need feature flags and test databases.
 
 ## Workflow DSL
 
-Workflows are JSON execution graphs. A minimal one:
+A workflow is Lisp (DSL 4.0) source: a `config` declaring its name, inputs
+and outputs, and a `run` function whose value is the workflow's output. A
+minimal one:
 
-```json
-{
-  "name": "Simple Passthrough",
-  "description": "A simple workflow that passes input directly to output",
-  "steps": {
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": {
-        "result": {
-          "valueType": "reference",
-          "value": "data.input"
-        }
-      }
-    }
-  },
-  "entryPoint": "finish",
-  "executionPlan": [],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}
+```lisp
+(ns workflow.simple-passthrough
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Simple Passthrough"
+   :description "A simple workflow that passes input directly to output"
+   :inputs {:input {:type :object}}})
+
+(defn run [data]
+  {:result (:input data)})
 ```
 
 The live JSON Schema is served at `GET /api/runtime/specs/dsl`. See also

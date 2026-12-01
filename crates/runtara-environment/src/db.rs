@@ -39,7 +39,24 @@ pub struct InstanceWithImage {
     pub termination_reason: Option<String>,
     /// Pending wake of a suspended instance, as stored.
     pub wake_reason: Option<String>,
+    /// When the most recent manual retry-from-step was requested.
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry-from-step.
+    pub retried_from_step: Option<i32>,
 }
+
+/// Canonical SQL CASE classifying each `instances` row `i` into its 7-way
+/// runtime display status (`completed`, `cancelled`, `failed`, `paused`, `retrying`,
+/// `suspended`, `running`). Synthetic `sample` runs live only in trigger config.
+pub(crate) const INSTANCE_DISPLAY_STATUS_SQL: &str = "CASE \
+    WHEN i.status = 'completed' THEN 'completed' \
+    WHEN i.status = 'cancelled' THEN 'cancelled' \
+    WHEN i.status = 'failed' THEN 'failed' \
+    WHEN (i.status = 'suspended' AND i.termination_reason IS NULL AND i.wake_reason IS NULL) THEN 'paused' \
+    WHEN i.retried_at IS NOT NULL AND (i.status IN ('pending', 'running') OR (i.status = 'suspended' AND i.wake_reason = 'manual_resume')) THEN 'retrying' \
+    WHEN i.status = 'suspended' THEN 'suspended' \
+    ELSE 'running' \
+END";
 
 /// Full instance record with image info and heartbeat.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -88,6 +105,10 @@ pub struct InstanceFull {
     pub wake_reason: Option<String>,
     /// Process exit code (if available).
     pub exit_code: Option<i32>,
+    /// When the most recent manual retry-from-step was requested.
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry-from-step.
+    pub retried_from_step: Option<i32>,
 }
 
 /// The stored status and owning tenant of one instance.
@@ -120,7 +141,8 @@ pub async fn get_instance_full(
                i.attempt, i.max_attempts,
                i.memory_peak_bytes, i.cpu_usage_usec,
                i.termination_reason::TEXT as termination_reason,
-               i.wake_reason::TEXT as wake_reason, i.exit_code
+               i.wake_reason::TEXT as wake_reason, i.exit_code,
+               i.retried_at, i.retried_from_step
         FROM instances i
         LEFT JOIN instance_images ii ON i.instance_id = ii.instance_id
         LEFT JOIN images img ON ii.image_id = img.image_id
@@ -169,6 +191,33 @@ pub(crate) fn push_instance_filters(
             .push(" AND i.status = ANY(")
             .push_bind(statuses.to_vec())
             .push("::instance_status[])");
+    }
+    if let Some(display_statuses) = options
+        .display_statuses
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        query
+            .push(" AND (")
+            .push(INSTANCE_DISPLAY_STATUS_SQL)
+            .push(") = ANY(")
+            .push_bind(display_statuses.to_vec())
+            .push(")");
+    }
+    if let Some(workflow_ids) = &options.workflow_ids {
+        if workflow_ids.is_empty() {
+            query.push(" AND FALSE");
+        } else {
+            query
+                .push(" AND split_part(img.name, ':', 1) = ANY(")
+                .push_bind(workflow_ids.clone())
+                .push(")");
+        }
+    }
+    if let Some(exact_id) = &options.exact_instance_id {
+        query
+            .push(" AND i.instance_id = ")
+            .push_bind(exact_id.clone());
     }
     if let Some(image_id) = &options.image_id {
         query
@@ -237,6 +286,7 @@ pub async fn list_instances(
         "SELECT i.instance_id, i.tenant_id, i.status::TEXT as status,
          i.created_at, i.started_at, i.finished_at, i.error, i.run_label, i.parent_instance_id,
          i.termination_reason::TEXT as termination_reason, i.wake_reason::TEXT as wake_reason,
+         i.retried_at, i.retried_from_step,
          ii.image_id, img.name as image_name
          FROM instances i
          LEFT JOIN instance_images ii ON i.instance_id = ii.instance_id
@@ -660,6 +710,8 @@ mod tests {
             image_name: Some("my-workflow:v1".to_string()),
             termination_reason: None,
             wake_reason: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         let debug_str = format!("{:?}", instance);
@@ -684,6 +736,8 @@ mod tests {
             image_name: Some("my-workflow".to_string()),
             termination_reason: None,
             wake_reason: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         let cloned = instance.clone();
@@ -708,6 +762,8 @@ mod tests {
             image_name: None,
             termination_reason: None,
             wake_reason: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert!(instance.image_id.is_none());
@@ -743,6 +799,8 @@ mod tests {
             termination_reason: None,
             wake_reason: None,
             exit_code: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         let debug_str = format!("{:?}", instance);
@@ -777,6 +835,8 @@ mod tests {
             termination_reason: None,
             wake_reason: None,
             exit_code: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         let cloned = instance.clone();
@@ -812,6 +872,8 @@ mod tests {
             termination_reason: None,
             wake_reason: None,
             exit_code: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert!(instance.started_at.is_none());
@@ -844,6 +906,8 @@ mod tests {
             termination_reason: Some("completed".to_string()),
             wake_reason: None,
             exit_code: Some(0),
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert_eq!(instance.memory_peak_bytes, Some(2_147_483_648));
@@ -877,6 +941,8 @@ mod tests {
             termination_reason: None,
             wake_reason: None,
             exit_code: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert!(instance.memory_peak_bytes.is_none());

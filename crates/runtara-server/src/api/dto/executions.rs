@@ -4,9 +4,21 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 /// Query parameters for listing all executions
-#[derive(Debug, Deserialize, IntoParams)]
+#[derive(Debug, Default, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListAllExecutionsQuery {
+    /// View mode: omit for legacy `WorkflowInstanceDto` page, or `"summary"` for `RunSummary` page.
+    pub view: Option<String>,
+    /// Optional root/ancestor space scope (`SpaceService`).
+    #[serde(rename = "spaceId")]
+    pub space_id: Option<String>,
+    /// Optional dimension branch cut within the space scope.
+    pub cut: Option<String>,
+    /// Display status bucket filter when `view=summary`:
+    /// `all` (default), `failed`, `suspended`, `running`, `completed`, `cancelled`.
+    pub show: Option<String>,
+    /// Time range preset (`today`, `yesterday`, `7d`, `custom`; defaults to `today` when `view=summary`).
+    pub range: Option<String>,
     /// Case-insensitive literal substring search across execution labels and metadata.
     pub search: Option<String>,
     /// Exact execution label (duplicates are returned).
@@ -123,8 +135,93 @@ impl QueryExecutionsRequest {
             completed_to: self.completed_to,
             sort_by: self.sort_by.clone(),
             sort_order: self.sort_order.clone(),
+            ..Default::default()
         }
     }
+}
+
+/// A run's display status: the engine's status (`running`, `suspended`, `completed`,
+/// `failed`, `cancelled`), with `paused`, `retrying` and `sample` telling apart runs
+/// the engine counts as one of those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Running,
+    Paused,
+    Suspended,
+    Failed,
+    Completed,
+    Cancelled,
+    Retrying,
+    Sample,
+}
+
+impl RunStatus {
+    /// All 8 `RunStatus` keys required in `ExecutionSummary.byDisplayStatus`.
+    pub const ALL_KEYS: [&'static str; 8] = [
+        "running",
+        "paused",
+        "suspended",
+        "failed",
+        "completed",
+        "cancelled",
+        "retrying",
+        "sample",
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Suspended => "suspended",
+            Self::Failed => "failed",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Retrying => "retrying",
+            Self::Sample => "sample",
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Failed | Self::Completed | Self::Cancelled | Self::Sample
+        )
+    }
+
+    pub fn empty_display_counts() -> std::collections::BTreeMap<String, i64> {
+        Self::ALL_KEYS
+            .into_iter()
+            .map(|k| (k.to_string(), 0))
+            .collect()
+    }
+}
+
+/// Compact run summary row returned by `GET /api/runtime/executions?view=summary` and `GET /api/runtime/search`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSummary {
+    pub id: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub space_id: Option<String>,
+    pub space_path: String,
+    pub started_by: String,
+    pub started_at: DateTime<Utc>,
+    pub duration_ms: Option<i64>,
+    pub status: RunStatus,
+    pub status_text: Option<String>,
+    pub decision_id: Option<String>,
+    pub run_label: Option<String>,
+}
+
+/// Global search response for `GET /api/runtime/search?q=`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub spaces: Vec<crate::api::dto::spaces::Space>,
+    pub workflows: Vec<crate::api::dto::spaces::WorkflowSummary>,
+    pub runs: Vec<RunSummary>,
 }
 
 /// Response for listing all executions
@@ -153,6 +250,18 @@ pub struct ExecutionFilters {
     pub state_filters: Vec<runtara_environment::state_filter::StateFilter>,
     pub state_fields: Vec<String>,
     pub state_sort: Option<runtara_environment::operations::StateSort>,
+    /// Optional 7-way display status filter (`running`, `paused`, `suspended`, `failed`, `completed`, `cancelled`, `retrying`).
+    #[serde(default)]
+    pub display_statuses: Option<Vec<String>>,
+    /// Optional workflow IDs allowed by `spaceId` / `cut` scoping. `Some(vec![])` matches zero executions.
+    #[serde(default)]
+    pub workflow_ids: Option<Vec<String>>,
+    /// Exclude failed admission requests with `terminal_reason = "label_refused"` (summary view `show=failed`).
+    #[serde(default)]
+    pub exclude_label_refused: bool,
+    /// Optional exact instance ID match (for global search).
+    #[serde(default)]
+    pub exact_instance_id: Option<String>,
 }
 
 impl Default for ExecutionFilters {
@@ -172,6 +281,10 @@ impl Default for ExecutionFilters {
             state_filters: Vec::new(),
             state_fields: Vec::new(),
             state_sort: None,
+            display_statuses: None,
+            workflow_ids: None,
+            exclude_label_refused: false,
+            exact_instance_id: None,
         }
     }
 }
@@ -194,6 +307,19 @@ impl From<&StateSortDto> for runtara_environment::operations::StateSort {
 }
 
 /// Non-status predicates for status totals. Counts deliberately ignore pagination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub enum RunRange {
+    #[serde(rename = "today")]
+    Today,
+    #[serde(rename = "yesterday")]
+    Yesterday,
+    #[serde(rename = "7d")]
+    SevenDays,
+    #[serde(rename = "custom")]
+    Custom,
+}
+
+/// Non-status predicates for status totals. Counts deliberately ignore pagination.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutionSummaryRequest {
@@ -205,6 +331,9 @@ pub struct ExecutionSummaryRequest {
     pub created_to: Option<DateTime<Utc>>,
     pub completed_from: Option<DateTime<Utc>>,
     pub completed_to: Option<DateTime<Utc>>,
+    pub space_id: Option<String>,
+    pub cut: Option<String>,
+    pub range: Option<RunRange>,
 }
 
 impl ExecutionSummaryRequest {
@@ -230,6 +359,11 @@ pub struct ExecutionSummary {
     /// Counts by displayed status. Filter aliases (compiling/timeout) are not
     /// counted twice: their rows display as queued/failed in execution lists.
     pub counts: std::collections::BTreeMap<String, i64>,
+    /// Exact 8-key UI `RunStatus` breakdown (`running`, `paused`, `suspended`,
+    /// `failed`, `completed`, `cancelled`, `retrying`, `sample`).
+    #[serde(default = "RunStatus::empty_display_counts")]
+    #[schema(required = true)]
+    pub by_display_status: std::collections::BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -254,6 +388,30 @@ mod summary_tests {
                 serde_json::json!({"search":"order", "workflowId":"workflow"})
             )
             .is_ok()
+        );
+        let scoped: ExecutionSummaryRequest = serde_json::from_value(serde_json::json!({
+            "spaceId": "sp_1",
+            "cut": "sp_2",
+            "range": "today"
+        }))
+        .expect("spaceId, cut, and range should be accepted");
+        assert_eq!(scoped.space_id.as_deref(), Some("sp_1"));
+        assert_eq!(scoped.cut.as_deref(), Some("sp_2"));
+        assert_eq!(scoped.range, Some(RunRange::Today));
+        for range in ["yesterday", "7d", "custom"] {
+            assert!(
+                serde_json::from_value::<ExecutionSummaryRequest>(
+                    serde_json::json!({"range": range})
+                )
+                .is_ok(),
+                "range {range} should parse"
+            );
+        }
+        assert!(
+            serde_json::from_value::<ExecutionSummaryRequest>(
+                serde_json::json!({"range": "invalid"})
+            )
+            .is_err()
         );
     }
 }

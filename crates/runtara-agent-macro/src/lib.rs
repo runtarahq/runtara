@@ -156,7 +156,7 @@ struct CapabilityArgs {
     /// The agent module name (e.g., "utils", "transform")
     #[darling(default)]
     module: Option<String>,
-    /// Capability ID in kebab-case (e.g., "random-double")
+    /// Capability ID in kebab-case (e.g., "http-request")
     #[darling(default)]
     id: Option<String>,
     /// Display name for UI

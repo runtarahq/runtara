@@ -230,8 +230,8 @@ pub const AGENT_KEY_KIND: &str = "agent";
 
 /// The wait id of a WaitForInstances step or a child-run call: the operation
 /// hash of its canonical v2 key
-/// (`runtara:v2:["wait-instances", workflow, namespace, loop-path, [step]]`,
-/// or the call's `["agent", …, [agent, capability, step]]`), so it differs
+/// (`runtara:v2:["wait-instances", workflow, namespace, loop-path, [scope, step]]`,
+/// or the call's `["agent", …, [scope, step]]`), so it differs
 /// per loop iteration and per embedding and is the same on every replay.
 /// Fails closed on any other key.
 pub fn wait_instances_id(key: &str) -> Result<String, String> {
@@ -254,11 +254,10 @@ pub fn wait_instances_id(key: &str) -> Result<String, String> {
         .ok_or_else(malformed)?;
     let named = |value: &serde_json::Value| value.as_str().is_some_and(|s| !s.is_empty());
     let site = parts[4].as_array().map(Vec::as_slice).unwrap_or_default();
-    let well_formed = match parts[0].as_str() {
-        Some(WAIT_INSTANCES_KEY_KIND) => matches!(site, [step] if named(step)),
-        Some(AGENT_KEY_KIND) => site.len() == 3 && site.iter().all(named),
-        _ => false,
-    };
+    let well_formed = matches!(
+        parts[0].as_str(),
+        Some(WAIT_INSTANCES_KEY_KIND | AGENT_KEY_KIND)
+    ) && matches!(site, [serde_json::Value::Array(_), step] if named(step));
     if !well_formed {
         return Err(malformed());
     }
@@ -357,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_wait_id_is_the_hash_of_a_canonical_wait_or_call_key() {
-        let root = wait_key("wait-instances", json!([]), json!(["approvals"]));
+        let root = wait_key("wait-instances", json!([]), json!([[], "approvals"]));
         assert_eq!(
             wait_instances_id(&root).unwrap(),
             crate::operation_scope_host::operation_hash(&root)
@@ -366,14 +365,14 @@ mod tests {
         let iteration = wait_key(
             "wait-instances",
             json!([["split", "each", 1]]),
-            json!(["approvals"]),
+            json!([[], "approvals"]),
         );
         assert_ne!(
             wait_instances_id(&iteration).unwrap(),
             wait_instances_id(&root).unwrap()
         );
         // A child-run call waits under its own agent key.
-        let call = wait_key("agent", json!([]), json!(["waiter", "run", "approvals"]));
+        let call = wait_key("agent", json!([]), json!([[], "approvals"]));
         assert_eq!(
             wait_instances_id(&call).unwrap(),
             crate::operation_scope_host::operation_hash(&call)
@@ -381,12 +380,12 @@ mod tests {
         for refused in [
             String::new(),
             "wait-instances::approvals".to_string(),
-            wait_key("agent", json!([]), json!(["waiter", "approvals"])),
-            wait_key("agent", json!([]), json!(["waiter", "", "approvals"])),
-            wait_key("checkpoint", json!([]), json!(["approvals"])),
+            wait_key("agent", json!([]), json!(["waiter", "run", "approvals"])),
+            wait_key("agent", json!([]), json!([[], ""])),
+            wait_key("checkpoint", json!([]), json!([[], "approvals"])),
             wait_key("wait-instances", json!([]), json!([])),
-            wait_key("wait-instances", json!([]), json!([""])),
-            wait_key("wait-instances", json!([]), json!(["a", "b"])),
+            wait_key("wait-instances", json!([]), json!(["approvals"])),
+            wait_key("wait-instances", json!([]), json!([[], "a", "b"])),
             root.replace(',', ", "),
             format!("{root}::attempt::2"),
         ] {

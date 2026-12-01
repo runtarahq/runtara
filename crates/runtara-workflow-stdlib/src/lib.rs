@@ -170,6 +170,19 @@ mod component {
             .unwrap_or_else(|| Err(context::unknown(ctx)))
         }
 
+        fn bind_mapping(ctx: u64, mapping_id: u32, source: Vec<u8>) -> Result<Vec<u8>, String> {
+            context::run(ctx, || {
+                MANIFEST.with(|slot| {
+                    let slot = slot.borrow();
+                    let manifest = slot
+                        .as_ref()
+                        .ok_or_else(|| "direct stdlib manifest was not initialized".to_string())?;
+                    manifest.bind_mapping(mapping_id, &source)
+                })
+            })
+            .unwrap_or_else(|| Err(context::unknown(ctx)))
+        }
+
         fn eval_condition(ctx: u64, condition_id: u32, source: Vec<u8>) -> Result<bool, String> {
             context::run(ctx, || {
                 MANIFEST.with(|slot| {

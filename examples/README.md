@@ -7,12 +7,14 @@ running `seed.py` directly.
 
 | File | Feature | Try it with |
 | --- | --- | --- |
-| `workflows/01-conditional.json` | `Conditional` step, `true`/`false` branch edges | `{ "amount": 150 }` |
-| `workflows/02-error-handling.json` | `onError` edge — recover instead of failing | `{}` |
-| `workflows/03-split.json` | `Split` — iterate an array, collect per-item results | `{ "items": ["a","b","c"] }` |
-| `workflows/04-while.json` | `While` — loop on `loop.index` with a `maxIterations` cap | `{ "target": 3 }` |
-| `workflows/05-api-call.json` | `Agent` (HTTP) — call a public REST API | `{}` |
+| `workflows/01-conditional.rt` | `if` — each branch returns its own output | `{ "amount": 150 }` |
+| `workflows/02-error-handling.rt` | `wf/try` — recover instead of failing | `{}` |
+| `workflows/03-split.rt` | A split: `map-indexed` over an effectful function — iterate an array, collect per-item results | `{ "items": ["a","b","c"] }` |
+| `workflows/04-while.rt` | `loop`/`recur` — a durable loop on the iteration index | `{ "target": 3 }` |
+| `workflows/05-api-call.rt` | An agent call (`http/http-request`) — call a public REST API | `{}` |
 
+Each file is a workflow's Lisp (DSL 4.0) source: a `config` declaring its
+name, inputs and outputs, and a `run` function whose value is the output.
 `index.json` is the manifest `seed.py` reads to find the workflow files.
 
 `integrations/` holds chat platform adapters, each a pair of workflows and
@@ -47,15 +49,14 @@ EXAMPLES_BASE_URL=https://raw.githubusercontent.com/runtarahq/runtara/main/examp
   RUNTARA_API_BASE=http://127.0.0.1:7001 python3 examples/seed.py
 ```
 
-For each workflow `seed.py` does: create → store graph → compile (blocking) →
-set current version. It is idempotent — a workflow whose name already exists is
+For each workflow `seed.py` does: create → store the source → compile
+(blocking) → set current version. It names the workflow from the source's
+`config` `:name`. It is idempotent — a workflow whose name already exists is
 skipped.
 
 ## Adding an example
 
-1. Add `workflows/NN-name.json` (a workflow graph: `name`, `description`,
-   `entryPoint`, `steps`, `executionPlan`; declare an `inputSchema` for any
-   `data.*` references).
+1. Add `workflows/NN-name.rt`: an `(ns workflow.<name> ...)` form, a
+   `config` with a unique `:name`, a `:description`, and `:inputs` for every
+   input `run` reads, and `(defn run [data] ...)`.
 2. Add the filename to `index.json`.
-
-See `get_workflow_authoring_schema` (MCP) for the canonical graph shapes.

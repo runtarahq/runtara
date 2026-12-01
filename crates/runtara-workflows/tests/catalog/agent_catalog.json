@@ -2111,7 +2111,49 @@
   {
     "id": "utils",
     "name": "Utils",
-    "description": "Utility operations: random numbers, math, dates, country codes, delays.",
+    "description": "Utility operations: country codes.",
+    "hasSideEffects": false,
+    "supportsConnections": false,
+    "integrationIds": [],
+    "capabilities": [
+      {
+        "id": "country-name-to-iso-code",
+        "name": "country_name_to_iso_code",
+        "displayName": "Country to ISO Code",
+        "description": "Convert country name to ISO code",
+        "inputType": "CountryNameToIsoCodeInput",
+        "inputs": [
+          {
+            "name": "country_name",
+            "displayName": "Country Name",
+            "description": "The full country name or commonly used alternative",
+            "type": "string",
+            "required": true,
+            "example": "United States"
+          },
+          {
+            "name": "code_type",
+            "displayName": "Code Type",
+            "description": "The type of ISO code to return (alpha2 or alpha3)",
+            "type": "string",
+            "required": false,
+            "example": "alpha2"
+          }
+        ],
+        "output": {
+          "type": "string"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      }
+    ]
+  },
+  {
+    "id": "testkit",
+    "name": "Testkit",
+    "description": "Test-only capabilities for exercising agent dispatch (never shipped).",
     "hasSideEffects": false,
     "supportsConnections": false,
     "integrationIds": [],
@@ -2126,33 +2168,6 @@
         "output": {
           "type": "number",
           "format": "double"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "random-array",
-        "name": "random_array",
-        "displayName": "Random Array",
-        "description": "Generate an array of random integers",
-        "inputType": "ReturnRandomArrayInput",
-        "inputs": [
-          {
-            "name": "size",
-            "displayName": "Array Size",
-            "description": "The number of random integers to generate",
-            "type": "integer",
-            "required": true,
-            "example": "5"
-          }
-        ],
-        "output": {
-          "type": "array",
-          "items": {
-            "type": "integer"
-          }
         },
         "hasSideEffects": false,
         "isIdempotent": true,
@@ -2198,21 +2213,6 @@
             "required": true
           }
         ],
-        "output": {
-          "type": "any"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "do-nothing",
-        "name": "do_nothing",
-        "displayName": "Do Nothing",
-        "description": "No-op operation that returns null",
-        "inputType": "DoNothingInput",
-        "inputs": [],
         "output": {
           "type": "any"
         },
@@ -2294,139 +2294,12 @@
         "trusted": false
       },
       {
-        "id": "format-date-from-iso",
-        "name": "format_date_from_iso",
-        "displayName": "Format Date",
-        "description": "Format an ISO date to a custom format",
-        "inputType": "FormatDateFromIsoInput",
-        "inputs": [
-          {
-            "name": "iso_date",
-            "displayName": "ISO Date",
-            "description": "The date/time in ISO 8601 format (e.g., 2024-01-15T10:30:00Z)",
-            "type": "string",
-            "required": true,
-            "example": "2024-01-15T10:30:00Z"
-          },
-          {
-            "name": "target_format",
-            "displayName": "Target Format",
-            "description": "Format pattern using yyyy, MM, dd, HH, mm, ss tokens",
-            "type": "string",
-            "required": true,
-            "example": "yyyy-MM-dd HH:mm:ss"
-          }
-        ],
-        "output": {
-          "type": "string"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "iso-to-unix-timestamp",
-        "name": "iso_to_unix_timestamp",
-        "displayName": "ISO to Unix",
-        "description": "Convert ISO date to Unix timestamp",
-        "inputType": "IsoToUnixTimestampInput",
-        "inputs": [
-          {
-            "name": "iso_date",
-            "displayName": "ISO Date",
-            "description": "The date/time in ISO 8601 format to convert to Unix timestamp",
-            "type": "string",
-            "required": true,
-            "example": "2024-01-15T10:30:00Z"
-          }
-        ],
-        "output": {
-          "type": "integer"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "get-current-unix-timestamp",
-        "name": "get_current_unix_timestamp",
-        "displayName": "Current Unix Timestamp",
-        "description": "Get the current Unix timestamp",
-        "inputType": "GetCurrentUnixTimestampInput",
-        "inputs": [],
-        "output": {
-          "type": "integer"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
         "id": "get-current-iso-datetime",
         "name": "get_current_iso_datetime",
         "displayName": "Current ISO Datetime",
         "description": "Get the current date/time in ISO format",
         "inputType": "GetCurrentIsoDatetimeInput",
         "inputs": [],
-        "output": {
-          "type": "string"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "get-current-formatted-datetime",
-        "name": "get_current_formatted_datetime",
-        "displayName": "Current Formatted DateTime",
-        "description": "Get the current date/time in a custom format",
-        "inputType": "GetCurrentFormattedDateTimeInput",
-        "inputs": [
-          {
-            "name": "format",
-            "displayName": "Format",
-            "description": "Format pattern using yyyy, MM, dd, HH, mm, ss tokens",
-            "type": "string",
-            "required": true,
-            "example": "yyyy-MM-dd"
-          }
-        ],
-        "output": {
-          "type": "string"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "country-name-to-iso-code",
-        "name": "country_name_to_iso_code",
-        "displayName": "Country to ISO Code",
-        "description": "Convert country name to ISO code",
-        "inputType": "CountryNameToIsoCodeInput",
-        "inputs": [
-          {
-            "name": "country_name",
-            "displayName": "Country Name",
-            "description": "The full country name or commonly used alternative",
-            "type": "string",
-            "required": true,
-            "example": "United States"
-          },
-          {
-            "name": "code_type",
-            "displayName": "Code Type",
-            "description": "The type of ISO code to return (alpha2 or alpha3)",
-            "type": "string",
-            "required": false,
-            "example": "alpha2"
-          }
-        ],
         "output": {
           "type": "string"
         },

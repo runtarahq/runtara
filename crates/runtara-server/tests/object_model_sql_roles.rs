@@ -177,6 +177,7 @@ async fn service(admin: &PgPool, objects_url: &str) -> InstanceService {
             )),
             connection_events: None,
             oauth: Default::default(),
+            host_hooks: None,
         },
     )));
     connections

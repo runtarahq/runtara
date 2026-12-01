@@ -13,7 +13,7 @@ pub use runtara_workflows::input_validation::{
 // ============================================================================
 
 /// Structured validation error with step context for frontend highlighting
-#[derive(Debug, Serialize, Deserialize, ToSchema, Clone)]
+#[derive(Debug, Serialize, Deserialize, ToSchema, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidationErrorDto {
     /// Error code (e.g., "E023")
@@ -39,6 +39,26 @@ pub struct ValidationErrorDto {
     /// graph only, so this tells same-named steps in different bodies apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph_path: Option<Vec<String>>,
+    /// How to fix it, when the checker knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+    /// 1-based line in the workflow's source where the error starts (the
+    /// child's source when `workflow_id` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// 1-based column where the error starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col: Option<usize>,
+    /// 1-based line where the error ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
+    /// 1-based column where the error ends (exclusive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_col: Option<usize>,
+    /// The error's line with two lines of context, numbered as `read_source`
+    /// numbers them, and a caret line under the span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
 }
 
 /// Response returned when workflow validation fails
@@ -58,7 +78,11 @@ impl ValidationErrorDto {
     pub fn from_runtara_error(error: &runtara_workflows::validation::ValidationError) -> Self {
         use runtara_workflows::validation::ValidationError;
 
+        if let ValidationError::Lisp(issue) = error {
+            return Self::from_lisp_issue(issue);
+        }
         let (message, step_id, field_name, related_step_ids) = match error {
+            ValidationError::Lisp(_) => unreachable!("handled above"),
             ValidationError::StepIdMismatch { step_key, .. } => (
                 error.to_string(),
                 Some(step_key.clone()),
@@ -784,11 +808,49 @@ impl ValidationErrorDto {
             step_id,
             field_name,
             related_step_ids,
-            workflow_id: None,
-            graph_path: None,
+            ..Self::default()
         }
     }
 
+    /// A Lisp checker diagnostic, with its position.
+    pub fn from_lisp_issue(issue: &runtara_workflows::LispIssue) -> Self {
+        Self {
+            code: issue.code.clone(),
+            message: issue.message.clone(),
+            step_id: issue.step_id.clone(),
+            hint: issue.hint.clone(),
+            line: Some(issue.line),
+            col: Some(issue.col),
+            end_line: Some(issue.end_line),
+            end_col: Some(issue.end_col),
+            ..Self::default()
+        }
+    }
+
+    /// A Lisp diagnostic found directly against `source` (a parse error, or a
+    /// check the server runs itself), with its position and excerpt.
+    pub fn from_lisp_diagnostic(source: &str, diag: &runtara_dsl::lisp::Diagnostic) -> Self {
+        Self::from_lisp_issue(&runtara_workflows::LispIssue::from_diagnostic(
+            source,
+            diag,
+            &[],
+        ))
+        .with_excerpt(source)
+    }
+
+    /// Fill `excerpt` from the source the error's position is in.
+    pub fn with_excerpt(mut self, source: &str) -> Self {
+        if let (Some(line), Some(col)) = (self.line, self.col) {
+            self.excerpt = Some(source_excerpt(
+                source,
+                line,
+                col,
+                self.end_line.unwrap_or(line),
+                self.end_col.unwrap_or(col + 1),
+            ));
+        }
+        self
+    }
     /// Attribute this error to the body at `graph_path` (empty: the root).
     pub fn in_graph(mut self, graph_path: &[String]) -> Self {
         self.graph_path = (!graph_path.is_empty()).then(|| graph_path.to_vec());
@@ -800,6 +862,50 @@ impl ValidationErrorDto {
         self.workflow_id = Some(workflow_id.to_string());
         self
     }
+}
+
+/// The lines around `line` (two before and after), each rendered as
+/// `"{n:>6}\t{text}"`, with a caret line under the span on `line`.
+pub fn source_excerpt(
+    source: &str,
+    line: usize,
+    col: usize,
+    end_line: usize,
+    end_col: usize,
+) -> String {
+    let lines: Vec<&str> = source.split('\n').collect();
+    if line == 0 || line > lines.len() {
+        return String::new();
+    }
+    let first = line.saturating_sub(2).max(1);
+    let last = (line + 2).min(lines.len());
+    let mut out = String::new();
+    for n in first..=last {
+        out.push_str(&format!(
+            "{n:>6}\t{}\n",
+            lines[n - 1].trim_end_matches('\r')
+        ));
+        if n == line {
+            let text = lines[n - 1];
+            let width = text.chars().count();
+            let start = col.max(1).min(width + 1);
+            let end = if end_line == line {
+                end_col.max(start + 1).min(width + 1)
+            } else {
+                width + 1
+            };
+            let pad: String = text
+                .chars()
+                .take(start - 1)
+                .map(|c| if c == '\t' { '\t' } else { ' ' })
+                .collect();
+            out.push_str(&format!(
+                "      \t{pad}{}\n",
+                "^".repeat(end.saturating_sub(start).max(1))
+            ));
+        }
+    }
+    out
 }
 
 // ============================================================================
@@ -916,6 +1022,20 @@ pub struct WorkflowDto {
     pub description: String,
     #[serde(rename = "executionGraph")]
     pub execution_graph: Value,
+    /// Native DSL 4.0 Lisp workflow source when authored in Lisp.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "lispSource"
+    )]
+    pub lisp_source: Option<String>,
+    /// Optional visual canvas layout sidecar decoupled from `lispSource`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "layoutSidecar"
+    )]
+    pub layout_sidecar: Option<Value>,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
     #[serde(rename = "outputSchema")]
@@ -961,6 +1081,10 @@ pub struct WorkflowDto {
     /// that accepts messages nothing will ever read.
     #[serde(default, rename = "supportsChat")]
     pub supports_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "spaceId")]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 fn default_path() -> String {
@@ -1055,6 +1179,7 @@ pub struct WorkflowInstanceDto {
     pub created: String,
     pub updated: String,
     /// Current execution status
+    #[schema(value_type = crate::api::dto::executions::RunStatus)]
     pub status: ExecutionStatus,
     /// Why a `suspended` execution is not running; absent otherwise. Only a
     /// `paused` run needs a resume: the others wake on their own (a signal,
@@ -1068,12 +1193,8 @@ pub struct WorkflowInstanceDto {
     /// Where a live execution stands: `running`, `waiting_in_process` (its
     /// resources stay allocated while it waits), `suspended` (resources
     /// released, wakes on its own) or `paused` (only a resume relaunches it).
-    /// Absent for an execution that is not live.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "executionPhase"
-    )]
+    /// Absent (`null`) for an execution that is not live.
+    #[serde(default, rename = "executionPhase")]
     pub execution_phase: Option<crate::types::ExecutionPhase>,
     /// What the execution waits for, while it waits for its run label: the
     /// label, the run holding it, and how many runs wait ahead of it.
@@ -1150,6 +1271,50 @@ pub struct WorkflowInstanceDto {
         rename = "guestOutput"
     )]
     pub guest_output: Option<String>,
+    /// Workflow version number (alias for `usedVersion` on `RunDetail`).
+    #[serde(default)]
+    pub version: Option<i32>,
+    /// Space ID containing the workflow, if assigned.
+    #[serde(default, rename = "spaceId")]
+    pub space_id: Option<String>,
+    /// Space path below top-level dimension (`""` when directly inside the top space).
+    #[serde(default, rename = "spacePath")]
+    pub space_path: Option<String>,
+    /// Trigger / initiator kind (`manual`, `schedule`, `webhook`, `child_run`, `sample`, `unknown`).
+    #[serde(default, rename = "startedBy")]
+    pub started_by: Option<String>,
+    /// UTC timestamp when execution actually started running (falls back to creation time when queued).
+    #[serde(default, rename = "startedAt")]
+    pub started_at: Option<String>,
+    /// UTC timestamp when the run was initiated.
+    #[serde(default, rename = "startedByAt")]
+    pub started_by_at: Option<String>,
+    /// Wall-clock duration in milliseconds (`null` while the run is live).
+    #[serde(default, rename = "durationMs")]
+    pub duration_ms: Option<i64>,
+    /// Human-readable status subtitle (failure error, wait reason, pause note, etc.).
+    #[serde(default, rename = "statusText")]
+    pub status_text: Option<String>,
+    /// Currently open human decision request ID, if waiting on a signal/decision.
+    #[serde(default, rename = "decisionId")]
+    pub decision_id: Option<String>,
+    /// 1-based number of the step that failed when `status == "failed"`.
+    #[serde(default, rename = "failedStep")]
+    pub failed_step: Option<i32>,
+    /// UTC timestamp of the most recent manual retry-from-step, if any.
+    #[serde(default, rename = "retriedAt")]
+    pub retried_at: Option<String>,
+    /// 1-based step number requested on the most recent manual retry-from-step, if any.
+    #[serde(default, rename = "retriedFromStep")]
+    pub retried_from_step: Option<i32>,
+}
+
+/// Request body for `POST /api/runtime/workflows/instances/{instanceId}/retry`.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetryInstanceRequest {
+    /// 1-based step number (from `GET .../steps`) from which to resume execution.
+    pub from_step: i32,
 }
 
 #[allow(dead_code)]
@@ -1319,7 +1484,103 @@ impl PageWorkflowDto {
 
 #[allow(dead_code)]
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct LegacyWorkflowInstanceDto {
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "runLabel")]
+    pub run_label: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "parentInstanceId"
+    )]
+    pub parent_instance_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "completedAt"
+    )]
+    pub completed_at: Option<String>,
+    pub id: String,
+    pub created: String,
+    pub updated: String,
+    /// Legacy execution status (`queued`, `compiling`, `running`, `suspended`, `completed`, `failed`, `timeout`, `cancelled`)
+    pub status: ExecutionStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "suspensionReason"
+    )]
+    pub suspension_reason: Option<crate::types::SuspensionReason>,
+    #[serde(default, rename = "executionPhase")]
+    pub execution_phase: Option<crate::types::ExecutionPhase>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "waitingFor"
+    )]
+    #[schema(value_type = Option<Object>)]
+    pub waiting_for: Option<runtara_environment::launch_queue::LabelWait>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "terminationType")]
+    pub termination_type: Option<TerminationType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "errorSummary"
+    )]
+    pub error_summary: Option<crate::api::dto::operations::OperationErrorSummary>,
+    #[serde(rename = "workflowId")]
+    pub workflow_id: String,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "workflowName")]
+    pub workflow_name: Option<String>,
+    pub inputs: InstanceInputs,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<Value>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(rename = "usedVersion")]
+    pub used_version: i32,
+    #[serde(default)]
+    pub steps: Vec<WorkflowStepDto>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        rename = "executionDurationSeconds"
+    )]
+    pub execution_duration_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "maxMemoryMb")]
+    pub max_memory_mb: Option<f64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        rename = "queueDurationSeconds"
+    )]
+    pub queue_duration_seconds: Option<f64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        rename = "processingOverheadSeconds"
+    )]
+    pub processing_overhead_seconds: Option<f64>,
+    #[serde(default, rename = "hasPendingInput")]
+    pub has_pending_input: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "stateUpdatedAt"
+    )]
+    pub state_updated_at: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "guestOutput"
+    )]
+    pub guest_output: Option<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct PageWorkflowInstanceHistoryDto {
+    #[schema(value_type = Vec<LegacyWorkflowInstanceDto>)]
     pub content: Vec<WorkflowInstanceDto>,
     #[serde(rename = "totalPages")]
     pub total_pages: i32,
@@ -1411,6 +1672,30 @@ pub struct ExecuteWorkflowResponse {
     #[serde(rename = "instanceId")]
     pub instance_id: String,
     pub status: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayInstanceResponse {
+    pub instance_id: String,
+    pub status: String,
+    pub workflow_id: String,
+    pub version: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceCommandEffect {
+    Requested,
+    Applied,
+    Unchanged,
+    AlreadyTerminal,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceCommandOutcomeDto {
+    pub outcome: InstanceCommandEffect,
 }
 
 #[allow(dead_code)]

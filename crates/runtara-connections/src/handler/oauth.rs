@@ -41,6 +41,8 @@ pub struct OAuthAuthorizeResponse {
 pub struct ErrorResponse {
     success: bool,
     error: String,
+    code: String,
+    message: String,
 }
 
 /// Generate an OAuth2 authorization URL for a connection.
@@ -118,33 +120,44 @@ fn started_by(caller: Option<&crate::tenant::Caller>) -> String {
 
 /// An [`OAuthError`] as the API answers it.
 fn error_response(error: OAuthError) -> (StatusCode, Json<ErrorResponse>) {
-    let (status, message) = match error {
-        OAuthError::ConnectionNotFound => {
-            (StatusCode::NOT_FOUND, "Connection not found".to_string())
-        }
+    let (status, code, message) = match error {
+        OAuthError::ConnectionNotFound => (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Connection not found".to_string(),
+        ),
         OAuthError::NotOAuthIntegration(id) => (
             StatusCode::BAD_REQUEST,
+            "not_oauth_integration",
             format!("Integration '{}' does not support OAuth", id),
         ),
         OAuthError::MissingParameter(p) => (
             StatusCode::BAD_REQUEST,
+            "missing_parameter",
             format!(
                 "Missing connection parameter '{}'. Save the connection first.",
                 p
             ),
         ),
-        OAuthError::App(message) => (StatusCode::BAD_REQUEST, message),
-        OAuthError::NotPending | OAuthError::PendingChanged => {
-            (StatusCode::CONFLICT, error.to_string())
+        OAuthError::App(message) => (StatusCode::BAD_REQUEST, "bad_request", message),
+        OAuthError::NotPending => (StatusCode::CONFLICT, "not_pending", error.to_string()),
+        OAuthError::PendingChanged => (StatusCode::CONFLICT, "pending_changed", error.to_string()),
+        OAuthError::ConfirmationExpired => {
+            (StatusCode::GONE, "confirmation_expired", error.to_string())
         }
-        OAuthError::ConfirmationExpired => (StatusCode::GONE, error.to_string()),
-        e => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        e => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            e.to_string(),
+        ),
     };
     (
         status,
         Json(ErrorResponse {
             success: false,
-            error: message,
+            error: code.to_string(),
+            code: code.to_string(),
+            message,
         }),
     )
 }
@@ -272,8 +285,10 @@ fn require_member(
         StatusCode::FORBIDDEN,
         Json(ErrorResponse {
             success: false,
-            error: "Only a member signed in to the console can confirm or reject an \
-                    authorization; not an API key or an MCP client"
+            error: "forbidden".to_string(),
+            code: "forbidden".to_string(),
+            message: "Only a member signed in to the console can confirm or reject an \
+                      authorization; not an API key or an MCP client"
                 .to_string(),
         }),
     ))

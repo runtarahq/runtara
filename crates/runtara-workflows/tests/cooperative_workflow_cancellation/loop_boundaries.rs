@@ -28,7 +28,7 @@ pub(super) fn loop_graph(split: bool, count: usize) -> Value {
 pub(super) fn parallel_graph(fetch: Value) -> Value {
     let mut graph = loop_graph(false, 1_000_000);
     graph["entryPoint"] = "start".into();
-    graph["steps"]["start"] = serde_json::json!({"id":"start","stepType":"Agent","agentId":"utils",
+    graph["steps"]["start"] = serde_json::json!({"id":"start","stepType":"Agent","agentId":"testkit",
         "capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":true}}});
     graph["steps"]["fetch"] = fetch;
     graph["executionPlan"] = serde_json::json!([

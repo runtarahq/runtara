@@ -490,7 +490,8 @@ jobs:
           cargo test --tests \
             -p runtara-agent-macro \
             -p runtara-agents \
-            -p runtara-agent-mcp
+            -p runtara-agent-mcp \
+            -p runtara-dsl
 
   # runtara-connections owns 12 integration tests and had no CI job at all.
   # Eight of them provision their own Postgres through testcontainers, so this
@@ -720,7 +721,7 @@ jobs:
         # thirty seconds into the future and race them for its own. The suite is
         # thirteen tests of a few seconds each, so serializing costs almost
         # nothing and removes the whole class.
-        run: cargo test -p runtara-environment --features composed-workflow-integration-tests --test composed_runner_test --test cooperative_stop_test --test managed_inputs --test agent_suspension_runner_test --test wait_for_instances_runner_test --test embedded_runner_test -- --test-threads=1
+        run: cargo test -p runtara-environment --features composed-workflow-integration-tests --test composed_runner_test --test cooperative_stop_test --test managed_inputs --test agent_suspension_runner_test --test wait_for_instances_runner_test --test embedded_runner_test --test dry_run_test -- --test-threads=1
 
   # Composed Agent and EmbedWorkflow deadline, suspension and cancellation
   # tests. Split out of components-build so its ~12 minutes run alongside the

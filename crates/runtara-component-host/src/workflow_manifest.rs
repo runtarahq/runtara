@@ -242,7 +242,7 @@ mod tests {
         let parent = json!({"graph": graph(
             json!([step("call", json!([]))]),
             json!([{"agentId": "Orders_Sync", "isWorkflowAgent": true},
-                   {"agentId": "utils", "capabilityId": "random-double"}]),
+                   {"agentId": "testkit", "capabilityId": "random-double"}]),
         )});
         let agent = json!({"graph": graph(
             json!([step("w", json!([on_wait(json!([step("inner", json!([]))]))]))]),

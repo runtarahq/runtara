@@ -1,0 +1,588 @@
+# Runtara Lisp: pure-expression cases.
+#
+# Each expression is evaluated by Runtara (`parse_expr` + `eval_pure_expr`, the evaluator compiled
+# workflows run) with `data` = the JSON {"a": 1, "s": "x", "items": [{"k": "a", "v": 1},
+# {"k": "b", "v": 2}, {"k": "a", "v": 3}]}. Results are compared as JSON; `ERR` is any error.
+#
+#   =<TAB>expr<TAB>result        the expression gives this result (or `ERR`)
+#   refuse<TAB>expr<TAB>why      the language refuses the expression, for this reason
+#
+# A new or changed function or form comes with its cases here.
+
+=	(+ 1 2)	3
+=	(+)	0
+=	(*)	1
+=	(+ 1 2.5)	3.5
+=	(- 5)	-5
+=	(-)	ERR
+=	(/ 10 4)	2.5
+=	(/ 10 2)	5
+=	(/ 1 0)	ERR
+=	(/ 1.0 0)	ERR
+=	(/ 5)	0.2
+=	(quot 7 2)	3
+=	(quot -7 2)	-3
+=	(rem -7 2)	-1
+=	(mod -7 2)	1
+=	(mod 7.5 2)	1.5
+=	(inc 1.5)	2.5
+=	(max 1 2.0)	2.0
+=	(min)	ERR
+=	(abs -3)	3
+=	(int 3.9)	3
+=	(int -3.9)	-3
+=	(double 3)	3.0
+=	(zero? 0.0)	true
+=	(even? 2.0)	ERR
+=	(= 1 1)	true
+=	(= [1 2] [1 2])	true
+=	(= nil false)	false
+=	(not= 1 2 3)	true
+=	(< 1 2 3)	true
+=	(< 1 3 2)	false
+=	(str)	""
+=	(str nil)	""
+=	(str 1.0)	"1.0"
+=	(str true)	"true"
+=	(count nil)	0
+=	(count "héllo")	5
+=	(count {:a 1 :b 2})	2
+=	(empty? nil)	true
+=	(empty? "")	true
+=	(empty? {})	true
+=	(some? false)	true
+=	(nil? nil)	true
+=	(get {:a 1} :a)	1
+=	(get {:a 1} :b 9)	9
+=	(get [10 20] 1)	20
+=	(get [10 20] 5 :d)	"d"
+=	(get nil :a)	null
+=	(get-in {:a {:b [1 {:c 3}]}} [:a :b 1 :c])	3
+=	(get-in {:a 1} [:x] :dflt)	"dflt"
+=	(:a {:a 1})	1
+=	(:b {:a 1} 7)	7
+=	(:a nil)	null
+=	(contains? {:a nil} :a)	true
+=	(contains? #{1 2} 2)	true
+=	(assoc {:a 1} :b 2 :c 3)	{"a":1,"b":2,"c":3}
+=	(assoc [1 2] 2 3)	[1,2,3]
+=	(assoc [1 2] 5 3)	ERR
+=	(assoc nil :a 1)	{"a":1}
+=	(assoc-in {} [:a :b] 1)	{"a":{"b":1}}
+=	(assoc-in [] [0] 1)	[1]
+=	(dissoc {:a 1 :b 2} :a :c)	{"b":2}
+=	(merge {:a 1} nil {:b 2})	{"a":1,"b":2}
+=	(merge)	null
+=	(merge nil)	null
+=	(select-keys {:a 1 :b 2} [:a :z])	{"a":1}
+=	(conj [1 2] 3 4)	[1,2,3,4]
+=	(conj nil 1)	[1]
+=	(conj {:a 1} [:b 2])	{"a":1,"b":2}
+=	(conj #{1} 2)	[1,2]
+=	(concat [1] nil [2 3])	[1,2,3]
+=	(concat)	[]
+=	(keys {})	null
+=	(first [])	null
+=	(first nil)	null
+=	(second [1])	null
+=	(last [1 2 3])	3
+=	(rest [])	[]
+=	(rest nil)	[]
+=	(nth [1 2] 5)	ERR
+=	(nth [1 2] 5 :d)	"d"
+=	(nth [1 2] -1)	ERR
+=	(take 2 [1 2 3])	[1,2]
+=	(take -1 [1 2])	[]
+=	(take 5 nil)	[]
+=	(drop 1 [1 2 3])	[2,3]
+=	(reverse nil)	[]
+=	(flatten [1 [2 [3]] nil])	[1,2,3,null]
+=	(range 3)	[0,1,2]
+=	(range 1 5 2)	[1,3]
+=	(range 0 -3 -1)	[0,-1,-2]
+=	(parse-long "12")	12
+=	(parse-long "12.5")	null
+=	(parse-long "+12")	12
+=	(parse-double "1e3")	1000.0
+=	(parse-double "abc")	null
+=	(parse-boolean "true")	true
+=	(parse-boolean "True")	null
+=	(boolean 0)	true
+=	(boolean "")	true
+=	(boolean nil)	false
+=	(number? 1.5)	true
+=	(map? {})	true
+=	(vector? [])	true
+=	(vector? nil)	false
+=	(and)	true
+=	(or)	null
+=	(and 1 nil 2)	null
+=	(or nil false 3)	3
+=	(and (:a data))	1
+=	(or false)	false
+=	(and 1 (or nil (:s data)))	"x"
+=	(or (and nil 1) (and 2 false) :k)	"k"
+=	(and (:a data) (:missing data) (/ 1 0))	null
+=	(or (:a data) (/ 1 0))	1
+=	(reduce and true [false])	ERR
+=	(not 0)	false
+=	(str/trim "  a ")	"a"
+=	(str/lower-case "ÀB")	"àb"
+=	(str/upper-case nil)	ERR
+=	(str/join [1 2 3])	"123"
+=	(str/join ", " [1 nil "c"])	"1, , c"
+=	(str/split "a,b,,c,," #",")	["a","b","","c"]
+=	(str/split "a b  c" #"\s+")	["a","b","c"]
+=	(str/replace "aaa" "a" "b")	"bbb"
+=	(str/replace "a.b" "." "-")	"a-b"
+=	(str/blank? "  ")	true
+=	(str/blank? nil)	true
+=	(str/starts-with? "abc" "ab")	true
+=	(str/includes? "abc" "")	true
+=	(math/round 2.5)	3
+=	(math/round -2.5)	-2
+=	(math/floor 2.7)	2.0
+=	(math/ceil 2)	2.0
+=	(math/pow 2 10)	1024.0
+=	(filter odd? [1 2 3])	[1,3]
+=	(filter (fn [x] (> x 1)) nil)	[]
+=	(filter :v (:items data))	[{"k":"a","v":1},{"k":"b","v":2},{"k":"a","v":3}]
+=	(remove odd? [1 2 3])	[2]
+=	(mapv inc [1 2])	[2,3]
+=	(pmap inc [1 2 3])	[2,3,4]
+=	(pmap (fn [x] (* x x)) (range 4))	[0,1,4,9]
+=	(pmap :v (:items data))	[1,2,3]
+=	(pmap inc nil)	[]
+refuse	^{:a 1} [1 2]	metadata is read only as the options of a split (`mapv`/`pmap` over an effectful fn)
+refuse	(let [a (future (inc 1)) b (future (* 2 3))] {:a @a :b @b})	a future is a parallel step: it runs in a workflow body, not in a pure expression
+refuse	(let [a (future (:a data))] (str @a "!"))	a future is a parallel step: it runs in a workflow body, not in a pure expression
+refuse	(let [a (future 1) b (future 2)] (+ @a @b))	a future is a parallel step: it runs in a workflow body, not in a pure expression
+=	(let [a 1 a (future 2) b (future (inc a))] @b)	ERR
+=	(let [a (future 1)] a)	ERR
+=	(let [a 1] @a)	ERR
+=	(future 1)	ERR
+=	(mapv (fn [x] (* x 2)) [1 2])	[2,4]
+=	(map inc [1 2])	[2,3]
+=	(mapv :k (:items data))	["a","b","a"]
+=	(map-indexed (fn [i x] [i x]) [:a :b])	[[0,"a"],[1,"b"]]
+=	(vec (map-indexed (fn [i x] [i x]) [:a :b]))	[[0,"a"],[1,"b"]]
+=	(mapcat (fn [x] [x x]) [1 2])	[1,1,2,2]
+=	(some even? [1 3 4])	true
+=	(some (fn [x] (when (even? x) (* x 10))) [1 4])	40
+=	(every? pos? [])	true
+=	(every? pos? [1 -1])	false
+=	(sort-by :v (:items data))	[{"k":"a","v":1},{"k":"b","v":2},{"k":"a","v":3}]
+=	(sort-by (fn [x] (- (:v x))) (:items data))	[{"k":"a","v":3},{"k":"b","v":2},{"k":"a","v":1}]
+=	(sort [3 1 2])	[1,2,3]
+=	(reduce + [1 2 3])	6
+=	(reduce + [])	0
+=	(reduce + 10 [1 2])	13
+=	(reduce (fn [acc x] (assoc acc (:k x) (:v x))) {} (:items data))	{"a":3,"b":2}
+=	(reduce max [3 9 2])	9
+=	(reduce - [])	ERR
+=	(group-by :k (:items data))	{"a":[{"k":"a","v":1},{"k":"a","v":3}],"b":[{"k":"b","v":2}]}
+=	(group-by (fn [x] (:v x)) (:items data))	{"1":[{"k":"a","v":1}],"2":[{"k":"b","v":2}],"3":[{"k":"a","v":3}]}
+=	(frequencies [1 1 2])	{"1":2,"2":1}
+=	(into [] [1 2])	[1,2]
+=	(vec nil)	[]
+=	(set [1 1 2])	[1,2]
+=	(zipmap [:a :b] [1 2])	{"a":1,"b":2}
+=	(update {:a 1} :a inc)	{"a":2}
+=	(identity 1)	1
+=	(name :a)	"a"
+=	(keyword "a")	"a"
+=	(subs "hello" 1 3)	"el"
+=	(let [x 1 y (+ x 1)] (* x y))	2
+=	(let [{:keys [a b] :or {b 5}} {:a 1}] [a b])	[1,5]
+=	(let [[x y & more] [1 2 3 4]] [x y more])	[1,2,[3,4]]
+=	(if nil 1 2)	2
+=	(if 0 1 2)	1
+=	(if "" 1 2)	1
+=	(when true 1 2)	2
+=	(when-not false 3)	3
+=	(if-let [x nil] 1 2)	2
+=	(when-let [x 5] (inc x))	6
+=	(cond false 1 nil 2 :else 3)	3
+=	(cond false 1)	null
+=	(case 2 1 :a 2 :b :c)	"b"
+=	(case "x" "x" 1 2)	1
+=	(case :k :k 1 2)	1
+=	(-> {:a {:b 1}} :a :b inc)	2
+=	(->> [1 2 3] (map inc) (filter odd?))	[3]
+=	(-> 5 (- 2))	3
+=	(->> 5 (- 2))	-3
+=	(do 1 2)	2
+=	(some-> nil :a)	null
+=	(cond-> 1 true inc false dec)	2
+=	(not-empty [])	null
+=	(first (:items data))	{"k":"a","v":1}
+=	(:k (first (:items data)))	"a"
+=	(count (:items data))	3
+=	(nil? (:zz data))	true
+=	(get data :a)	1
+=	(neg? 0)	false
+=	(pos? 0.1)	true
+=	(max)	ERR
+=	(str/trim nil)	ERR
+=	(sort > [1 3 2])	[3,2,1]
+=	(sort-by :v > (:items data))	[{"k":"a","v":3},{"k":"b","v":2},{"k":"a","v":1}]
+=	(update-in {:a {:b 1}} [:a :b] inc)	{"a":{"b":2}}
+=	(inst-ms 1)	ERR
+=	(str/join "," nil)	""
+=	(str/split nil #",")	ERR
+=	(str/replace nil "a" "b")	ERR
+=	(inc nil)	ERR
+=	(+ "1" 2)	ERR
+=	(+ 1 nil)	ERR
+=	(* 9223372036854775807 2)	ERR
+=	(+ 9223372036854775807 1)	ERR
+=	(inc 9223372036854775807)	ERR
+=	(- -9223372036854775808)	ERR
+=	(+ 0.1 0.2)	0.30000000000000004
+=	(* 2.0 3)	6.0
+=	(/ 6 3)	2
+=	(/ 6.0 3)	2.0
+=	(/ 7 2)	3.5
+=	(quot 7.5 2)	3.0
+=	(int "5")	ERR
+=	(double "1.5")	ERR
+=	(parse-double "  1.5 ")	1.5
+=	(parse-long "1_000")	null
+=	(parse-long "0x10")	null
+=	(parse-long "99999999999999999999")	null
+=	(get [1 2] "0")	null
+=	(get [1 2] 1.0)	null
+=	(nth nil 0)	null
+=	(keys nil)	null
+=	(vals {})	null
+=	(conj [1] nil)	[1,null]
+=	(merge {:a 1} [:b 2])	ERR
+=	(count (filter (fn [x] (pos? x)) [1 -1 2]))	2
+=	(select-keys nil [:a])	{}
+=	(dissoc nil :a)	null
+=	(get-in nil [:a])	null
+=	(get-in {:a [1 2]} [:a "1"])	null
+=	(get-in {:a 1} [])	{"a":1}
+=	(contains? nil :a)	false
+=	(= nil nil)	true
+=	(= 1 1 1)	true
+=	(compare 1 2)	-1
+=	(if-not false 1 2)	1
+=	(some-> {:a {:b 1}} :a :b)	1
+=	(str/upper-case "straße")	"STRASSE"
+=	(str/lower-case "İ")	"i̇"
+=	(str/split "abc" #"")	["a","b","c"]
+=	(str/split "a.b" #"\.")	["a","b"]
+=	(str/split "a,b,c" #"," 2)	["a","b,c"]
+=	(math/round 2.4999999999999996)	2
+=	(math/round 1e20)	9223372036854775807
+=	(math/floor 3)	3.0
+=	(math/pow 0 0)	1.0
+=	(int 1e20)	ERR
+=	(range 0)	[]
+=	(range -2)	[]
+=	(update {:a 1} :a + 10)	{"a":11}
+=	(update {:a 1} :b inc)	ERR
+=	(update-in {:a {:b 1}} [:a :b] + 2)	{"a":{"b":3}}
+=	(and true 0)	0
+=	(or false nil)	null
+=	(reduce (fn [a b] (+ a b)) 0 nil)	0
+=	(reduce + 0 {:a 1})	ERR
+=	(group-by :k nil)	{}
+=	(group-by (fn [x] [x]) [1])	{"[1]":[1]}
+=	(sort-by :n [{:n 2} {:n 1.5} {:n nil}])	[{"n":null},{"n":1.5},{"n":2}]
+=	(distinct [{:a 1} {:a 1}])	[{"a":1}]
+=	(flatten {:a 1})	[]
+=	(conj "a" 1)	ERR
+=	(last nil)	null
+=	(second nil)	null
+=	(every? (fn [x] x) nil)	true
+=	(some (fn [x] x) nil)	null
+=	(mapcat (fn [x] x) [[1] nil [2]])	[1,2]
+=	(let [x 1 x (inc x)] x)	2
+=	(let [_ 1] 2)	2
+=	(let [[a b] nil] [a b])	[null,null]
+=	(let [{:keys [a] :as m} {:a 1}] m)	{"a":1}
+=	(let [[a :as all] [1 2]] all)	[1,2]
+=	(case nil nil :nil :x)	"nil"
+=	(case true true :t :f)	"t"
+=	(cond :else)	ERR
+=	(if 1 2)	2
+=	(when false 1)	null
+=	(str/blank? 5)	ERR
+=	(boolean [])	true
+=	(not [])	false
+=	(empty? [nil])	false
+=	(:a [1 2])	null
+=	(:0 [1 2])	null
+=	(get {:a 1} nil)	null
+=	(= 9007199254740993 9007199254740992)	false
+=	(< 9007199254740992 9007199254740993)	true
+=	(= 1e-17 2e-17)	false
+=	(= 0.1 0.10000000000000002)	false
+=	(let [s #{"a" "b"}] (contains? s "a"))	true
+=	(let [s #{"a" "b"}] (contains? s 0))	false
+=	(contains? (get {:allowed #{"US"}} :allowed) "US")	true
+=	(count #{1 1 2})	ERR
+=	(distinct (get-in data [:items]))	[{"k":"a","v":1},{"k":"b","v":2},{"k":"a","v":3}]
+=	(sort-by :k (:items data))	[{"k":"a","v":1},{"k":"a","v":3},{"k":"b","v":2}]
+=	(get-in {"a b" 1} ["a b"])	1
+=	(get {:a 1} :a :b)	1
+=	(str 1.0 2.50)	"1.02.5"
+=	(str -0.0)	"-0.0"
+=	(mapv str/trim [" a"])	["a"]
+=	(filter #{1 2} [1 3])	[1]
+=	(some #{2} [1 2])	2
+=	(mapv #(* % 2) [1])	[2]
+=	(reduce max [])	ERR
+=	(update {:a 1} :a (fn [x] (* x 10)))	{"a":10}
+=	(sort-by count ["aa" "b"])	["b","aa"]
+=	(every? #{1} [1])	true
+=	(keep :a [{:a 1} {}])	[1]
+=	(reduce-kv (fn [m k v] (assoc m k (inc v))) {} {:a 1})	{"a":2}
+=	(merge-with + {:a 1} {:a 2})	{"a":3}
+=	(mapv (fn [{:keys [k]}] k) (:items data))	["a","b","a"]
+=	(filter (fn [{:keys [v]}] (> v 1)) (:items data))	[{"k":"b","v":2},{"k":"a","v":3}]
+=	(reduce (fn [acc {:keys [v]}] (+ acc v)) 0 (:items data))	6
+=	(group-by #(get % :k) (:items data))	{"a":[{"k":"a","v":1},{"k":"a","v":3}],"b":[{"k":"b","v":2}]}
+=	(mapv (fn [x y] x) [1])	ERR
+=	(filter (fn [x] (let [y (inc x)] (> y 2))) [1 2])	[2]
+=	(mapv (fn [x] (mapv (fn [y] (+ x y)) [10 20])) [1 2])	[[11,21],[12,22]]
+=	(mapv (fn [x] (filter (fn [y] (= y x)) [1 2])) [1])	[[1]]
+=	(vec (filter odd? [1 2 3]))	[1,3]
+=	(vec [1 2])	[1,2]
+=	(count (str/split "a,b" #","))	2
+=	(str/join "," (mapv :k (:items data)))	"a,b,a"
+=	(into {} [[:a 1]])	{"a":1}
+=	(-> {:a 1} (assoc :b 2) (dissoc :a))	{"b":2}
+=	(->> [1 2 3] (filter odd?) (reduce +))	4
+=	(->> [3 1 2] (sort-by identity))	[1,2,3]
+=	(map inc [1 2 3])	[2,3,4]
+=	(map :k (:items data))	["a","b","a"]
+=	(remove odd? [1 2 3 4])	[2,4]
+=	(remove :v [{:v 1} {:v nil}])	[{"v":null}]
+=	(keep :a [{:a 1} {} {:a 3}])	[1,3]
+=	(keep (fn [x] (when (odd? x) (* x 10))) [1 2 3])	[10,30]
+=	(sort > [3 1 2])	[3,2,1]
+=	(sort ["b" "a" "c"])	["a","b","c"]
+=	(sort-by count ["ccc" "a" "bb"])	["a","bb","ccc"]
+=	(into [0] [1 2])	[0,1,2]
+=	(into #{} [1 1 2])	[1,2]
+=	(into {} [[:a 1] [:b 2]])	{"a":1,"b":2}
+=	(set nil)	[]
+=	(zipmap [:a :b :c] [1 2])	{"a":1,"b":2}
+=	(zipmap [] [])	{}
+=	(frequencies ["a" "b" "a"])	{"a":2,"b":1}
+=	(frequencies [])	{}
+=	(frequencies (map :k (:items data)))	{"a":2,"b":1}
+=	(merge-with + {:a 1 :b 2} {:a 10 :c 3})	{"a":11,"b":2,"c":3}
+=	(merge-with + {:a 1} {:a 2} {:a 3})	{"a":6}
+=	(merge-with (fn [x y] (max x y)) {:a 1} {:a 5})	{"a":5}
+=	(merge-with concat {:a [1]} {:a [2]})	{"a":[1,2]}
+=	(reduce-kv (fn [m k v] (assoc m k (inc v))) {} {:a 1 :b 2})	{"a":2,"b":3}
+=	(reduce-kv (fn [acc k v] (+ acc v)) 0 {:a 1 :b 2})	3
+=	(identity 5)	5
+=	(identity nil)	null
+=	(filter identity [1 nil 2 false])	[1,2]
+=	(name "a")	"a"
+=	(mapv name [:a :b])	["a","b"]
+=	(subs "hello" 1)	"ello"
+=	(subs "hello" 0 0)	""
+=	(subs "hello" 3 9)	ERR
+=	(subs "héllo" 1 2)	"é"
+=	(compare 2 2)	0
+=	(compare "b" "a")	1
+=	(compare nil 1)	-1
+=	(compare 1 "a")	ERR
+=	(when-not false 1 2)	2
+=	(when-not true 1)	null
+=	(if-not false :a :b)	"a"
+=	(if-not true :a)	null
+=	(not-empty [1])	[1]
+=	(not-empty "")	null
+=	(not-empty nil)	null
+=	(let [{:keys [a] :as m} {:a 1 :b 2}] [a m])	[1,{"a":1,"b":2}]
+=	(let [[x y :as all] [1 2 3]] [x y all])	[1,2,[1,2,3]]
+=	(let [{:as m} {:a 1}] m)	{"a":1}
+=	(mapv (fn [{:keys [k v]}] (str k v)) (:items data))	["a1","b2","a3"]
+=	(mapv (fn [[a b]] (+ a b)) [[1 2] [3 4]])	[3,7]
+=	(mapv (fn [{:keys [k] :as item}] [k (:v item)]) (:items data))	[["a",1],["b",2],["a",3]]
+=	(map-indexed (fn [i {:keys [k]}] [i k]) (:items data))	[[0,"a"],[1,"b"],[2,"a"]]
+=	(let [s #{"a" "b"}] (contains? s "z"))	false
+=	(let [s (set ["x" "y"])] (filter (fn [v] (contains? s v)) ["x" "q" "y"]))	["x","y"]
+=	(max 9007199254740993 9007199254740992)	9007199254740993
+=	(sort [9007199254740993 9007199254740992])	[9007199254740992,9007199254740993]
+=	(* 4611686018427387904 2)	ERR
+=	(dec -9223372036854775808)	ERR
+=	#{1 1}	ERR
+
+refuse	(< 1)	comparisons and `=` take at least two arguments
+refuse	(range 1.5 4)	`range` takes integers
+refuse	(str/lower-case 1)	string functions take strings
+refuse	(abs -9223372036854775808)	integer overflow is an error, never a wrapped or floating result
+=	(assoc-in nil [:a 0] 1)	{"a":{"0":1}}
+refuse	(= 1)	comparisons and `=` take at least two arguments
+refuse	(take 2.5 [1 2 3])	counts and indices are integers
+refuse	(nth [1 2] 1.0)	counts and indices are integers
+refuse	(nth [1 2] 1.5)	counts and indices are integers
+refuse	(cond)	an empty `cond` or `do` is refused
+refuse	(do)	an empty `cond` or `do` is refused
+=	(assoc {} nil 1)	{"":1}
+=	(assoc {} 1 2)	{"1":2}
+refuse	(get {1 2} 1)	a map literal's keys are keywords or strings
+=	(str 12345678901234567890)	"12345678901234567890"
+=	(* 1.0 12345678901234567890)	1.2345678901234567E19
+refuse	(quot -9223372036854775808 -1)	integer overflow is an error, never a wrapped or floating result
+
+=	(= 1 1.0)	true
+=	(= :a "a")	true
+=	(str 1 nil "x" :k)	"1xk"
+=	(str [1 2])	"[1 2]"
+=	(str {:a 1})	"{\"a\" 1}"
+=	(contains? [10 20] 1)	true
+=	(contains? [10 20] 20)	false
+=	(keys {:b 1 :a 2})	["b","a"]
+=	(vals {:b 1 :a 2})	[1,2]
+=	(distinct [1 1.0 2 1])	[1,2]
+=	(string? :k)	true
+refuse	(math/sqrt -1)	JSON has no NaN or infinity: a non-finite result is an error
+=	(group-by odd? [1 2 3])	{"true":[1,3],"false":[2]}
+=	(get data "a")	1
+=	(get {"a" 1} :a)	1
+=	(get {:a 1} "a")	1
+=	(= {:a 1} {"a" 1})	true
+refuse	(parse-double "NaN")	NaN and infinity have no JSON form
+refuse	(parse-double "Infinity")	NaN and infinity have no JSON form
+=	(contains? {:a 1} "a")	true
+=	(contains? #{"a"} :a)	true
+=	(contains? #{1} 1.0)	true
+=	(get (zipmap [1] ["a"]) 1.0)	"a"
+=	(count (set [1 1.0 2]))	2
+=	(= [1 2] [1.0 2.0])	true
+=	(= 1 1.5)	false
+=	(= 0 -0.0)	true
+=	(not= :a "a")	false
+=	(count "👍🏽")	4
+=	(group-by (fn [x] nil) [1])	{"":[1]}
+=	(group-by (fn [x] {:a x}) [1])	{"{\"a\" 1}":[1]}
+=	(group-by (fn [x] (= x 1)) [1 2])	{"true":[1],"false":[2]}
+=	(case 1.0 1 :int :other)	"int"
+=	(= #{1 2} #{2 1})	true
+=	(= #{1 2} [1 2])	false
+=	(:k {"k" 1})	1
+=	(str 100000000000000000000.0)	"1.0E20"
+=	(str 1e21)	"1.0E21"
+=	(str 0.000001)	"1.0E-6"
+refuse	(parse-double "1e400")	NaN and infinity have no JSON form
+=	(into {:z 0} [[:a 1]])	{"z":0,"a":1}
+refuse	(get "abc" 1)	a string is not a sequence
+refuse	(contains? "abc" 1)	a string is not a sequence
+refuse	(first "abc")	a string is not a sequence
+=	(first {:a 1})	["a",1]
+=	(filter (fn [e] true) {:a 1})	[["a",1]]
+=	(mapv identity {:a 1})	[["a",1]]
+=	(mapv (fn [x] x) {:a 1})	[["a",1]]
+refuse	(str/join "-" "abc")	a string is not a sequence
+refuse	(concat "ab" [1])	a string is not a sequence
+refuse	(rest "ab")	a string is not a sequence
+refuse	(reverse "ab")	a string is not a sequence
+refuse	(take 1 "ab")	a string is not a sequence
+refuse	(drop 1 "ab")	a string is not a sequence
+refuse	(get "abc" 1.5)	a string is not a sequence
+=	(str (map inc [1 2]))	"[2 3]"
+=	(mapcat (fn [x] {:a x}) [1])	[["a",1]]
+=	(mapv (fn [[k v]] k) {:a 1})	["a"]
+=	(< "a" "b")	ERR
+=	(< nil 1)	ERR
+=	(parse-long " 12")	null
+=	(str/starts-with? nil "a")	ERR
+=	(case 9 1 :a)	ERR
+=	(str/ends-with? nil "a")	ERR
+=	(str/includes? nil "a")	ERR
+=	(str/starts-with? "abc" nil)	ERR
+=	(count 5)	ERR
+=	(empty? 5)	ERR
+=	(parse-long 5)	ERR
+=	(sort-by (fn [x] x) [3 "a" nil 1])	ERR
+=	(sort-by :k > (:items data))	ERR
+=	(distinct {:a 1})	ERR
+=	(distinct #{1 2})	ERR
+=	(distinct [1 1 2])	[1,2]
+=	(into {} [1 2])	ERR
+=	(into {} [{:a 1} nil])	{"a":1}
+=	(mod 1 1.0E-5)	9.99999999995449E-6
+=	(rem 7.5 2)	1.5
+=	(mod -7.5 2)	0.5
+=	(pr-str {:x/y 1 :x/z 2})	"{\"x/y\" 1, \"x/z\" 2}"
+=	(str {:x/y 1})	"{\"x/y\" 1}"
+=	(pr-str {:x/y 1 :a 2})	"{\"x/y\" 1, \"a\" 2}"
+=	(keys data)	["a","items","s"]
+=	(pr-str data)	"{\"a\" 1, \"items\" [{\"k\" \"a\", \"v\" 1} {\"k\" \"b\", \"v\" 2} {\"k\" \"a\", \"v\" 3}], \"s\" \"x\"}"
+=	(vec (set (range 12)))	[0,1,2,3,4,5,6,7,8,9,10,11]
+=	(keys (zipmap (range 12) (range 12)))	[0,1,2,3,4,5,6,7,8,9,10,11]
+=	(pr-str (frequencies [:a :b :a]))	"{\"a\" 2, \"b\" 1}"
+=	(first #{3 1 2 10 20})	3
+=	(str (rest [1 2 3]))	"[2 3]"
+=	(sort > ["b" "a"])	ERR
+=	(sort-by :k compare (:items data))	[{"k":"a","v":1},{"k":"a","v":3},{"k":"b","v":2}]
+=	(compare "a" "c")	-2
+=	(== 1 1.0)	true
+=	(name :x/y)	"x/y"
+refuse	(namespace :x/y)	a keyword is its string: there is no namespace to take
+=	(keyword "x/y")	"x/y"
+=	(set [3 3 1])	[3,1]
+=	(vec {:a 1})	[["a",1]]
+=	(conj (map inc [1 2]) 0)	[2,3,0]
+=	(get (map inc [1 2]) 0)	2
+=	(let [[a b] (map inc [1 2])] [a b])	[2,3]
+=	(let [{:keys [a] :as m} {:a 1}] [a m])	[1,{"a":1}]
+=	(merge-with + {:a 1} {:a 2 :b 3})	{"a":3,"b":3}
+=	(subs "héllo" 1 3)	"él"
+=	(+ 12345678901234567890 1)	12345678901234567891
+=	(pr-str 1N)	"1N"
+=	(str 1N)	"1"
+=	(= 1N 1)	true
+=	(inc 9223372036854775807N)	9223372036854775808
+=	1.0E20	1.0E20
+=	(* 2 1.0E20)	2.0E20
+=	(compare 12345678901234567890 1)	1
+=	(even? 12345678901234567890)	true
+=	(quot 12345678901234567890 7)	1763668414462081127
+refuse	(loop [i 0] (if (< i 3) (recur (inc i)) i))	a `loop` must contain an effect or a wait: use `reduce`
+refuse	(letfn [(f [n] (if (= n 0) 0 (f (dec n))))] (f 3))	no local named functions or recursion
+# A local may shadow a form name.
+=	(let [cond 1] cond)	1
+=	(let [case 2] (inc case))	3
+=	(let [loop 3] loop)	3
+=	(let [future 4] future)	4
+=	(let [if 5] if)	5
+# Every sequence is a vector.
+=	(vector? (map inc [1 2]))	true
+=	(vector? (filter odd? [1 2 3]))	true
+=	(vector? (range 3))	true
+=	(vector? (keys {:a 1}))	true
+=	(conj (range 2) 9)	[0,1,9]
+refuse	(seq? [1])	every sequence is a vector: use `vector?` or `coll?`
+=	(/ 9 3)	3
+=	(/ 1 3)	0.3333333333333333
+=	(/ 10 4 5)	0.5
+# A keyword is its string.
+=	:paid	"paid"
+=	(= (:status {"status" "paid"}) :paid)	true
+=	[:a :b/c]	["a","b/c"]
+=	(let [{:keys [id]} {"id" 7}] id)	7
+refuse	(keyword? :a)	a keyword is its string: use `string?`
+# (math/round x places): a decimal rounded on the digits x prints as, halves toward +inf.
+=	(math/round (* 12 18.40) 2)	220.8
+=	(math/round 1.005 2)	1.01
+=	(math/round 2.345 2)	2.35
+=	(math/round -2.345 2)	-2.34
+=	(math/round -2.3451 2)	-2.35
+=	(math/round 215.3375 2)	215.34
+=	(math/round 3.14159 0)	3.0
+=	(math/round 7 2)	7.0
+=	(math/round 1.5 15)	1.5
+=	(math/round -0.001 2)	0.0
+refuse	(math/round 1.5 16)	decimal places are a whole number from 0 to 15
+refuse	(math/round 1.5 -1)	decimal places are a whole number from 0 to 15
+refuse	(math/round 1.5 1.5)	decimal places are a whole number from 0 to 15

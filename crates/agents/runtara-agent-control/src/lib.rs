@@ -1108,7 +1108,7 @@ pub struct QueryWorkflowRunsInput {
     pub latest_per_label: bool,
     #[field(
         display_name = "Condition",
-        description = "Which rows to keep: {op, arguments}. AND/OR take conditions, NOT one; EQ, NE, GT, GTE, LT, LTE, CONTAINS, STARTS_WITH, ENDS_WITH take [path, value]; IN, NOT_IN [path, [values]]; IS_DEFINED, IS_EMPTY, IS_NOT_EMPTY [path]. Paths: runId, label, status, version, createdAt, startedAt, finishedAt, updatedAt, state.<field>, state.a.b, state.items.0.sku, and in a condition state.items[*].sku for any element",
+        description = "Which rows to keep: {op, arguments}. AND/OR take conditions, NOT one; EQ, NE, GT, GTE, LT, LTE, CONTAINS, STARTS_WITH, ENDS_WITH take [path, value]; IN, NOT_IN [path, [values]]; IS_DEFINED, IS_EMPTY, IS_NOT_EMPTY [path]. Paths: runId, label, status, version, createdAt, startedAt, finishedAt, updatedAt, state.<field>, state.a.b, state.items.0.sku, and in a condition state.items[*].sku for any element. A run's status is pending, running, suspended, completed, failed or cancelled",
         example = r#"{"op": "AND", "arguments": [{"op": "GTE", "arguments": ["state.fitScore", 9]}, {"op": "IS_DEFINED", "arguments": ["state.notifiedAt", false]}]}"#
     )]
     #[serde(default)]

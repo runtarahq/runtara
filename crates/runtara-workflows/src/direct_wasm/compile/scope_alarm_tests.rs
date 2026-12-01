@@ -94,7 +94,7 @@ async fn aborts_on_completion(
     let executor = executor();
     let pre = executor.load_instance_pre(&compiled.wasm_path).await?;
     let host = Arc::new(Host::new());
-    *host.blocked_checkpoint.lock().unwrap() = Some(("loop-complete".into(), skip));
+    *host.blocked_checkpoint.lock().unwrap() = Some(("-complete".into(), skip));
     let result = tokio::time::timeout(
         Duration::from_secs(12),
         executor.execute_invoke(

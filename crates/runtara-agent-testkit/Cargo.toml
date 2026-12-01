@@ -1,0 +1,21 @@
+[package]
+name = "runtara-agent-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Test-only agent component exercising agent dispatch in integration tests; never shipped"
+keywords = ["wasm", "component", "agent", "testkit"]
+categories = ["wasm"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rand = "0.8"
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }

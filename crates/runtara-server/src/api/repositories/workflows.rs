@@ -59,11 +59,90 @@ struct WorkflowVersionRow {
     compiled_component_release: Option<String>,
     memory_floor_bytes: Option<i64>,
     definition: Value,
+    lisp_source: Option<String>,
 }
 
 pub fn workflow_definition_checksum(definition: &Value) -> String {
     let bytes = serde_json::to_vec(definition).unwrap_or_default();
     hex::encode(sha2::Sha256::digest(&bytes))
+}
+
+/// Canonical source checksum for either a native Lisp DSL 4.0 workflow (`lisp_source = Some`)
+/// or a legacy JSON workflow (`lisp_source = None`).
+pub fn workflow_source_checksum(definition: &Value, lisp_source: Option<&str>) -> String {
+    if let Some(src) = lisp_source {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"lisp\0");
+        hasher.update(src.as_bytes());
+        return hex::encode(hasher.finalize());
+    }
+    workflow_definition_checksum(definition)
+}
+
+/// The version a Lisp write goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LispSaveTarget {
+    /// Always a new version.
+    NewVersion,
+    /// This version, in place.
+    InPlace(i32),
+    /// Source editing's rule: a new version when the latest is the current
+    /// one (or there is none), else the latest in place.
+    Edit,
+}
+
+/// What a writer last read: a version and its source checksum.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceBase {
+    /// The version the writer read.
+    pub version: i32,
+    /// Its `checksum` as read.
+    pub checksum: String,
+}
+
+/// The outcome of [`WorkflowRepository::save_lisp_checked`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LispSaveOutcome {
+    /// Written.
+    Saved {
+        version: i32,
+        created: bool,
+        checksum: String,
+    },
+    /// `base` did not match: the version it is compared with, as stored.
+    Conflict {
+        version: i32,
+        checksum: String,
+        source: String,
+    },
+    /// No such workflow or version.
+    NotFound,
+}
+
+/// `(version, definition, lisp_source, has sidecar, latest, current, compiled)`.
+type StoredSourceRow = (
+    i32,
+    Value,
+    Option<String>,
+    bool,
+    Option<i32>,
+    Option<i32>,
+    bool,
+);
+
+/// A stored version's Lisp source and where it stands.
+#[derive(Debug, Clone)]
+pub struct StoredLispSource {
+    pub version: i32,
+    pub source: String,
+    pub checksum: String,
+    pub is_latest: bool,
+    pub is_current: bool,
+    pub latest_version: i32,
+    pub current_version: Option<i32>,
+    pub compiled: bool,
+    pub has_layout_sidecar: bool,
 }
 
 /// Whether durable compilation provenance still describes this server's
@@ -529,13 +608,28 @@ impl WorkflowRepository {
         slug: &str,
         path: &str,
     ) -> Result<(DateTime<Utc>, DateTime<Utc>), sqlx::Error> {
-        // Runtime query (not the `query!` macro) so adding `created_by`/`slug`/`path` needs
-        // no offline sqlx cache regeneration. `created_by`/`slug`/`path` are only set on
-        // insert — the ON CONFLICT branch leaves an existing row's identity untouched.
+        self.create_with_placement(tenant_id, workflow_id, created_by, slug, path, None, &[])
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_with_placement(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        created_by: Option<&str>,
+        slug: &str,
+        path: &str,
+        space_id: Option<&str>,
+        tags: &[String],
+    ) -> Result<(DateTime<Utc>, DateTime<Utc>), sqlx::Error> {
+        let tags_json = serde_json::to_value(tags).unwrap_or_else(|_| serde_json::json!([]));
+        // Runtime query (not the `query!` macro) so adding `created_by`/`slug`/`path`/`space_id`/`tags`
+        // needs no offline sqlx cache regeneration.
         let row: (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
             r#"
-            INSERT INTO workflows (tenant_id, workflow_id, version_count, latest_version, created_by, slug, path)
-            VALUES ($1, $2, 0, 0, $3, $4, $5)
+            INSERT INTO workflows (tenant_id, workflow_id, version_count, latest_version, created_by, slug, path, space_id, tags)
+            VALUES ($1, $2, 0, 0, $3, $4, $5, $6, $7)
             ON CONFLICT (tenant_id, workflow_id) DO UPDATE
             SET updated_at = NOW()
             RETURNING created_at, updated_at
@@ -546,6 +640,8 @@ impl WorkflowRepository {
         .bind(created_by)
         .bind(slug)
         .bind(path)
+        .bind(space_id)
+        .bind(tags_json)
         .fetch_one(&self.pool)
         .await?;
 
@@ -952,7 +1048,9 @@ impl WorkflowRepository {
             SELECT s.workflow_id, s.latest_version, {current} AS current_version, s.created_at, s.updated_at,
                    sd.memory_mb, sd.track_events,
                    sd.definition,
-                   s.path, s.slug
+                   s.path, s.slug,
+                   sd.lisp_source,
+                   s.space_id, COALESCE(s.tags, '[]'::jsonb)
             FROM workflows s
             LEFT JOIN workflow_definitions sd ON s.tenant_id = sd.tenant_id
                 AND s.workflow_id = sd.workflow_id
@@ -987,6 +1085,9 @@ impl WorkflowRepository {
             Option<Value>,  // definition (execution_graph)
             String,         // path
             Option<String>, // slug
+            Option<String>, // lisp_source
+            Option<String>, // space_id
+            Value,          // tags
         )> = main_q.fetch_all(&self.pool).await?;
 
         tracing::debug!(
@@ -1042,6 +1143,8 @@ impl WorkflowRepository {
                     name,
                     description,
                     execution_graph: serde_json::json!({}),
+                    lisp_source: None,
+                    layout_sidecar: None,
                     input_schema,
                     output_schema,
                     state_schema,
@@ -1053,10 +1156,16 @@ impl WorkflowRepository {
                     notes: Vec::new(), // Empty for list view (no execution graph loaded)
                     path: row.8.clone(),
                     slug: row.9.clone(),
-                    // The graph is withheld from list rows, but it is already
-                    // in hand here — so the chat predicate costs nothing extra
-                    // and the list can gate its Chat action on the real answer.
-                    supports_chat: graph_supports_chat(&execution_graph),
+                    supports_chat: row
+                        .10
+                        .as_deref()
+                        .and_then(|src| runtara_dsl::lisp::parse_workflow(src).ok())
+                        .map_or_else(
+                            || graph_supports_chat(&execution_graph),
+                            |wf| wf.supports_chat(),
+                        ),
+                    space_id: row.11.clone(),
+                    tags: serde_json::from_value(row.12.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -1101,10 +1210,16 @@ impl WorkflowRepository {
             Option<i32>,    // current_version
             String,         // path
             Option<String>, // slug
+            Option<String>, // lisp_source
+            Option<Value>,  // layout_sidecar
+            Option<String>, // space_id
+            Value,          // tags
         )> = sqlx::query_as(&format!(
             r#"
             SELECT sd.definition, sd.created_at, sd.updated_at, sd.memory_mb, sd.track_events,
-                   s.latest_version, {} AS current_version, s.path, s.slug
+                   s.latest_version, {} AS current_version, s.path, s.slug,
+                   sd.lisp_source, sd.layout_sidecar,
+                   s.space_id, COALESCE(s.tags, '[]'::jsonb)
             FROM workflow_definitions sd
             JOIN workflows s ON sd.tenant_id = s.tenant_id AND sd.workflow_id = s.workflow_id
             WHERE sd.tenant_id = $1 AND sd.workflow_id = $2 AND sd.version = $3
@@ -1163,6 +1278,8 @@ impl WorkflowRepository {
                 name,
                 description,
                 execution_graph: r.0.clone(),
+                lisp_source: r.9.clone(),
+                layout_sidecar: r.10.clone(),
                 input_schema,
                 output_schema,
                 state_schema,
@@ -1174,7 +1291,16 @@ impl WorkflowRepository {
                 notes: Note::extract_from_execution_graph(&r.0),
                 path: r.7.clone(),
                 slug: r.8.clone(),
-                supports_chat: graph_supports_chat(execution_graph),
+                supports_chat: r
+                    .9
+                    .as_deref()
+                    .and_then(|src| runtara_dsl::lisp::parse_workflow(src).ok())
+                    .map_or_else(
+                        || graph_supports_chat(execution_graph),
+                        |wf| wf.supports_chat(),
+                    ),
+                space_id: r.11.clone(),
+                tags: serde_json::from_value(r.12.clone()).unwrap_or_default(),
             }
         }))
     }
@@ -1297,6 +1423,50 @@ impl WorkflowRepository {
         Ok(row.map(|r| (r.0, r.1 as u32, r.2)))
     }
 
+    /// Get workflow definition JSON, optional native Lisp source, memory (MiB), and track-events.
+    pub async fn get_definition_with_lisp_and_memory(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: i32,
+    ) -> Result<Option<(Value, Option<String>, u32, bool)>, sqlx::Error> {
+        let row: Option<(Value, Option<String>, i32, bool)> = sqlx::query_as(
+            r#"
+            SELECT definition, lisp_source, memory_mb, track_events
+            FROM workflow_definitions
+            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| (r.0, r.1, r.2 as u32, r.3)))
+    }
+
+    /// Get workflow definition JSON and optional native Lisp source.
+    pub async fn get_definition_with_lisp(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: i32,
+    ) -> Result<Option<(Value, Option<String>)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"
+            SELECT definition, lisp_source
+            FROM workflow_definitions
+            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     /// Check if a specific version exists
     pub async fn version_exists(
         &self,
@@ -1357,7 +1527,8 @@ impl WorkflowRepository {
                 sc.trusted_pins AS compiled_trusted_pins,
                 sc.component_release AS compiled_component_release,
                 sc.memory_floor_bytes,
-                sd.definition
+                sd.definition,
+                sd.lisp_source
             FROM workflow_definitions sd
             LEFT JOIN workflow_compilations sc
                 ON sd.tenant_id = sc.tenant_id
@@ -1388,7 +1559,8 @@ impl WorkflowRepository {
                     .unwrap_or_else(|| row.latest_version.unwrap_or(0));
                 let is_active = row.version == current_version;
                 let compilation_status = row.compilation_status.clone();
-                let current_checksum = workflow_definition_checksum(&row.definition);
+                let current_checksum =
+                    workflow_source_checksum(&row.definition, row.lisp_source.as_deref());
                 let is_compiled = compilation_status.as_deref() == Some("success")
                     && row.registered_image_id.is_some()
                     && row.source_checksum.as_deref() == Some(current_checksum.as_str())
@@ -1869,6 +2041,7 @@ impl WorkflowRepository {
                    sc.trusted_pins AS compiled_trusted_pins,
                    sc.component_release AS compiled_component_release,
                    wd.definition,
+                   wd.lisp_source,
                    wd.track_events AS definition_track_events
             FROM workflow_definitions wd
             LEFT JOIN workflow_compilations sc
@@ -1901,8 +2074,9 @@ impl WorkflowRepository {
         let compiled_component_release: Option<String> =
             row.try_get("compiled_component_release")?;
         let definition: Value = row.try_get("definition")?;
+        let lisp_source: Option<String> = row.try_get("lisp_source")?;
         let definition_track_events: bool = row.try_get("definition_track_events")?;
-        let current_checksum = workflow_definition_checksum(&definition);
+        let current_checksum = workflow_source_checksum(&definition, lisp_source.as_deref());
 
         Ok(match (image_id, stored_checksum, compiled_track_events) {
             (Some(image_id), Some(stored), Some(compiled_track_events))
@@ -1940,6 +2114,7 @@ impl WorkflowRepository {
                    sc.trusted_pins AS compiled_trusted_pins,
                    sc.component_release AS compiled_component_release,
                    wd.definition,
+                   wd.lisp_source,
                    wd.track_events AS definition_track_events
             FROM workflow_definitions wd
             LEFT JOIN workflow_compilations sc
@@ -1973,8 +2148,9 @@ impl WorkflowRepository {
         let compiled_component_release: Option<String> =
             row.try_get("compiled_component_release")?;
         let definition: Value = row.try_get("definition")?;
+        let lisp_source: Option<String> = row.try_get("lisp_source")?;
         let definition_track_events: bool = row.try_get("definition_track_events")?;
-        let current_checksum = workflow_definition_checksum(&definition);
+        let current_checksum = workflow_source_checksum(&definition, lisp_source.as_deref());
 
         Ok(
             match (
@@ -2084,6 +2260,373 @@ impl WorkflowRepository {
         .await?;
 
         Ok(next_version)
+    }
+
+    /// Create a new version of a workflow authored in native DSL 4.0 Lisp.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_workflow_with_lisp(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        metadata_definition: &Value,
+        lisp_source: &str,
+        layout_sidecar: Option<&Value>,
+        memory_mb: Option<u32>,
+        track_events: Option<bool>,
+    ) -> Result<i32, sqlx::Error> {
+        let file_size = lisp_source.len() as i32;
+
+        let current: (i32, Option<i32>, Option<bool>) = sqlx::query_as(
+            r#"
+            SELECT (COALESCE(MAX(version), 0) + 1)::INT as next_version,
+                   (SELECT memory_mb FROM workflow_definitions
+                    WHERE tenant_id = $1 AND workflow_id = $2
+                    ORDER BY version DESC LIMIT 1) as current_memory_mb,
+                   (SELECT track_events FROM workflow_definitions
+                    WHERE tenant_id = $1 AND workflow_id = $2
+                    ORDER BY version DESC LIMIT 1) as current_track_events
+            FROM workflow_definitions
+            WHERE tenant_id = $1 AND workflow_id = $2
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let next_version = current.0;
+        let memory_mb = memory_mb
+            .or(current.1.map(|mb| mb as u32))
+            .unwrap_or(DEFAULT_MEMORY_MB);
+        let track_events_value = track_events.or(current.2).unwrap_or(true);
+
+        sqlx::query(
+            r#"
+            INSERT INTO workflow_definitions
+                (tenant_id, workflow_id, version, definition, lisp_source, layout_sidecar, file_size, memory_mb, track_events)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(next_version)
+        .bind(metadata_definition)
+        .bind(lisp_source)
+        .bind(layout_sidecar)
+        .bind(file_size)
+        .bind(memory_mb as i32)
+        .bind(track_events_value)
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query!(
+            r#"
+            UPDATE workflows
+            SET latest_version = $1,
+                version_count = version_count + 1,
+                updated_at = NOW()
+            WHERE tenant_id = $2 AND workflow_id = $3
+            "#,
+            next_version,
+            tenant_id,
+            workflow_id
+        )
+        .execute(&self.pool)
+        .await?;
+
+        Ok(next_version)
+    }
+
+    /// Save Lisp source with the version rules and the optimistic-concurrency
+    /// check of source editing, in one transaction.
+    ///
+    /// The workflow row is locked (`FOR UPDATE`), so two writers to one
+    /// workflow are serialized. The version written is `target`'s; `base`,
+    /// when given, must name that version (the latest, for a new version) and
+    /// match its checksum (`workflow_source_checksum`), else nothing is
+    /// written and the version's current source is returned.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn save_lisp_checked(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        target: LispSaveTarget,
+        base: Option<&SourceBase>,
+        metadata_definition: &Value,
+        lisp_source: &str,
+        layout_sidecar: Option<&Value>,
+        memory_mb: Option<u32>,
+        track_events: Option<bool>,
+    ) -> Result<LispSaveOutcome, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let query = format!(
+            "SELECT w.latest_version, {} AS current_version FROM workflows w \
+             WHERE w.tenant_id = $1 AND w.workflow_id = $2 AND w.deleted_at IS NULL \
+             FOR UPDATE OF w",
+            current_version_sql("w")
+        );
+        let row: Option<(Option<i32>, Option<i32>)> = sqlx::query_as(&query)
+            .bind(tenant_id)
+            .bind(workflow_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some((latest, current)) = row else {
+            return Ok(LispSaveOutcome::NotFound);
+        };
+        let latest = latest.unwrap_or(0);
+        let current = current.unwrap_or(latest);
+        let in_place = match target {
+            LispSaveTarget::NewVersion => None,
+            LispSaveTarget::InPlace(version) => Some(version),
+            LispSaveTarget::Edit if latest == 0 || latest == current => None,
+            LispSaveTarget::Edit => Some(latest),
+        };
+        let compared = in_place.unwrap_or(latest);
+
+        if let Some(base) = base {
+            let stored: Option<(Value, Option<String>)> = sqlx::query_as(
+                "SELECT definition, lisp_source FROM workflow_definitions \
+                 WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL",
+            )
+            .bind(tenant_id)
+            .bind(workflow_id)
+            .bind(compared)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let (stored_checksum, stored_source) = match &stored {
+                Some((definition, source)) => (
+                    workflow_source_checksum(definition, source.as_deref()),
+                    source.clone().unwrap_or_default(),
+                ),
+                None => (String::new(), String::new()),
+            };
+            if base.version != compared || base.checksum != stored_checksum {
+                return Ok(LispSaveOutcome::Conflict {
+                    version: compared,
+                    checksum: stored_checksum,
+                    source: stored_source,
+                });
+            }
+        }
+
+        let file_size = lisp_source.len() as i32;
+        let (version, created) = match in_place {
+            Some(version) => {
+                let result = sqlx::query(
+                    r#"
+                    UPDATE workflow_definitions
+                    SET definition = $1,
+                        lisp_source = $2,
+                        layout_sidecar = COALESCE($3, layout_sidecar),
+                        file_size = $4,
+                        updated_at = NOW()
+                    WHERE tenant_id = $5 AND workflow_id = $6 AND version = $7 AND deleted_at IS NULL
+                    "#,
+                )
+                .bind(metadata_definition)
+                .bind(lisp_source)
+                .bind(layout_sidecar)
+                .bind(file_size)
+                .bind(tenant_id)
+                .bind(workflow_id)
+                .bind(version)
+                .execute(&mut *tx)
+                .await?;
+                if result.rows_affected() == 0 {
+                    return Ok(LispSaveOutcome::NotFound);
+                }
+                (version, false)
+            }
+            None => {
+                let previous: Option<(Option<i32>, Option<bool>)> = sqlx::query_as(
+                    "SELECT memory_mb, track_events FROM workflow_definitions \
+                     WHERE tenant_id = $1 AND workflow_id = $2 ORDER BY version DESC LIMIT 1",
+                )
+                .bind(tenant_id)
+                .bind(workflow_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let next: i32 = sqlx::query_scalar(
+                    "SELECT (COALESCE(MAX(version), 0) + 1)::INT FROM workflow_definitions \
+                     WHERE tenant_id = $1 AND workflow_id = $2",
+                )
+                .bind(tenant_id)
+                .bind(workflow_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                let (prev_memory, prev_track) = previous.unwrap_or((None, None));
+                let memory_mb = memory_mb
+                    .or(prev_memory.map(|mb| mb as u32))
+                    .unwrap_or(DEFAULT_MEMORY_MB);
+                let track_events = track_events.or(prev_track).unwrap_or(true);
+                sqlx::query(
+                    r#"
+                    INSERT INTO workflow_definitions
+                        (tenant_id, workflow_id, version, definition, lisp_source, layout_sidecar, file_size, memory_mb, track_events)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    "#,
+                )
+                .bind(tenant_id)
+                .bind(workflow_id)
+                .bind(next)
+                .bind(metadata_definition)
+                .bind(lisp_source)
+                .bind(layout_sidecar)
+                .bind(file_size)
+                .bind(memory_mb as i32)
+                .bind(track_events)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "UPDATE workflows SET latest_version = $1, version_count = version_count + 1, \
+                     updated_at = NOW() WHERE tenant_id = $2 AND workflow_id = $3",
+                )
+                .bind(next)
+                .bind(tenant_id)
+                .bind(workflow_id)
+                .execute(&mut *tx)
+                .await?;
+                (next, true)
+            }
+        };
+        tx.commit().await?;
+        Ok(LispSaveOutcome::Saved {
+            version,
+            created,
+            checksum: workflow_source_checksum(metadata_definition, Some(lisp_source)),
+        })
+    }
+
+    /// The tenant's workflow sources that contain `pattern` (literal, or a
+    /// Postgres regular expression with `regex`), in the latest or current
+    /// version of each, optionally only the workflows named or those in a
+    /// folder (`path` prefix). The statement's time is bounded.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_lisp_sources(
+        &self,
+        tenant_id: &str,
+        pattern: &str,
+        regex: bool,
+        workflow_ids: Option<&[String]>,
+        folder: Option<&str>,
+        current: bool,
+        limit: i64,
+    ) -> Result<Vec<(String, String, i32, String)>, sqlx::Error> {
+        let version = if current {
+            current_version_sql("w")
+        } else {
+            "w.latest_version".to_string()
+        };
+        let matcher = if regex {
+            "d.lisp_source ~ $2"
+        } else {
+            "strpos(d.lisp_source, $2) > 0"
+        };
+        let query = format!(
+            "SELECT w.workflow_id, COALESCE(d.definition->>'name', w.workflow_id), d.version, d.lisp_source \
+             FROM workflows w \
+             JOIN workflow_definitions d \
+               ON d.tenant_id = w.tenant_id AND d.workflow_id = w.workflow_id \
+              AND d.version = {version} AND d.deleted_at IS NULL \
+             WHERE w.tenant_id = $1 AND w.deleted_at IS NULL AND d.lisp_source IS NOT NULL \
+               AND {matcher} \
+               AND ($3::TEXT[] IS NULL OR w.workflow_id = ANY($3)) \
+               AND ($4::TEXT IS NULL OR w.path = $4 OR w.path LIKE $4 || '/%') \
+             ORDER BY w.workflow_id LIMIT $5"
+        );
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '5s'")
+            .execute(&mut *tx)
+            .await?;
+        let rows: Vec<(String, String, i32, String)> = sqlx::query_as(&query)
+            .bind(tenant_id)
+            .bind(pattern)
+            .bind(workflow_ids)
+            .bind(folder)
+            .bind(limit)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// A version's Lisp source, its checksum, and where it stands: the
+    /// latest version when `version` is `None`.
+    pub async fn get_lisp_source(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: Option<i32>,
+    ) -> Result<Option<StoredLispSource>, sqlx::Error> {
+        let query = format!(
+            "SELECT d.version, d.definition, d.lisp_source, d.layout_sidecar IS NOT NULL, \
+                    w.latest_version, {} AS current_version, \
+                    EXISTS (SELECT 1 FROM workflow_compilations c \
+                            WHERE c.tenant_id = d.tenant_id AND c.workflow_id = d.workflow_id \
+                              AND c.version = d.version AND c.compilation_status = 'success') \
+             FROM workflows w \
+             JOIN workflow_definitions d \
+               ON d.tenant_id = w.tenant_id AND d.workflow_id = w.workflow_id \
+              AND d.version = COALESCE($3, w.latest_version) AND d.deleted_at IS NULL \
+             WHERE w.tenant_id = $1 AND w.workflow_id = $2 AND w.deleted_at IS NULL",
+            current_version_sql("w")
+        );
+        let row: Option<StoredSourceRow> = sqlx::query_as(&query)
+            .bind(tenant_id)
+            .bind(workflow_id)
+            .bind(version)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(
+            |(version, definition, source, has_sidecar, latest, current, compiled)| {
+                let latest = latest.unwrap_or(version);
+                StoredLispSource {
+                    checksum: workflow_source_checksum(&definition, source.as_deref()),
+                    source: source.unwrap_or_default(),
+                    version,
+                    is_latest: version == latest,
+                    is_current: Some(version) == current,
+                    latest_version: latest,
+                    current_version: current,
+                    compiled,
+                    has_layout_sidecar: has_sidecar,
+                }
+            },
+        ))
+    }
+
+    /// Update an existing version's Lisp source and optional layout sidecar in place.
+    pub async fn update_version_lisp(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: i32,
+        metadata_definition: &Value,
+        lisp_source: &str,
+        layout_sidecar: Option<&Value>,
+    ) -> Result<u64, sqlx::Error> {
+        let file_size = lisp_source.len() as i32;
+        let result = sqlx::query(
+            r#"
+            UPDATE workflow_definitions
+            SET definition = $1,
+                lisp_source = $2,
+                layout_sidecar = COALESCE($3, layout_sidecar),
+                file_size = $4,
+                updated_at = NOW()
+            WHERE tenant_id = $5 AND workflow_id = $6 AND version = $7 AND deleted_at IS NULL
+            "#,
+        )
+        .bind(metadata_definition)
+        .bind(lisp_source)
+        .bind(layout_sidecar)
+        .bind(file_size)
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(version)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Update track-events mode for a specific workflow version.
@@ -2278,7 +2821,9 @@ impl WorkflowRepository {
               AND t.active = true
               AND t.tenant_id = $1
             RETURNING t.id, t.tenant_id, t.workflow_id, t.trigger_type, t.active, t.configuration,
-                      t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance
+                      t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance,
+                      t.space_id, COALESCE(t.tags, '[]'::jsonb) AS tags, t.name, t.app,
+                      t.start_source, t.sample_status, t.sample_payload, t.received_via
             "#,
         )
         .bind(tenant_id)
@@ -2817,6 +3362,7 @@ impl WorkflowRepository {
                    sc.trusted_pins AS compiled_trusted_pins,
                    sc.component_release AS compiled_component_release,
                    wd.definition,
+                   wd.lisp_source,
                    wd.track_events AS definition_track_events,
                    wd.version AS resolved_version
             FROM workflow_definitions wd
@@ -2868,6 +3414,7 @@ impl WorkflowRepository {
                 let compiled_component_release: Option<String> =
                     record.try_get("compiled_component_release")?;
                 let definition: Value = record.try_get("definition")?;
+                let lisp_source: Option<String> = record.try_get("lisp_source")?;
                 let definition_track_events: bool = record.try_get("definition_track_events")?;
                 let execution_timeout = match execution_timeout_from_definition(&definition) {
                     Ok(timeout) => timeout,
@@ -2895,7 +3442,8 @@ impl WorkflowRepository {
                         ));
                     }
                 };
-                let current_checksum = workflow_definition_checksum(&definition);
+                let current_checksum =
+                    workflow_source_checksum(&definition, lisp_source.as_deref());
                 let artifact_matches_current_compiler = compiler_provenance_matches(
                     compiled_template_major.as_deref(),
                     compiled_lowering_mode.as_deref(),
@@ -3080,6 +3628,9 @@ pub struct LabelPolicy {
     pub keep_latest: bool,
     /// `carryStateForward`: a run starts with its label's latest state.
     pub carry_state: bool,
+    /// `maxLifetimeSeconds` (`:max-lifetime`): how long a run may live, parks included. Not
+    /// a label setting, but read from the same approved definition for the same start.
+    pub max_lifetime_seconds: Option<u64>,
 }
 
 /// The [`LabelPolicy`] a definition declares; an error for a value that is
@@ -3109,11 +3660,21 @@ fn label_policy_from_definition(definition: &Value) -> Result<LabelPolicy, Strin
         Some(Value::Bool(carry)) => *carry,
         Some(other) => return Err(format!("carryStateForward is a boolean, not {other}")),
     };
+    let max_lifetime_seconds = match definition.get("maxLifetimeSeconds") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) if n.as_u64().is_some_and(|secs| secs > 0) => n.as_u64(),
+        Some(other) => {
+            return Err(format!(
+                "maxLifetimeSeconds is a positive whole number, not {other}"
+            ));
+        }
+    };
     Ok(LabelPolicy {
         concurrency,
         required,
         keep_latest,
         carry_state,
+        max_lifetime_seconds,
     })
 }
 
@@ -3181,9 +3742,18 @@ mod tests {
                 concurrency: LabelConcurrency::Queue,
                 required: true,
                 keep_latest: false,
-                carry_state: false
+                carry_state: false,
+                max_lifetime_seconds: None,
             }
         );
+        assert_eq!(
+            policy(serde_json::json!({"maxLifetimeSeconds": 600}))
+                .unwrap()
+                .max_lifetime_seconds,
+            Some(600)
+        );
+        assert!(policy(serde_json::json!({"maxLifetimeSeconds": 0})).is_err());
+        assert!(policy(serde_json::json!({"maxLifetimeSeconds": "1d"})).is_err());
         assert_eq!(
             policy(serde_json::json!({"labelConcurrency": "once"}))
                 .unwrap()

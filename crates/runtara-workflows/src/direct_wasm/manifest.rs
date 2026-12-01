@@ -188,6 +188,19 @@ impl DirectWorkflowManifest {
         }
     }
 
+    /// Whether a Journal step anywhere draws random bits: only then does the
+    /// workflow import `wasi:random/random`.
+    pub fn draws_random(&self) -> bool {
+        fn any(graph: &DirectGraphManifest) -> bool {
+            graph.steps.iter().any(|step| {
+                (step.step_type == "Journal"
+                    && step.body.get("kind").and_then(serde_json::Value::as_str) == Some("random"))
+                    || step.nested_graphs.iter().any(|nested| any(&nested.graph))
+            })
+        }
+        any(&self.graph) || self.child_workflows.iter().any(|child| any(&child.graph))
+    }
+
     /// Whether a SetState or GetState step publishes state. Only then does
     /// the workflow import `runtara:workflow/state`.
     pub fn publishes_state(&self) -> bool {
@@ -1839,7 +1852,7 @@ fn ai_agent_tool_edges(graph: &ExecutionGraph, step_id: &str) -> Vec<(String, St
         .collect()
 }
 
-fn agent_capability_rate_limited(
+pub(super) fn agent_capability_rate_limited(
     agent_catalog: Option<&AgentCatalog>,
     agent_id: &str,
     capability_id: &str,
@@ -1853,7 +1866,7 @@ fn agent_capability_rate_limited(
 /// True when the catalog capability is tagged `workflow-agent` — a workflow
 /// published as an agent component, whose input must be wrapped in the
 /// checkpoint-namespace envelope at the invoke boundary.
-fn agent_capability_workflow_agent(
+pub(super) fn agent_capability_workflow_agent(
     agent_catalog: Option<&AgentCatalog>,
     agent_id: &str,
     capability_id: &str,
@@ -1871,7 +1884,7 @@ fn agent_capability_workflow_agent(
 
 /// The `/v1/tasks` binding of a workflow-agent whose published version may
 /// park: such a call runs the version as a child run of its own.
-fn agent_capability_child_run(
+pub(super) fn agent_capability_child_run(
     agent_catalog: Option<&AgentCatalog>,
     agent_id: &str,
     capability_id: &str,
@@ -1885,7 +1898,7 @@ fn agent_capability_child_run(
         .then(|| format!("workflow:{}@{}", target.workflow_id, target.version))
 }
 
-fn required_agent_inputs(
+pub(super) fn required_agent_inputs(
     agent_catalog: Option<&AgentCatalog>,
     agent_id: &str,
     capability_id: &str,
@@ -1907,7 +1920,7 @@ fn required_agent_inputs(
         .unwrap_or_default()
 }
 
-fn sort_json(value: serde_json::Value) -> serde_json::Value {
+pub(super) fn sort_json(value: serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Array(values) => {
             serde_json::Value::Array(values.into_iter().map(sort_json).collect())
@@ -1923,7 +1936,7 @@ fn sort_json(value: serde_json::Value) -> serde_json::Value {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
@@ -2680,7 +2693,7 @@ mod tests {
                   "userPrompt":{"valueType":"immediate","value":"go"},
                   "provider":{"valueType":"immediate","value":"openai"}
                 }},
-                "helper": {"id":"helper","stepType":"Agent","agentId":"utils","capabilityId":"random-double"},
+                "helper": {"id":"helper","stepType":"Agent","agentId":"testkit","capabilityId":"random-double"},
                 "fetch": {"id":"fetch","stepType":"Agent","agentId":"http","capabilityId":"http-request"},
                 "mcp_agent": {"id":"mcp_agent","stepType":"Agent","agentId":"http","capabilityId":"http-request","connectionId":"mcp-conn"},
                 "finish": {"id":"finish","stepType":"Finish"}

@@ -7,6 +7,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::persistence::Persistence;
 
+/// Detailed metadata for a persisted instance event passed to
+/// [`InstanceEventObserver::on_instance_event`].
+#[derive(Debug, Clone)]
+pub struct PersistedInstanceEvent<'a> {
+    /// Instance ID the persisted event belongs to.
+    pub instance_id: &'a str,
+    /// Core event type classification.
+    pub event_type: crate::domain::EventType,
+    /// Producer-supplied event subtype, if any.
+    pub subtype: Option<&'a str>,
+    /// Optional raw JSON/binary payload bytes.
+    pub payload: Option<&'a [u8]>,
+    /// Resulting terminal or suspended status when the event transitions the instance.
+    pub terminal_status: Option<crate::domain::InstanceStatus>,
+}
+
 /// Notified as guest events cross the host boundary, for a host that counts them.
 ///
 /// Exists because runtara-core cannot depend on the server that aggregates
@@ -18,11 +34,14 @@ use crate::persistence::Persistence;
 /// which belongs to the implementer, not to a durable-execution kernel.
 ///
 /// Implementations run on the event path of every event of every run, so they
-/// must be cheap and non-blocking. An atomic add is the intended cost; a lock
-/// or any I/O here is a bug.
+/// must be cheap and non-blocking. An atomic add or unbounded channel send is
+/// the intended cost; a lock or any I/O here is a bug.
 pub trait InstanceEventObserver: Send + Sync {
     /// An event was persisted, carrying the producer's subtype if it set one.
     fn on_event_persisted(&self, subtype: Option<&str>);
+
+    /// Optional detailed notification after an event is persisted.
+    fn on_instance_event(&self, _event: &PersistedInstanceEvent<'_>) {}
 }
 
 /// Shared state for instance handlers.

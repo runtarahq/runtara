@@ -114,7 +114,7 @@ pub use instance::{
 };
 pub use query::{SqlExecuteResult, SqlGuardrails, SqlParam, SqlResultColumn, SqlRows};
 pub use schema::{CreateSchemaRequest, Schema, UpdateSchemaRequest};
-pub use store::ObjectStore;
+pub use store::{ObjectStore, TableStorageStats};
 pub use types::{
     ColumnDefinition, ColumnRename, ColumnType, IndexDefinition, TextIndexKind, VectorIndexMethod,
 };

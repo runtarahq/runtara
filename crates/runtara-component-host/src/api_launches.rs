@@ -67,6 +67,8 @@ pub struct LaunchSlot {
     /// is served the connection, HTTP, SQL and trusted endpoints, and nothing
     /// that needs a run. `None` for a run's launch.
     standalone: Option<(StandaloneTrust, StandaloneControl)>,
+    /// Optional per-launch in-memory state host override (for ephemeral REPL calls).
+    run_state_override: Option<Arc<dyn RunStateHost>>,
     /// A compile run on a compiler elsewhere (M7.15): the components it may
     /// fetch and what it made. `None` for every other launch.
     compile: Option<CompileWork>,
@@ -208,6 +210,7 @@ impl ApiLaunches {
                 binding.launch_id
             ));
         }
+        let run_state_override = runtime.upgrade().and_then(|r| r.run_state_override());
         slots.insert(
             binding.launch_id.clone(),
             Arc::new(LaunchSlot {
@@ -221,6 +224,7 @@ impl ApiLaunches {
                 operations: Mutex::default(),
                 fault: Mutex::default(),
                 standalone: None,
+                run_state_override,
                 compile: None,
                 pending_waits: Mutex::default(),
                 lease_checked: Mutex::default(),
@@ -292,6 +296,7 @@ impl ApiLaunches {
                 operations: Mutex::default(),
                 fault: Mutex::default(),
                 standalone: Some((trust, control)),
+                run_state_override: None,
                 compile: None,
                 pending_waits: Mutex::default(),
                 lease_checked: Mutex::default(),
@@ -356,6 +361,7 @@ impl ApiLaunches {
         // A guest that is a workflow of one step asks what a run asks (its
         // checkpoints, whether it was told to stop): a call has a runtime of
         // its own for that, which keeps nothing.
+        slot.run_state_override = runtime.upgrade().and_then(|r| r.run_state_override());
         slot.runtime = runtime;
         Ok(())
     }
@@ -1209,10 +1215,14 @@ impl Backend {
         &self,
         binding: &Binding,
     ) -> Result<(Arc<dyn RunStateHost>, RunStateAuthority), ApiError> {
-        self.0.slot(binding).ok_or_else(not_serving)?;
-        let host = self.0.run_state.get().cloned().ok_or_else(|| {
-            ApiError::new(ErrorCode::Unavailable, "no run state service is configured")
-        })?;
+        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        let host = slot
+            .run_state_override
+            .clone()
+            .or_else(|| self.0.run_state.get().cloned())
+            .ok_or_else(|| {
+                ApiError::new(ErrorCode::Unavailable, "no run state service is configured")
+            })?;
         Ok((
             host,
             RunStateAuthority {
@@ -1539,6 +1549,14 @@ impl WorkflowApiBackend for Backend {
 
     async fn sleep(&self, binding: &Binding, ms: u64) -> Result<(), ApiError> {
         let slot = self.0.slot(binding).ok_or_else(not_serving)?;
+        // A dry run's wait ends at once, on its own clock.
+        if slot
+            .runtime
+            .upgrade()
+            .is_some_and(|runtime| runtime.virtual_sleep(ms))
+        {
+            return Ok(());
+        }
         // The run waits in process meanwhile; a standalone launch has none.
         let _waiting = slot
             .runtime
@@ -1787,6 +1805,15 @@ impl WorkflowApiBackend for Backend {
             };
             return wait_read(&wait_id, &poll);
         }
+        // A dry run answers from its mocks: no child runs exist.
+        if let Some(answer) = self
+            .runtime(binding)?
+            .dry_run_instance_wait(&wait_id, Some(&request))
+        {
+            return answer
+                .map_err(wait_error)
+                .and_then(|poll| wait_read(&wait_id, &poll));
+        }
         let (host, authority) = self.wait_service(binding)?;
         match host.register(&authority, &wait_id, request).await {
             Ok(poll) => {
@@ -1808,6 +1835,11 @@ impl WorkflowApiBackend for Backend {
 
     async fn poll_wait(&self, binding: &Binding, key: &str) -> Result<serde_json::Value, ApiError> {
         let wait_id = wait_instances_id(key).map_err(|e| ApiError::new(ErrorCode::Invalid, e))?;
+        if let Some(answer) = self.runtime(binding)?.dry_run_instance_wait(&wait_id, None) {
+            return answer
+                .map_err(wait_error)
+                .and_then(|poll| wait_read(&wait_id, &poll));
+        }
         let (host, authority) = self.wait_service(binding)?;
         let poll = host.poll(&authority, &wait_id).await.map_err(wait_error)?;
         if let Some(slot) = self.0.slot(binding) {
@@ -2132,6 +2164,17 @@ impl WorkflowApiBackend for Backend {
         check_state_read_key(key).map_err(|e| ApiError::new(ErrorCode::Invalid, e))?;
         let (host, authority) = self.state_service(binding)?;
         host.get(&authority).await.map_err(state_error)
+    }
+
+    async fn dry_run_answer(
+        &self,
+        binding: &Binding,
+        request: runtara_workflow_api::dry_run::AnswerRequest,
+    ) -> Result<runtara_workflow_api::dry_run::Answer, ApiError> {
+        self.runtime(binding)?
+            .dry_run_answer(request)
+            .await
+            .map_err(|error| ApiError::new(ErrorCode::Invalid, error))
     }
 
     async fn append_events(&self, binding: &Binding, events: Vec<Event>) -> Result<(), ApiError> {

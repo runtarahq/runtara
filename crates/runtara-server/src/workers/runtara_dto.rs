@@ -12,9 +12,159 @@ use crate::runtime_types::{InstanceInfo, InstanceStatus as RuntaraInstanceStatus
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use crate::api::dto::executions::RunStatus;
 use crate::api::dto::workflows::{InstanceInputs, WorkflowInstanceDto};
 use crate::runtime_client::RuntimeClient;
-use crate::types::{ExecutionStatus, TerminationType};
+use crate::types::{ExecutionStatus, SuspensionReason, TerminationType};
+
+/// Classify an instance summary or detail into its 8-way M4 `RunStatus`.
+pub fn instance_display_status(
+    status: RuntaraInstanceStatus,
+    termination_reason: Option<crate::runtime_types::TerminationReason>,
+    wake_reason: Option<&str>,
+    retried_at: Option<DateTime<Utc>>,
+) -> RunStatus {
+    match status {
+        RuntaraInstanceStatus::Completed => RunStatus::Completed,
+        RuntaraInstanceStatus::Cancelled => RunStatus::Cancelled,
+        RuntaraInstanceStatus::Failed => RunStatus::Failed,
+        RuntaraInstanceStatus::Suspended
+            if termination_reason.is_none() && wake_reason.is_none() =>
+        {
+            RunStatus::Paused
+        }
+        RuntaraInstanceStatus::Pending | RuntaraInstanceStatus::Running if retried_at.is_some() => {
+            RunStatus::Retrying
+        }
+        RuntaraInstanceStatus::Suspended
+            if retried_at.is_some() && wake_reason == Some("manual_resume") =>
+        {
+            RunStatus::Retrying
+        }
+        RuntaraInstanceStatus::Suspended => RunStatus::Suspended,
+        RuntaraInstanceStatus::Pending
+        | RuntaraInstanceStatus::Running
+        | RuntaraInstanceStatus::Unknown => RunStatus::Running,
+    }
+}
+
+/// Derive M4 `RunStatus` from an enriched `WorkflowInstanceDto`.
+pub fn workflow_instance_display_status(dto: &WorkflowInstanceDto) -> RunStatus {
+    match dto.status {
+        ExecutionStatus::Completed => RunStatus::Completed,
+        ExecutionStatus::Cancelled => RunStatus::Cancelled,
+        ExecutionStatus::Failed | ExecutionStatus::Timeout => RunStatus::Failed,
+        ExecutionStatus::Suspended => match dto.suspension_reason {
+            Some(SuspensionReason::Paused) => RunStatus::Paused,
+            None if dto.retried_at.is_some() => RunStatus::Retrying,
+            _ => RunStatus::Suspended,
+        },
+        ExecutionStatus::Queued | ExecutionStatus::Compiling | ExecutionStatus::Running => {
+            if dto.retried_at.is_some() {
+                RunStatus::Retrying
+            } else {
+                RunStatus::Running
+            }
+        }
+    }
+}
+
+/// Map core `TerminationReason` to public API `TerminationType`.
+pub fn map_termination_type(
+    reason: Option<crate::runtime_types::TerminationReason>,
+    status: ExecutionStatus,
+) -> Option<TerminationType> {
+    use crate::runtime_types::TerminationReason as TR;
+    match reason {
+        Some(TR::Completed) => Some(TerminationType::NormalCompletion),
+        Some(TR::Cancelled | TR::Aborted) => Some(TerminationType::UserInitiated),
+        Some(TR::LaunchQueueTimeout) => Some(TerminationType::QueueTimeout),
+        Some(TR::Timeout | TR::HeartbeatTimeout) => Some(TerminationType::ExecutionTimeout),
+        Some(TR::ApplicationError | TR::Crashed | TR::StartGateFailed) => {
+            Some(TerminationType::SystemError)
+        }
+        _ => match status {
+            ExecutionStatus::Completed => Some(TerminationType::NormalCompletion),
+            ExecutionStatus::Cancelled => Some(TerminationType::UserInitiated),
+            ExecutionStatus::Timeout => Some(TerminationType::ExecutionTimeout),
+            ExecutionStatus::Failed => Some(TerminationType::SystemError),
+            _ => None,
+        },
+    }
+}
+
+/// Compute non-negative millisecond duration when terminal, or `None` when live.
+pub fn terminal_duration_ms(
+    status: ExecutionStatus,
+    created_at: DateTime<Utc>,
+    started_at: Option<DateTime<Utc>>,
+    finished_at: Option<DateTime<Utc>>,
+) -> Option<i64> {
+    if !status.is_terminal() {
+        return None;
+    }
+    let start = started_at.unwrap_or(created_at);
+    let end = finished_at.unwrap_or(start);
+    Some((end - start).num_milliseconds().max(0))
+}
+
+/// Human-readable status subtitle shared by `RunSummary` and `RunDetail`.
+pub fn format_status_text(
+    status: RunStatus,
+    error: Option<&str>,
+    suspension_reason: Option<SuspensionReason>,
+    failed_step: Option<i32>,
+    retried_from_step: Option<i32>,
+) -> Option<String> {
+    match status {
+        RunStatus::Failed => {
+            if let Some(step) = failed_step {
+                if let Some(err) = error.filter(|s| !s.trim().is_empty()) {
+                    Some(format!("Failed at step {step}: {err}"))
+                } else {
+                    Some(format!("Failed at step {step}"))
+                }
+            } else {
+                error
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| Some("Failed".to_string()))
+            }
+        }
+        RunStatus::Suspended => Some(match suspension_reason {
+            Some(SuspensionReason::WaitingSignal) => "Waiting for decision".to_string(),
+            Some(SuspensionReason::WaitingInstances) => "Waiting for child runs".to_string(),
+            Some(SuspensionReason::Sleeping) => "Waiting on delay".to_string(),
+            _ => "Waiting".to_string(),
+        }),
+        RunStatus::Paused => Some("Paused".to_string()),
+        RunStatus::Retrying => Some(match retried_from_step {
+            Some(step) => format!("Retrying from step {step}"),
+            None => "Retrying".to_string(),
+        }),
+        RunStatus::Cancelled => Some("Stopped".to_string()),
+        _ => None,
+    }
+}
+
+/// Normalize a persisted `trigger_event` JSON payload into the UI `startedBy` label.
+pub fn started_by_from_trigger_event(
+    trigger_event: &Value,
+    parent_instance_id: Option<&str>,
+) -> String {
+    if parent_instance_id.is_some() {
+        return "child_run".to_string();
+    }
+    match trigger_event
+        .pointer("/trigger/type")
+        .and_then(Value::as_str)
+    {
+        Some("cron") => "schedule".to_string(),
+        Some("http_event" | "app_webhook" | "email") => "webhook".to_string(),
+        Some("http_api" | "session" | "chat" | "replay") | None => "manual".to_string(),
+        Some(other) => other.to_string(),
+    }
+}
 
 /// Extended execution data with metadata from the workflow record.
 ///
@@ -133,6 +283,17 @@ pub fn runtara_instance_to_dto_with_info(
     // stale suspend `finished_at` on a resumed run).
     let execution_duration_seconds = duration_seconds(inst.started_at, inst.finished_at);
 
+    let terminal_ms =
+        terminal_duration_ms(status, inst.created_at, inst.started_at, inst.finished_at);
+    let started_at_str = inst.started_at.unwrap_or(inst.created_at).to_rfc3339();
+    let created_str = inst.created_at.to_rfc3339();
+    let display_status = instance_display_status(
+        inst.status,
+        inst.termination_reason,
+        inst.wake_reason.as_deref(),
+        inst.retried_at,
+    );
+
     WorkflowInstanceDto {
         error_summary: None,
         state: None,
@@ -142,7 +303,7 @@ pub fn runtara_instance_to_dto_with_info(
         run_label: inst.run_label,
         parent_instance_id: inst.parent_instance_id,
         completed_at: inst.finished_at.map(|t| t.to_rfc3339()),
-        created: inst.created_at.to_rfc3339(),
+        created: created_str.clone(),
         updated: inst
             .finished_at
             .map(|t| t.to_rfc3339())
@@ -154,8 +315,8 @@ pub fn runtara_instance_to_dto_with_info(
             inst.waiting_for.is_some(),
         ),
         waiting_for: inst.waiting_for.clone(),
-        termination_type: None, // Not available from Runtara summary
-        error: None,            // Summary carries only `has_error`, not the message
+        termination_type: map_termination_type(inst.termination_reason, status),
+        error: None, // Summary carries only `has_error`, not the message
         workflow_id,
         workflow_name,
         inputs: InstanceInputs {
@@ -171,6 +332,24 @@ pub fn runtara_instance_to_dto_with_info(
         queue_duration_seconds: None,
         processing_overhead_seconds: None,
         has_pending_input: false,
+        version: Some(version),
+        space_id: None,
+        space_path: Some(String::new()),
+        started_by: None,
+        started_at: Some(started_at_str),
+        started_by_at: Some(created_str),
+        duration_ms: terminal_ms,
+        status_text: format_status_text(
+            display_status,
+            None,
+            inst.suspension_reason,
+            None,
+            inst.retried_from_step,
+        ),
+        decision_id: None,
+        failed_step: None,
+        retried_at: inst.retried_at.map(|t| t.to_rfc3339()),
+        retried_from_step: inst.retried_from_step,
     }
 }
 
@@ -224,6 +403,16 @@ pub fn runtara_info_to_dto(info: InstanceInfo) -> WorkflowInstanceDto {
 
     // Extract data and variables from input to avoid double-wrapping
     let (data, variables) = extract_input_fields(info.input.as_ref());
+    let terminal_ms =
+        terminal_duration_ms(status, info.created_at, info.started_at, info.finished_at);
+    let started_at_str = info.started_at.unwrap_or(info.created_at).to_rfc3339();
+    let termination_type = map_termination_type(info.termination_reason, status);
+    let max_memory_mb = info
+        .memory_peak_bytes
+        .map(|b| (b as f64) / (1024.0 * 1024.0));
+    let queue_duration_seconds = info
+        .started_at
+        .map(|s| ((s - info.created_at).num_milliseconds().max(0) as f64) / 1000.0);
 
     WorkflowInstanceDto {
         error_summary: None,
@@ -234,7 +423,7 @@ pub fn runtara_info_to_dto(info: InstanceInfo) -> WorkflowInstanceDto {
         run_label: info.run_label.clone(),
         parent_instance_id: info.parent_instance_id.clone(),
         completed_at: info.finished_at.map(|t| t.to_rfc3339()),
-        created,
+        created: created.clone(),
         updated,
         status,
         suspension_reason: info.suspension_reason,
@@ -243,7 +432,7 @@ pub fn runtara_info_to_dto(info: InstanceInfo) -> WorkflowInstanceDto {
             info.waiting_for.is_some(),
         ),
         waiting_for: info.waiting_for.clone(),
-        termination_type: None,
+        termination_type,
         error: info.error.clone(),
         workflow_id,
         workflow_name: None,
@@ -253,10 +442,22 @@ pub fn runtara_info_to_dto(info: InstanceInfo) -> WorkflowInstanceDto {
         used_version: version,
         steps: vec![],
         execution_duration_seconds,
-        max_memory_mb: None,
-        queue_duration_seconds: None,
+        max_memory_mb,
+        queue_duration_seconds,
         processing_overhead_seconds: None,
         has_pending_input: false,
+        version: Some(version),
+        space_id: None,
+        space_path: Some(String::new()),
+        started_by: None,
+        started_at: Some(started_at_str),
+        started_by_at: Some(created),
+        duration_ms: terminal_ms,
+        status_text: None,
+        decision_id: None,
+        failed_step: None,
+        retried_at: info.retried_at.map(|t| t.to_rfc3339()),
+        retried_from_step: info.retried_from_step,
     }
 }
 
@@ -297,6 +498,11 @@ pub fn request_instance_dto(
     let (data, variables) = extract_input_fields(Some(&inputs));
     let created = request.created_at.to_rfc3339();
     let updated = request.updated_at.to_rfc3339();
+    let used_version = request.workflow_version.unwrap_or_default();
+    let started_by = started_by_from_trigger_event(
+        &request.trigger_event,
+        request.parent_instance_id.as_deref(),
+    );
     Some(WorkflowInstanceDto {
         error_summary: None,
         state: None,
@@ -306,26 +512,38 @@ pub fn request_instance_dto(
         run_label: request.run_label,
         parent_instance_id: request.parent_instance_id,
         completed_at: status.is_terminal().then(|| updated.clone()),
-        created,
+        created: created.clone(),
         updated,
         status,
         suspension_reason: None,
         execution_phase: None,
         waiting_for: None,
         termination_type,
-        error,
+        error: error.clone(),
         workflow_id: request.workflow_id,
         workflow_name: None,
         inputs: InstanceInputs { data, variables },
         outputs: None,
         tags: vec![],
-        used_version: request.workflow_version.unwrap_or_default(),
+        used_version,
         steps: vec![],
         execution_duration_seconds: None,
         max_memory_mb: None,
         queue_duration_seconds: None,
         processing_overhead_seconds: None,
         has_pending_input: false,
+        version: Some(used_version),
+        space_id: None,
+        space_path: Some(String::new()),
+        started_by: Some(started_by),
+        started_at: Some(created.clone()),
+        started_by_at: Some(created),
+        duration_ms: status.is_terminal().then_some(0),
+        status_text: error,
+        decision_id: None,
+        failed_step: None,
+        retried_at: None,
+        retried_from_step: None,
     })
 }
 
@@ -354,6 +572,16 @@ pub fn runtara_info_to_execution_with_metadata(
 
     // Extract data and variables from input to avoid double-wrapping
     let (data, variables) = extract_input_fields(info.input.as_ref());
+    let terminal_ms =
+        terminal_duration_ms(status, info.created_at, info.started_at, info.finished_at);
+    let started_at_str = info.started_at.unwrap_or(info.created_at).to_rfc3339();
+    let termination_type = map_termination_type(info.termination_reason, status);
+    let max_memory_mb = info
+        .memory_peak_bytes
+        .map(|b| (b as f64) / (1024.0 * 1024.0));
+    let queue_duration_seconds = info
+        .started_at
+        .map(|s| ((s - info.created_at).num_milliseconds().max(0) as f64) / 1000.0);
 
     let instance = WorkflowInstanceDto {
         error_summary: None,
@@ -364,7 +592,7 @@ pub fn runtara_info_to_execution_with_metadata(
         run_label: info.run_label.clone(),
         parent_instance_id: info.parent_instance_id.clone(),
         completed_at: info.finished_at.map(|t| t.to_rfc3339()),
-        created,
+        created: created.clone(),
         updated,
         status,
         suspension_reason: info.suspension_reason,
@@ -373,7 +601,7 @@ pub fn runtara_info_to_execution_with_metadata(
             info.waiting_for.is_some(),
         ),
         waiting_for: info.waiting_for.clone(),
-        termination_type: None,
+        termination_type,
         error: info.error.clone(),
         workflow_id,
         workflow_name: workflow_name.clone(),
@@ -383,10 +611,22 @@ pub fn runtara_info_to_execution_with_metadata(
         used_version: version,
         steps: vec![],
         execution_duration_seconds,
-        max_memory_mb: None,
-        queue_duration_seconds: None,
+        max_memory_mb,
+        queue_duration_seconds,
         processing_overhead_seconds: None,
         has_pending_input: false,
+        version: Some(version),
+        space_id: None,
+        space_path: Some(String::new()),
+        started_by: None,
+        started_at: Some(started_at_str),
+        started_by_at: Some(created),
+        duration_ms: terminal_ms,
+        status_text: None,
+        decision_id: None,
+        failed_step: None,
+        retried_at: info.retried_at.map(|t| t.to_rfc3339()),
+        retried_from_step: info.retried_from_step,
     };
 
     ExecutionWithMetadata {
@@ -535,6 +775,8 @@ mod tests {
             termination_reason: None,
             suspension_reason: None,
             exit_code: Some(0),
+            retried_at: None,
+            retried_from_step: None,
         };
         let dto = runtara_info_to_dto(info.clone());
         assert_eq!(dto.guest_output.as_deref(), Some("guest says hello\n"));
@@ -568,6 +810,10 @@ mod tests {
             finished_at: None,
             has_error: false,
             suspension_reason: None,
+            termination_reason: None,
+            wake_reason: None,
+            retried_at: None,
+            retried_from_step: None,
         };
         let dto = runtara_instance_to_dto_with_info(summary.clone(), "wf".into(), 1, None);
         assert_eq!(
@@ -664,6 +910,10 @@ mod tests {
             finished_at: None,
             has_error: false,
             suspension_reason: None,
+            termination_reason: None,
+            wake_reason: None,
+            retried_at: None,
+            retried_from_step: None,
         };
         let phase = |status| {
             runtara_instance_to_dto_with_info(summary(status), "workflow".into(), 1, None)
@@ -734,6 +984,7 @@ mod tests {
             response_schema: None,
             metadata: json!({}),
             deadline: None,
+            on_timeout: Default::default(),
         };
         let inputs = persistence.input_requests().unwrap();
         inputs
@@ -1076,6 +1327,55 @@ mod tests {
         assert_eq!(
             runtara_status_to_execution_status(RuntaraInstanceStatus::Suspended),
             ExecutionStatus::Suspended
+        );
+    }
+
+    #[test]
+    fn instance_display_status_classifies_all_runtime_and_retry_states() {
+        use crate::api::dto::executions::RunStatus;
+        use crate::runtime_types::TerminationReason as TR;
+
+        assert_eq!(
+            instance_display_status(RuntaraInstanceStatus::Completed, None, None, None),
+            RunStatus::Completed
+        );
+        assert_eq!(
+            instance_display_status(RuntaraInstanceStatus::Cancelled, None, None, None),
+            RunStatus::Cancelled
+        );
+        assert_eq!(
+            instance_display_status(RuntaraInstanceStatus::Failed, None, None, None),
+            RunStatus::Failed
+        );
+        assert_eq!(
+            instance_display_status(RuntaraInstanceStatus::Suspended, None, None, None),
+            RunStatus::Paused
+        );
+        assert_eq!(
+            instance_display_status(
+                RuntaraInstanceStatus::Suspended,
+                Some(TR::WaitingSignal),
+                None,
+                None,
+            ),
+            RunStatus::Suspended
+        );
+        assert_eq!(
+            instance_display_status(
+                RuntaraInstanceStatus::Suspended,
+                None,
+                Some("manual_resume"),
+                Some(Utc::now()),
+            ),
+            RunStatus::Retrying
+        );
+        assert_eq!(
+            instance_display_status(RuntaraInstanceStatus::Running, None, None, Some(Utc::now())),
+            RunStatus::Retrying
+        );
+        assert_eq!(
+            instance_display_status(RuntaraInstanceStatus::Running, None, None, None),
+            RunStatus::Running
         );
     }
 }

@@ -362,7 +362,7 @@ fn default_limit() -> i64 {
 // ============================================================================
 
 /// Query parameters for object model endpoints with optional connection support
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 pub struct ObjectModelQueryParams {
     #[serde(default = "default_offset")]
     pub offset: i64,
@@ -372,15 +372,26 @@ pub struct ObjectModelQueryParams {
     /// If not provided, uses the tenant's default object model database.
     #[serde(rename = "connectionId")]
     pub connection_id: Option<String>,
+    pub view: Option<String>,
+    #[serde(rename = "spaceId")]
+    pub space_id: Option<String>,
+    pub cut: Option<String>,
+    pub deep: Option<bool>,
+    pub q: Option<String>,
+    pub flag: Option<String>,
+    pub sort: Option<String>,
+    pub page: Option<u32>,
+    pub size: Option<u32>,
 }
 
 /// Query parameters for endpoints that only need connection_id (no pagination)
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 pub struct ConnectionQueryParams {
     /// Optional connection ID to use a specific database instead of the default.
     /// If not provided, uses the tenant's default object model database.
     #[serde(rename = "connectionId")]
     pub connection_id: Option<String>,
+    pub include: Option<String>,
 }
 
 // ============================================================================
@@ -414,6 +425,10 @@ pub struct CreateSchemaRequest {
     pub columns: Vec<ColumnDefinition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub indexes: Option<Vec<IndexDefinition>>,
+    #[serde(default, rename = "spaceId", skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// An explicit column rename applied before the column diff, so the change
@@ -457,6 +472,12 @@ pub struct ListSchemasResponse {
 pub struct GetSchemaResponse {
     pub success: bool,
     pub schema: Schema,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<crate::api::dto::spaces::TableSummary>,
+    #[serde(default, rename = "writtenBy")]
+    pub written_by: Vec<crate::api::dto::spaces::WorkflowSummary>,
+    #[serde(default, rename = "readBy")]
+    pub read_by: Vec<crate::api::dto::spaces::WorkflowSummary>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

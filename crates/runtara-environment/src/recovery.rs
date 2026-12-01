@@ -756,7 +756,7 @@ mod persistence_tests {
             let item = key(
                 "agent",
                 serde_json::json!([["Split", "s", i]]),
-                serde_json::json!(["u", "c", "x"]),
+                serde_json::json!([[], "x"]),
             );
             persistence.save_checkpoint(&id, &item, b"x").await.unwrap();
         }
@@ -777,7 +777,7 @@ mod persistence_tests {
         .execute(&pool)
         .await
         .expect("relaunch");
-        let split = key("split", serde_json::json!([]), serde_json::json!(["s"]));
+        let split = key("split", serde_json::json!([]), serde_json::json!([[], "s"]));
         persistence
             .save_checkpoint(&id, &split, b"all")
             .await

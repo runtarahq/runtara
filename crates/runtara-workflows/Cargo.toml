@@ -29,6 +29,7 @@ compiler = [
     "runtara-dsl/fs",
 ]
 direct-wasm-integration-tests = []
+lisp-poc = ["runtara-dsl/lisp-poc"]
 
 [[test]]
 name = "compile_request"

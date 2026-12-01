@@ -296,7 +296,7 @@ mod tests {
         let found: Vec<String> = raw_definition_warnings(&json!({
             "entryPoint": "a",
             "steps": {
-                "a": {"id": "a", "stepType": "Agent", "agentId": "utils",
+                "a": {"id": "a", "stepType": "Agent", "agentId": "testkit",
                       "capabilityId": "return-input", "timeout": 5, "retryDelayMs": 1},
                 "s": {"id": "s", "stepType": "Split", "config": {
                         "value": {"valueType": "immediate", "value": [1]},

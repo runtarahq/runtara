@@ -53,16 +53,17 @@ def main():
     workflow_id = created["data"]["id"]
     try:
         status, rejected = request(PUBLIC, f"/api/runtime/workflows/{workflow_id}/update", "POST", {
-            "executionGraph": {
-                "name": "removed-sftp-regression", "entryPoint": "call",
-                "steps": {
-                    "call": {"stepType": "Agent", "id": "call", "agentId": "sftp",
-                             "capabilityId": "sftp-list-files", "inputMapping": {}},
-                    "finish": {"stepType": "Finish", "id": "finish", "inputMapping": {}},
-                },
-                "executionPlan": [{"fromStep": "call", "toStep": "finish"}],
-                "variables": {}, "inputSchema": {}, "outputSchema": {},
-            },
+            "lispSource": """(ns workflow.removed-sftp-regression
+  (:require [runtara.core :as wf]
+            [sftp :as sftp]))
+
+(def config
+  {:name "removed-sftp-regression"})
+
+(defn run [data]
+  (let [call (sftp/sftp-list-files {})]
+    {}))
+""",
         })
         assert status in (400, 403), f"SFTP workflow unexpectedly accepted: {status}"
         assert "sftp" in json.dumps(rejected).lower()

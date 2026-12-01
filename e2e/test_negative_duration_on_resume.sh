@@ -19,7 +19,7 @@
 # On UNPATCHED code this FAILS: the relaunched running row keeps the stale
 # `finished_at` and both DB and API report a negative duration.
 #
-# The workload is a single blocking `utils:delay-in-ms` step (the guest stays
+# The workload is a single blocking `testkit:delay-in-ms` step (the guest stays
 # *running*, not self-suspended, like a slow synchronous HTTP call), longer than
 # the drain grace so a mid-run restart force-stops it.
 #
@@ -163,7 +163,7 @@ echo "E2E: negative-duration-on-resume  (delay=${DELAY_MS}ms grace=${GRACE_MS}ms
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
-for f in runtara_agent_utils.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_testkit.wasm runtara_workflow_stdlib.wasm; do
     [ -f "${COMPONENTS_DIR}/${f}" ] || { print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"; exit 1; }
 done
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres"; exit 1; }
@@ -181,28 +181,24 @@ print_step "Starting runtara-server (boot 1) on :${TEST_PORT_PUBLIC}..."
 start_server
 echo "  Server up (PID ${SERVER_PID})"
 
-print_step "Creating workflow (single blocking utils:delay-in-ms ${DELAY_MS}ms -> Finish)..."
+print_step "Creating workflow (single blocking testkit:delay-in-ms ${DELAY_MS}ms)..."
 RESP=$(api_post /workflows/create '{"name": "negdur-repro", "description": "single blocking delay for negative-duration repro"}')
 WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF_ID}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
-DEFINITION=$(jq -n --argjson delay "${DELAY_MS}" '{
-  name: "negdur-repro",
-  steps: {
-    wait: {
-      stepType: "Agent", id: "wait",
-      agentId: "utils", capabilityId: "delay-in-ms",
-      inputMapping: { delay_value: {valueType: "immediate", value: $delay} }
-    },
-    finish: {
-      stepType: "Finish", id: "finish",
-      inputMapping: { done: {valueType: "immediate", value: true} }
-    }
-  },
-  entryPoint: "wait",
-  executionPlan: [ {fromStep: "wait", toStep: "finish"} ],
-  variables: {}, inputSchema: {}, outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${DEFINITION}}")
+SOURCE=$(cat <<LISP
+(ns workflow.negdur-repro
+  (:require [runtara.core :as wf]
+            [testkit :as testkit]))
+
+(def config
+  {:name "negdur-repro"})
+
+(defn run [data]
+  (let [wait (testkit/delay-in-ms {:delay_value ${DELAY_MS}})]
+    {:done true}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Workflow update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF_ID}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 
@@ -220,7 +216,7 @@ print_step "Waiting until running & mid-delay..."
 for i in {1..40}; do
     S=$(instance_status "${INSTANCE_ID}")
     [ "${S}" = "running" ] && break
-    case "${S}" in completed|failed) print_error "Instance reached '${S}' before kill window; increase DELAY_MS"; exit 1 ;; esac
+    case "${S}" in finished|failed) print_error "Instance reached '${S}' before kill window; increase DELAY_MS"; exit 1 ;; esac
     sleep 0.3
 done
 sleep 3

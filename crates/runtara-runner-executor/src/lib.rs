@@ -40,8 +40,8 @@ use runtara_environment::runner::{
     RunnerFactory,
 };
 use runtara_executor::protocol::{
-    ARTIFACTS_PATH, EXECUTOR_NAME, Placed, Refusal, RunState, SERVER_NAME, valid_digest,
-    valid_tenant,
+    ARTIFACTS_PATH, EXECUTOR_NAME, Placed, Refusal, RunState, SERVER_NAME, STDLIB_PATH,
+    valid_digest, valid_tenant,
 };
 use runtara_executor::tls::{self, Identity};
 
@@ -204,6 +204,8 @@ pub struct ExecutorProvider {
     executors: Arc<Registry>,
     /// When each run's executor first failed to answer.
     unreachable: Mutex<HashMap<String, Instant>>,
+    /// Whether executors link `runtara_workflow_stdlib.wasm` on descriptor 5.
+    links_stdlib: bool,
 }
 
 impl ExecutorProvider {
@@ -212,7 +214,15 @@ impl ExecutorProvider {
         Self {
             executors,
             unreachable: Mutex::default(),
+            links_stdlib: false,
         }
+    }
+
+    /// Enable host-linked workflow stdlib (`DirectStdlibMode::Linked`) when the
+    /// server serves `runtara_workflow_stdlib.wasm` on `STDLIB_PATH`.
+    pub fn with_linked_stdlib(mut self, enabled: bool) -> Self {
+        self.links_stdlib = enabled;
+        self
     }
 
     fn reached(&self, run: &str) {
@@ -247,6 +257,10 @@ impl Provider for ExecutorProvider {
 
     fn none_here(&self) -> bool {
         self.executors.candidates().is_empty()
+    }
+
+    fn links_workflow_stdlib(&self) -> bool {
+        self.links_stdlib && self.executors.all_link_workflow_stdlib()
     }
 
     /// A compiler is a guest like a run's: its memory and its lifetime.
@@ -395,8 +409,10 @@ impl Provider for ExecutorProvider {
 /// from a guest, and it is answered before the launch's start is confirmed:
 /// a workflow being fetched is not a guest acting.
 pub fn workflow_router(launches: Arc<ApiLaunches>, workflows: Arc<LaunchWorkflows>) -> Router {
+    let fetch_launches = launches.clone();
+    let fetch_workflows = workflows.clone();
     let fetch = move |Path(digest): Path<String>, headers: http::HeaderMap| {
-        let (launches, workflows) = (launches.clone(), workflows.clone());
+        let (launches, workflows) = (fetch_launches.clone(), fetch_workflows.clone());
         async move {
             let Some(binding) = launches.credential_launch(&headers) else {
                 return http::StatusCode::UNAUTHORIZED.into_response();
@@ -414,7 +430,24 @@ pub fn workflow_router(launches: Arc<ApiLaunches>, workflows: Arc<LaunchWorkflow
             }
         }
     };
-    Router::new().route(&format!("{ARTIFACTS_PATH}/{{digest}}"), get(fetch))
+    let fetch_stdlib = move |Path(digest): Path<String>, headers: http::HeaderMap| {
+        let (launches, workflows) = (launches.clone(), workflows.clone());
+        async move {
+            let Some(_binding) = launches.credential_launch(&headers) else {
+                return http::StatusCode::UNAUTHORIZED.into_response();
+            };
+            if !valid_digest(&digest) {
+                return http::StatusCode::NOT_FOUND.into_response();
+            }
+            match workflows.get_stdlib(&digest) {
+                Some(bytes) => bytes.into_response(),
+                None => http::StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    };
+    Router::new()
+        .route(&format!("{ARTIFACTS_PATH}/{{digest}}"), get(fetch))
+        .route(&format!("{STDLIB_PATH}/{{digest}}"), get(fetch_stdlib))
 }
 
 /// What [`prepare`] made: the runner's factory, and the executors that have
@@ -428,13 +461,30 @@ pub struct Prepared {
 /// workflows; the factory of the runner over the executors that do. Called
 /// once, at boot, on the server's runtime.
 pub async fn prepare(config: Config) -> Result<Prepared, String> {
+    prepare_with_stdlib(config, load_workflow_stdlib_from_env()).await
+}
+
+/// Like [`prepare`], with explicit `runtara_workflow_stdlib.wasm` bytes instead
+/// of reading `RUNTARA_DIRECT_WASM_COMPONENTS_DIR` / `RUNTARA_AGENT_COMPONENTS_DIR`.
+pub async fn prepare_with_stdlib(
+    config: Config,
+    stdlib_wasm: Option<Vec<u8>>,
+) -> Result<Prepared, String> {
     let identity = Identity::load(&config.tls_dir)?;
     let launches = Arc::new(ApiLaunches::default());
     let workflows = Arc::new(LaunchWorkflows::default());
+    let links_stdlib = if let Some(bytes) = stdlib_wasm {
+        let sha256 = hex(&sha2::Sha256::digest(&bytes));
+        workflows.set_workflow_stdlib(sha256, bytes);
+        true
+    } else {
+        false
+    };
     let listener = tls::bind(config.run_channel_listen).await?;
     tracing::info!(
         listen = %config.run_channel_listen,
         endpoint = %config.run_channel_endpoint,
+        links_stdlib,
         "workflows run on the executors that register here; run channel listening"
     );
     let server_config = identity.server_config()?;
@@ -462,7 +512,8 @@ pub async fn prepare(config: Config) -> Result<Prepared, String> {
                 },
             )),
     ));
-    let provider = Arc::new(ExecutorProvider::new(executors.clone()));
+    let provider =
+        Arc::new(ExecutorProvider::new(executors.clone()).with_linked_stdlib(links_stdlib));
     let limit = config.runner_limit;
     let factory: RunnerFactory = Arc::new(move |parts| {
         Ok(Arc::new(
@@ -482,6 +533,21 @@ pub async fn from_env() -> Result<Option<RunnerFactory>, String> {
     }
 }
 
+/// Load `runtara_workflow_stdlib.wasm` from the configured components directory
+/// so executors can fetch and link it (`DirectStdlibMode::Linked`),
+/// unless disabled via `RUNTARA_EXECUTOR_LINK_STDLIB=false`.
+fn load_workflow_stdlib_from_env() -> Option<Vec<u8>> {
+    if std::env::var("RUNTARA_EXECUTOR_LINK_STDLIB")
+        .is_ok_and(|v| v.eq_ignore_ascii_case("false") || v == "0")
+    {
+        return None;
+    }
+    let dir = std::env::var_os("RUNTARA_DIRECT_WASM_COMPONENTS_DIR")
+        .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR"))?;
+    let path = PathBuf::from(dir).join("runtara_workflow_stdlib.wasm");
+    std::fs::read(&path).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -492,5 +558,15 @@ mod tests {
         let odd = tenant_segment("a/b");
         assert!(valid_tenant(&odd), "{odd}");
         assert_ne!(odd, tenant_segment("a.b"));
+    }
+
+    #[test]
+    fn launch_workflows_serves_matching_stdlib_digest_only() {
+        let workflows = LaunchWorkflows::default();
+        let bytes = b"fake-stdlib-wasm".to_vec();
+        let digest = hex(&sha2::Sha256::digest(&bytes));
+        workflows.set_workflow_stdlib(digest.clone(), bytes.clone());
+        assert_eq!(workflows.get_stdlib(&digest), Some(bytes));
+        assert_eq!(workflows.get_stdlib(&"0".repeat(64)), None);
     }
 }

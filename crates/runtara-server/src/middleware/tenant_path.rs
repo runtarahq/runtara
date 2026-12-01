@@ -1,7 +1,8 @@
 //! The tenant a request names in its path.
 //!
 //! A process may serve several tenants, and the frontend and MCP clients name the one
-//! they act for: `/api/runtime/{tenant}/…` and `/mcp/{tenant}`. [`strip_tenant_segment`]
+//! they act for: `/api/runtime/{tenant}/…`, `/api/onboarding/{tenant}/…`,
+//! `/api/live/{tenant}/…`, and `/mcp/{tenant}`. [`strip_tenant_segment`]
 //! runs before routing, removes a served tenant's segment so the routes stay
 //! tenant-less, and records it as [`RequestedTenant`] for the auth middleware. A segment
 //! that is not a served tenant is left alone, so `/api/runtime/workflows` routes as
@@ -15,10 +16,17 @@ use axum::response::IntoResponse;
 pub struct RequestedTenant(pub String);
 
 /// Strip a served tenant's segment from the request path, recording it.
-pub fn strip_tenant_segment<B>(mut request: Request<B>) -> Request<B> {
+pub fn strip_tenant_segment<B>(request: Request<B>) -> Request<B> {
+    strip_tenant_segment_with(request, crate::config::is_served_tenant)
+}
+
+pub(crate) fn strip_tenant_segment_with<B>(
+    mut request: Request<B>,
+    is_served: impl Fn(&str) -> bool,
+) -> Request<B> {
     // Never trust a value the caller could have planted before this layer.
     request.extensions_mut().remove::<RequestedTenant>();
-    if let Some((tenant, uri)) = split_tenant(request.uri(), crate::config::is_served_tenant) {
+    if let Some((tenant, uri)) = split_tenant(request.uri(), is_served) {
         *request.uri_mut() = uri;
         request.extensions_mut().insert(RequestedTenant(tenant));
     }
@@ -114,9 +122,14 @@ pub(crate) fn oauth_tenant(path: &str, is_served: impl Fn(&str) -> bool) -> Opti
 
 fn split_tenant(uri: &Uri, is_served: impl Fn(&str) -> bool) -> Option<(String, Uri)> {
     let path = uri.path();
-    let (prefix, rest) = [("/api/runtime/", "/api/runtime/"), ("/mcp/", "/mcp")]
-        .into_iter()
-        .find_map(|(prefix, kept)| path.strip_prefix(prefix).map(|rest| (kept, rest)))?;
+    let (prefix, rest) = [
+        ("/api/runtime/", "/api/runtime/"),
+        ("/api/onboarding/", "/api/onboarding/"),
+        ("/api/live/", "/api/live/"),
+        ("/mcp/", "/mcp"),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kept)| path.strip_prefix(prefix).map(|rest| (kept, rest)))?;
     let (segment, tail) = rest.split_once('/').unwrap_or((rest, ""));
     if segment.is_empty() || !is_served(segment) {
         return None;
@@ -193,12 +206,40 @@ mod tests {
     }
 
     #[test]
+    fn a_served_tenants_onboarding_and_live_segments_are_stripped() {
+        assert_eq!(
+            split("/api/onboarding/acme/setup"),
+            Some(("acme".into(), "/api/onboarding/setup".into()))
+        );
+        assert_eq!(
+            split("/api/onboarding/beta/organisation?foo=1"),
+            Some(("beta".into(), "/api/onboarding/organisation?foo=1".into()))
+        );
+        assert_eq!(
+            split("/api/live/acme/stream?clientId=c1"),
+            Some(("acme".into(), "/api/live/stream?clientId=c1".into()))
+        );
+        assert_eq!(
+            split("/api/live/beta/clients/c1/topics"),
+            Some(("beta".into(), "/api/live/clients/c1/topics".into()))
+        );
+    }
+
+    #[test]
     fn other_paths_are_left_alone() {
         assert_eq!(split("/api/runtime/workflows"), None);
         assert_eq!(split("/api/runtime/other/workflows"), None);
         assert_eq!(split("/api/runtime/"), None);
+        assert_eq!(split("/api/onboarding/setup"), None);
+        assert_eq!(split("/api/onboarding/other/setup"), None);
+        assert_eq!(split("/api/onboarding/"), None);
+        assert_eq!(split("/api/live/stream"), None);
+        assert_eq!(split("/api/live/other/stream"), None);
+        assert_eq!(split("/api/live/"), None);
         assert_eq!(split("/mcp"), None);
         assert_eq!(split("/ui/acme/"), None);
         assert_eq!(split("/api/oauth/acme/callback"), None);
+        assert_eq!(split("/health"), None);
+        assert_eq!(split("/api/runtime/me/tenants"), None);
     }
 }
