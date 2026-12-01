@@ -1,8 +1,8 @@
 use runtara_agents::extractors::connection_types::{
     GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZENDESK_DEFAULT_SCOPE,
-    bigcommerce_base_url, braintree_base_url, connection_environment, jira_base_url,
-    magento_base_url, paypal_base_url, shopware_base_url, ups_base_url, woocommerce_base_url,
-    zendesk_base_url,
+    bigcommerce_base_url, braintree_base_url, connection_environment, freshbooks_account_id,
+    jira_base_url, magento_base_url, paypal_base_url, shopware_base_url, ups_base_url,
+    woocommerce_base_url, zendesk_base_url,
 };
 use runtara_agents::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -209,6 +209,19 @@ pub(crate) fn describe_connection_auth(
             }
             // No organisation to name: no destination and no credentials, so
             // the proxy refuses the request and no token goes anywhere.
+            None => ConnectionAuthDescriptor {
+                base_url: None,
+                aws_signing: None,
+                azure_signing: None,
+                deferred_auth: None,
+            },
+        },
+        // A FreshBooks token reaches every business its login belongs to; the
+        // base URL names the account this connection uses. Without one there
+        // is no base URL, so a request is refused rather than sent to
+        // `/accounting/account/` with no account in it.
+        "freshbooks_oauth" => match freshbooks_account_id(params) {
+            Some(_) => describe_oauth_authcode_auth(integration_id, params),
             None => ConnectionAuthDescriptor {
                 base_url: None,
                 aws_signing: None,
@@ -1529,6 +1542,54 @@ mod tests {
                 assert!(descriptor.deferred_auth.is_none(), "{params}");
                 assert!(headers.is_empty(), "{params}: {headers:?}");
             }
+        }
+    }
+
+    #[test]
+    fn freshbooks_requests_go_under_the_connections_account() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "freshbooks_oauth",
+            &json!({
+                "client_id": "client",
+                "client_secret": "secret",
+                "access_token": "access",
+                "account_id": "zDmNq",
+            }),
+            &mut headers,
+        );
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://api.freshbooks.com/accounting/account/zDmNq")
+        );
+        // The credential is seal's to attach.
+        assert!(!headers.contains_key("Authorization"));
+    }
+
+    #[test]
+    fn freshbooks_without_an_account_has_no_destination() {
+        for account in [
+            json!(null),
+            json!(""),
+            json!(42),
+            json!("../users"),
+            json!("zDmNq/clients"),
+            json!("zDm%2FNq"),
+            json!("zDm Nq"),
+        ] {
+            let params = json!({
+                "client_id": "client",
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "account_id": account,
+            });
+            let mut headers = HashMap::new();
+            let descriptor =
+                describe_connection_auth("conn-1", "freshbooks_oauth", &params, &mut headers);
+            assert_eq!(descriptor.base_url, None, "{params}");
+            assert!(descriptor.deferred_auth.is_none(), "{params}");
+            assert!(headers.is_empty(), "{params}: {headers:?}");
         }
     }
 

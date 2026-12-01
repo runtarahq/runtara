@@ -1185,6 +1185,146 @@ impl HttpConnectionExtractor for XeroOAuthExtractor {
     }
 }
 
+/// FreshBooks' accounting API, authorized through a FreshBooks app (its
+/// Client ID and Secret below).
+///
+/// A FreshBooks login can belong to several businesses, and the accounting
+/// API names the business's account in every path
+/// (`/accounting/account/<account_id>/…`). After the code exchange the host
+/// asks `/auth/api/v1/users/me` which businesses the login belongs to and
+/// stores the account this connection uses: the one in `account_id` when the
+/// user entered it, or else the only one there is. A connection without one
+/// has no base URL, so its requests are refused rather than sent to no
+/// account in particular.
+///
+/// FreshBooks issues a new refresh token with every access token and keeps
+/// one alive per user and app, so the refresh token rotates.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "freshbooks_oauth",
+    display_name = "FreshBooks",
+    description = "Connect to the FreshBooks accounting API with OAuth 2.0 authorization",
+    category = "erp",
+    auth_type = "oauth2_authorization_code",
+    oauth_auth_url = "https://auth.freshbooks.com/oauth/authorize",
+    oauth_token_url = "https://api.freshbooks.com/auth/oauth/token",
+    oauth_default_scopes = "user:profile:read user:clients:read user:clients:write user:invoices:read user:invoices:write user:payments:read user:payments:write user:billable_items:read user:billable_items:write user:taxes:read user:taxes:write user:expenses:read user:expenses:write user:estimates:read user:estimates:write user:credit_notes:read user:credit_notes:write",
+    oauth_token_auth = "basic",
+    oauth_refresh_rotates = true,
+    oauth_base_url = "https://api.freshbooks.com",
+    oauth_base_url_path_template = "/accounting/account/{account_id}",
+    oauth_reauth_on_error_codes = "invalid_grant",
+    oauth_revocation_endpoint = "https://api.freshbooks.com/auth/oauth/revoke"
+)]
+pub struct FreshBooksOAuthParams {
+    /// FreshBooks app Client ID
+    #[field(
+        display_name = "Client ID",
+        description = "Client ID of your FreshBooks app (FreshBooks → Developer Portal → your app)",
+        requires_reauthorization,
+        trim
+    )]
+    pub client_id: String,
+
+    /// FreshBooks app Client Secret
+    #[field(
+        display_name = "Client Secret",
+        description = "Client Secret of your FreshBooks app",
+        secret,
+        trim,
+        requires_reauthorization
+    )]
+    pub client_secret: String,
+
+    /// The business's account this connection uses
+    #[serde(default)]
+    #[field(
+        display_name = "Account ID",
+        description = "Leave empty if your FreshBooks login belongs to one business: it is set \
+                       after authorization. If it belongs to several, authorizing lists their \
+                       account IDs; enter the one this connection is for and authorize again.",
+        requires_reauthorization,
+        trim
+    )]
+    pub account_id: Option<String>,
+
+    /// The business's name, for display
+    #[serde(default)]
+    #[field(
+        display_name = "Business",
+        description = "Name of the FreshBooks business, set automatically after authorization",
+        access = "read"
+    )]
+    pub business_name: Option<String>,
+
+    /// OAuth2 scopes (space-separated)
+    #[serde(default = "default_freshbooks_scopes")]
+    #[field(
+        display_name = "Scopes",
+        description = "Space-separated OAuth2 scopes. Your FreshBooks app must have each of them \
+                       enabled. The default covers clients, invoices, payments, items, taxes, \
+                       expenses, estimates and credit notes; keep user:profile:read, which finds \
+                       the business's account after authorization.",
+        default = "user:profile:read user:clients:read user:clients:write user:invoices:read user:invoices:write user:payments:read user:payments:write user:billable_items:read user:billable_items:write user:taxes:read user:taxes:write user:expenses:read user:expenses:write user:estimates:read user:estimates:write user:credit_notes:read user:credit_notes:write",
+        requires_reauthorization
+    )]
+    pub scopes: String,
+}
+
+fn default_freshbooks_scopes() -> String {
+    "user:profile:read user:clients:read user:clients:write user:invoices:read \
+     user:invoices:write user:payments:read user:payments:write user:billable_items:read \
+     user:billable_items:write user:taxes:read user:taxes:write user:expenses:read \
+     user:expenses:write user:estimates:read user:estimates:write user:credit_notes:read \
+     user:credit_notes:write"
+        .to_string()
+}
+
+/// A FreshBooks account ID as the accounting API spells it in its paths:
+/// letters and digits, as in `zDmNq`. Anything else would change the path the
+/// connection's requests are kept under.
+pub fn freshbooks_account_id(params: &Value) -> Option<&str> {
+    params["account_id"]
+        .as_str()
+        .filter(|account| is_freshbooks_account_id(account))
+}
+
+/// Whether `account` is spelled as FreshBooks spells an account ID.
+pub fn is_freshbooks_account_id(account: &str) -> bool {
+    !account.is_empty() && account.len() <= 64 && account.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// HTTP extractor for FreshBooks connections. As for Xero, the proxy resolves
+/// the token and the base URL (with the account) from the connection, so the
+/// values here only serve the extractor contract and let the generic `http`
+/// agent bind a `freshbooks_oauth` connection.
+pub struct FreshBooksOAuthExtractor;
+
+impl HttpConnectionExtractor for FreshBooksOAuthExtractor {
+    fn integration_id(&self) -> &'static str {
+        "freshbooks_oauth"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        if params.get("client_id").and_then(|v| v.as_str()).is_none()
+            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
+        {
+            return Err("Invalid freshbooks_oauth connection: missing client_id".to_string());
+        }
+
+        let mut headers = HashMap::new();
+        headers.insert("Accept".to_string(), "application/json".to_string());
+        headers.insert("Content-Type".to_string(), "application/json".to_string());
+
+        Ok(HttpConnectionConfig {
+            headers,
+            query_parameters: HashMap::new(),
+            url_prefix: String::new(),
+            rate_limit_config: None,
+        })
+    }
+}
+
 /// Zoho CRM, authorized through a Zoho API Console "server-based application":
 /// the tenant's own (Client ID and Secret below) or a platform app.
 ///
@@ -3438,6 +3578,10 @@ mod form_condition_tests {
             (
                 &__CONNECTION_META_XeroOAuthParams,
                 &["client_id", "client_secret", "scopes"][..],
+            ),
+            (
+                &__CONNECTION_META_FreshBooksOAuthParams,
+                &["client_id", "client_secret", "account_id", "scopes"][..],
             ),
             (
                 &__CONNECTION_META_ZohoCrmOAuthParams,

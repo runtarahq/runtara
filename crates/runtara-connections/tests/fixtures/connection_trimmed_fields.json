@@ -44,6 +44,16 @@
     ]
   },
   {
+    "integrationId": "freshbooks_oauth",
+    "trimmedByTheServer": [
+      "client_id",
+      "account_id"
+    ],
+    "trimmedFields": [
+      "client_secret"
+    ]
+  },
+  {
     "integrationId": "gemini_api_key",
     "trimmedByTheServer": [],
     "trimmedFields": [

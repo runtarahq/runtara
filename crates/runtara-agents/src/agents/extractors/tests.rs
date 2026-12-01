@@ -87,6 +87,75 @@ fn xero_is_reachable_from_the_http_agent_and_needs_a_client() {
 }
 
 #[test]
+fn freshbooks_is_reachable_from_the_http_agent_and_needs_a_client() {
+    assert!(get_http_extractor_ids().contains(&"freshbooks_oauth"));
+    let extractor = connection_types::FreshBooksOAuthExtractor;
+    assert_eq!(extractor.integration_id(), "freshbooks_oauth");
+    // The tokens and the account arrive with the authorization.
+    let config = extractor
+        .extract(&json!({ "client_id": "abc", "client_secret": "shh" }))
+        .expect("a client is enough");
+    assert!(config.url_prefix.is_empty(), "got {:?}", config.url_prefix);
+    assert!(extractor.extract(&json!({})).is_err());
+}
+
+#[test]
+fn freshbooks_descriptor_rotates_and_keeps_requests_under_the_account() {
+    let meta = crate::registry::find_connection_type("freshbooks_oauth").expect("registered");
+    let oauth = meta.oauth_config.expect("an OAuth descriptor");
+    assert_eq!(
+        oauth.token_url,
+        "https://api.freshbooks.com/auth/oauth/token"
+    );
+    assert_eq!(oauth.base_url, "https://api.freshbooks.com");
+    assert_eq!(
+        oauth.base_url_path_template,
+        "/accounting/account/{account_id}"
+    );
+    assert!(oauth.refresh_token_rotates);
+    assert_eq!(
+        oauth.token_endpoint_auth,
+        runtara_dsl::agent_meta::TokenEndpointAuth::HttpBasic
+    );
+    // Finding the business's account after authorization needs the profile.
+    assert!(
+        oauth
+            .default_scopes
+            .split(' ')
+            .any(|s| s == "user:profile:read")
+    );
+    let name = meta
+        .fields
+        .iter()
+        .find(|f| f.name == "business_name")
+        .unwrap();
+    assert!(matches!(
+        name.access,
+        runtara_dsl::form::FieldAccessMode::Read
+    ));
+    // The account is the user's to name where the login has several.
+    let account = meta.fields.iter().find(|f| f.name == "account_id").unwrap();
+    assert!(!matches!(
+        account.access,
+        runtara_dsl::form::FieldAccessMode::Read
+    ));
+    for (account, valid) in [
+        ("zDmNq", true),
+        ("e6Wmk", true),
+        ("", false),
+        ("zDm/Nq", false),
+        ("..", false),
+        ("zDm%2F", false),
+    ] {
+        assert_eq!(
+            connection_types::freshbooks_account_id(&json!({ "account_id": account })).is_some(),
+            valid,
+            "{account}"
+        );
+    }
+}
+
+#[test]
 fn zoho_crm_is_reachable_from_the_http_agent_and_needs_a_client_and_a_region() {
     assert!(get_http_extractor_ids().contains(&"zoho_crm_oauth"));
     let extractor = connection_types::ZohoCrmOAuthExtractor;

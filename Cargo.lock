@@ -5013,6 +5013,7 @@ dependencies = [
  "runtara-agent-crypto",
  "runtara-agent-csv",
  "runtara-agent-ebay",
+ "runtara-agent-freshbooks",
  "runtara-agent-http",
  "runtara-agent-hubspot",
  "runtara-agent-jira",
@@ -5142,6 +5143,18 @@ dependencies = [
  "runtara-dsl",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "runtara-agent-freshbooks"
+version = "12.0.0"
+dependencies = [
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-http",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
 ]
 
 [[package]]

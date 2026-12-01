@@ -995,6 +995,15 @@ async fn oauth_account(
                 "display": format!("Zoho CRM organisation {name} ({environment})"),
             }))
         }
+        // FreshBooks' business was looked up after the exchange.
+        "freshbooks_oauth" => {
+            let account = granted.get("account_id")?.as_str()?;
+            let name = granted
+                .get("business_name")
+                .and_then(Value::as_str)
+                .unwrap_or(account);
+            Some(json!({ "id": account, "display": format!("FreshBooks business {name}") }))
+        }
         // HubSpot names an account only to whoever shows it the token, in a
         // URL: a sealed token is shown to no one.
         _ => None,
@@ -1075,6 +1084,7 @@ async fn add_provider_account_fields_through_seal(
     match integration_id {
         "xero_oauth" => add_xero_organisation(&lookup, granted, params, access_token_claims).await,
         "zoho_crm_oauth" => add_zoho_organisation(&lookup, granted, params).await,
+        "freshbooks_oauth" => add_freshbooks_account(&lookup, granted, params).await,
         _ => Ok(()),
     }
 }
@@ -1149,6 +1159,123 @@ async fn add_xero_organisation(
         .map_err(OAuthError::AccountUnresolved)?;
     granted.extend(fields);
     Ok(())
+}
+
+/// FreshBooks' identity API, which names the businesses a login belongs to.
+const FRESHBOOKS_ME_URL: &str = "https://api.freshbooks.com/auth/api/v1/users/me";
+
+/// A FreshBooks token reaches every business its login belongs to, and the
+/// accounting API names the business's account in its paths. The identity
+/// API lists the login's businesses; the connection takes the account it
+/// names, or else the only one there is.
+async fn add_freshbooks_account(
+    lookup: &AccountLookup<'_>,
+    granted: &mut serde_json::Map<String, Value>,
+    params: &Value,
+) -> Result<(), OAuthError> {
+    let unresolved =
+        |cause: String| OAuthError::AccountUnresolved(format!("FreshBooks business: {cause}"));
+    let (status, body) = lookup
+        .get(granted, params, FRESHBOOKS_ME_URL)
+        .await
+        .map_err(unresolved)?;
+    if !(200..300).contains(&status) {
+        return Err(unresolved(match status {
+            401 | 403 => format!(
+                "HTTP {status}; the connection's scopes must include user:profile:read, \
+                 which finding the business's account needs"
+            ),
+            _ => format!("HTTP {status}"),
+        }));
+    }
+    let me: Value = serde_json::from_slice(&body).map_err(|e| unresolved(e.to_string()))?;
+    let configured = params["account_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|account| !account.is_empty());
+    let fields =
+        freshbooks_account_fields(&me, configured).map_err(OAuthError::AccountUnresolved)?;
+    granted.extend(fields);
+    Ok(())
+}
+
+/// The fields a FreshBooks connection stores for the business it uses: the
+/// account its requests go to, and the business's name (`null` when FreshBooks
+/// gives none, so an earlier business's name does not stay).
+///
+/// `configured` is the account the connection names, entered by the user or
+/// kept from an earlier authorization: it must be one of the login's, so a
+/// connection never moves to another business. Without one the connection
+/// takes the login's only business; a login with several must name one.
+fn freshbooks_account_fields(
+    me: &Value,
+    configured: Option<&str>,
+) -> Result<serde_json::Map<String, Value>, String> {
+    use runtara_agents::extractors::connection_types::is_freshbooks_account_id;
+    let memberships = me["response"]["business_memberships"]
+        .as_array()
+        .ok_or("FreshBooks named no businesses for this login")?;
+    let businesses: Vec<(&str, Option<&str>)> = memberships
+        .iter()
+        .filter_map(|membership| {
+            let business = &membership["business"];
+            let account = business["account_id"]
+                .as_str()
+                .filter(|account| is_freshbooks_account_id(account))?;
+            Some((account, business["name"].as_str()))
+        })
+        .collect();
+    let listing = || {
+        businesses
+            .iter()
+            .map(|(account, name)| match name {
+                Some(name) => format!("{name} ({account})"),
+                None => (*account).to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (account, name) = match (configured, businesses.as_slice()) {
+        (Some(wanted), _) => *businesses
+            .iter()
+            .find(|(account, _)| *account == wanted)
+            .ok_or_else(|| match businesses.as_slice() {
+                [] => format!(
+                    "the connection's account ID is {wanted}, and this FreshBooks login has no \
+                     business account"
+                ),
+                _ => format!(
+                    "the connection's account ID is {wanted}, which is none of this FreshBooks \
+                     login's businesses: {}; correct the Account ID, or clear it if the login \
+                     has one business, and authorize again",
+                    listing()
+                ),
+            })?,
+        (None, [only]) => *only,
+        (None, []) => {
+            return Err(
+                "this FreshBooks login belongs to no business with an account (a client's \
+                 login has none); authorize as the business's owner or a member of its team"
+                    .to_string(),
+            );
+        }
+        (None, several) => {
+            return Err(format!(
+                "this FreshBooks login belongs to {} businesses: {}; enter the account ID of \
+                 the one this connection is for in the connection's Account ID and authorize \
+                 again",
+                several.len(),
+                listing()
+            ));
+        }
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert("account_id".to_string(), json!(account));
+    fields.insert(
+        "business_name".to_string(),
+        name.map_or(Value::Null, |name| json!(name)),
+    );
+    Ok(fields)
 }
 
 /// Zoho binds a token to the organisation chosen on its consent screen, in one
@@ -1668,6 +1795,89 @@ mod tests {
         let fields = xero_account_fields(&unnamed, token, Some(ORG_B)).unwrap();
         params.as_object_mut().unwrap().extend(fields);
         assert_eq!(params, json!({ "tenant_id": ORG_A, "tenant_name": null }));
+    }
+
+    fn freshbooks_me(businesses: &[(&str, Option<&str>)]) -> Value {
+        let memberships: Vec<Value> = businesses
+            .iter()
+            .enumerate()
+            .map(|(i, (account, name))| {
+                json!({
+                    "id": 1000 + i,
+                    "role": "owner",
+                    "business": { "id": 77128 + i, "name": name, "account_id": account },
+                })
+            })
+            .collect();
+        json!({ "response": { "id": 1, "business_memberships": memberships } })
+    }
+
+    #[test]
+    fn freshbooks_connection_takes_the_logins_only_business() {
+        let fields =
+            freshbooks_account_fields(&freshbooks_me(&[("zDmNq", Some("BillSpring"))]), None)
+                .unwrap();
+        assert_eq!(fields["account_id"], json!("zDmNq"));
+        assert_eq!(fields["business_name"], json!("BillSpring"));
+        // A business without a name writes null over an earlier one.
+        let fields = freshbooks_account_fields(&freshbooks_me(&[("zDmNq", None)]), None).unwrap();
+        assert_eq!(fields["business_name"], Value::Null);
+        // A membership without a usable account (a client's) is not a choice.
+        let me = json!({ "response": { "business_memberships": [
+            { "role": "client", "business": { "id": 5, "name": "Someone else's" } },
+            { "role": "owner", "business": { "id": 6, "name": "Odd", "account_id": "a/b" } },
+            { "role": "owner", "business": { "id": 7, "name": "Mine", "account_id": "e6Wmk" } },
+        ] } });
+        assert_eq!(
+            freshbooks_account_fields(&me, None).unwrap()["account_id"],
+            json!("e6Wmk")
+        );
+    }
+
+    #[test]
+    fn freshbooks_connection_with_several_businesses_needs_one_named() {
+        let me = freshbooks_me(&[("zDmNq", Some("BillSpring")), ("e6Wmk", Some("Side Shop"))]);
+        let err = freshbooks_account_fields(&me, None).unwrap_err();
+        assert!(err.contains("2 businesses"), "{err}");
+        assert!(
+            err.contains("BillSpring (zDmNq), Side Shop (e6Wmk)"),
+            "{err}"
+        );
+        assert!(err.contains("Account ID"), "{err}");
+        let fields = freshbooks_account_fields(&me, Some("e6Wmk")).unwrap();
+        assert_eq!(fields["account_id"], json!("e6Wmk"));
+        assert_eq!(fields["business_name"], json!("Side Shop"));
+    }
+
+    #[test]
+    fn freshbooks_connection_never_moves_to_another_business() {
+        let me = freshbooks_me(&[("zDmNq", Some("BillSpring"))]);
+        // The account a connection names (entered, or kept from an earlier
+        // authorization) must be the login's, even when it has one business.
+        let err = freshbooks_account_fields(&me, Some("e6Wmk")).unwrap_err();
+        assert!(err.contains("e6Wmk"), "{err}");
+        assert!(err.contains("BillSpring (zDmNq)"), "{err}");
+        let err = freshbooks_account_fields(&freshbooks_me(&[]), Some("e6Wmk")).unwrap_err();
+        assert!(err.contains("no business account"), "{err}");
+    }
+
+    #[test]
+    fn freshbooks_login_without_a_business_is_refused() {
+        let err = freshbooks_account_fields(&freshbooks_me(&[]), None).unwrap_err();
+        assert!(err.contains("no business"), "{err}");
+        assert!(freshbooks_account_fields(&json!({ "response": {} }), None).is_err());
+        assert!(freshbooks_account_fields(&json!([]), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn freshbooks_pending_confirmation_names_the_business() {
+        let mut granted = serde_json::Map::new();
+        granted.insert("account_id".into(), json!("zDmNq"));
+        granted.insert("business_name".into(), json!("BillSpring"));
+        assert_eq!(
+            oauth_account("freshbooks_oauth", &granted).await,
+            Some(json!({ "id": "zDmNq", "display": "FreshBooks business BillSpring" }))
+        );
     }
 
     #[test]
