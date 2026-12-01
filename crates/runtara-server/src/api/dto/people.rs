@@ -61,6 +61,9 @@ pub struct Invitation {
     #[schema(value_type = String)]
     pub invited_at: DateTime<Utc>,
     pub invited_by: Option<String>,
+    /// Who invited, by the name (or else the email) their member record holds.
+    #[serde(default)]
+    pub invited_by_name: Option<String>,
     #[schema(value_type = String)]
     pub expires_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

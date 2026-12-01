@@ -8,20 +8,29 @@ use sqlx::PgPool;
 
 use crate::authz::Role;
 
-/// `user_id`'s role in `tenant`, read in the tenant's scope. `None` when they
-/// are not a member, or no longer one.
-pub async fn role_of(
+/// A member as their record says: their role, and the verified email and name
+/// they accepted their invitation with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Membership {
+    pub role: Role,
+    pub email: Option<String>,
+    pub name: Option<String>,
+}
+
+/// `user_id`'s membership of `tenant`, read in the tenant's scope. `None` when
+/// they are not a member, or no longer one.
+pub async fn member_of(
     pool: &PgPool,
     tenant: &str,
     user_id: &str,
-) -> Result<Option<Role>, sqlx::Error> {
+) -> Result<Option<Membership>, sqlx::Error> {
     let tenant_owned = tenant.to_owned();
     let user_id = user_id.to_owned();
     let pool = pool.clone();
-    let role: Option<String> =
+    let row: Option<(String, String, Option<String>)> =
         runtara_store_postgres::tenant_scope::scoped(tenant_owned.clone(), async move {
-            sqlx::query_scalar(
-                "SELECT role FROM workspace_members \
+            sqlx::query_as(
+                "SELECT role, email, name FROM workspace_members \
              WHERE org_id = $1 AND user_id = $2 AND removed_at IS NULL",
             )
             .bind(&tenant_owned)
@@ -30,7 +39,26 @@ pub async fn role_of(
             .await
         })
         .await?;
-    Ok(role.as_deref().and_then(Role::from_wire))
+    let present = |value: String| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
+    Ok(row.and_then(|(role, email, name)| {
+        Role::from_wire(&role).map(|role| Membership {
+            role,
+            email: present(email),
+            name: name.and_then(present),
+        })
+    }))
+}
+
+/// `user_id`'s role in `tenant`, read in the tenant's scope. `None` when they
+/// are not a member, or no longer one.
+pub async fn role_of(
+    pool: &PgPool,
+    tenant: &str,
+    user_id: &str,
+) -> Result<Option<Role>, sqlx::Error> {
+    Ok(member_of(pool, tenant, user_id)
+        .await?
+        .map(|membership| membership.role))
 }
 
 /// A tenant the caller belongs to, as the tenant picker shows it.
@@ -293,6 +321,7 @@ pub async fn invite(
         ));
     }
     let invited_by = caller.map(|caller| caller.user_id.clone());
+    let invited_by_name = caller.and_then(|caller| caller.name.clone().or(caller.email.clone()));
     if let Some(space) = space_id.as_deref() {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM spaces WHERE org_id = $1 AND id = $2)",
@@ -386,6 +415,7 @@ pub async fn invite(
             space_id: space_id.clone(),
             invited_at: now,
             invited_by: invited_by.clone(),
+            invited_by_name: invited_by_name.clone(),
             expires_at,
             link: Some(accept_link(tenant, &token)),
             emailed: None,

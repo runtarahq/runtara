@@ -400,18 +400,33 @@ async fn enforce_api_key_membership(
         ctx.role = Some(Role::Owner);
         return Ok(());
     }
-    ctx.role = Some(member_role(auth_state, ctx, &api_key.issuing_user_id).await?);
+    let membership = member_record(auth_state, ctx, &api_key.issuing_user_id).await?;
+    take_membership(ctx, membership);
     Ok(())
 }
 
-/// `user_id`'s role in the caller's tenant, or the response refusing them.
-async fn member_role(
+/// The caller's role from their member record, and the name and email they
+/// accepted their invitation with: a token rarely carries those, and the record
+/// holds the ones the identity provider verified. What the record lacks, the
+/// token's claims still say.
+fn take_membership(ctx: &mut AuthContext, membership: crate::members::Membership) {
+    ctx.role = Some(membership.role);
+    if membership.name.is_some() {
+        ctx.name = membership.name;
+    }
+    if membership.email.is_some() {
+        ctx.email = membership.email;
+    }
+}
+
+/// `user_id`'s member record in the caller's tenant, or the response refusing them.
+async fn member_record(
     auth_state: &AuthState,
     ctx: &AuthContext,
     user_id: &str,
-) -> Result<Role, Response> {
+) -> Result<crate::members::Membership, Response> {
     let started = std::time::Instant::now();
-    let found = crate::members::role_of(&auth_state.pool, &ctx.org_id, user_id).await;
+    let found = crate::members::member_of(&auth_state.pool, &ctx.org_id, user_id).await;
     crate::observability::record_membership_lookup(
         started.elapsed().as_secs_f64(),
         ctx.auth_method.as_str(),
@@ -422,7 +437,7 @@ async fn member_role(
         },
     );
     let denial = match found {
-        Ok(Some(role)) => return Ok(role),
+        Ok(Some(membership)) => return Ok(membership),
         Ok(None) => MembershipDenial::NotAMember,
         Err(error) => MembershipDenial::Unavailable(error.to_string()),
     };
@@ -553,7 +568,8 @@ async fn enforce_membership(auth_state: &AuthState, ctx: &mut AuthContext) -> Re
         return Err(denial.into_response());
     }
     let user_id = ctx.user_id.clone();
-    ctx.role = Some(member_role(auth_state, ctx, &user_id).await?);
+    let membership = member_record(auth_state, ctx, &user_id).await?;
+    take_membership(ctx, membership);
     Ok(())
 }
 
@@ -691,6 +707,24 @@ mod tests {
         let st = state(None);
         let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn the_member_record_names_the_caller_where_it_can() {
+        let mut ctx = jwt_ctx("mock|25292b", None);
+        ctx.email = Some("token@acme.test".into());
+        take_membership(
+            &mut ctx,
+            crate::members::Membership {
+                role: Role::Viewer,
+                email: None,
+                name: Some("Lena Fischer".into()),
+            },
+        );
+        assert_eq!(ctx.role, Some(Role::Viewer));
+        assert_eq!(ctx.name.as_deref(), Some("Lena Fischer"));
+        // What the record lacks, the token still says.
+        assert_eq!(ctx.email.as_deref(), Some("token@acme.test"));
     }
 
     // --- API-key enforcement (no I/O) ---

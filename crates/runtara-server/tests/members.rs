@@ -338,3 +338,40 @@ async fn a_callers_tenants_are_their_memberships_with_names() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_member_and_their_invitations_are_named_by_the_member_record() {
+    let pool = setup_pool().await;
+    let tenant = format!("mem-n-{}", Uuid::new_v4().simple());
+    scoped(
+        tenant.clone(),
+        members::seat(
+            &pool,
+            &tenant,
+            "u_owner",
+            "owner@acme.test",
+            Some("Olga Owner"),
+            Role::Owner,
+        ),
+    )
+    .await
+    .unwrap();
+    let membership = members::member_of(&pool, &tenant, "u_owner")
+        .await
+        .unwrap()
+        .expect("a member");
+    assert_eq!(membership.role, Role::Owner);
+    assert_eq!(membership.name.as_deref(), Some("Olga Owner"));
+    assert_eq!(membership.email.as_deref(), Some("owner@acme.test"));
+
+    invite(&pool, &tenant, "u_owner", "bob@acme.test", "member")
+        .await
+        .unwrap();
+    let repo = runtara_server::api::repositories::spaces::SpaceRepository::new(pool.clone());
+    let listed = scoped(tenant.clone(), repo.list_invitations(&tenant))
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].invited_by.as_deref(), Some("u_owner"));
+    assert_eq!(listed[0].invited_by_name.as_deref(), Some("Olga Owner"));
+}

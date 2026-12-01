@@ -662,12 +662,17 @@ impl SpaceRepository {
             DateTime<Utc>,
             Option<String>,
             DateTime<Utc>,
+            Option<String>,
         );
+        // The inviter is named as their member record names them.
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, email, role, space_id, created_at, invited_by, expires_at \
-             FROM workspace_invitations \
-             WHERE org_id = $1 AND accepted_at IS NULL AND expires_at > now() \
-             ORDER BY created_at DESC, id ASC",
+            "SELECT i.id, i.email, i.role, i.space_id, i.created_at, i.invited_by, i.expires_at, \
+                    COALESCE(NULLIF(trim(m.name), ''), NULLIF(trim(m.email), '')) \
+             FROM workspace_invitations i \
+             LEFT JOIN workspace_members m \
+                 ON m.org_id = i.org_id AND m.user_id = i.invited_by \
+             WHERE i.org_id = $1 AND i.accepted_at IS NULL AND i.expires_at > now() \
+             ORDER BY i.created_at DESC, i.id ASC",
         )
         .bind(org_id)
         .fetch_all(&self.pool)
@@ -681,6 +686,7 @@ impl SpaceRepository {
                 space_id: r.3,
                 invited_at: r.4,
                 invited_by: r.5,
+                invited_by_name: r.7,
                 expires_at: r.6,
                 link: None,
                 emailed: None,
