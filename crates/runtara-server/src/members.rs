@@ -735,6 +735,75 @@ pub async fn seat(
     Ok(())
 }
 
+/// Send each new invitation's link to its email, where an SMTP relay is configured
+/// (`RUNTARA_SMTP_URL`, `RUNTARA_MAIL_FROM`). A failure is logged and the invitation stands: its
+/// link was answered to whoever invited. Answers whether each was sent, in order.
+pub async fn email_invitations(
+    pool: &PgPool,
+    tenant: &str,
+    made: &[(Invitation, String)],
+) -> Vec<bool> {
+    use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+    let (Ok(url), Ok(from)) = (
+        std::env::var("RUNTARA_SMTP_URL"),
+        std::env::var("RUNTARA_MAIL_FROM"),
+    ) else {
+        return vec![false; made.len()];
+    };
+    let transport = match AsyncSmtpTransport::<Tokio1Executor>::from_url(&url) {
+        Ok(builder) => builder.build(),
+        Err(_) => {
+            tracing::error!(
+                "RUNTARA_SMTP_URL is not a valid SMTP URL; invitations are not emailed"
+            );
+            return vec![false; made.len()];
+        }
+    };
+    let Ok(from) = from.parse::<lettre::message::Mailbox>() else {
+        tracing::error!("RUNTARA_MAIL_FROM is not an address; invitations are not emailed");
+        return vec![false; made.len()];
+    };
+    let tenant_name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM workspaces WHERE org_id = $1")
+            .bind(tenant)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten();
+    let tenant_name = tenant_name.unwrap_or_else(|| tenant.to_owned());
+    let mut sent = Vec::with_capacity(made.len());
+    for (invitation, token) in made {
+        let message = invitation.email.parse().ok().and_then(|to| {
+            Message::builder()
+                .from(from.clone())
+                .to(to)
+                .subject(format!("You're invited to {tenant_name} on Runtara"))
+                .body(format!(
+                    "You are invited to join {tenant_name} on Runtara as {role}.\n\n\
+                     Accept the invitation, signed in as {email}:\n{link}\n\n\
+                     The link works until {expires}. If you did not expect this, ignore it.\n",
+                    role = invitation.role.as_str(),
+                    email = invitation.email,
+                    link = accept_link(tenant, token),
+                    expires = invitation.expires_at.format("%Y-%m-%d %H:%M UTC"),
+                ))
+                .ok()
+        });
+        let ok = match message {
+            Some(message) => match transport.send(message).await {
+                Ok(_) => true,
+                Err(error) => {
+                    tracing::warn!(tenant_id = %tenant, invitation = %invitation.id, %error, "an invitation was not emailed");
+                    false
+                }
+            },
+            None => false,
+        };
+        sent.push(ok);
+    }
+    sent
+}
+
 /// What the caller's identity provider vouches for, asked of its `userinfo` endpoint with the
 /// bearer token the caller presented. Read by the engine itself: who accepts an invitation is
 /// never the API's word.

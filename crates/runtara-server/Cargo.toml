@@ -303,6 +303,8 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 hex = "0.4"
 rand = "0.8"
+# Invitation email over any SMTP relay (RUNTARA_SMTP_URL).
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "tokio1-rustls-tls"] }
 # Unified diffs of workflow sources (MIT/Apache-2.0).
 similar = "2"
 url = "2"

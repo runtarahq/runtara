@@ -1905,7 +1905,12 @@ impl Engine for LocalEngine {
         request: crate::api::dto::people::InviteRequest,
     ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError> {
         let tenant = auth.org_id.clone();
-        let (response, _made) = crate::members::invite(&self.pool, &tenant, &auth, request).await?;
+        let (mut response, made) =
+            crate::members::invite(&self.pool, &tenant, &auth, request).await?;
+        let emailed = crate::members::email_invitations(&self.pool, &tenant, &made).await;
+        for (invitation, emailed) in response.invitations.iter_mut().zip(emailed) {
+            invitation.emailed = Some(emailed);
+        }
         Ok(response)
     }
 
