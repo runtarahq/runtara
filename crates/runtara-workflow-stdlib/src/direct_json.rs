@@ -20,7 +20,6 @@ use crate::agent_input_validation::{
     AgentInputMissingReason, AgentInputValidationError, MissingAgentInput,
 };
 use crate::reference_path::{self, array_index, is_array_index_token};
-use crate::switch_helpers::process_switch_output;
 use crate::template::{CompiledTemplate, render_template};
 use runtara_dsl::condition_eval::{
     contains, is_empty, is_truthy, length, ordering, value_in, values_equal,
@@ -422,9 +421,6 @@ pub struct DirectJsonManifest {
     conditions: BTreeMap<u32, DirectJsonCondition>,
     splits: BTreeMap<u32, DirectJsonSplit>,
     whiles: BTreeMap<u32, DirectJsonWhile>,
-    filters: BTreeMap<u32, DirectJsonFilter>,
-    switches: BTreeMap<u32, DirectJsonSwitch>,
-    group_bys: BTreeMap<u32, DirectJsonGroupBy>,
     /// Variables declared on nested graphs (Split/While bodies, onWait), as
     /// values, keyed by the graph's `_manifest_graph_path`.
     nested_variables: BTreeMap<String, Map<String, Value>>,
@@ -513,9 +509,6 @@ impl DirectJsonManifest {
             conditions: collections.conditions,
             splits: collections.splits,
             whiles: collections.whiles,
-            filters: collections.filters,
-            switches: collections.switches,
-            group_bys: collections.group_bys,
             nested_variables: collections.nested_variables,
             delays: collections.delays,
             logs: collections.logs,
@@ -645,17 +638,6 @@ impl DirectJsonManifest {
         );
         serde_json::to_vec(&Value::Object(steps))
             .map_err(|err| format!("failed to serialize conditional-output steps context: {err}"))
-    }
-
-    /// Execute a manifest routing Switch config and return the selected route.
-    pub fn process_switch(&self, switch_id: u32, source: &[u8]) -> Result<String, String> {
-        let source: Value = serde_json::from_slice(source)
-            .map_err(|err| format!("failed to parse process-switch source: {err}"))?;
-        let switch = self
-            .switches
-            .get(&switch_id)
-            .ok_or_else(|| format!("unknown direct Switch id {switch_id}"))?;
-        apply_switch(&switch.value, &source).map(|result| result.route)
     }
 
     /// Resolve and normalize a Split step's iteration items.
@@ -1230,80 +1212,6 @@ impl DirectJsonManifest {
             .map_err(|err| format!("failed to serialize While steps context: {err}"))
     }
 
-    /// Execute a manifest Filter config and return an updated steps context.
-    pub fn filter(&self, filter_id: u32, source: &[u8]) -> Result<Vec<u8>, String> {
-        let source: Value = serde_json::from_slice(source)
-            .map_err(|err| format!("failed to parse filter source: {err}"))?;
-        let filter = self
-            .filters
-            .get(&filter_id)
-            .ok_or_else(|| format!("unknown direct Filter id {filter_id}"))?;
-        let input = filter
-            .value
-            .get("value")
-            .ok_or_else(|| "Filter config missing value".to_string())
-            .and_then(|value| apply_mapping_value(value, &source))?;
-        let condition_raw = filter
-            .value
-            .get("condition")
-            .ok_or_else(|| "Filter config missing condition".to_string())?;
-        let condition = self.compiled_condition(&format!("f{filter_id}"), condition_raw);
-        let output = apply_filter_compiled(input, &condition, &source)?;
-        let steps = insert_step_output(
-            &source,
-            &filter.step_id,
-            filter.name.as_deref(),
-            "Filter",
-            output,
-            None,
-        );
-        serde_json::to_vec(&Value::Object(steps))
-            .map_err(|err| format!("failed to serialize filter steps context: {err}"))
-    }
-
-    /// Execute a manifest value Switch config and return an updated steps context.
-    pub fn value_switch(&self, switch_id: u32, source: &[u8]) -> Result<Vec<u8>, String> {
-        let source: Value = serde_json::from_slice(source)
-            .map_err(|err| format!("failed to parse value-switch source: {err}"))?;
-        let switch = self
-            .switches
-            .get(&switch_id)
-            .ok_or_else(|| format!("unknown direct Switch id {switch_id}"))?;
-        let result = apply_switch(&switch.value, &source)?;
-        let route = switch_is_routing(&switch.value).then_some(result.route.as_str());
-        let steps = insert_step_output(
-            &source,
-            &switch.step_id,
-            switch.name.as_deref(),
-            "Switch",
-            result.output,
-            route,
-        );
-        serde_json::to_vec(&Value::Object(steps))
-            .map_err(|err| format!("failed to serialize value-switch steps context: {err}"))
-    }
-
-    /// Execute a manifest GroupBy config and return an updated steps context.
-    pub fn group_by(&self, group_id: u32, source: &[u8]) -> Result<Vec<u8>, String> {
-        let source: Value = serde_json::from_slice(source)
-            .map_err(|err| format!("failed to parse group-by source: {err}"))?;
-        let group_by = self
-            .group_bys
-            .get(&group_id)
-            .ok_or_else(|| format!("unknown direct GroupBy id {group_id}"))?;
-        let output = apply_group_by(&group_by.value, &source)?;
-        let steps = insert_step_output(
-            &source,
-            &group_by.step_id,
-            group_by.name.as_deref(),
-            "GroupBy",
-            output,
-            None,
-        );
-        serde_json::to_vec(&Value::Object(steps))
-            .map_err(|err| format!("failed to serialize group-by steps context: {err}"))
-    }
-
     /// Resolve a Delay duration mapping to milliseconds.
     pub fn delay_duration_ms(&self, delay_id: u32, source: &[u8]) -> Result<u64, String> {
         let source: Value = serde_json::from_slice(source)
@@ -1498,32 +1406,6 @@ impl DirectJsonManifest {
                 .map(|mapping| apply_input_mapping(&mapping.value, &source))
                 .transpose()?
                 .unwrap_or_else(|| Value::Object(Map::new())),
-            "Filter" => {
-                let filter = self
-                    .filter_by_step(step)
-                    .ok_or_else(|| format!("missing direct Filter config for '{}'", step.id))?;
-                filter
-                    .value
-                    .get("value")
-                    .ok_or_else(|| "Filter config missing value".to_string())
-                    .and_then(|value| apply_mapping_value(value, &source))?
-            }
-            "Switch" => {
-                let switch = self
-                    .switch_by_step(step)
-                    .ok_or_else(|| format!("missing direct Switch config for '{}'", step.id))?;
-                switch_debug_inputs(&switch.value, &source)?
-            }
-            "GroupBy" => {
-                let group_by = self
-                    .group_by_by_step(step)
-                    .ok_or_else(|| format!("missing direct GroupBy config for '{}'", step.id))?;
-                group_by
-                    .value
-                    .get("value")
-                    .ok_or_else(|| "GroupBy config missing value".to_string())
-                    .and_then(|value| apply_mapping_value(value, &source))?
-            }
             "Split" => {
                 let split = self
                     .split_by_step(step)
@@ -3907,40 +3789,6 @@ impl DirectJsonManifest {
                     condition.cloned(),
                 ))
             }
-            "Filter" => {
-                let filter = self
-                    .filter_by_step(step)
-                    .ok_or_else(|| format!("missing direct Filter config for '{}'", step.id))?;
-                // Tolerate an unresolvable input (see the Agent arm): the failing
-                // step's start must still emit so the resolution failure can be
-                // attributed to it; show null inputs, the error rides the end.
-                let input = filter
-                    .value
-                    .get("value")
-                    .and_then(|value| apply_mapping_value(value, source).ok())
-                    .unwrap_or(Value::Null);
-                Ok((input, filter.value.get("condition").cloned()))
-            }
-            "Switch" => {
-                let switch = self
-                    .switch_by_step(step)
-                    .ok_or_else(|| format!("missing direct Switch config for '{}'", step.id))?;
-                Ok((
-                    switch_debug_inputs(&switch.value, source).unwrap_or(Value::Null),
-                    Some(switch.value.clone()),
-                ))
-            }
-            "GroupBy" => {
-                let group_by = self
-                    .group_by_by_step(step)
-                    .ok_or_else(|| format!("missing direct GroupBy config for '{}'", step.id))?;
-                let input = group_by
-                    .value
-                    .get("value")
-                    .and_then(|value| apply_mapping_value(value, source).ok())
-                    .unwrap_or(Value::Null);
-                Ok((input, None))
-            }
             "Delay" => {
                 let delay = self
                     .delay_by_step(step)
@@ -4118,60 +3966,6 @@ impl DirectJsonManifest {
                 Ok(step_output_envelope(
                     step,
                     serde_json::json!({ "result": result }),
-                    None,
-                ))
-            }
-            // Filter/Switch/GroupBy persist their output to `steps.<id>` during
-            // execution (via `insert_step_output`), and the emitter now rebuilds
-            // source before the debug-end event — so read that stored envelope
-            // instead of recomputing the step. Recomputing made these steps run a
-            // second time under track-events (~doubling cost for collection-heavy
-            // steps like a Filter over a large array). The recompute stays as a
-            // fallback for paths where the stored output isn't in scope (e.g. a
-            // pre-execution breakpoint).
-            "Filter" => {
-                if let Some(stored) = source
-                    .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
-                    .cloned()
-                {
-                    return Ok(stored);
-                }
-                let filter = self
-                    .filter_by_step(step)
-                    .ok_or_else(|| format!("missing direct Filter config for '{}'", step.id))?;
-                Ok(step_output_envelope(
-                    step,
-                    apply_filter(&filter.value, source)?,
-                    None,
-                ))
-            }
-            "Switch" => {
-                if let Some(stored) = source
-                    .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
-                    .cloned()
-                {
-                    return Ok(stored);
-                }
-                let switch = self
-                    .switch_by_step(step)
-                    .ok_or_else(|| format!("missing direct Switch config for '{}'", step.id))?;
-                let result = apply_switch(&switch.value, source)?;
-                let route = switch_is_routing(&switch.value).then_some(result.route.as_str());
-                Ok(step_output_envelope(step, result.output, route))
-            }
-            "GroupBy" => {
-                if let Some(stored) = source
-                    .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
-                    .cloned()
-                {
-                    return Ok(stored);
-                }
-                let group_by = self
-                    .group_by_by_step(step)
-                    .ok_or_else(|| format!("missing direct GroupBy config for '{}'", step.id))?;
-                Ok(step_output_envelope(
-                    step,
-                    apply_group_by(&group_by.value, source)?,
                     None,
                 ))
             }
@@ -4593,24 +4387,12 @@ impl DirectJsonManifest {
             .map(|item| &item.value)
     }
 
-    fn filter_by_step(&self, step: &DirectJsonStep) -> Option<&DirectJsonFilter> {
-        self.filters.get(step.bindings.get("filters")?)
-    }
-
     fn split_by_step(&self, step: &DirectJsonStep) -> Option<&DirectJsonSplit> {
         self.splits.get(step.bindings.get("splits")?)
     }
 
     fn while_by_step(&self, step: &DirectJsonStep) -> Option<&DirectJsonWhile> {
         self.whiles.get(step.bindings.get("whiles")?)
-    }
-
-    fn switch_by_step(&self, step: &DirectJsonStep) -> Option<&DirectJsonSwitch> {
-        self.switches.get(step.bindings.get("switches")?)
-    }
-
-    fn group_by_by_step(&self, step: &DirectJsonStep) -> Option<&DirectJsonGroupBy> {
-        self.group_bys.get(step.bindings.get("group_bys")?)
     }
 
     fn delay_by_step(&self, step: &DirectJsonStep) -> Option<&DirectJsonDelay> {
@@ -5189,9 +4971,6 @@ struct DirectJsonManifestCollections {
     conditions: BTreeMap<u32, DirectJsonCondition>,
     splits: BTreeMap<u32, DirectJsonSplit>,
     whiles: BTreeMap<u32, DirectJsonWhile>,
-    filters: BTreeMap<u32, DirectJsonFilter>,
-    switches: BTreeMap<u32, DirectJsonSwitch>,
-    group_bys: BTreeMap<u32, DirectJsonGroupBy>,
     /// Variables declared on nested graphs (Split/While bodies, onWait), as
     /// values, keyed by the graph's `_manifest_graph_path`.
     nested_variables: BTreeMap<String, Map<String, Value>>,
@@ -5237,24 +5016,6 @@ fn collect_graph_manifest(
             .entry(item.step_id.clone())
             .or_default()
             .insert("whiles".to_string(), item.id);
-    }
-    for item in &graph.filters {
-        bindings_by_step
-            .entry(item.step_id.clone())
-            .or_default()
-            .insert("filters".to_string(), item.id);
-    }
-    for item in &graph.switches {
-        bindings_by_step
-            .entry(item.step_id.clone())
-            .or_default()
-            .insert("switches".to_string(), item.id);
-    }
-    for item in &graph.group_bys {
-        bindings_by_step
-            .entry(item.step_id.clone())
-            .or_default()
-            .insert("group_bys".to_string(), item.id);
     }
     for item in &graph.delays {
         bindings_by_step
@@ -5376,54 +5137,6 @@ fn collect_graph_manifest(
             .is_some()
         {
             return Err(format!("duplicate direct While id {}", while_step.id));
-        }
-    }
-    for filter in &graph.filters {
-        if collections
-            .filters
-            .insert(
-                filter.id,
-                DirectJsonFilter {
-                    step_id: filter.step_id.clone(),
-                    name: filter.name.clone(),
-                    value: filter.value.clone(),
-                },
-            )
-            .is_some()
-        {
-            return Err(format!("duplicate direct Filter id {}", filter.id));
-        }
-    }
-    for switch in &graph.switches {
-        if collections
-            .switches
-            .insert(
-                switch.id,
-                DirectJsonSwitch {
-                    step_id: switch.step_id.clone(),
-                    name: switch.name.clone(),
-                    value: switch.value.clone(),
-                },
-            )
-            .is_some()
-        {
-            return Err(format!("duplicate direct Switch id {}", switch.id));
-        }
-    }
-    for group_by in &graph.group_bys {
-        if collections
-            .group_bys
-            .insert(
-                group_by.id,
-                DirectJsonGroupBy {
-                    step_id: group_by.step_id.clone(),
-                    name: group_by.name.clone(),
-                    value: group_by.value.clone(),
-                },
-            )
-            .is_some()
-        {
-            return Err(format!("duplicate direct GroupBy id {}", group_by.id));
         }
     }
     for delay in &graph.delays {
@@ -6213,256 +5926,6 @@ fn json_type_name(value: &Value) -> &'static str {
     }
 }
 
-fn apply_filter(config: &Value, source: &Value) -> Result<Value, String> {
-    let input = config
-        .get("value")
-        .ok_or_else(|| "Filter config missing value".to_string())
-        .and_then(|value| apply_mapping_value(value, source))?;
-    let condition = config
-        .get("condition")
-        .ok_or_else(|| "Filter config missing condition".to_string())?;
-    apply_filter_compiled(input, &compile_condition(condition), source)
-}
-
-/// Filter a pre-resolved `input` array with a pre-compiled condition. The hot
-/// path: `manifest.filter` passes the run-cached compiled condition so the
-/// condition is compiled once per run, not re-walked/re-parsed per element.
-fn apply_filter_compiled(
-    input: Value,
-    condition: &CompiledCondition,
-    source: &Value,
-) -> Result<Value, String> {
-    // Consume the resolved input array (no clone) and reuse one scope object
-    // across elements, MOVING each item into `scope["item"]` rather than cloning
-    // it — the condition only borrows `item.*`, so a per-element clone of the
-    // whole element (potentially a large record) is pure waste. Matched items
-    // are moved back out via `Value::take`.
-    let items = match input {
-        Value::Array(items) => items,
-        _ => Vec::new(),
-    };
-    let mut scope = source.clone();
-    if !scope.is_object() {
-        return Err("filter source must be a JSON object".to_string());
-    }
-
-    let mut filtered = Vec::new();
-    for item in items {
-        scope
-            .as_object_mut()
-            .expect("filter source was checked as object")
-            .insert("item".to_string(), item);
-        if condition.eval(&scope)? {
-            let matched = scope
-                .as_object_mut()
-                .and_then(|obj| obj.get_mut("item"))
-                .map(Value::take)
-                .unwrap_or(Value::Null);
-            filtered.push(matched);
-        }
-    }
-
-    Ok(serde_json::json!({
-        "items": filtered,
-        "count": filtered.len(),
-    }))
-}
-
-#[derive(Debug, Clone)]
-struct DirectSwitchResult {
-    output: Value,
-    route: String,
-}
-
-fn apply_switch(config: &Value, source: &Value) -> Result<DirectSwitchResult, String> {
-    let Some(switch_value) = config.get("value") else {
-        let default = config
-            .get("default")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new()));
-        return Ok(DirectSwitchResult {
-            output: process_switch_output(&default, source)?,
-            route: "default".to_string(),
-        });
-    };
-
-    if let Some(cases) = config.get("cases").and_then(Value::as_array) {
-        for case in cases {
-            // Desugar (BETWEEN/RANGE/array-EQ) then evaluate via the compiled
-            // path. Switch is a per-step (cold) site, so the condition is
-            // compiled per call rather than cached — cheap, and keeps all
-            // condition evaluation on one evaluator.
-            let condition = switch_case_condition(switch_value, case)?;
-            if compile_condition(&condition).eval(source)? {
-                let output = case
-                    .get("output")
-                    .ok_or_else(|| "Switch case missing output".to_string())?;
-                return Ok(DirectSwitchResult {
-                    output: process_switch_output(output, source)?,
-                    route: case
-                        .get("route")
-                        .and_then(Value::as_str)
-                        .unwrap_or("default")
-                        .to_string(),
-                });
-            }
-        }
-    }
-
-    let default = config
-        .get("default")
-        .cloned()
-        .unwrap_or_else(|| Value::Object(Map::new()));
-    Ok(DirectSwitchResult {
-        output: process_switch_output(&default, source)?,
-        route: "default".to_string(),
-    })
-}
-
-fn switch_is_routing(config: &Value) -> bool {
-    config
-        .get("cases")
-        .and_then(Value::as_array)
-        .is_some_and(|cases| cases.iter().any(|case| case.get("route").is_some()))
-}
-
-fn switch_case_condition(switch_value: &Value, case: &Value) -> Result<Value, String> {
-    let match_type = case
-        .get("matchType")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "Switch case missing matchType".to_string())?;
-    let match_value = case.get("match").cloned().unwrap_or(Value::Null);
-    let right = serde_json::json!({
-        "valueType": "immediate",
-        "value": match_value,
-    });
-
-    match match_type {
-        "EQ" if case.get("match").is_some_and(Value::is_array) => {
-            Ok(binary_condition("IN", switch_value.clone(), right))
-        }
-        "EQ" | "NE" | "GT" | "GTE" | "LT" | "LTE" | "STARTS_WITH" | "ENDS_WITH" | "CONTAINS"
-        | "IN" | "NOT_IN" => Ok(binary_condition(match_type, switch_value.clone(), right)),
-        "IS_DEFINED" | "IS_EMPTY" | "IS_NOT_EMPTY" => {
-            Ok(unary_condition(match_type, switch_value.clone()))
-        }
-        "BETWEEN" => Ok(build_between_condition(switch_value, &match_value)),
-        "RANGE" => Ok(build_range_condition(switch_value, &match_value)),
-        other => Err(format!("unsupported Switch matchType '{other}'")),
-    }
-}
-
-fn binary_condition(op: &str, left: Value, right: Value) -> Value {
-    serde_json::json!({
-        "type": "operation",
-        "op": op,
-        "arguments": [left, right],
-    })
-}
-
-fn unary_condition(op: &str, value: Value) -> Value {
-    serde_json::json!({
-        "type": "operation",
-        "op": op,
-        "arguments": [value],
-    })
-}
-
-fn value_condition(value: bool) -> Value {
-    serde_json::json!({
-        "type": "value",
-        "valueType": "immediate",
-        "value": value,
-    })
-}
-
-fn build_between_condition(switch_value: &Value, match_value: &Value) -> Value {
-    let Some(bounds) = match_value.as_array().filter(|bounds| bounds.len() >= 2) else {
-        return value_condition(false);
-    };
-
-    serde_json::json!({
-        "type": "operation",
-        "op": "AND",
-        "arguments": [
-            binary_condition(
-                "GTE",
-                switch_value.clone(),
-                serde_json::json!({ "valueType": "immediate", "value": bounds[0].clone() }),
-            ),
-            binary_condition(
-                "LTE",
-                switch_value.clone(),
-                serde_json::json!({ "valueType": "immediate", "value": bounds[1].clone() }),
-            ),
-        ],
-    })
-}
-
-fn build_range_condition(switch_value: &Value, match_value: &Value) -> Value {
-    let Some(bounds) = match_value.as_object() else {
-        return value_condition(true);
-    };
-
-    let mut conditions = Vec::new();
-    for (key, op) in [("gte", "GTE"), ("gt", "GT"), ("lte", "LTE"), ("lt", "LT")] {
-        if let Some(value) = bounds.get(key) {
-            conditions.push(binary_condition(
-                op,
-                switch_value.clone(),
-                serde_json::json!({ "valueType": "immediate", "value": value.clone() }),
-            ));
-        }
-    }
-
-    match conditions.len() {
-        0 => value_condition(true),
-        1 => conditions.remove(0),
-        _ => serde_json::json!({
-            "type": "operation",
-            "op": "AND",
-            "arguments": conditions,
-        }),
-    }
-}
-
-fn apply_group_by(config: &Value, source: &Value) -> Result<Value, String> {
-    let input = config
-        .get("value")
-        .ok_or_else(|| "GroupBy config missing value".to_string())
-        .and_then(|value| apply_mapping_value(value, source))?;
-    let items = input.as_array().cloned().unwrap_or_default();
-    let key = config
-        .get("key")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "GroupBy config missing key".to_string())?;
-    let pointer = reference_path::to_json_pointer(key);
-
-    let mut groups = BTreeMap::<String, Vec<Value>>::new();
-    let mut counts = BTreeMap::<String, usize>::new();
-    if let Some(expected_keys) = config.get("expectedKeys").and_then(Value::as_array) {
-        for key in expected_keys.iter().filter_map(Value::as_str) {
-            groups.entry(key.to_string()).or_default();
-            counts.entry(key.to_string()).or_insert(0);
-        }
-    }
-
-    for item in items {
-        let key = item.pointer(&pointer).cloned().unwrap_or(Value::Null);
-        let key = group_key_string(&key);
-        groups.entry(key.clone()).or_default().push(item);
-        *counts.entry(key).or_insert(0) += 1;
-    }
-
-    Ok(serde_json::json!({
-        "groups": groups,
-        "counts": counts,
-        "totalGroups": groups.len(),
-        // Deprecated spelling, kept until DSL 4.0 (W093).
-        "total_groups": groups.len(),
-    }))
-}
-
 #[derive(Debug, Clone)]
 struct DirectLogResult {
     level: String,
@@ -6909,31 +6372,6 @@ fn ai_memory_compaction_summary(history: &[Value]) -> Value {
         .and_then(|text| text.strip_prefix(MARKER))
         .map(|summary| Value::String(summary.to_string()))
         .unwrap_or(Value::Null)
-}
-
-fn switch_debug_inputs(config: &Value, source: &Value) -> Result<Value, String> {
-    let value = config
-        .get("value")
-        .map(|value| apply_mapping_value(value, source))
-        .transpose()?
-        .unwrap_or(Value::Null);
-    let mut inputs = Map::new();
-    inputs.insert("value".to_string(), value);
-    inputs.insert(
-        "cases".to_string(),
-        config
-            .get("cases")
-            .cloned()
-            .unwrap_or_else(|| Value::Array(Vec::new())),
-    );
-    inputs.insert(
-        "default".to_string(),
-        config
-            .get("default")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Map::new())),
-    );
-    Ok(Value::Object(inputs))
 }
 
 fn step_output_envelope(step: &DirectJsonStep, output: Value, route: Option<&str>) -> Value {
@@ -7622,16 +7060,6 @@ fn wait_step_value(step: &DirectJsonStep, signal_id: &str, signal_payload: Value
         "signal_id": signal_id,
         "outputs": signal_payload,
     })
-}
-
-fn group_key_string(value: &Value) -> String {
-    match value {
-        Value::String(value) => value.clone(),
-        Value::Number(value) => value.to_string(),
-        Value::Bool(value) => value.to_string(),
-        Value::Null => "_null".to_string(),
-        other => serde_json::to_string(other).unwrap_or_else(|_| "_invalid".to_string()),
-    }
 }
 
 fn eval_condition_expression(expr: &Value, source: &Value) -> Result<bool, String> {
@@ -9065,12 +8493,6 @@ struct GraphWire {
     #[serde(default)]
     whiles: Vec<WhileWire>,
     #[serde(default)]
-    filters: Vec<FilterWire>,
-    #[serde(default)]
-    switches: Vec<SwitchWire>,
-    #[serde(default)]
-    group_bys: Vec<GroupByWire>,
-    #[serde(default)]
     delays: Vec<DelayWire>,
     #[serde(default)]
     logs: Vec<LogWire>,
@@ -9146,36 +8568,6 @@ struct WhileWire {
     name: Option<String>,
     value: Value,
     condition: Value,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FilterWire {
-    id: u32,
-    step_id: String,
-    #[serde(default)]
-    name: Option<String>,
-    value: Value,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SwitchWire {
-    id: u32,
-    step_id: String,
-    #[serde(default)]
-    name: Option<String>,
-    value: Value,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct GroupByWire {
-    id: u32,
-    step_id: String,
-    #[serde(default)]
-    name: Option<String>,
-    value: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -9276,27 +8668,6 @@ struct DirectJsonChildWorkflow {
     workflow_id: String,
     variables: Value,
     input_schema: Value,
-}
-
-#[derive(Debug, Clone)]
-struct DirectJsonFilter {
-    step_id: String,
-    name: Option<String>,
-    value: Value,
-}
-
-#[derive(Debug, Clone)]
-struct DirectJsonSwitch {
-    step_id: String,
-    name: Option<String>,
-    value: Value,
-}
-
-#[derive(Debug, Clone)]
-struct DirectJsonGroupBy {
-    step_id: String,
-    name: Option<String>,
-    value: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -10011,23 +9382,6 @@ mod tests {
         .expect("manifest json")
     }
 
-    fn filter_manifest(config: Value) -> Vec<u8> {
-        serde_json::to_vec(&json!({
-            "graph": {
-                "filters": [{
-                    "id": 0,
-                    "stepId": "filter",
-                    "name": "Filter Active Items",
-                    "stepType": "Filter",
-                    "purpose": "filter.config",
-                    "value": config
-                }],
-                "steps": []
-            }
-        }))
-        .expect("manifest json")
-    }
-
     fn split_manifest(config: Value) -> Vec<u8> {
         split_manifest_with_schemas(config, json!({}), json!({}))
     }
@@ -10087,40 +9441,6 @@ mod tests {
                         "name": "Counter Loop"
                     }
                 }]
-            }
-        }))
-        .expect("manifest json")
-    }
-
-    fn switch_manifest(config: Value) -> Vec<u8> {
-        serde_json::to_vec(&json!({
-            "graph": {
-                "switches": [{
-                    "id": 0,
-                    "stepId": "switch",
-                    "name": "Classify Status",
-                    "stepType": "Switch",
-                    "purpose": "switch.config",
-                    "value": config
-                }],
-                "steps": []
-            }
-        }))
-        .expect("manifest json")
-    }
-
-    fn group_by_manifest(config: Value) -> Vec<u8> {
-        serde_json::to_vec(&json!({
-            "graph": {
-                "groupBys": [{
-                    "id": 0,
-                    "stepId": "group",
-                    "name": "Group by Status",
-                    "stepType": "GroupBy",
-                    "purpose": "groupBy.config",
-                    "value": config
-                }],
-                "steps": []
             }
         }))
         .expect("manifest json")
@@ -12419,440 +11739,6 @@ mod tests {
     }
 
     #[test]
-    fn filter_keeps_items_matching_condition() {
-        let manifest = DirectJsonManifest::parse(&filter_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.items" },
-            "condition": {
-                "type": "operation",
-                "op": "EQ",
-                "arguments": [
-                    { "valueType": "reference", "value": "item.status" },
-                    { "valueType": "immediate", "value": "active" }
-                ]
-            }
-        })))
-        .expect("manifest");
-        let source = build_source(
-            br#"{"items":[{"id":1,"status":"active"},{"id":2,"status":"failed"},{"id":3,"status":"active"}]}"#,
-            b"{}",
-            b"{}",
-        )
-        .expect("source");
-
-        let steps = manifest.filter(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["filter"]["outputs"];
-
-        assert_eq!(output["count"], json!(2));
-        assert_eq!(output["items"][0]["id"], json!(1));
-        assert_eq!(output["items"][1]["id"], json!(3));
-        assert_eq!(steps["filter"]["stepName"], json!("Filter Active Items"));
-        assert_eq!(steps["filter"]["stepType"], json!("Filter"));
-    }
-
-    #[test]
-    fn filter_supports_nested_boolean_conditions() {
-        let manifest = DirectJsonManifest::parse(&filter_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.users" },
-            "condition": {
-                "type": "operation",
-                "op": "OR",
-                "arguments": [
-                    {
-                        "type": "operation",
-                        "op": "AND",
-                        "arguments": [
-                            {
-                                "type": "operation",
-                                "op": "EQ",
-                                "arguments": [
-                                    { "valueType": "reference", "value": "item.status" },
-                                    { "valueType": "immediate", "value": "active" }
-                                ]
-                            },
-                            {
-                                "type": "operation",
-                                "op": "GT",
-                                "arguments": [
-                                    { "valueType": "reference", "value": "item.age" },
-                                    { "valueType": "immediate", "value": 18 }
-                                ]
-                            }
-                        ]
-                    },
-                    {
-                        "type": "operation",
-                        "op": "EQ",
-                        "arguments": [
-                            { "valueType": "reference", "value": "item.role" },
-                            { "valueType": "immediate", "value": "admin" }
-                        ]
-                    }
-                ]
-            }
-        })))
-        .expect("manifest");
-        let source = build_source(
-            br#"{"users":[{"id":1,"status":"active","age":19,"role":"user"},{"id":2,"status":"active","age":17,"role":"user"},{"id":3,"status":"disabled","age":15,"role":"admin"}]}"#,
-            b"{}",
-            b"{}",
-        )
-        .expect("source");
-
-        let steps = manifest.filter(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["filter"]["outputs"];
-
-        assert_eq!(output["count"], json!(2));
-        assert_eq!(output["items"][0]["id"], json!(1));
-        assert_eq!(output["items"][1]["id"], json!(3));
-    }
-
-    #[test]
-    fn filter_treats_non_array_input_as_empty_array() {
-        let manifest = DirectJsonManifest::parse(&filter_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.items" },
-            "condition": {
-                "type": "operation",
-                "op": "EQ",
-                "arguments": [
-                    { "valueType": "reference", "value": "item.status" },
-                    { "valueType": "immediate", "value": "active" }
-                ]
-            }
-        })))
-        .expect("manifest");
-        let source =
-            build_source(br#"{"items":{"status":"active"}}"#, b"{}", b"{}").expect("source");
-
-        let steps = manifest.filter(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["filter"]["outputs"];
-
-        assert_eq!(output["count"], json!(0));
-        assert_eq!(output["items"], json!([]));
-    }
-
-    #[test]
-    fn value_switch_selects_first_matching_case() {
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [
-                {
-                    "matchType": "EQ",
-                    "match": "active",
-                    "output": {
-                        "bucket": { "valueType": "immediate", "value": "ready" },
-                        "echo": { "valueType": "reference", "value": "data.status" }
-                    }
-                },
-                {
-                    "matchType": "EQ",
-                    "match": ["active", "retry"],
-                    "output": { "bucket": "array-match" }
-                }
-            ],
-            "default": { "bucket": "other" }
-        })))
-        .expect("manifest");
-        let source = build_source(br#"{"status":"active"}"#, b"{}", b"{}").expect("source");
-
-        let steps = manifest.value_switch(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["switch"]["outputs"];
-
-        assert_eq!(output, &json!({ "bucket": "ready", "echo": "active" }));
-        assert_eq!(steps["switch"]["stepName"], json!("Classify Status"));
-        assert_eq!(steps["switch"]["stepType"], json!("Switch"));
-        assert!(steps["switch"].get("route").is_none());
-    }
-
-    #[test]
-    fn value_switch_supports_array_match_and_default() {
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [
-                {
-                    "matchType": "EQ",
-                    "match": ["queued", "retry"],
-                    "output": { "bucket": "pending" }
-                }
-            ],
-            "default": { "bucket": "other" }
-        })))
-        .expect("manifest");
-        let queued = build_source(br#"{"status":"queued"}"#, b"{}", b"{}").expect("source");
-        let unknown = build_source(br#"{"status":"done"}"#, b"{}", b"{}").expect("source");
-
-        let queued_steps = manifest.value_switch(0, &queued).expect("queued steps");
-        let queued_steps: Value = serde_json::from_slice(&queued_steps).expect("queued json");
-        assert_eq!(
-            queued_steps["switch"]["outputs"],
-            json!({ "bucket": "pending" })
-        );
-
-        let unknown_steps = manifest.value_switch(0, &unknown).expect("unknown steps");
-        let unknown_steps: Value = serde_json::from_slice(&unknown_steps).expect("unknown json");
-        assert_eq!(
-            unknown_steps["switch"]["outputs"],
-            json!({ "bucket": "other" })
-        );
-    }
-
-    #[test]
-    fn value_switch_supports_between_and_range_cases() {
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.score" },
-            "cases": [
-                {
-                    "matchType": "BETWEEN",
-                    "match": [80, 100],
-                    "output": { "grade": "high" }
-                },
-                {
-                    "matchType": "RANGE",
-                    "match": { "gte": 50, "lt": 80 },
-                    "output": { "grade": "mid" }
-                }
-            ],
-            "default": { "grade": "low" }
-        })))
-        .expect("manifest");
-
-        for (input, expected) in [
-            (br#"{"score":90}"#.as_slice(), json!({ "grade": "high" })),
-            (br#"{"score":65}"#.as_slice(), json!({ "grade": "mid" })),
-            (br#"{"score":20}"#.as_slice(), json!({ "grade": "low" })),
-        ] {
-            let source = build_source(input, b"{}", b"{}").expect("source");
-            let steps = manifest.value_switch(0, &source).expect("steps context");
-            let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-            assert_eq!(steps["switch"]["outputs"], expected);
-        }
-    }
-
-    #[test]
-    fn routing_switch_returns_route_and_records_route_in_steps_context() {
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [
-                {
-                    "matchType": "EQ",
-                    "match": "active",
-                    "output": {
-                        "bucket": { "valueType": "immediate", "value": "ready" },
-                        "echo": { "valueType": "reference", "value": "data.status" }
-                    },
-                    "route": "active"
-                },
-                {
-                    "matchType": "EQ",
-                    "match": ["queued", "retry"],
-                    "output": { "bucket": "pending" },
-                    "route": "pending"
-                }
-            ],
-            "default": { "bucket": "other" }
-        })))
-        .expect("manifest");
-        let source = build_source(br#"{"status":"active"}"#, b"{}", b"{}").expect("source");
-
-        let route = manifest.process_switch(0, &source).expect("switch route");
-        let steps = manifest.value_switch(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-
-        assert_eq!(route, "active");
-        assert_eq!(
-            steps["switch"]["outputs"],
-            json!({ "bucket": "ready", "echo": "active" })
-        );
-        assert_eq!(steps["switch"]["route"], json!("active"));
-    }
-
-    #[test]
-    fn routing_switch_default_route_is_recorded() {
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [
-                {
-                    "matchType": "EQ",
-                    "match": "active",
-                    "output": { "bucket": "ready" },
-                    "route": "active"
-                }
-            ],
-            "default": { "bucket": "other" }
-        })))
-        .expect("manifest");
-        let source = build_source(br#"{"status":"done"}"#, b"{}", b"{}").expect("source");
-
-        let route = manifest.process_switch(0, &source).expect("switch route");
-        let steps = manifest.value_switch(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-
-        assert_eq!(route, "default");
-        assert_eq!(steps["switch"]["outputs"], json!({ "bucket": "other" }));
-        assert_eq!(steps["switch"]["route"], json!("default"));
-    }
-
-    /// Case and default outputs resolve references through the shared resolver:
-    /// the bracket form the reference picker writes resolves like the dotted
-    /// form, including into a step output large enough to be interned.
-    #[test]
-    fn value_switch_output_references_resolve_bracket_paths_into_interned_steps() {
-        reset_value_store();
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [
-                {
-                    "matchType": "EQ",
-                    "match": "active",
-                    "output": {
-                        "dotted": { "valueType": "reference", "value": "steps.fetch.outputs.q" },
-                        "bracket": { "valueType": "reference", "value": "steps['fetch'].outputs.q" },
-                        "missing": {
-                            "valueType": "reference",
-                            "value": "steps['fetch'].outputs.nope",
-                            "default": "fallback"
-                        }
-                    }
-                }
-            ],
-            "default": {
-                "fromDefault": { "valueType": "reference", "value": r#"steps["fetch"].outputs.q"# }
-            }
-        })))
-        .expect("manifest");
-        let steps = serde_json::to_vec(&json!({
-            "fetch": { "outputs": { "q": "found", "blob": "x".repeat(20 * 1024) } }
-        }))
-        .unwrap();
-
-        let active = build_source(br#"{"status":"active"}"#, b"{}", &steps).expect("source");
-        let active_source: Value = serde_json::from_slice(&active).unwrap();
-        assert!(
-            wfref_id(&active_source["steps"]["fetch"]).is_some(),
-            "the large step output must be interned for this test to cover handles"
-        );
-        let result = manifest.value_switch(0, &active).expect("steps context");
-        let result: Value = serde_json::from_slice(&result).expect("steps json");
-        assert_eq!(
-            result["switch"]["outputs"],
-            json!({ "dotted": "found", "bracket": "found", "missing": "fallback" })
-        );
-
-        let other = build_source(br#"{"status":"done"}"#, b"{}", &steps).expect("source");
-        let result = manifest.value_switch(0, &other).expect("steps context");
-        let result: Value = serde_json::from_slice(&result).expect("steps json");
-        assert_eq!(
-            result["switch"]["outputs"],
-            json!({ "fromDefault": "found" })
-        );
-    }
-
-    /// A Switch output reference with a shape mismatch fails the step like any
-    /// other mapping reference, instead of silently routing a null.
-    #[test]
-    fn switch_output_reference_shape_mismatch_fails_the_step() {
-        let manifest = DirectJsonManifest::parse(&switch_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [
-                {
-                    "matchType": "EQ",
-                    "match": "active",
-                    "output": { "valueType": "reference", "value": "data.items.first" },
-                    "route": "active"
-                }
-            ],
-            "default": { "bucket": "other" }
-        })))
-        .expect("manifest");
-        let source =
-            build_source(br#"{"status":"active","items":[1,2]}"#, b"{}", b"{}").expect("source");
-
-        let err = manifest
-            .value_switch(0, &source)
-            .expect_err("mismatched output reference");
-        assert!(err.contains("is an array with no field 'first'"), "{err}");
-        assert!(manifest.process_switch(0, &source).is_err());
-    }
-
-    #[test]
-    fn group_by_groups_items_by_simple_key() {
-        let manifest = DirectJsonManifest::parse(&group_by_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.items" },
-            "key": "status"
-        })))
-        .expect("manifest");
-        let source = build_source(
-            br#"{"items":[{"id":1,"status":"active"},{"id":2,"status":"inactive"},{"id":3,"status":"active"}]}"#,
-            b"{}",
-            b"{}",
-        )
-        .expect("source");
-
-        let steps = manifest.group_by(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["group"]["outputs"];
-
-        assert_eq!(output["counts"], json!({ "active": 2, "inactive": 1 }));
-        assert_eq!(output["total_groups"], json!(2));
-        assert_eq!(output["totalGroups"], json!(2));
-        assert_eq!(output["groups"]["active"][0]["id"], json!(1));
-        assert_eq!(output["groups"]["active"][1]["id"], json!(3));
-        assert_eq!(steps["group"]["stepName"], json!("Group by Status"));
-        assert_eq!(steps["group"]["stepType"], json!("GroupBy"));
-    }
-
-    #[test]
-    fn group_by_handles_nested_keys_null_and_expected_keys() {
-        let manifest = DirectJsonManifest::parse(&group_by_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.users" },
-            "key": "profile.role",
-            "expectedKeys": ["admin", "viewer", "missing"]
-        })))
-        .expect("manifest");
-        let source = build_source(
-            br#"{"users":[{"id":1,"profile":{"role":"admin"}},{"id":2,"profile":{"role":"viewer"}},{"id":3,"profile":{}}]}"#,
-            b"{}",
-            b"{}",
-        )
-        .expect("source");
-
-        let steps = manifest.group_by(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["group"]["outputs"];
-
-        assert_eq!(
-            output["counts"],
-            json!({ "_null": 1, "admin": 1, "missing": 0, "viewer": 1 })
-        );
-        assert_eq!(output["groups"]["missing"], json!([]));
-        assert_eq!(output["groups"]["_null"][0]["id"], json!(3));
-        assert_eq!(output["total_groups"], json!(4));
-    }
-
-    #[test]
-    fn group_by_treats_non_array_input_as_empty_array() {
-        let manifest = DirectJsonManifest::parse(&group_by_manifest(json!({
-            "value": { "valueType": "reference", "value": "data.items" },
-            "key": "status",
-            "expectedKeys": ["active"]
-        })))
-        .expect("manifest");
-        let source =
-            build_source(br#"{"items":{"status":"active"}}"#, b"{}", b"{}").expect("source");
-
-        let steps = manifest.group_by(0, &source).expect("steps context");
-        let steps: Value = serde_json::from_slice(&steps).expect("steps json");
-        let output = &steps["group"]["outputs"];
-
-        assert_eq!(output["counts"], json!({ "active": 0 }));
-        assert_eq!(output["groups"], json!({ "active": [] }));
-        assert_eq!(output["total_groups"], json!(1));
-    }
-
-    #[test]
     fn delay_resolves_duration_and_stores_generated_step_shape() {
         let manifest = DirectJsonManifest::parse(&delay_manifest(json!({
             "valueType": "reference",
@@ -13021,288 +11907,6 @@ mod tests {
         assert_eq!(event["scope_id"], json!("sc_split_2"));
         assert_eq!(event["parent_scope_id"], Value::Null);
         assert_eq!(event["loop_indices"], json!([2]));
-    }
-
-    #[test]
-    fn direct_control_breakpoint_events_use_generated_step_inputs() {
-        let source = build_source(
-            br#"{"status":"active","items":[{"status":"active"},{"status":"archived"}],"input":"hello"}"#,
-            br#"{"tenant":"t1"}"#,
-            br#"{"before":{"outputs":true}}"#,
-        )
-        .expect("source");
-
-        let cases = [
-            (
-                "Conditional",
-                "check",
-                json!({
-                    "conditions": [{
-                        "id": 0,
-                        "ownerId": "check",
-                        "ownerType": "Conditional",
-                        "purpose": "conditional.condition",
-                        "value": {
-                            "type": "operation",
-                            "op": "EQ",
-                            "arguments": [
-                                { "valueType": "reference", "value": "data.status" },
-                                { "valueType": "immediate", "value": "active" }
-                            ]
-                        }
-                    }]
-                }),
-                json!({
-                    "data": {
-                        "status": "active",
-                        "items": [
-                            { "status": "active" },
-                            { "status": "archived" }
-                        ],
-                        "input": "hello"
-                    },
-                    "variables": { "tenant": "t1" },
-                    "steps": { "before": { "outputs": true } },
-                    "workflow": {
-                        "inputs": {
-                            "data": {
-                                "status": "active",
-                                "items": [
-                                    { "status": "active" },
-                                    { "status": "archived" }
-                                ],
-                                "input": "hello"
-                            },
-                            "variables": { "tenant": "t1" }
-                        }
-                    }
-                }),
-            ),
-            (
-                "Filter",
-                "filter",
-                json!({
-                    "filters": [{
-                        "id": 0,
-                        "stepId": "filter",
-                        "name": "Filter Active Items",
-                        "stepType": "Filter",
-                        "purpose": "filter.config",
-                        "value": {
-                            "value": { "valueType": "reference", "value": "data.items" },
-                            "condition": {
-                                "type": "operation",
-                                "op": "EQ",
-                                "arguments": [
-                                    { "valueType": "reference", "value": "item.status" },
-                                    { "valueType": "immediate", "value": "active" }
-                                ]
-                            }
-                        }
-                    }]
-                }),
-                json!([
-                    { "status": "active" },
-                    { "status": "archived" }
-                ]),
-            ),
-            (
-                "Switch",
-                "switch",
-                json!({
-                    "switches": [{
-                        "id": 0,
-                        "stepId": "switch",
-                        "name": "Classify Status",
-                        "stepType": "Switch",
-                        "purpose": "switch.config",
-                        "value": {
-                            "value": { "valueType": "reference", "value": "data.status" },
-                            "cases": [{
-                                "matchType": "EQ",
-                                "match": "active",
-                                "output": { "bucket": "ready" }
-                            }],
-                            "default": { "bucket": "other" }
-                        }
-                    }]
-                }),
-                json!({
-                    "value": "active",
-                    "cases": [{
-                        "matchType": "EQ",
-                        "match": "active",
-                        "output": { "bucket": "ready" }
-                    }],
-                    "default": { "bucket": "other" }
-                }),
-            ),
-            (
-                "GroupBy",
-                "group",
-                json!({
-                    "groupBys": [{
-                        "id": 0,
-                        "stepId": "group",
-                        "name": "Group by Status",
-                        "stepType": "GroupBy",
-                        "purpose": "groupBy.config",
-                        "value": {
-                            "value": { "valueType": "reference", "value": "data.items" },
-                            "key": "status"
-                        }
-                    }]
-                }),
-                json!([
-                    { "status": "active" },
-                    { "status": "archived" }
-                ]),
-            ),
-            (
-                "Split",
-                "split",
-                json!({
-                    "splits": [{
-                        "id": 0,
-                        "stepId": "split",
-                        "name": "Split Items",
-                        "stepType": "Split",
-                        "purpose": "split.config",
-                        "value": {
-                            "value": { "valueType": "reference", "value": "data.items" },
-                            "parallelism": 2,
-                            "sequential": true,
-                            "dontStopOnFailed": true,
-                            "allowNull": true,
-                            "convertSingleValue": true,
-                            "batchSize": 10,
-                            "variables": {
-                                "tenant": { "valueType": "reference", "value": "variables.tenant" }
-                            }
-                        }
-                    }]
-                }),
-                json!({
-                    "value": [
-                        { "status": "active" },
-                        { "status": "archived" }
-                    ],
-                    "parallelism": 2,
-                    "sequential": true,
-                    "dontStopOnFailed": true,
-                    "allowNull": true,
-                    "convertSingleValue": true,
-                    "batchSize": 10,
-                    "variables": { "tenant": "t1" }
-                }),
-            ),
-            (
-                "While",
-                "loop",
-                json!({
-                    "whiles": [{
-                        "id": 0,
-                        "stepId": "loop",
-                        "name": "Loop Items",
-                        "stepType": "While",
-                        "purpose": "while.config",
-                        "value": {
-                            "maxIterations": 5
-                        },
-                        "condition": {
-                            "type": "operation",
-                            "op": "LT",
-                            "arguments": [
-                                { "valueType": "reference", "value": "loop.index" },
-                                { "valueType": "reference", "value": "data.count" }
-                            ]
-                        }
-                    }]
-                }),
-                json!({ "maxIterations": 5 }),
-            ),
-            (
-                "Log",
-                "log",
-                json!({
-                    "logs": [{
-                        "id": 0,
-                        "stepId": "log",
-                        "name": "Log Start",
-                        "stepType": "Log",
-                        "purpose": "log.config",
-                        "value": {
-                            "id": "log",
-                            "stepType": "Log",
-                            "message": "Starting workflow",
-                            "context": {
-                                "input": { "valueType": "reference", "value": "data.input" },
-                                "static": { "valueType": "immediate", "value": 42 }
-                            }
-                        }
-                    }]
-                }),
-                json!({ "input": "hello", "static": 42 }),
-            ),
-            (
-                "Error",
-                "fail",
-                json!({
-                    "errors": [{
-                        "id": 0,
-                        "stepId": "fail",
-                        "name": "Fail Fast",
-                        "stepType": "Error",
-                        "purpose": "error.config",
-                        "value": {
-                            "id": "fail",
-                            "stepType": "Error",
-                            "code": "TEMPORARY_FAILURE",
-                            "message": "Try again later",
-                            "context": {
-                                "input": { "valueType": "reference", "value": "data.input" },
-                                "static": { "valueType": "immediate", "value": 42 }
-                            }
-                        }
-                    }]
-                }),
-                json!({ "input": "hello", "static": 42 }),
-            ),
-        ];
-
-        for (step_type, step_id, collections, mut expected_inputs) in cases {
-            // build_source injects the synthetic runtime-identity variables
-            // `_instance_id`/`_tenant_id` (env unset in tests -> "unknown"), just
-            // like the generated compiler. Mirror them into the expected inputs
-            // so the comparison stays focused on the step inputs themselves. Only
-            // the build_source-shaped envelope carries them (it has a `workflow`
-            // key); a Split's breakpoint inputs are the raw step config, whose
-            // `variables` field is not a build_source variables snapshot.
-            if expected_inputs.get("workflow").is_some() {
-                for path in ["/variables", "/workflow/inputs/variables"] {
-                    if let Some(vars) = expected_inputs
-                        .pointer_mut(path)
-                        .and_then(Value::as_object_mut)
-                    {
-                        vars.insert("_instance_id".to_string(), json!("unknown"));
-                        vars.insert("_tenant_id".to_string(), json!("unknown"));
-                    }
-                }
-            }
-            let manifest =
-                DirectJsonManifest::parse(&debug_manifest(step_type, step_id, None, collections))
-                    .expect("manifest");
-            let event = manifest
-                .breakpoint_event(step_id, &source)
-                .expect("breakpoint event");
-            let event: Value = serde_json::from_slice(&event).expect("event json");
-
-            assert_eq!(
-                event["inputs"], expected_inputs,
-                "{step_type} breakpoint inputs should match generated code"
-            );
-            assert_eq!(event["step_type"], json!(step_type));
-        }
     }
 
     #[test]
@@ -16058,73 +14662,6 @@ mod tests {
         assert_eq!(end["outputs"]["outputs"], json!([{ "ok": true }]));
     }
 
-    #[test]
-    fn filter_debug_payloads_are_bounded() {
-        // Regression: a Filter over a large collection used to store the entire
-        // resolved array in the step-debug-start `inputs` (and the filtered
-        // result in the end `outputs`) verbatim — multi-MB per event, GB-scale
-        // across a loop body, which timed out the step-summaries query. Filter
-        // (and the other non-Split arms) must be bounded like Split's inputs.
-        let big: Vec<i64> = (0..1000).collect();
-        let manifest = DirectJsonManifest::parse(&debug_manifest(
-            "Filter",
-            "filter",
-            None,
-            json!({
-                "filters": [{
-                    "id": 0,
-                    "stepId": "filter",
-                    "name": "Filter Items",
-                    "stepType": "Filter",
-                    "purpose": "filter.config",
-                    "value": {
-                        "value": { "valueType": "immediate", "value": big },
-                        "condition": {
-                            "type": "operation",
-                            "op": "GT",
-                            "arguments": [
-                                { "valueType": "reference", "value": "item" },
-                                { "valueType": "immediate", "value": 0 }
-                            ]
-                        }
-                    }
-                }]
-            }),
-        ))
-        .expect("manifest");
-        let source = build_source(b"{}", b"{}", b"{}").expect("source");
-
-        let start = manifest
-            .step_debug_start("filter", &source)
-            .expect("Filter debug start should be supported");
-        let start: Value = serde_json::from_slice(&start).expect("start json");
-        // The 1000-item input array is replaced by a truncation stub, not stored.
-        assert_eq!(start["inputs"]["_truncated"], json!(true));
-        assert_eq!(start["inputs"]["_type"], json!("array"));
-        assert_eq!(start["inputs"]["_length"], json!(1000));
-        assert!(
-            start["inputs"].to_string().len() < 1024,
-            "bounded Filter inputs must be small, got {} bytes",
-            start["inputs"].to_string().len()
-        );
-
-        // Output side: bound the heavy nested `outputs` while preserving the
-        // envelope keys and the `_error` flag the status query reads.
-        let big_output = json!({
-            "stepId": "filter",
-            "stepName": "Filter Items",
-            "stepType": "Filter",
-            "outputs": (0..1000).collect::<Vec<i64>>(),
-        });
-        let bounded = bound_debug_output(big_output);
-        assert_eq!(bounded["stepType"], json!("Filter"));
-        assert_eq!(bounded["outputs"]["_truncated"], json!(true));
-        assert_eq!(bounded["outputs"]["_length"], json!(1000));
-        // A small error envelope is left intact so `_error` survives for status.
-        let err = json!({ "_error": true, "message": "boom" });
-        assert_eq!(bound_debug_output(err.clone()), err);
-    }
-
     /// `build_source` replaces a step envelope of 16 KiB or more with a `$wfref`
     /// handle. `step_debug_end` must summarise the value behind it, not record the
     /// handle, whether the handle is the whole envelope or sits inside one.
@@ -16428,108 +14965,6 @@ mod tests {
         parity(json!("not an object"), src.clone());
         // empty mapping
         parity(json!({}), src);
-    }
-
-    #[test]
-    fn filter_debug_end_reads_stored_output_without_recomputing() {
-        // After execution the Filter output is persisted at steps.find and the
-        // emitter rebuilds source before debug-end, so debug-end must return that
-        // stored envelope rather than re-running apply_filter (the recompute that
-        // doubled collection-heavy steps under track-events). Pre-populate
-        // steps.find with a SENTINEL output apply_filter could never produce.
-        let manifest = DirectJsonManifest::parse(&debug_manifest(
-            "Filter",
-            "find",
-            None,
-            json!({
-                "filters": [{
-                    "id": 0, "stepId": "find", "name": "find", "stepType": "Filter",
-                    "purpose": "filter.config",
-                    "value": {
-                        "value": { "valueType": "immediate", "value": [{"sku":"A"},{"sku":"B"}] },
-                        "condition": { "type": "operation", "op": "EQ", "arguments": [
-                            { "valueType": "reference", "value": "item.sku" },
-                            { "valueType": "immediate", "value": "A" }
-                        ]}
-                    }
-                }]
-            }),
-        ))
-        .expect("manifest");
-        let steps = serde_json::to_vec(&json!({
-            "find": { "stepId": "find", "stepName": "find", "stepType": "Filter",
-                      "outputs": { "items": [{"sentinel": true}], "count": 99 } }
-        }))
-        .unwrap();
-        let src_bytes = build_source(b"{}", b"{}", &steps).unwrap();
-        let end = manifest
-            .step_debug_end("find", &src_bytes, 0, 0)
-            .expect("debug end");
-        let end: Value = serde_json::from_slice(&end).expect("end json");
-        assert_eq!(
-            end["outputs"]["outputs"]["count"],
-            json!(99),
-            "debug-end must read the stored output, not recompute the filter"
-        );
-        assert_eq!(
-            end["outputs"]["outputs"]["items"][0]["sentinel"],
-            json!(true)
-        );
-    }
-
-    #[test]
-    #[ignore = "perf micro-benchmark; run with --ignored --nocapture"]
-    fn filter_perf_breakdown() {
-        use std::time::Instant;
-        let cfg = json!({
-            "value": { "valueType": "reference", "value": "data.items" },
-            "condition": { "type": "operation", "op": "EQ", "arguments": [
-                { "valueType": "reference", "value": "item.sku" },
-                { "valueType": "reference", "value": "data.sku" }
-            ]}
-        });
-        eprintln!(
-            "\n{:>6} {:>10} {:>10} {:>10} {:>12} {:>10}",
-            "M", "dbg_start", "filter", "dbg_end", "total/call", "per_item"
-        );
-        for m in [500usize, 1000, 2000, 4000, 8000] {
-            let items: Vec<Value> = (0..m)
-                .map(|i| json!({"sku": format!("S{i}"), "q": i}))
-                .collect();
-            let data = serde_json::to_vec(&json!({"items": items, "sku": "Sx"})).unwrap();
-            let manifest = DirectJsonManifest::parse(&debug_manifest(
-                "Filter",
-                "find",
-                None,
-                json!({
-                    "filters": [{ "id": 0, "stepId": "find", "name": "find", "stepType": "Filter",
-                        "purpose": "filter.config", "value": cfg }]
-                }),
-            ))
-            .unwrap();
-            let src_bytes = build_source(&data, b"{}", b"{}").unwrap();
-            let src: Value = serde_json::from_slice(&src_bytes).unwrap();
-            let _ = apply_filter(&cfg, &src); // warm intern arena
-            let t = Instant::now();
-            manifest.step_debug_start("find", &src_bytes).unwrap();
-            let ds = t.elapsed();
-            let t = Instant::now();
-            apply_filter(&cfg, &src).unwrap();
-            let df = t.elapsed();
-            let t = Instant::now();
-            manifest.step_debug_end("find", &src_bytes, 0, 0).unwrap();
-            let de = t.elapsed();
-            let tot = ds + df + de;
-            eprintln!(
-                "{:>6} {:>10.2?} {:>10.2?} {:>10.2?} {:>12.2?} {:>8.1}us",
-                m,
-                ds,
-                df,
-                de,
-                tot,
-                tot.as_micros() as f64 / m as f64
-            );
-        }
     }
 
     #[test]
@@ -17099,60 +15534,6 @@ mod tests {
                 "stepName": "Unnamed",
                 "stepType": "Conditional",
                 "outputs": { "result": true }
-            })
-        );
-    }
-
-    #[test]
-    fn step_debug_switch_payloads_include_inputs_and_route() {
-        let config = json!({
-            "value": { "valueType": "reference", "value": "data.status" },
-            "cases": [{
-                "matchType": "EQ",
-                "match": "active",
-                "route": "active",
-                "output": { "selected": { "valueType": "immediate", "value": "yes" } }
-            }],
-            "default": { "selected": { "valueType": "immediate", "value": "no" } }
-        });
-        let manifest = DirectJsonManifest::parse(&debug_manifest(
-            "Switch",
-            "switch",
-            Some("Classify"),
-            json!({
-                "switches": [{
-                    "id": 0,
-                    "stepId": "switch",
-                    "name": "Classify",
-                    "stepType": "Switch",
-                    "purpose": "switch.config",
-                    "value": config
-                }]
-            }),
-        ))
-        .expect("manifest");
-        let source = build_source(br#"{"status":"active"}"#, b"{}", b"{}").expect("source");
-
-        let start = manifest
-            .step_debug_start("switch", &source)
-            .expect("debug start");
-        let start: Value = serde_json::from_slice(&start).expect("start json");
-        assert_eq!(start["inputs"]["value"], json!("active"));
-        assert_eq!(start["inputs"]["cases"][0]["route"], json!("active"));
-        assert_eq!(start["input_mapping"]["cases"][0]["match"], json!("active"));
-
-        let end = manifest
-            .step_debug_end("switch", &source, 0, 0)
-            .expect("debug end");
-        let end: Value = serde_json::from_slice(&end).expect("end json");
-        assert_eq!(
-            end["outputs"],
-            json!({
-                "stepId": "switch",
-                "stepName": "Classify",
-                "stepType": "Switch",
-                "outputs": { "selected": "yes" },
-                "route": "active"
             })
         );
     }

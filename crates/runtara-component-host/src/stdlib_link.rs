@@ -111,8 +111,6 @@ stdlib_functions! {
     "bind-mapping" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "eval-condition" (u64, u32, Vec<u8>) => Result<bool, String>;
     "conditional-output" (u64, u32, Vec<u8>, bool) => Result<Vec<u8>, String>;
-    "process-switch" (u64, u32, Vec<u8>) => Result<String, String>;
-    "value-switch" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "split-items" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "split-item-count" (u64, u32, Vec<u8>) => Result<u32, String>;
     "split-item" (u64, u32, Vec<u8>, u32) => Result<Vec<u8>, String>;
@@ -136,13 +134,11 @@ stdlib_functions! {
     "while-cache-key" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "while-result" (u64, u32, Vec<u8>, Vec<u8>) => Result<Vec<u8>, String>;
     "while-output-from-result" (u64, u32, Vec<u8>, Vec<u8>) => Result<Vec<u8>, String>;
-    "filter" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "log-event" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "log" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "error-event" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "error" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "error-steps" (u64, String, Vec<u8>, Vec<u8>) => Result<Vec<u8>, String>;
-    "group-by" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "delay-duration-ms" (u64, u32, Vec<u8>) => Result<u64, String>;
     "delay" (u64, u32, Vec<u8>, u64) => Result<Vec<u8>, String>;
     "loop-deadline-key" (u64, String, Vec<u8>, bool) => Result<Vec<u8>, String>;

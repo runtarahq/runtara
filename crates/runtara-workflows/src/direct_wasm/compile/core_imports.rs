@@ -1248,12 +1248,6 @@ pub(super) fn import_core_function(
         import_indices.stdlib_eval_condition = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "conditional-output") {
         import_indices.stdlib_conditional_output = Some(function_index);
-    } else if ["process-switch", "filter", "value-switch", "group-by"]
-        .iter()
-        .any(|name| is_stdlib_import(resolve, interface, function, name))
-    {
-        // The stdlib still exports these for workflows saved as graphs, which
-        // are no longer compiled: imported with the interface, never called.
     } else if is_stdlib_import(resolve, interface, function, "log-event") {
         import_indices.stdlib_log_event = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "log") {

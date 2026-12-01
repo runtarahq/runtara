@@ -42,7 +42,6 @@ mod bindings {
 pub mod conditions;
 
 // Case selection and output shaping for Switch steps.
-pub mod switch_helpers;
 
 // Re-exported so consumers can name the serde types this crate's public
 // signatures use without adding their own serde dependency.
@@ -209,32 +208,6 @@ mod component {
                         .as_ref()
                         .ok_or_else(|| "direct stdlib manifest was not initialized".to_string())?;
                     manifest.conditional_output(condition_id, &source, decision)
-                })
-            })
-            .unwrap_or_else(|| Err(context::unknown(ctx)))
-        }
-
-        fn process_switch(ctx: u64, switch_id: u32, source: Vec<u8>) -> Result<String, String> {
-            context::run(ctx, || {
-                MANIFEST.with(|slot| {
-                    let slot = slot.borrow();
-                    let manifest = slot
-                        .as_ref()
-                        .ok_or_else(|| "direct stdlib manifest was not initialized".to_string())?;
-                    manifest.process_switch(switch_id, &source)
-                })
-            })
-            .unwrap_or_else(|| Err(context::unknown(ctx)))
-        }
-
-        fn value_switch(ctx: u64, switch_id: u32, source: Vec<u8>) -> Result<Vec<u8>, String> {
-            context::run(ctx, || {
-                MANIFEST.with(|slot| {
-                    let slot = slot.borrow();
-                    let manifest = slot
-                        .as_ref()
-                        .ok_or_else(|| "direct stdlib manifest was not initialized".to_string())?;
-                    manifest.value_switch(switch_id, &source)
                 })
             })
             .unwrap_or_else(|| Err(context::unknown(ctx)))
@@ -616,19 +589,6 @@ mod component {
             .unwrap_or_else(|| Err(context::unknown(ctx)))
         }
 
-        fn filter(ctx: u64, filter_id: u32, source: Vec<u8>) -> Result<Vec<u8>, String> {
-            context::run(ctx, || {
-                MANIFEST.with(|slot| {
-                    let slot = slot.borrow();
-                    let manifest = slot
-                        .as_ref()
-                        .ok_or_else(|| "direct stdlib manifest was not initialized".to_string())?;
-                    manifest.filter(filter_id, &source)
-                })
-            })
-            .unwrap_or_else(|| Err(context::unknown(ctx)))
-        }
-
         fn log_event(ctx: u64, log_id: u32, source: Vec<u8>) -> Result<Vec<u8>, String> {
             context::run(ctx, || {
                 MANIFEST.with(|slot| {
@@ -689,19 +649,6 @@ mod component {
         ) -> Result<Vec<u8>, String> {
             context::run(ctx, || direct_json::error_steps(&step_id, &error, &steps))
                 .unwrap_or_else(|| Err(context::unknown(ctx)))
-        }
-
-        fn group_by(ctx: u64, group_id: u32, source: Vec<u8>) -> Result<Vec<u8>, String> {
-            context::run(ctx, || {
-                MANIFEST.with(|slot| {
-                    let slot = slot.borrow();
-                    let manifest = slot
-                        .as_ref()
-                        .ok_or_else(|| "direct stdlib manifest was not initialized".to_string())?;
-                    manifest.group_by(group_id, &source)
-                })
-            })
-            .unwrap_or_else(|| Err(context::unknown(ctx)))
         }
 
         fn delay_duration_ms(ctx: u64, delay_id: u32, source: Vec<u8>) -> Result<u64, String> {
