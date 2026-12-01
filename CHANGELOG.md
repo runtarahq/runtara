@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delete clients, invoices, payments, items, taxes, expenses, estimates and
   credit notes, and list and read expense categories. An update marks an
   invoice or an estimate sent (or emails it) and records an estimate's
-  acceptance; a list takes FreshBooks' own filters (`search`, lists sent as
+  acceptance; an invoice created with `estimateid` is linked to the estimate
+  it is made from; a list takes FreshBooks' own filters (`search`, lists sent as
   `search[ids][]=…`), its order and paging, and an invoice's, an estimate's
   or a credit note's lines with `include`. FreshBooks publishes no OpenAPI
   document, so the agent's is written from its API reference and its

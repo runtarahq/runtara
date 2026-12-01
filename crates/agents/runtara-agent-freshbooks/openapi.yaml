@@ -3599,7 +3599,16 @@ components:
       type: object
       description: A new invoice to a client.
       required: [customerid, create_date]
-      properties: *invoice
+      properties:
+        <<: *invoice
+        # Only a create links an invoice to an estimate.
+        estimateid:
+          type: integer
+          format: int64
+          description: >-
+            The estimate the invoice is made from. FreshBooks marks the
+            estimate accepted, and invoiced once the invoice is sent. Nothing
+            is copied from the estimate: give the client and lines here.
     InvoiceResponse:
       type: object
       properties:

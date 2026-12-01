@@ -224,6 +224,37 @@ fn an_invoice_is_created_inside_its_envelope_with_its_lines() {
 }
 
 #[test]
+fn only_creating_an_invoice_links_it_to_an_estimate() {
+    let create = input::<CreateInvoiceInput>(json!({
+        "customerid": 205103,
+        "create_date": "2026-12-01",
+        "estimateid": 6943,
+    }))
+    .request()
+    .unwrap();
+    assert_eq!(
+        create.body_json().unwrap(),
+        json!({"invoice": {
+            "customerid": 205103,
+            "create_date": "2026-12-01",
+            "estimateid": 6943,
+        }})
+    );
+    let update = input::<UpdateInvoiceInput>(json!({"invoiceId": 269111, "estimateid": 6943}))
+        .request()
+        .unwrap();
+    assert_eq!(update.body_json().unwrap(), json!({"invoice": {}}));
+
+    let info = runtara_agent_freshbooks::agent_info();
+    let takes_estimate = |id: &str| {
+        let capability = info.capabilities.iter().find(|c| c.id == id).unwrap();
+        capability.inputs.iter().any(|i| i.name == "estimateid")
+    };
+    assert!(takes_estimate("create-invoice"));
+    assert!(!takes_estimate("update-invoice"));
+}
+
+#[test]
 fn a_create_requires_what_freshbooks_requires_and_an_update_does_not() {
     assert!(serde_json::from_value::<CreateInvoiceInput>(json!({"customerid": 1})).is_err());
     assert!(

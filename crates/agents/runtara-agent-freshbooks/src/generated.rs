@@ -4051,7 +4051,7 @@ pub struct NewInvoice {
     pub email_recipients: Option<Vec<String>>,
     #[field(
         display_name = r##"Estimate ID"##,
-        description = r##"The estimate the invoice was made from, or 0."##
+        description = r##"The estimate the invoice is made from. FreshBooks marks the estimate accepted, and invoiced once the invoice is sent. Nothing is copied from the estimate: give the client and lines here."##
     )]
     #[serde(
         rename = "estimateid",
@@ -7515,6 +7515,16 @@ pub struct CreateInvoiceInput {
     )]
     pub email_recipients: Option<Vec<String>>,
     #[field(
+        display_name = r##"Estimate ID"##,
+        description = r##"The estimate the invoice is made from. FreshBooks marks the estimate accepted, and invoiced once the invoice is sent. Nothing is copied from the estimate: give the client and lines here."##
+    )]
+    #[serde(
+        rename = "estimateid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub estimateid: Option<i64>,
+    #[field(
         display_name = r##"First Name"##,
         description = r##"The client's first name, as the invoice shows it."##
     )]
@@ -7697,6 +7707,7 @@ impl CreateInvoiceInput {
                 .field_opt("due_offset_days", &self.due_offset_days)
                 .field_opt("email_include_pdf", &self.email_include_pdf)
                 .field_opt("email_recipients", &self.email_recipients)
+                .field_opt("estimateid", &self.estimateid)
                 .field_opt("fname", &self.fname)
                 .field_opt("fulfillment_date", &self.fulfillment_date)
                 .field_opt("invoice_customized_email", &self.invoice_customized_email)

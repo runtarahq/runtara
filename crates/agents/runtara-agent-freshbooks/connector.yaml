@@ -12,7 +12,7 @@ agent:
 # from its API reference and the API's own answers (see its header).
 spec:
   path: openapi.yaml
-  sha256: 5a3b3de5da410455b20720ff15a90472799325ba7ca303723991d04c054456e2
+  sha256: dd72aed942ad39dfd09c56d3ae8cefee9c4908e64757a2c75d4c222d0bab23f8
 # Every accounting path starts with the business's account, which the
 # freshbooks_oauth connection's base URL ends in.
 connection_path_prefix: /accounting/account/{accountId}

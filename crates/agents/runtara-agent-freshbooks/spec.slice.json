@@ -3376,9 +3376,8 @@
             "x-runtara-label": "Email Recipients"
           },
           "estimateid": {
-            "description": "The estimate the invoice was made from, or 0.",
+            "description": "The estimate the invoice is made from. FreshBooks marks the estimate accepted, and invoiced once the invoice is sent. Nothing is copied from the estimate: give the client and lines here.",
             "format": "int64",
-            "readOnly": true,
             "type": "integer",
             "x-runtara-label": "Estimate ID"
           },
