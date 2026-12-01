@@ -26,6 +26,9 @@ lisp-poc = []
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
+# The Runtara Lisp language. Runtara's own copy of it (`src/lisp`) is being
+# replaced by this one, reader by reader.
+runtara-lisp = { workspace = true }
 serde_json = { workspace = true }
 regex = "1"
 # Values for the pure evaluator: insertion-ordered maps and sets, and

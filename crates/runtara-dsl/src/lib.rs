@@ -157,6 +157,7 @@ pub mod state;
 
 // Runtara DSL 4.0: the Runtara Lisp workflow language.
 pub mod lisp;
+pub mod lisp_steps;
 
 // Step type metadata registry. Gated behind `json-schema` because it
 // generates `schemars::RootSchema` for each step type. WASM consumers
