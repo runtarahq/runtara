@@ -166,6 +166,14 @@ pub fn started_by_from_trigger_event(
     }
 }
 
+/// The person who asked for a run (their subject), from its persisted `trigger_event`.
+pub fn started_by_user_from_trigger_event(trigger_event: &Value) -> Option<String> {
+    trigger_event
+        .get("startedByUser")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Extended execution data with metadata from the workflow record.
 ///
 /// Used when fetching a single execution with full details.
@@ -336,6 +344,7 @@ pub fn runtara_instance_to_dto_with_info(
         space_id: None,
         space_path: Some(String::new()),
         started_by: None,
+        started_by_user: None,
         started_at: Some(started_at_str),
         started_by_at: Some(created_str),
         duration_ms: terminal_ms,
@@ -450,6 +459,7 @@ pub fn runtara_info_to_dto(info: InstanceInfo) -> WorkflowInstanceDto {
         space_id: None,
         space_path: Some(String::new()),
         started_by: None,
+        started_by_user: None,
         started_at: Some(started_at_str),
         started_by_at: Some(created),
         duration_ms: terminal_ms,
@@ -536,6 +546,7 @@ pub fn request_instance_dto(
         space_id: None,
         space_path: Some(String::new()),
         started_by: Some(started_by),
+        started_by_user: started_by_user_from_trigger_event(&request.trigger_event),
         started_at: Some(created.clone()),
         started_by_at: Some(created),
         duration_ms: status.is_terminal().then_some(0),
@@ -619,6 +630,7 @@ pub fn runtara_info_to_execution_with_metadata(
         space_id: None,
         space_path: Some(String::new()),
         started_by: None,
+        started_by_user: None,
         started_at: Some(started_at_str),
         started_by_at: Some(created),
         duration_ms: terminal_ms,
@@ -729,6 +741,32 @@ pub fn parse_image_id(image_id: &str) -> (String, i32) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_run_keeps_who_asked_for_it() {
+        let mut event = crate::api::dto::trigger_event::TriggerEvent::http_api(
+            "i1".into(),
+            "acme".into(),
+            "wf".into(),
+            Some(1),
+            serde_json::json!({}),
+            false,
+            None,
+            false,
+        );
+        let persisted = serde_json::to_value(&event).unwrap();
+        assert_eq!(started_by_user_from_trigger_event(&persisted), None);
+        assert!(persisted.get("startedByUser").is_none());
+
+        event.started_by_user = Some("auth0|ada".into());
+        let persisted = serde_json::to_value(&event).unwrap();
+        assert_eq!(
+            started_by_user_from_trigger_event(&persisted).as_deref(),
+            Some("auth0|ada")
+        );
+        assert_eq!(started_by_from_trigger_event(&persisted, None), "manual");
+    }
+
     use super::*;
 
     fn request(

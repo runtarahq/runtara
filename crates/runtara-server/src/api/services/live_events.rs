@@ -641,6 +641,7 @@ pub(crate) async fn publish_sample_run_started(
             .tree
             .path_below(&workflow.space_id, &scope_data.tree.top.id),
         started_by: "sample".to_string(),
+        started_by_user: None,
         started_at: Utc::now(),
         duration_ms: Some(0),
         status: RunStatus::Sample,
@@ -687,6 +688,7 @@ pub(crate) async fn publish_queued_run_started(
             .tree
             .path_below(eff_space, &scope_data.tree.top.id),
         started_by: started_by.to_string(),
+        started_by_user: None,
         started_at: Utc::now(),
         duration_ms: None,
         status: RunStatus::Running,
@@ -736,6 +738,7 @@ pub(crate) async fn publish_outbox_run_expired(
             .tree
             .path_below(eff_space, &scope_data.tree.top.id),
         started_by: "trigger".to_string(),
+        started_by_user: None,
         started_at,
         duration_ms: Some(
             Utc::now()
@@ -788,15 +791,15 @@ pub(crate) async fn publish_run_lifecycle(
     }
     let outbox = ExecutionOutbox::new(pool.clone());
     if let Ok(mut sources) = outbox.request_sources_for_instances(tenant_id, &ids).await {
+        let (started_by, user) = sources
+            .remove(instance_id)
+            .unwrap_or_else(|| ("manual".to_string(), None));
         dto.started_by = if dto.parent_instance_id.is_some() {
             Some("child_run".to_string())
         } else {
-            Some(
-                sources
-                    .remove(instance_id)
-                    .unwrap_or_else(|| "manual".to_string()),
-            )
+            Some(started_by)
         };
+        dto.started_by_user = user;
     }
     if dto.status_text.is_none() {
         let disp = workflow_instance_display_status(&dto);

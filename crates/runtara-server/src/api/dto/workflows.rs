@@ -1283,6 +1283,13 @@ pub struct WorkflowInstanceDto {
     /// Trigger / initiator kind (`manual`, `schedule`, `webhook`, `child_run`, `sample`, `unknown`).
     #[serde(default, rename = "startedBy")]
     pub started_by: Option<String>,
+    /// The person who asked for the run (their subject), when one did.
+    #[serde(
+        default,
+        rename = "startedByUser",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub started_by_user: Option<String>,
     /// UTC timestamp when execution actually started running (falls back to creation time when queued).
     #[serde(default, rename = "startedAt")]
     pub started_at: Option<String>,

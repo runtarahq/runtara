@@ -1223,6 +1223,7 @@ impl ExecutionEngine {
         };
 
         event.run_label = run_label;
+        event.started_by_user = crate::engine::approvals::asker();
 
         // 7. Atomically reserve admission + record the source request + write
         // its relay outbox row. A Valkey outage now leaves a durable pending
@@ -1897,6 +1898,8 @@ impl ExecutionEngine {
                     &req.trigger_event,
                     req.parent_instance_id.as_deref(),
                 ));
+                instance.started_by_user =
+                    super::runtara_dto::started_by_user_from_trigger_event(&req.trigger_event);
             } else {
                 instance.started_by = Some("manual".to_string());
             }
@@ -2955,15 +2958,15 @@ impl ExecutionEngine {
                     instance.decision_id = decisions.remove(&instance.id);
                 }
                 if instance.started_by.is_none() {
+                    let (started_by, user) = sources
+                        .remove(&instance.id)
+                        .unwrap_or_else(|| ("manual".to_string(), None));
                     instance.started_by = if instance.parent_instance_id.is_some() {
                         Some("child_run".to_string())
                     } else {
-                        Some(
-                            sources
-                                .remove(&instance.id)
-                                .unwrap_or_else(|| "manual".to_string()),
-                        )
+                        Some(started_by)
                     };
+                    instance.started_by_user = user;
                 }
                 if instance.status_text.is_none() {
                     let disp = super::runtara_dto::workflow_instance_display_status(instance);

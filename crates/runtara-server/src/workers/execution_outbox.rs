@@ -488,13 +488,14 @@ impl ExecutionOutbox {
         .await?)
     }
 
-    /// Batch-fetch normalized `startedBy` labels from `execution_requests.trigger_event`
-    /// for a set of instance IDs.
+    /// Batch-fetch normalized `startedBy` labels, and the person who asked, from
+    /// `execution_requests.trigger_event` for a set of instance IDs.
     pub async fn request_sources_for_instances(
         &self,
         tenant_id: &str,
         instance_ids: &[String],
-    ) -> Result<std::collections::HashMap<String, String>, ExecutionOutboxError> {
+    ) -> Result<std::collections::HashMap<String, (String, Option<String>)>, ExecutionOutboxError>
+    {
         if instance_ids.is_empty() {
             return Ok(std::collections::HashMap::new());
         }
@@ -514,7 +515,9 @@ impl ExecutionOutbox {
                     &trigger_event,
                     parent_id.as_deref(),
                 );
-                (iid, started_by)
+                let user =
+                    crate::workers::runtara_dto::started_by_user_from_trigger_event(&trigger_event);
+                (iid, (started_by, user))
             })
             .collect())
     }

@@ -207,6 +207,9 @@ pub struct RunSummary {
     pub space_id: Option<String>,
     pub space_path: String,
     pub started_by: String,
+    /// The person who asked for the run (their subject), when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by_user: Option<String>,
     pub started_at: DateTime<Utc>,
     pub duration_ms: Option<i64>,
     pub status: RunStatus,

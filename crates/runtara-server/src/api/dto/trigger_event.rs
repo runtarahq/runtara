@@ -68,6 +68,15 @@ pub struct TriggerEvent {
     /// Whether debug mode is enabled (pause at breakpoints)
     #[serde(default)]
     pub debug: bool,
+
+    /// The person who asked for the run (their subject), when one did: a run
+    /// started from a schedule, a webhook or another run has none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "startedByUser"
+    )]
+    pub started_by_user: Option<String>,
 }
 
 /// Source/type of trigger that initiated the execution
@@ -157,6 +166,7 @@ impl TriggerEvent {
     ) -> Self {
         Self {
             run_label: None,
+            started_by_user: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -189,6 +199,7 @@ impl TriggerEvent {
     ) -> Self {
         Self {
             run_label: None,
+            started_by_user: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -257,6 +268,7 @@ impl TriggerEvent {
     ) -> Self {
         Self {
             run_label: None,
+            started_by_user: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -326,6 +338,7 @@ impl TriggerEvent {
     ) -> Self {
         Self {
             run_label,
+            started_by_user: None,
             parent_instance_id: Some(parent_instance_id),
             parent_close_policy: Some(parent_close_policy),
             request_id: None,
@@ -365,6 +378,7 @@ impl TriggerEvent {
     ) -> Self {
         Self {
             run_label: None,
+            started_by_user: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -394,6 +408,7 @@ impl TriggerEvent {
     ) -> Self {
         Self {
             run_label: None,
+            started_by_user: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,

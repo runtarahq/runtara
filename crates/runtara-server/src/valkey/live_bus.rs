@@ -1740,6 +1740,7 @@ mod tests {
             space_id: Some("billing".to_string()),
             space_path: "Ops / Billing".to_string(),
             started_by: "manual".to_string(),
+            started_by_user: None,
             started_at: Utc::now(),
             duration_ms: None,
             status,
