@@ -24,6 +24,7 @@ pub mod kernel;
 pub mod model;
 pub mod pure_ir;
 pub mod read;
+pub mod reference;
 pub mod repl_wrap;
 pub mod settings;
 pub mod source_map;

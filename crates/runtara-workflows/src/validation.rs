@@ -2800,7 +2800,7 @@ pub fn validate_lisp_workflow_closure(
             workflow_id: cid.clone(),
             version: *ver,
         };
-        for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(&cwf) {
+        for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(cwf) {
             if let Some((gc_ver, _)) = parsed_children.get(&embed.child_workflow_id) {
                 dep_graph.add_edge(
                     cref.clone(),

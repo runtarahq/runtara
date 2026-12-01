@@ -205,7 +205,7 @@ impl ReplSession {
                 if rest.is_empty() {
                     return Err("usage: :doc <namespace> or :doc <namespace>/<capability>".into());
                 }
-                if let Some(doc) = runtara_lisp::ast::builtin_namespace_doc(rest) {
+                if let Some(doc) = runtara_dsl::lisp_steps::reference::namespace_doc(rest) {
                     return Ok(Some(doc));
                 }
                 let catalog = self.executor.catalog();

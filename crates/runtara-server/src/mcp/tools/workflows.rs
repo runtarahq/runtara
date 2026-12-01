@@ -550,8 +550,8 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
 }
 
 /// The workflow language reference: what `get_workflow_authoring_schema`
-/// answers. The text is `runtara_lisp_analysis::language_reference`, the
-/// built-in namespace docs the REPL's `:doc` shows included.
+/// answers: Runtara's part, then the language's, the namespace docs the
+/// REPL's `:doc` shows included.
 pub(crate) fn workflow_authoring_schema() -> serde_json::Value {
     let runtime_variables: serde_json::Map<String, serde_json::Value> =
         runtara_dsl::PUBLIC_RUNTIME_VARIABLES
@@ -561,7 +561,7 @@ pub(crate) fn workflow_authoring_schema() -> serde_json::Value {
     serde_json::json!({
         "schema": "workflow-language",
         "dslVersion": runtara_dsl::DSL_VERSION,
-        "reference": runtara_lisp_analysis::language_reference(),
+        "reference": runtara_dsl::lisp_steps::reference::language_reference(),
         "runtimeVariables": runtime_variables,
         "controlAgent": control_agent_reference(),
     })
@@ -1093,7 +1093,10 @@ mod tests {
         let schema = workflow_authoring_schema();
         assert_eq!(schema["schema"], "workflow-language");
         let reference = schema["reference"].as_str().unwrap();
-        assert_eq!(reference, runtara_lisp_analysis::language_reference());
+        assert_eq!(
+            reference,
+            runtara_dsl::lisp_steps::reference::language_reference()
+        );
         assert!(reference.contains("edit_source"));
         assert!(schema["runtimeVariables"].is_object());
     }
