@@ -915,17 +915,14 @@ impl SpaceService {
         &self.repo
     }
 
+    /// The tenant's workspace and top space, made on first use. Who belongs to it is not
+    /// decided here: members are seated by an invitation, or by `runtara-server members add`.
     pub async fn ensure_workspace_and_top_space(
         &self,
         tenant_id: &str,
-        auth: &AuthContext,
+        _auth: &AuthContext,
     ) -> Result<crate::api::repositories::spaces::WorkspaceRow, SpaceError> {
-        let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
-        let (name, _initials, email, role) = derive_me_display(auth);
-        self.repo
-            .upsert_member(tenant_id, &auth.user_id, &email, Some(&name), role)
-            .await?;
-        Ok(ws)
+        Ok(self.repo.ensure_workspace_and_top_space(tenant_id).await?)
     }
 
     pub async fn load_tree(&self, tenant_id: &str) -> Result<SpaceTree, SpaceError> {

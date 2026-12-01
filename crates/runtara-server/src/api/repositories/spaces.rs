@@ -624,44 +624,6 @@ impl SpaceRepository {
         Ok(())
     }
 
-    pub async fn upsert_member(
-        &self,
-        org_id: &str,
-        user_id: &str,
-        email: &str,
-        name: Option<&str>,
-        role: MemberRole,
-    ) -> Result<MemberRow, sqlx::Error> {
-        let row: MemberTuple = sqlx::query_as(
-            "INSERT INTO workspace_members (org_id, user_id, email, name, role) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (org_id, user_id) DO UPDATE SET \
-                 email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE workspace_members.email END, \
-                 name = COALESCE(EXCLUDED.name, workspace_members.name), \
-                 role = EXCLUDED.role, \
-                 updated_at = NOW() \
-             RETURNING org_id, user_id, email, name, role, space_ids, joined_at, updated_at",
-        )
-        .bind(org_id)
-        .bind(user_id)
-        .bind(email)
-        .bind(name)
-        .bind(role.as_str())
-        .fetch_one(&self.pool)
-        .await?;
-
-        Ok(MemberRow {
-            org_id: row.0,
-            user_id: row.1,
-            email: row.2,
-            name: row.3,
-            role: MemberRole::parse(&row.4).unwrap_or(MemberRole::Member),
-            space_ids: serde_json::from_value(row.5).unwrap_or_default(),
-            joined_at: row.6,
-            updated_at: row.7,
-        })
-    }
-
     pub async fn list_members(&self, org_id: &str) -> Result<Vec<MemberRow>, sqlx::Error> {
         let rows: Vec<MemberTuple> = sqlx::query_as(
             "SELECT org_id, user_id, email, name, role, space_ids, joined_at, updated_at \

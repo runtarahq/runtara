@@ -198,6 +198,19 @@ async fn spaces_organisation_people_and_grouping_flow() {
         .unwrap();
     assert!(finished.finished);
 
+    // Signing in seats nobody: the owner is a member because they were seated.
+    let people = scoped(tenant.clone(), people_svc.get_people(&tenant, &auth))
+        .await
+        .unwrap();
+    assert!(people.members.is_empty());
+    sqlx::query(
+        "INSERT INTO workspace_members (org_id, user_id, email, name, role) \
+         VALUES ($1, 'u_owner', 'ada@acme.test', 'Ada Lovelace', 'owner')",
+    )
+    .bind(&tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
     let people = scoped(tenant.clone(), people_svc.get_people(&tenant, &auth))
         .await
         .unwrap();
