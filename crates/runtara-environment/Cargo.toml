@@ -28,6 +28,11 @@ name = "embedded_runner_test"
 # Its workflow API runs need the built workflow components.
 required-features = ["composed-workflow-integration-tests"]
 
+[[test]]
+name = "dry_run_test"
+# Compiles dry-run builds against the built components (the mock agent too).
+required-features = ["composed-workflow-integration-tests"]
+
 [dependencies]
 sha2 = { workspace = true }
 runtara-dsl = { path = "../runtara-dsl" }

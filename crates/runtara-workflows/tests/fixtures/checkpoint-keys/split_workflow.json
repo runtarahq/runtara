@@ -1,9 +1,9 @@
 [
-  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",0]],[\"transform\",\"map-fields\",\"transform\"]]",
-  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",0]],[\"transform\",\"map-fields\",\"transform\"]]::attempt::1",
-  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",1]],[\"transform\",\"map-fields\",\"transform\"]]",
-  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",1]],[\"transform\",\"map-fields\",\"transform\"]]::attempt::1",
-  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",2]],[\"transform\",\"map-fields\",\"transform\"]]",
-  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",2]],[\"transform\",\"map-fields\",\"transform\"]]::attempt::1",
-  "runtara:v2:[\"split\",\"smoke-split_workflow\",[],[],[\"split\"]]"
+  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",0]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]",
+  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",0]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]::attempt::1",
+  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",1]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]",
+  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",1]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]::attempt::1",
+  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",2]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]",
+  "runtara:v2:[\"agent\",\"smoke-split_workflow\",[],[[\"Split\",\"split\",2]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]::attempt::1",
+  "runtara:v2:[\"split\",\"smoke-split_workflow\",[],[],[[],\"split\"]]"
 ]

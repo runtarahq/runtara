@@ -12,7 +12,7 @@
 # Full loop, all via the HTTP API of a self-contained server:
 #   1. Create an object schema and a postgres connection
 #   2. Create + update + compile a workflow:
-#        create-instance → query-instances EQ(id, steps.create.outputs.instance_id) → finish
+#        create-instance → query-instances EQ(id, (:instance_id create)) → output map
 #   3. Execute it and assert total_count == 1 and the loaded id matches
 #
 # Prerequisites: Postgres + docker (for an isolated Valkey) and the agent /
@@ -216,52 +216,29 @@ fi
 echo "  Workflow ${WF_ID} ✓"
 
 print_step "Pushing workflow definition..."
-DEFINITION=$(jq -n --arg conn "${CONN_ID}" '{
-  name: "obm-id-roundtrip",
-  steps: {
-    create: {
-      stepType: "Agent", id: "create",
-      agentId: "object_model", capabilityId: "create-instance",
-      connectionId: $conn,
-      inputMapping: {
-        schema_name: {valueType: "immediate", value: "E2eOrder"},
-        data: {valueType: "immediate", value: {sku: "SKU-123"}}
-      }
-    },
-    load: {
-      stepType: "Agent", id: "load",
-      agentId: "object_model", capabilityId: "query-instances",
-      connectionId: $conn,
-      inputMapping: {
-        schema_name: {valueType: "immediate", value: "E2eOrder"},
-        condition: {valueType: "immediate", value: {
-          type: "operation", op: "EQ",
-          arguments: [
-            {valueType: "reference", value: "id"},
-            {valueType: "reference", value: "steps.create.outputs.instance_id"}
-          ]
-        }}
-      }
-    },
-    finish: {
-      stepType: "Finish", id: "finish",
-      inputMapping: {
-        found_count: {valueType: "reference", value: "steps.load.outputs.total_count"},
-        created_id: {valueType: "reference", value: "steps.create.outputs.instance_id"},
-        loaded: {valueType: "reference", value: "steps.load.outputs.instances"}
-      }
-    }
-  },
-  entryPoint: "create",
-  executionPlan: [
-    {fromStep: "create", toStep: "load"},
-    {fromStep: "load", toStep: "finish"}
-  ],
-  variables: {},
-  inputSchema: {},
-  outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${DEFINITION}}")
+# The condition's arguments are the field name and the created id, which the
+# workflow passes to the agent as a value.
+SOURCE=$(cat <<LISP
+(ns workflow.obm-id-roundtrip
+  (:require [runtara.core :as wf]
+            [object-model :as om]))
+
+(def config
+  {:name "obm-id-roundtrip"})
+
+(defn run [data]
+  (let [create (om/create-instance {:schema_name "E2eOrder" :data {:sku "SKU-123"}}
+                                   {:connection "${CONN_ID}"})
+        load (om/query-instances {:schema_name "E2eOrder"
+                                  :condition {:type "operation" :op "EQ"
+                                              :arguments ["id" (:instance_id create)]}}
+                                 {:connection "${CONN_ID}"})]
+    {:found_count (:total_count load)
+     :created_id (:instance_id create)
+     :loaded (:instances load)}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 if [ "$(echo "${RESP}" | jq -r '.success // false')" != "true" ]; then
     print_error "Workflow update failed: ${RESP}"
     exit 1
@@ -293,11 +270,11 @@ for i in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${INSTANCE_ID}")
     STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
     case "${STATUS}" in
-        completed|failed|crashed|stopped) break ;;
+        finished|failed|crashed|stopped) break ;;
     esac
     sleep 2
 done
-if [ "${STATUS}" != "completed" ]; then
+if [ "${STATUS}" != "finished" ]; then
     print_error "Instance did not complete (status='${STATUS}'): ${RESP}"
     tail -40 "${TEST_LOG}"
     exit 1
@@ -326,4 +303,4 @@ if [ "${LOADED_ID}" != "${CREATED_ID}" ]; then
     exit 1
 fi
 
-print_success "query-instances EQ(id, steps.create.outputs.instance_id) returned the created row (id ${CREATED_ID})"
+print_success "query-instances EQ(id, (:instance_id create)) returned the created row (id ${CREATED_ID})"

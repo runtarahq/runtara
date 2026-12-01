@@ -32,6 +32,7 @@ pub(super) fn emit_error_plan(
     output_len_local: u32,
     workflow_error_kind: &DirectDataSegment,
     failure_target: Option<DirectFailureTarget>,
+    routed: bool,
 ) {
     emit_step_breakpoint(
         body,
@@ -94,6 +95,10 @@ pub(super) fn emit_error_plan(
     return_if_retptr_error(body, indices);
     load_retptr_list(body, output_ptr_local, output_len_local);
 
+    // A routed error (inside a `wf/try`) goes to its handler; the caller emits the route.
+    if routed {
+        return;
+    }
     if let Some(failure_target) = failure_target {
         emit_split_append_error_payload_and_continue(
             body,

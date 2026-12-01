@@ -33,7 +33,7 @@ use zeroize::Zeroizing;
 use crate::artifacts::{Artifacts, Runner, StageError};
 use crate::protocol::{
     ARTIFACTS_PATH, MAX_ARTIFACT_BYTES, Place, RUN_PROTOCOL, RunIdentity, RunSpec, RunState,
-    valid_digest, valid_tenant,
+    STDLIB_PATH, valid_digest, valid_tenant,
 };
 use crate::tls::{Client, Identity};
 
@@ -175,6 +175,31 @@ impl Upstream {
             .await
             .map(|body| body.to_bytes())
             .map_err(|_| "the workflow broke off or is too large".to_owned())
+    }
+
+    /// The pinned workflow stdlib `digest`, fetched beside the run channel as this run.
+    async fn stdlib(&self, digest: &str) -> Result<Bytes, String> {
+        let mut request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("{}{STDLIB_PATH}/{digest}", self.endpoint))
+            .body(Full::new(Bytes::new()))
+            .map_err(|error| error.to_string())?;
+        request
+            .headers_mut()
+            .insert(http::header::AUTHORIZATION, self.authorization.clone());
+        let response = self
+            .client
+            .request(request)
+            .await
+            .map_err(|_| "the server could not be reached".to_owned())?;
+        if !response.status().is_success() {
+            return Err(format!("the server answered {}", response.status()));
+        }
+        Limited::new(response.into_body(), MAX_ARTIFACT_BYTES)
+            .collect()
+            .await
+            .map(|body| body.to_bytes())
+            .map_err(|_| "the workflow stdlib broke off or is too large".to_owned())
     }
 
     /// Posts the failed outcome of a run whose guest posted none. A server
@@ -386,6 +411,13 @@ impl Runs {
                 "not a tenant and a workflow's SHA-256".to_owned(),
             ));
         }
+        if let Some(stdlib_digest) = spec.stdlib.as_deref()
+            && !valid_digest(stdlib_digest)
+        {
+            return Err(PlaceError::Invalid(
+                "spec.stdlib is not a workflow stdlib SHA-256".to_owned(),
+            ));
+        }
         let upstream = Arc::new(Upstream::new(&self.identity, &spec).map_err(PlaceError::Invalid)?);
         // A burst a little over capacity waits its turn here: runs are
         // short, and a refusal costs the server a recovery. Only an executor
@@ -405,13 +437,26 @@ impl Runs {
             })?;
 
         // Held already: its process starts before the run is answered for.
-        let started = match self.artifacts.open(&tenant, &artifact) {
-            Some(compiled) => Some(
-                self.start(compiled, &spec)
+        let started = match (
+            self.artifacts.open(&tenant, &artifact),
+            spec.stdlib.as_deref(),
+        ) {
+            (Some(compiled), None) => Some(
+                self.start(compiled, None, &spec)
                     .await
                     .map_err(|error| PlaceError::Internal(error.to_string()))?,
             ),
-            None => None,
+            (Some(compiled), Some(stdlib_digest)) => {
+                match self.artifacts.open_stdlib(stdlib_digest) {
+                    Some(stdlib) => Some(
+                        self.start(compiled, Some(stdlib), &spec)
+                            .await
+                            .map_err(|error| PlaceError::Internal(error.to_string()))?,
+                    ),
+                    None => None,
+                }
+            }
+            (None, _) => None,
         };
 
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -456,19 +501,26 @@ impl Runs {
         Ok(id)
     }
 
-    /// Starts a run's process on `compiled`; the process and this side of
-    /// its socket pair.
+    /// Starts a run's process on `compiled` (and optional precompiled workflow
+    /// stdlib on descriptor 5); returns the process and this side of its socket pair.
     async fn start(
         &self,
         compiled: std::fs::File,
+        stdlib: Option<std::fs::File>,
         spec: &RunSpec,
     ) -> std::io::Result<(tokio::process::Child, tokio::net::UnixStream)> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         ours.set_nonblocking(true)?;
         let ours = tokio::net::UnixStream::from_std(ours)?;
+        let has_linked_stdlib = stdlib.is_some();
         let mut child = self
             .runner
-            .command("run", compiled.into(), theirs.into())
+            .command_with_stdlib(
+                "run",
+                compiled.into(),
+                theirs.into(),
+                stdlib.map(Into::into),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -479,26 +531,32 @@ impl Runs {
             "wasm_memory_bytes": spec.wasm_memory_bytes,
             "lifetime_seconds": spec.lifetime_seconds,
             "env": spec.env,
+            "has_linked_stdlib": has_linked_stdlib,
         });
+        let mut told = told;
+        if let Some(dry_run) = spec.dry_run {
+            told["dry_run"] = json!({ "seed": dry_run.seed });
+        }
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(told.to_string().as_bytes()).await?;
         }
         Ok((child, ours))
     }
 
-    /// The compiled workflow of a run that was placed without it: fetched as
-    /// the run, checked and compiled. Otherwise why the run cannot start.
+    /// The compiled workflow (and optional compiled stdlib) of a run that was
+    /// placed without it: fetched as the run, checked and compiled.
     async fn fetched(
         &self,
         tenant: &str,
         artifact: &str,
+        stdlib_digest: Option<&str>,
         upstream: &Upstream,
-    ) -> Result<std::fs::File, String> {
+    ) -> Result<(std::fs::File, Option<std::fs::File>), String> {
         let held = self
             .artifacts
             .ensure(tenant, artifact, || upstream.workflow(artifact))
             .await;
-        match held {
+        let compiled = match held {
             Ok(()) => self
                 .artifacts
                 .open(tenant, artifact)
@@ -510,7 +568,36 @@ impl Runs {
                 tracing::error!(%tenant, digest = %artifact, %message, "preparing a workflow failed");
                 Err("the executor could not prepare the workflow".to_owned())
             }
-        }
+        }?;
+        let stdlib = match stdlib_digest {
+            None => None,
+            Some(digest) => {
+                let held_stdlib = self
+                    .artifacts
+                    .ensure_stdlib(digest, || upstream.stdlib(digest))
+                    .await;
+                let file = match held_stdlib {
+                    Ok(()) => self.artifacts.open_stdlib(digest).ok_or_else(|| {
+                        "the executor could not prepare the workflow stdlib".to_owned()
+                    }),
+                    Err(StageError::Fetch(why)) => {
+                        Err(format!("the workflow stdlib could not be fetched: {why}"))
+                    }
+                    Err(StageError::Invalid(why)) => {
+                        Err(format!("the workflow stdlib is not usable: {why}"))
+                    }
+                    Err(StageError::Compile(why)) => {
+                        Err(format!("the workflow stdlib was refused: {why}"))
+                    }
+                    Err(StageError::Internal(message)) => {
+                        tracing::error!(digest = %digest, %message, "preparing workflow stdlib failed");
+                        Err("the executor could not prepare the workflow stdlib".to_owned())
+                    }
+                }?;
+                Some(file)
+            }
+        };
+        Ok((compiled, stdlib))
     }
 
     /// Sees a placed run to its end: its workflow fetched if it was not
@@ -530,17 +617,19 @@ impl Runs {
             Some(started) => Ok(started),
             None => {
                 let fetched = tokio::select! {
-                    fetched = self.fetched(tenant, artifact, &upstream) => fetched,
+                    fetched = self.fetched(tenant, artifact, spec.stdlib.as_deref(), &upstream) => fetched,
                     // The server asked: it does not wait for an outcome.
                     _ = run.stop.notified() => {
                         return RunState::Failed { reason: "stopped".to_owned() };
                     }
                 };
                 match fetched {
-                    Ok(compiled) => self.start(compiled, spec).await.map_err(|error| {
-                        tracing::error!(run = %id, %error, "starting a run's process failed");
-                        "the run could not be started".to_owned()
-                    }),
+                    Ok((compiled, stdlib)) => {
+                        self.start(compiled, stdlib, spec).await.map_err(|error| {
+                            tracing::error!(run = %id, %error, "starting a run's process failed");
+                            "the run could not be started".to_owned()
+                        })
+                    }
                     Err(why) => Err(why),
                 }
             }

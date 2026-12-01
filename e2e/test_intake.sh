@@ -414,11 +414,21 @@ start_api
 grep -q "Webhooks are handed to intake" "${API_LOG}" \
     || { print_error "the API does not say it hands webhooks to intake"; exit 1; }
 
-GRAPH='{"name":"Answer","steps":{"finish":{"stepType":"Finish","id":"finish","inputMapping":{"answer":{"valueType":"immediate","value":42}}}},"entryPoint":"finish","executionPlan":[],"variables":{},"inputSchema":{},"outputSchema":{}}'
+SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  {:answer 42})
+LISP
+)
 RESP=$(api_post /workflows/create '{"name":"Answer","description":"intake e2e"}')
 WF=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${WF}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WF}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${WF}/versions/${VERSION}/compile" '{}' 900)
@@ -494,10 +504,24 @@ RESP=$(connection_post "{\"title\":\"Chat\",\"integrationId\":\"slack_bot\",\"co
 SLACK_CONN=$(echo "${RESP}" | jq -r '.connection_id // .connectionId // empty')
 [ -n "${SLACK_CONN}" ] || { print_error "the Slack connection was not made: ${RESP}"; exit 1; }
 # Answers with what it was sent and a header it was handed.
-OWN='{"name":"Own answer","steps":{"finish":{"stepType":"Finish","id":"finish","inputMapping":{"httpResponse":{"valueType":"composite","value":{"status":{"valueType":"immediate","value":201},"headers":{"valueType":"composite","value":{"x-said":{"valueType":"reference","value":"data.headers.x-slack-request-timestamp"}}},"body":{"valueType":"composite","value":{"challenge":{"valueType":"reference","value":"data.body.challenge"}}}}}}}},"entryPoint":"finish","executionPlan":[],"variables":{},"inputSchema":{"body":{"type":"object"},"headers":{"type":"object"}},"outputSchema":{}}'
+OWN=$(cat <<'LISP'
+(ns workflow.own-answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Own answer"
+   :inputs {:body {:type :object}
+            :headers {:type :object}}})
+
+(defn run [data]
+  {:httpResponse {:status 201
+                  :headers {:x-said (get-in data [:headers :x-slack-request-timestamp])}
+                  :body {:challenge (get-in data [:body :challenge])}}})
+LISP
+)
 RESP=$(api_post /workflows/create '{"name":"Own answer","description":"intake e2e"}')
 OWN_WF=$(echo "${RESP}" | jq -r '.data.id // empty')
-RESP=$(api_post "/workflows/${OWN_WF}/update" "{\"executionGraph\": ${OWN}}")
+RESP=$(api_post "/workflows/${OWN_WF}/update" "$(jq -nc --arg src "${OWN}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${OWN_WF}/versions/$(curl -sS "${API}/workflows/${OWN_WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')/compile" '{}' 900)
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "compile failed: ${RESP}"; exit 1; }

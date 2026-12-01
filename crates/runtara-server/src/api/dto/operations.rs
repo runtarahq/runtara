@@ -1,17 +1,133 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::executions::QueryExecutionsRequest;
+pub use crate::api::services::workflow_runtime::{
+    DecisionAnswerDto, DecisionAnswerOptionDto, DecisionAnsweredDto, DecisionAssigneeDto,
+    DecisionDeadlineDto, DecisionDto, DecisionFactDto,
+};
 
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationsQueuesQuery {
+    #[serde(default, rename = "for")]
+    pub for_whom: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct QueryOperationRequests {
-    pub workflow_id: String,
-    pub action_key: String,
     #[serde(default)]
-    pub query: QueryExecutionsRequest,
+    pub workflow_id: Option<String>,
+    #[serde(default)]
+    pub action_key: Option<String>,
+    #[serde(default)]
+    pub query: Option<QueryExecutionsRequest>,
+    #[serde(default, rename = "for")]
+    pub for_whom: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub question: Option<String>,
+    #[serde(default)]
+    pub filters: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub sort: Option<String>,
+}
+
+impl QueryOperationRequests {
+    pub fn is_legacy_query(&self) -> bool {
+        self.for_whom.is_none()
+            && self.status.is_none()
+            && self.question.is_none()
+            && self.filters.is_empty()
+            && self.sort.is_none()
+            && (self.workflow_id.is_some() || self.action_key.is_some() || self.query.is_some())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionFactSchemaDto {
+    pub key: String,
+    pub label: String,
+    #[serde(rename = "type")]
+    pub fact_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionQuestionDto {
+    pub key: String,
+    pub question: String,
+    pub workflow_id: String,
+    pub workflow_name: String,
+    pub space_path: String,
+    pub open: i64,
+    pub oldest_at: DateTime<Utc>,
+    pub facts: Vec<DecisionFactSchemaDto>,
+    pub answers: Vec<DecisionAnswerOptionDto>,
+    pub can_edit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionQuestionsResponseDto {
+    pub items: Vec<DecisionQuestionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxCountsDto {
+    pub me: i64,
+    pub team: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionsResponseDto {
+    pub items: Vec<DecisionDto>,
+    pub counts: InboxCountsDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerManyItemDto {
+    #[serde(alias = "requestId")]
+    pub decision_id: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitBatchRequestDto {
+    #[serde(default)]
+    pub answers: Vec<AnswerManyItemDto>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchInvalidItemDto {
+    pub decision_id: String,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerManyResultDto {
+    pub answered: Vec<DecisionDto>,
+    pub already_answered: Vec<DecisionDto>,
+    pub invalid: Vec<BatchInvalidItemDto>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -41,6 +157,9 @@ pub struct OperationRequestPage {
     pub total_pages: i64,
     pub number: i32,
     pub size: i32,
+    pub first: bool,
+    pub last: bool,
+    pub number_of_elements: usize,
 }
 
 #[derive(Debug, Serialize, ToSchema, serde::Deserialize)]
@@ -148,4 +267,37 @@ pub struct OperationProcess {
     pub workflow_id: String,
     pub name: String,
     pub state_schema: Value,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_request_page_serializes_page_metadata() {
+        let page = OperationRequestPage {
+            content: vec![],
+            total_elements: 0,
+            total_pages: 0,
+            number: 0,
+            size: 10,
+            first: true,
+            last: true,
+            number_of_elements: 0,
+        };
+        let val = serde_json::to_value(page).unwrap();
+        let obj = val.as_object().unwrap();
+        for key in [
+            "content",
+            "number",
+            "size",
+            "totalElements",
+            "totalPages",
+            "first",
+            "last",
+            "numberOfElements",
+        ] {
+            assert!(obj.contains_key(key), "missing {key}");
+        }
+    }
 }

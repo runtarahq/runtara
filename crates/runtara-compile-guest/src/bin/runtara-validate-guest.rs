@@ -23,12 +23,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    let report = runtara_workflows::validate_workflow_closure(
-        &request.root_workflow_id,
-        &request.root,
-        &request.catalog,
-        &request.children,
-    );
+    let report = runtara_workflows::validate_closure_request(&request);
     let output = serde_json::to_vec(&report).expect("a report serializes");
     match std::io::stdout().write_all(&output) {
         Ok(()) => std::process::ExitCode::SUCCESS,

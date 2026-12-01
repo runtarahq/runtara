@@ -57,7 +57,7 @@ fn agent_graph() -> serde_json::Value {
         "name": "Remote",
         "entryPoint": "echo",
         "steps": {
-            "echo": {"id": "echo", "stepType": "Agent", "agentId": "utils", "capabilityId": "return-input",
+            "echo": {"id": "echo", "stepType": "Agent", "agentId": "testkit", "capabilityId": "return-input",
                      "inputMapping": {"value": {"valueType": "immediate", "value": 7}}},
             "finish": {"id": "finish", "stepType": "Finish",
                        "inputMapping": {"out": {"valueType": "reference", "value": "steps.echo.outputs"}}}

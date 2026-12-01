@@ -53,6 +53,7 @@ pub(super) struct DirectCoreImportIndices {
     stdlib_value_store_scope: Option<u32>,
     stdlib_build_source: Option<u32>,
     stdlib_apply_mapping: Option<u32>,
+    stdlib_bind_mapping: Option<u32>,
     stdlib_eval_condition: Option<u32>,
     stdlib_conditional_output: Option<u32>,
     stdlib_process_switch: Option<u32>,
@@ -195,6 +196,8 @@ pub(super) struct DirectCoreImportIndices {
     pub(super) timer_sleep_async: Option<u32>,
     pub(super) timer_abort_async: Option<u32>,
     pub(super) monotonic_now: Option<u32>,
+    /// `wasi:random/random.get-random-u64`, when a Journal step draws.
+    pub(super) random_u64: Option<u32>,
     pub(super) agent_invokes_async: BTreeMap<AgentImportKey, DirectAgentInvokeImport>,
     pub(super) operation_scope: Option<DirectOperationScopeImports>,
     /// The `child-run` helper, when an Agent runs a child run.
@@ -349,6 +352,7 @@ impl DirectCoreImportIndices {
                 self.stdlib_apply_mapping,
                 "stdlib.apply-mapping",
             )?,
+            stdlib_bind_mapping: require_import(self.stdlib_bind_mapping, "stdlib.bind-mapping")?,
             stdlib_eval_condition: require_import(
                 self.stdlib_eval_condition,
                 "stdlib.eval-condition",
@@ -791,6 +795,7 @@ impl DirectCoreImportIndices {
             timer_sleep_async: self.timer_sleep_async,
             timer_abort_async: self.timer_abort_async,
             monotonic_now: self.monotonic_now,
+            random_u64: self.random_u64,
             agent_invokes_async: self.agent_invokes_async,
             operation_scope: self.operation_scope,
             wait_instances: self.wait_instances,
@@ -844,6 +849,7 @@ pub(super) struct DirectCoreFunctionIndices {
     pub(super) stdlib_value_store_scope: u32,
     pub(super) stdlib_build_source: u32,
     pub(super) stdlib_apply_mapping: u32,
+    pub(super) stdlib_bind_mapping: u32,
     pub(super) stdlib_eval_condition: u32,
     pub(super) stdlib_conditional_output: u32,
     pub(super) stdlib_process_switch: u32,
@@ -984,6 +990,8 @@ pub(super) struct DirectCoreFunctionIndices {
     pub(super) timer_sleep_async: Option<u32>,
     pub(super) timer_abort_async: Option<u32>,
     pub(super) monotonic_now: Option<u32>,
+    /// `wasi:random/random.get-random-u64`, when a Journal step draws.
+    pub(super) random_u64: Option<u32>,
     pub(super) agent_invokes_async: BTreeMap<AgentImportKey, DirectAgentInvokeImport>,
     /// Present when the workflow has an operation-scoped call site.
     pub(super) operation_scope: Option<DirectOperationScopeImports>,
@@ -1233,6 +1241,10 @@ pub(super) fn import_core_function(
             .is_some_and(|key| resolve.name_world_key(key) == runtara_wit::wasi::MONOTONIC_CLOCK)
     {
         import_indices.monotonic_now = Some(function_index);
+    } else if function.name == "get-random-u64"
+        && interface.is_some_and(|key| resolve.name_world_key(key) == runtara_wit::wasi::RANDOM)
+    {
+        import_indices.random_u64 = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "wait-closed-error") {
         import_indices.stdlib_wait_closed_error = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "init-manifest") {
@@ -1245,6 +1257,8 @@ pub(super) fn import_core_function(
         import_indices.stdlib_build_source = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "apply-mapping") {
         import_indices.stdlib_apply_mapping = Some(function_index);
+    } else if is_stdlib_import(resolve, interface, function, "bind-mapping") {
+        import_indices.stdlib_bind_mapping = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "eval-condition") {
         import_indices.stdlib_eval_condition = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "conditional-output") {

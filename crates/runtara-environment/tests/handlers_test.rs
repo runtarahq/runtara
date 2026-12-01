@@ -326,6 +326,7 @@ async fn test_start_instance_success() {
         instance_id: None,
         input: Some(serde_json::json!({"key": "value"})),
         timeout_seconds: Some(60),
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -387,6 +388,7 @@ async fn test_start_instance_with_custom_id() {
         instance_id: Some(custom_instance_id.clone()),
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -438,6 +440,7 @@ async fn test_start_instance_replay_is_deduplicated_without_second_launch() {
         instance_id: Some(instance_id.clone()),
         input: Some(serde_json::json!({"attempt": 1})),
         timeout_seconds: Some(60),
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -523,6 +526,7 @@ async fn test_start_instance_hands_runner_the_stored_input() {
                 "variables": {"keep": 1, "_internal": "secret"}
             })),
             timeout_seconds: Some(60),
+            max_lifetime_seconds: None,
             env: std::collections::HashMap::new(),
         },
     )
@@ -699,6 +703,7 @@ async fn test_start_instance_replay_is_deduplicated_after_artifact_disappears() 
         instance_id: Some(instance_id.clone()),
         input: Some(serde_json::json!({"attempt": 1})),
         timeout_seconds: Some(60),
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -763,6 +768,7 @@ async fn test_start_instance_missing_artifact_does_not_reserve_instance_id() {
             instance_id: Some(instance_id.clone()),
             input: None,
             timeout_seconds: None,
+            max_lifetime_seconds: None,
             env: std::collections::HashMap::new(),
         },
     )
@@ -864,6 +870,7 @@ async fn test_start_instance_association_failure_does_not_leave_unbound_pending_
         instance_id: Some(instance_id.clone()),
         input: Some(serde_json::json!({"attempt": 1})),
         timeout_seconds: Some(60),
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -952,6 +959,7 @@ async fn test_start_instance_rejects_same_id_for_different_image() {
         instance_id: Some(instance_id.clone()),
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -990,6 +998,7 @@ async fn test_start_instance_empty_image_id() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -1018,6 +1027,7 @@ async fn test_start_instance_image_not_found() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -1060,6 +1070,7 @@ async fn a_database_failure_is_not_reported_as_a_missing_image() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -1272,6 +1283,7 @@ async fn test_stop_instance_cancels_queued_launch_without_starting_a_guest() {
             instance_id: None,
             input: Some(serde_json::json!({})),
             timeout_seconds: Some(30),
+            max_lifetime_seconds: None,
             env: Default::default(),
         },
     )
@@ -2011,6 +2023,7 @@ async fn test_start_instance_tenant_isolation() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -2067,6 +2080,7 @@ async fn test_start_instance_same_tenant_allowed() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(),
     };
 
@@ -2125,6 +2139,7 @@ async fn test_start_instance_stores_env() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env,
     };
 
@@ -2183,6 +2198,7 @@ async fn test_start_instance_empty_env() {
         instance_id: None,
         input: None,
         timeout_seconds: None,
+        max_lifetime_seconds: None,
         env: std::collections::HashMap::new(), // Empty env
     };
 
@@ -2849,6 +2865,7 @@ async fn test_launch_does_not_resurrect_a_run_that_already_parked() {
             instance_id: None,
             input: Some(serde_json::json!({})),
             timeout_seconds: Some(60),
+            max_lifetime_seconds: None,
             env: std::collections::HashMap::new(),
         },
     )

@@ -125,6 +125,10 @@ pub enum ExecutionError {
     /// `EntitlementDenial` so the handler can render the standard
     /// `ENTITLEMENT_LIMIT_EXCEEDED` body via `denial.json_body()`.
     EntitlementDenied(crate::entitlement_error::EntitlementDenial),
+    /// Instance is not in `failed` state (for `retry`).
+    NotFailed(String),
+    /// Requested step number is out of range (for `retry`).
+    InvalidStep(String),
 }
 
 impl std::fmt::Display for ExecutionError {
@@ -173,6 +177,10 @@ impl std::fmt::Display for ExecutionError {
             ExecutionError::DatabaseError(msg) => write!(f, "Database error: {}", msg),
             ExecutionError::NotConnected(msg) => write!(f, "Not connected: {}", msg),
             ExecutionError::EntitlementDenied(denial) => write!(f, "{}", denial.message()),
+            ExecutionError::NotFailed(status) => {
+                write!(f, "Instance is not failed (current status: {status})")
+            }
+            ExecutionError::InvalidStep(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -207,6 +215,33 @@ impl ExecutionError {
                 crate::entitlement_error::EntitlementDenial::TenantStatusUnavailable,
             ) => StatusCode::SERVICE_UNAVAILABLE,
             ExecutionError::EntitlementDenied(_) => StatusCode::FORBIDDEN,
+            ExecutionError::NotFailed(_) => StatusCode::CONFLICT,
+            ExecutionError::InvalidStep(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        }
+    }
+
+    /// Stable machine-readable error code for HTTP error envelopes.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ExecutionError::RunLabelConflict => "run_label_conflict",
+            ExecutionError::ValidationError(_) => "validation_error",
+            ExecutionError::WorkflowValidationError { .. } => "workflow_validation_error",
+            ExecutionError::NotFound(_) => "not_found",
+            ExecutionError::WorkflowNotFound(_) => "workflow_not_found",
+            ExecutionError::BinaryNotFound(_) => "binary_not_found",
+            ExecutionError::CompilationFailed(_) => "compilation_failed",
+            ExecutionError::CompilationTimeout(_) => "compilation_timeout",
+            ExecutionError::NotCompiled { .. } => "not_compiled",
+            ExecutionError::WorkflowNotRunnable { .. } => "workflow_not_runnable",
+            ExecutionError::SingleInstanceActive => "single_instance_active",
+            ExecutionError::LabelRefused(_) => "label_refused",
+            ExecutionError::LabelRequired(_) => "label_required",
+            ExecutionError::RuntimeError(_) => "runtime_error",
+            ExecutionError::DatabaseError(_) => "database_error",
+            ExecutionError::NotConnected(_) => "not_connected",
+            ExecutionError::EntitlementDenied(denial) => denial.code(),
+            ExecutionError::NotFailed(_) => "not_failed",
+            ExecutionError::InvalidStep(_) => "invalid_step",
         }
     }
 }
@@ -423,17 +458,20 @@ pub async fn stop_for(
 }
 
 /// Pause an instance of `tenant_id`. A parked (waiting) run pauses at once
-/// (decision D4); a running one at its next checkpoint. Shared by the public
-/// API and control `pause`.
+/// (decision D4); a running one — or a launching (`Pending`) one when
+/// `allow_pending` is true — pauses at its next checkpoint. Shared by the
+/// public API (`allow_pending = true`) and control `pause` (`allow_pending = false`).
 pub async fn pause_for(
     client: &RuntimeClient,
     tenant_id: &str,
     instance_id: &str,
+    allow_pending: bool,
 ) -> Result<PauseOutcome, ExecutionError> {
     use runtara_environment::handlers::PauseInstanceOutcome as Env;
     let before = tenant_instance(client, tenant_id, instance_id).await?;
     let previous_status = status_name(before.status);
-    if before.status.is_terminal() || before.status == runtara_core::domain::InstanceStatus::Pending
+    if before.status.is_terminal()
+        || (!allow_pending && before.status == runtara_core::domain::InstanceStatus::Pending)
     {
         return Ok(PauseOutcome::NotPausable {
             status: previous_status,
@@ -477,8 +515,10 @@ pub async fn resume_for(
     let before = tenant_instance(client, tenant_id, instance_id).await?;
     let previous_status = status_name(before.status);
     match before.status {
+        Core::Running if require_paused => return Ok(ResumeOutcome::NotPaused),
         Core::Running => return Ok(ResumeOutcome::AlreadyRunning),
         Core::Suspended => {}
+        _ if require_paused => return Ok(ResumeOutcome::NotPaused),
         _ => {
             return Ok(ResumeOutcome::NotResumable {
                 status: previous_status,
@@ -544,6 +584,11 @@ fn is_runtime_instance_not_found(error: &crate::runtime_client::RuntimeError) ->
 }
 
 /// Execution engine — the single orchestrator for workflow execution.
+type LiveEngineHandles = (
+    Option<Arc<dyn crate::engine::Engine>>,
+    Arc<crate::valkey::live_bus::LiveEventBus>,
+);
+
 pub struct ExecutionEngine {
     pool: PgPool,
     workflow_repo: Arc<WorkflowRepository>,
@@ -586,6 +631,10 @@ pub struct ExecutionEngine {
     /// Registered images whose recorded agents passed the allowlist in this
     /// process; see [`Self::require_allowed_image_agents`].
     allowlisted_images: DashSet<String>,
+    /// Live SSE event bus (installed once at composition root).
+    live_bus: std::sync::Arc<std::sync::OnceLock<Arc<crate::valkey::live_bus::LiveEventBus>>>,
+    /// Weak handle to `Engine` for projecting workflow/rollup refreshes without reference cycles.
+    live_engine: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::engine::Engine>>>,
 }
 
 /// Images [`ExecutionEngine::allowlisted_images`] remembers before it starts
@@ -672,7 +721,26 @@ impl ExecutionEngine {
             concurrency_refresh: Arc::new(DashMap::new()),
             concurrency_admission: Arc::new(DashMap::new()),
             allowlisted_images: DashSet::new(),
+            live_bus: Arc::new(std::sync::OnceLock::new()),
+            live_engine: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Install the Live SSE event bus and weak engine handle once the composition
+    /// root has wrapped `LocalEngine` in an `Arc`.
+    pub fn install_live(
+        &self,
+        engine: std::sync::Weak<dyn crate::engine::Engine>,
+        bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+    ) {
+        let _ = self.live_engine.set(engine);
+        let _ = self.live_bus.set(bus);
+    }
+
+    fn live_handles(&self) -> Option<LiveEngineHandles> {
+        let bus = self.live_bus.get()?.clone();
+        let engine = self.live_engine.get().and_then(|w| w.upgrade());
+        Some((engine, bus))
     }
 
     /// Count the tenant's currently in-flight executions (Running + Pending)
@@ -921,6 +989,35 @@ impl ExecutionEngine {
                 // subsumes this accepted request. The durable DB reservation
                 // independently protects a restart or a Valkey outage before
                 // relay delivery.
+                if let Some((engine_arc, bus)) = self.live_handles() {
+                    let started_by = if event.parent_instance_id.is_some() {
+                        "child_run"
+                    } else {
+                        match &event.trigger {
+                            crate::api::dto::trigger_event::TriggerSource::Cron { .. } => "cron",
+                            crate::api::dto::trigger_event::TriggerSource::HttpEvent { .. }
+                            | crate::api::dto::trigger_event::TriggerSource::Email { .. }
+                            | crate::api::dto::trigger_event::TriggerSource::Application {
+                                ..
+                            } => "webhook",
+                            crate::api::dto::trigger_event::TriggerSource::Control { .. } => {
+                                "child_run"
+                            }
+                            _ => "manual",
+                        }
+                    };
+                    crate::api::services::live_events::publish_queued_run_started(
+                        &self.pool,
+                        engine_arc.as_deref(),
+                        &bus,
+                        tenant_id,
+                        &enqueued.instance_id,
+                        &event.workflow_id,
+                        started_by,
+                        event.run_label.clone(),
+                    )
+                    .await;
+                }
                 Ok(enqueued)
             }
             Err(ExecutionOutboxError::AdmissionFull { limit }) => {
@@ -1630,6 +1727,18 @@ impl ExecutionEngine {
                 version,
                 "Started instance in detached mode"
             );
+            if let Some((engine_arc, bus)) = self.live_handles() {
+                crate::api::services::live_events::publish_run_lifecycle(
+                    &self.pool,
+                    self.runtime_client.as_deref(),
+                    engine_arc.as_deref(),
+                    &bus,
+                    &event.tenant_id,
+                    &start.instance_id,
+                    false,
+                )
+                .await;
+            }
             DetachedExecution::Started(start.instance_id)
         };
 
@@ -1758,7 +1867,310 @@ impl ExecutionEngine {
         let mut instance = runtara_info_to_dto(info);
         self.enrich_state(&mut instance, tenant_id, instance_id)
             .await;
+        self.enrich_detail_metadata(&mut instance, tenant_id).await;
         Ok(instance)
+    }
+
+    async fn enrich_detail_metadata(&self, instance: &mut WorkflowInstanceDto, tenant_id: &str) {
+        if !instance.workflow_id.is_empty()
+            && let Ok(Some(wf)) = self
+                .workflow_repo
+                .get_by_id(tenant_id, &instance.workflow_id, None)
+                .await
+        {
+            if instance.workflow_name.is_none() {
+                instance.workflow_name = Some(wf.name);
+            }
+            if instance.space_id.is_none() {
+                instance.space_id = wf.space_id;
+            }
+        }
+        if instance.started_by.is_none() {
+            if instance.parent_instance_id.is_some() {
+                instance.started_by = Some("child_run".to_string());
+            } else if let Ok(Some(req)) = self
+                .outbox
+                .request_for_instance(tenant_id, &instance.id)
+                .await
+            {
+                instance.started_by = Some(super::runtara_dto::started_by_from_trigger_event(
+                    &req.trigger_event,
+                    req.parent_instance_id.as_deref(),
+                ));
+            } else {
+                instance.started_by = Some("manual".to_string());
+            }
+        }
+        if let Some(client) = self.runtime_client.as_ref() {
+            if let Ok(mut decisions) = client
+                .open_decision_ids_for_instances(tenant_id, std::slice::from_ref(&instance.id))
+                .await
+            {
+                instance.decision_id = decisions.remove(&instance.id);
+            }
+            if matches!(
+                instance.status,
+                crate::types::ExecutionStatus::Failed | crate::types::ExecutionStatus::Timeout
+            ) && instance.failed_step.is_none()
+            {
+                instance.failed_step = self
+                    .resolve_failed_step_number(
+                        client,
+                        tenant_id,
+                        &instance.id,
+                        &instance.workflow_id,
+                        instance.used_version,
+                    )
+                    .await;
+            }
+        }
+        let disp = super::runtara_dto::workflow_instance_display_status(instance);
+        instance.status_text = super::runtara_dto::format_status_text(
+            disp,
+            instance.error.as_deref(),
+            instance.suspension_reason,
+            instance.failed_step,
+            instance.retried_from_step,
+        );
+    }
+
+    async fn resolve_definition_and_ordered_steps(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: i32,
+    ) -> (
+        Option<Value>,
+        Vec<crate::api::services::spaces::OrderedWorkflowStep>,
+    ) {
+        let mut ver = version;
+        if ver <= 0
+            && let Ok(Some(latest)) = self
+                .workflow_repo
+                .get_latest_version(tenant_id, workflow_id)
+                .await
+        {
+            ver = latest;
+        }
+        if ver <= 0 {
+            return (None, Vec::new());
+        }
+        match self
+            .workflow_repo
+            .get_definition_with_lisp(tenant_id, workflow_id, ver)
+            .await
+        {
+            Ok(Some((def, lisp))) => {
+                let is_lisp = lisp
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .is_some_and(|s| runtara_dsl::lisp::parse_workflow(s).is_ok());
+                let steps = crate::api::services::spaces::ordered_workflow_steps(
+                    Some(&def),
+                    lisp.as_deref(),
+                );
+                let graph_def = if is_lisp { None } else { Some(def) };
+                (graph_def, steps)
+            }
+            _ => (None, Vec::new()),
+        }
+    }
+
+    async fn resolve_ordered_steps(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: i32,
+    ) -> Vec<crate::api::services::spaces::OrderedWorkflowStep> {
+        self.resolve_definition_and_ordered_steps(tenant_id, workflow_id, version)
+            .await
+            .1
+    }
+
+    fn summary_step_number(
+        ordered: &[crate::api::services::spaces::OrderedWorkflowStep],
+        subgraph_counts: &std::collections::HashMap<&str, usize>,
+        summary: &crate::runtime_types::StepSummary,
+        ancestry: Option<&crate::api::handlers::step_summaries::ScopeAncestry>,
+    ) -> Option<i32> {
+        match summary.scope_id.as_deref() {
+            None => ordered
+                .iter()
+                .find(|s| s.step_id == summary.step_id && s.loop_path.is_empty())
+                .map(|s| s.number),
+            Some(scope_id) => {
+                let scope_parent = ancestry.map(|a| &a.parents);
+                let scope_step = ancestry.map(|a| &a.steps);
+                if let Some(found) = ordered.iter().find(|s| {
+                    s.step_id == summary.step_id
+                        && !s.loop_path.is_empty()
+                        && runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path(
+                            scope_id,
+                            &s.loop_path,
+                            scope_parent,
+                            scope_step,
+                        )
+                }) {
+                    return Some(found.number);
+                }
+                let allow_opaque = subgraph_counts
+                    .get(summary.step_id.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    == 1;
+                if allow_opaque
+                    && !runtara_core::persistence::checkpoint_scope::is_structured_scope_id(
+                        scope_id,
+                    )
+                {
+                    return ordered
+                        .iter()
+                        .find(|s| s.step_id == summary.step_id && !s.loop_path.is_empty())
+                        .map(|s| s.number);
+                }
+                None
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn failed_step_from_summaries(
+        ordered: &[crate::api::services::spaces::OrderedWorkflowStep],
+        summaries: &[crate::runtime_types::StepSummary],
+    ) -> (Option<i32>, std::collections::HashSet<i32>) {
+        Self::failed_step_from_summaries_with_ancestry(ordered, summaries, None)
+    }
+
+    fn failed_step_from_summaries_with_ancestry(
+        ordered: &[crate::api::services::spaces::OrderedWorkflowStep],
+        summaries: &[crate::runtime_types::StepSummary],
+        ancestry: Option<&crate::api::handlers::step_summaries::ScopeAncestry>,
+    ) -> (Option<i32>, std::collections::HashSet<i32>) {
+        let mut subgraph_counts: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for s in ordered {
+            if !s.loop_path.is_empty() {
+                *subgraph_counts.entry(s.step_id.as_str()).or_insert(0) += 1;
+            }
+        }
+        let mut executed_numbers = std::collections::HashSet::with_capacity(summaries.len());
+        let mut explicit_failed_num = None;
+        let mut running_num = None;
+        let mut envelope_failed_num = None;
+        let mut last_executed_num = None;
+        for summary in summaries {
+            if let Some(num) =
+                Self::summary_step_number(ordered, &subgraph_counts, summary, ancestry)
+            {
+                executed_numbers.insert(num);
+                last_executed_num = Some(last_executed_num.map_or(num, |m: i32| m.max(num)));
+                match summary.status {
+                    crate::runtime_types::StepStatus::Failed => {
+                        explicit_failed_num =
+                            Some(explicit_failed_num.map_or(num, |m: i32| m.max(num)));
+                    }
+                    crate::runtime_types::StepStatus::Running => {
+                        running_num = Some(running_num.map_or(num, |m: i32| m.max(num)));
+                    }
+                    crate::runtime_types::StepStatus::Completed => {
+                        if summary
+                            .outputs
+                            .as_ref()
+                            .and_then(|o| o.get("_error").and_then(|v| v.as_bool()))
+                            == Some(true)
+                        {
+                            envelope_failed_num =
+                                Some(envelope_failed_num.map_or(num, |m: i32| m.max(num)));
+                        }
+                    }
+                }
+            }
+        }
+        let failed = explicit_failed_num
+            .or(running_num)
+            .or(envelope_failed_num)
+            .or(last_executed_num);
+        (failed, executed_numbers)
+    }
+
+    async fn fetch_scope_ancestry(
+        client: &RuntimeClient,
+        instance_id: &str,
+    ) -> crate::api::handlers::step_summaries::ScopeAncestry {
+        const PAGE_SIZE: u32 = 1000;
+        const MAX_PAGES: usize = 20;
+        let mut events = Vec::new();
+        for subtype in ["scope_enter", "scope_exit"] {
+            let mut offset = 0u32;
+            for _ in 0..MAX_PAGES {
+                let opts = crate::runtime_types::ListEventsOptions {
+                    subtype: Some(subtype.to_string()),
+                    limit: Some(PAGE_SIZE),
+                    offset: Some(offset),
+                    sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
+                    ..Default::default()
+                };
+                let Ok(page) = client.list_events(instance_id, Some(opts)).await else {
+                    break;
+                };
+                let count = page.events.len();
+                let total = page.total_count as usize;
+                events.extend(page.events);
+                if count == 0 || count < PAGE_SIZE as usize || total <= offset as usize + count {
+                    break;
+                }
+                offset = offset.saturating_add(PAGE_SIZE);
+            }
+        }
+        crate::api::handlers::step_summaries::build_scope_ancestry_from_events(&events)
+    }
+
+    async fn list_all_step_summaries(
+        client: &RuntimeClient,
+        instance_id: &str,
+    ) -> Result<Vec<crate::runtime_types::StepSummary>, crate::runtime_client::RuntimeError> {
+        const PAGE_SIZE: u32 = 1000;
+        let mut all = Vec::new();
+        let mut offset = 0u32;
+        loop {
+            let opts = crate::runtime_types::ListStepSummariesOptions::new()
+                .with_limit(PAGE_SIZE)
+                .with_offset(offset);
+            let page = client.list_step_summaries(instance_id, Some(opts)).await?;
+            let count = page.steps.len();
+            let total = page.total_count as usize;
+            all.extend(page.steps);
+            if count == 0 || count < PAGE_SIZE as usize || all.len() >= total {
+                break;
+            }
+            offset = offset.saturating_add(PAGE_SIZE);
+        }
+        Ok(all)
+    }
+
+    async fn resolve_failed_step_number(
+        &self,
+        client: &RuntimeClient,
+        tenant_id: &str,
+        instance_id: &str,
+        workflow_id: &str,
+        version: i32,
+    ) -> Option<i32> {
+        let ordered = self
+            .resolve_ordered_steps(tenant_id, workflow_id, version)
+            .await;
+        if ordered.is_empty() {
+            return None;
+        }
+        let summaries = Self::list_all_step_summaries(client, instance_id)
+            .await
+            .ok()?;
+        let ancestry = if summaries.iter().any(|s| s.scope_id.is_some()) {
+            Some(Self::fetch_scope_ancestry(client, instance_id).await)
+        } else {
+            None
+        };
+        Self::failed_step_from_summaries_with_ancestry(&ordered, &summaries, ancestry.as_ref()).0
     }
 
     async fn find_recent_execution_summary(
@@ -2236,6 +2648,10 @@ impl ExecutionEngine {
             options = options.with_image_name_prefix(&image_name_prefix);
         }
 
+        options.display_statuses = filters.display_statuses.clone();
+        options.workflow_ids = filters.workflow_ids.clone();
+        options.exact_instance_id = filters.exact_instance_id.clone();
+
         if let Some(ref statuses) = filters.statuses {
             let runtara_statuses = execution_statuses_to_runtara(statuses);
             if !runtara_statuses.is_empty() {
@@ -2276,11 +2692,12 @@ impl ExecutionEngine {
         mut filters: ExecutionFilters,
     ) -> Result<crate::api::dto::executions::ExecutionSummary, ExecutionError> {
         filters.statuses = None;
+        filters.display_statuses = None;
         let options = self
             .execution_listing_options(tenant_id, 0, 1, &filters)
             .await?;
-        let rows = self
-            .require_runtime_client()?
+        let client = self.require_runtime_client()?;
+        let rows = client
             .execution_counts(&options)
             .await
             .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
@@ -2291,7 +2708,21 @@ impl ExecutionEngine {
             *counts.entry(status).or_insert(0) += count;
             total += count;
         }
-        Ok(crate::api::dto::executions::ExecutionSummary { total, counts })
+        let display_rows = client
+            .execution_display_counts(&options)
+            .await
+            .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
+        let mut by_display_status = crate::api::dto::executions::RunStatus::empty_display_counts();
+        for (status, count) in display_rows {
+            if let Some(slot) = by_display_status.get_mut(&status) {
+                *slot += count;
+            }
+        }
+        Ok(crate::api::dto::executions::ExecutionSummary {
+            total,
+            counts,
+            by_display_status,
+        })
     }
 
     /// List all executions across all workflows with filtering, sorting, and pagination.
@@ -2303,7 +2734,7 @@ impl ExecutionEngine {
         filters: ExecutionFilters,
     ) -> Result<PageWorkflowInstanceHistoryDto, ExecutionError> {
         let page = crate::api::utils::pagination::normalize_page(page);
-        let size = size.unwrap_or(20).clamp(1, 100);
+        let size = size.unwrap_or(20).clamp(1, 200);
 
         let client = self.require_runtime_client()?;
 
@@ -2508,6 +2939,45 @@ impl ExecutionEngine {
             }
         }
 
+        if !instances.is_empty() {
+            let ids: Vec<String> = instances.iter().map(|i| i.id.clone()).collect();
+            let mut decisions = client
+                .open_decision_ids_for_instances(tenant_id, &ids)
+                .await
+                .unwrap_or_default();
+            let mut sources = self
+                .outbox
+                .request_sources_for_instances(tenant_id, &ids)
+                .await
+                .unwrap_or_default();
+            for instance in &mut instances {
+                if instance.decision_id.is_none() {
+                    instance.decision_id = decisions.remove(&instance.id);
+                }
+                if instance.started_by.is_none() {
+                    instance.started_by = if instance.parent_instance_id.is_some() {
+                        Some("child_run".to_string())
+                    } else {
+                        Some(
+                            sources
+                                .remove(&instance.id)
+                                .unwrap_or_else(|| "manual".to_string()),
+                        )
+                    };
+                }
+                if instance.status_text.is_none() {
+                    let disp = super::runtara_dto::workflow_instance_display_status(instance);
+                    instance.status_text = super::runtara_dto::format_status_text(
+                        disp,
+                        instance.error.as_deref(),
+                        instance.suspension_reason,
+                        instance.failed_step,
+                        instance.retried_from_step,
+                    );
+                }
+            }
+        }
+
         let total_elements = result.total_count as i64;
         let total_pages = if total_elements == 0 {
             0
@@ -2539,14 +3009,72 @@ impl ExecutionEngine {
         instance_id: &str,
     ) -> Result<StopOutcome, ExecutionError> {
         validate_instance_uuid(instance_id)?;
-        stop_for(
-            self.require_runtime_client()?,
+        let client = self.require_runtime_client()?;
+        let open_decision_ids: Vec<String> = if self.live_handles().is_some() {
+            client
+                .list_decision_sources(tenant_id, false)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| r.instance_id == instance_id)
+                .map(|r| r.request_id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let outcome = stop_for(
+            client,
             tenant_id,
             instance_id,
             crate::runtime_client::DEFAULT_STOP_GRACE_SECONDS,
             "Stopped by runtara-server",
         )
-        .await
+        .await?;
+        if matches!(outcome, StopOutcome::Stopped { .. })
+            && let Some((engine_arc, bus)) = self.live_handles()
+        {
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                false,
+            )
+            .await;
+            crate::api::services::live_events::publish_run_step(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                None,
+            )
+            .await;
+            for decision_id in &open_decision_ids {
+                crate::api::services::live_events::publish_decision_by_id(
+                    &self.pool,
+                    Some(client),
+                    &bus,
+                    tenant_id,
+                    decision_id,
+                    true,
+                )
+                .await;
+            }
+            if !open_decision_ids.is_empty() {
+                crate::api::services::live_events::publish_waiting_count(
+                    &self.pool,
+                    Some(client),
+                    &bus,
+                    tenant_id,
+                )
+                .await;
+            }
+        }
+        Ok(outcome)
     }
 
     /// Pause a workflow instance of `tenant_id`; a waiting run pauses at once.
@@ -2556,23 +3084,286 @@ impl ExecutionEngine {
         instance_id: &str,
     ) -> Result<PauseOutcome, ExecutionError> {
         validate_instance_uuid(instance_id)?;
-        pause_for(self.require_runtime_client()?, tenant_id, instance_id).await
+        let client = self.require_runtime_client()?;
+        let outcome = pause_for(client, tenant_id, instance_id, true).await?;
+        if matches!(outcome, PauseOutcome::Paused { .. })
+            && let Some((engine_arc, bus)) = self.live_handles()
+        {
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                false,
+            )
+            .await;
+        }
+        Ok(outcome)
     }
 
-    /// Resume a suspended workflow instance of `tenant_id`.
+    /// Resume a suspended workflow instance of `tenant_id` (requires explicit pause
+    /// on the public HTTP API).
     pub async fn resume(
         &self,
         tenant_id: &str,
         instance_id: &str,
     ) -> Result<ResumeOutcome, ExecutionError> {
         validate_instance_uuid(instance_id)?;
-        resume_for(
-            self.require_runtime_client()?,
-            tenant_id,
-            instance_id,
-            false,
-        )
-        .await
+        let client = self.require_runtime_client()?;
+        let outcome = resume_for(client, tenant_id, instance_id, true).await?;
+        if matches!(outcome, ResumeOutcome::Resumed { .. })
+            && let Some((engine_arc, bus)) = self.live_handles()
+        {
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                false,
+            )
+            .await;
+        }
+        Ok(outcome)
+    }
+
+    /// Retry a failed workflow instance from 1-based step `from_step`.
+    pub async fn retry_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        from_step: i32,
+    ) -> Result<WorkflowInstanceDto, ExecutionError> {
+        validate_instance_uuid(instance_id)?;
+        let client = self.require_runtime_client()?;
+        let info = match client.get_instance_info(instance_id).await {
+            Ok(info) if info.tenant_id == tenant_id => info,
+            Ok(_) => {
+                return Err(ExecutionError::NotFound(format!(
+                    "Instance '{instance_id}' not found"
+                )));
+            }
+            Err(e) if is_runtime_instance_not_found(&e) => {
+                return Err(ExecutionError::NotFound(format!(
+                    "Instance '{instance_id}' not found"
+                )));
+            }
+            Err(e) => {
+                return Err(ExecutionError::DatabaseError(format!(
+                    "Failed to get instance from Runtara: {e}"
+                )));
+            }
+        };
+
+        if info.status != crate::runtime_types::InstanceStatus::Failed {
+            return Err(ExecutionError::NotFailed(info.status.as_str().to_string()));
+        }
+
+        let (parsed_wf_id, parsed_ver) =
+            workflow_info_from_image_name(&info.image_name).unwrap_or_else(|| (String::new(), 0));
+        let workflow_id = if parsed_wf_id.is_empty() {
+            self.workflow_id_for_instance_image(tenant_id, &info.image_name, &info.image_id)
+                .await?
+        } else {
+            parsed_wf_id
+        };
+
+        let (graph_def, ordered_steps) = self
+            .resolve_definition_and_ordered_steps(tenant_id, &workflow_id, parsed_ver)
+            .await;
+        let summaries = Self::list_all_step_summaries(client, instance_id)
+            .await
+            .unwrap_or_default();
+        let has_scoped_summaries = summaries.iter().any(|s| s.scope_id.is_some());
+        let ancestry = if has_scoped_summaries {
+            Some(Self::fetch_scope_ancestry(client, instance_id).await)
+        } else {
+            None
+        };
+        let (failed_step_num, executed_step_numbers) =
+            Self::failed_step_from_summaries_with_ancestry(
+                &ordered_steps,
+                &summaries,
+                ancestry.as_ref(),
+            );
+        validate_retry_from_step(
+            &ordered_steps,
+            &executed_step_numbers,
+            failed_step_num,
+            from_step,
+        )?;
+
+        let (target_steps, target_step_ids) = crate::api::services::spaces::reachable_retry_steps(
+            graph_def.as_ref(),
+            &ordered_steps,
+            from_step,
+        );
+        let target_step_scopes = crate::api::services::spaces::retry_step_targets(&target_steps);
+
+        let needs_loop_events = target_steps
+            .iter()
+            .any(|s| s.step_type == "SetState" && !s.loop_path.is_empty());
+        let ancestry = if needs_loop_events && ancestry.is_none() {
+            Some(Self::fetch_scope_ancestry(client, instance_id).await)
+        } else {
+            ancestry
+        };
+        let loop_events = if needs_loop_events {
+            const PAGE_SIZE: u32 = 1000;
+            let mut all_events = Vec::new();
+            let mut offset = 0u32;
+            loop {
+                let ev_opts = crate::runtime_types::ListEventsOptions {
+                    subtype: Some("step_debug_start".to_string()),
+                    limit: Some(PAGE_SIZE),
+                    offset: Some(offset),
+                    sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
+                    ..Default::default()
+                };
+                let Ok(page) = client.list_events(instance_id, Some(ev_opts)).await else {
+                    break;
+                };
+                let count = page.events.len();
+                let total = page.total_count as usize;
+                all_events.extend(page.events);
+                if count == 0 || count < PAGE_SIZE as usize || all_events.len() >= total {
+                    break;
+                }
+                offset = offset.saturating_add(PAGE_SIZE);
+            }
+            all_events
+        } else {
+            Vec::new()
+        };
+
+        let mut state_ops_set: HashSet<String> = HashSet::new();
+        for s in &target_steps {
+            if s.step_type == "SetState" {
+                if s.loop_path.is_empty() {
+                    for op in crate::api::services::spaces::set_state_operation_ids(
+                        &workflow_id,
+                        &s.step_id,
+                        &s.graph_scope,
+                    ) {
+                        state_ops_set.insert(op);
+                    }
+                } else {
+                    for ev in &loop_events {
+                        let Some(json) = ev.payload.as_ref() else {
+                            continue;
+                        };
+                        if json.get("step_id").and_then(Value::as_str) != Some(s.step_id.as_str()) {
+                            continue;
+                        }
+                        let scope_matches = json
+                            .get("scope_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|sid| {
+                                runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path(
+                                    sid,
+                                    &s.loop_path,
+                                    ancestry.as_ref().map(|a| &a.parents),
+                                    ancestry.as_ref().map(|a| &a.steps),
+                                ) || !runtara_core::persistence::checkpoint_scope::is_structured_scope_id(sid)
+                            });
+                        if !scope_matches {
+                            continue;
+                        }
+                        if let Some(arr) = json.get("loop_indices").and_then(Value::as_array) {
+                            let indices: Option<Vec<u32>> = arr
+                                .iter()
+                                .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
+                                .collect();
+                            if let Some(indices) = indices
+                                && let Some(op) =
+                                    crate::api::services::spaces::set_state_operation_id_for_loop(
+                                        &workflow_id,
+                                        &s.step_id,
+                                        &s.loop_path,
+                                        &s.graph_scope,
+                                        &indices,
+                                    )
+                            {
+                                state_ops_set.insert(op);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let state_operation_ids: Vec<String> = state_ops_set.into_iter().collect();
+
+        match client
+            .retry_instance(runtara_environment::handlers::RetryInstanceRequest {
+                tenant_id: tenant_id.to_string(),
+                instance_id: instance_id.to_string(),
+                from_step,
+                target_step_ids,
+                target_step_scopes,
+                state_operation_ids,
+            })
+            .await
+            .map_err(|e| ExecutionError::DatabaseError(format!("Failed to retry instance: {e}")))?
+        {
+            runtara_environment::handlers::RetryInstanceOutcome::Enqueued(_) => {}
+            runtara_environment::handlers::RetryInstanceOutcome::NotFound => {
+                return Err(ExecutionError::NotFound(format!(
+                    "Instance '{instance_id}' not found"
+                )));
+            }
+            runtara_environment::handlers::RetryInstanceOutcome::NotFailed { status } => {
+                return Err(ExecutionError::NotFailed(status));
+            }
+            runtara_environment::handlers::RetryInstanceOutcome::InvalidStep(msg) => {
+                return Err(ExecutionError::InvalidStep(msg));
+            }
+            runtara_environment::handlers::RetryInstanceOutcome::Conflict(msg) => {
+                return Err(ExecutionError::DatabaseError(msg));
+            }
+        }
+
+        if let Some((engine_arc, bus)) = self.live_handles() {
+            crate::api::services::live_events::publish_run_lifecycle(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                false,
+            )
+            .await;
+            crate::api::services::live_events::publish_run_step(
+                &self.pool,
+                Some(client),
+                engine_arc.as_deref(),
+                &bus,
+                tenant_id,
+                instance_id,
+                None,
+            )
+            .await;
+        }
+
+        self.get_execution(tenant_id, instance_id).await
+    }
+
+    /// List archived step attempts preserved across manual retries.
+    pub async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>, ExecutionError> {
+        validate_instance_uuid(instance_id)?;
+        self.require_runtime_client()?
+            .list_step_attempts(tenant_id, instance_id)
+            .await
+            .map_err(|e| {
+                ExecutionError::DatabaseError(format!("Failed to list step attempts: {e}"))
+            })
     }
 
     // =========================================================================
@@ -3306,6 +4097,37 @@ fn admission_outcome(result: &Result<EnqueuedExecution, ExecutionError>) -> &'st
     }
 }
 
+fn validate_retry_from_step(
+    ordered_steps: &[crate::api::services::spaces::OrderedWorkflowStep],
+    executed_step_numbers: &HashSet<i32>,
+    failed_step_num: Option<i32>,
+    from_step: i32,
+) -> Result<(), ExecutionError> {
+    if ordered_steps.is_empty() {
+        return Err(ExecutionError::InvalidStep(
+            "Workflow definition has no steps to retry".to_string(),
+        ));
+    }
+    let max_allowed_step = failed_step_num.unwrap_or(ordered_steps.len() as i32);
+    if from_step < 1 || from_step > max_allowed_step {
+        return Err(ExecutionError::InvalidStep(format!(
+            "fromStep {from_step} is out of valid range 1..={max_allowed_step}"
+        )));
+    }
+    let Some(target) = ordered_steps.iter().find(|s| s.number == from_step) else {
+        return Err(ExecutionError::InvalidStep(format!(
+            "Step {from_step} does not exist in workflow definition"
+        )));
+    };
+    if from_step != 1 && !executed_step_numbers.contains(&from_step) {
+        return Err(ExecutionError::InvalidStep(format!(
+            "fromStep {from_step} ('{}') was not reached in this run",
+            target.step_id
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -3771,5 +4593,746 @@ mod tests {
         assert!(!result.success);
         assert!(result.output.is_none());
         assert_eq!(result.error.unwrap(), "Something went wrong");
+    }
+
+    #[test]
+    fn retry_error_codes_map_to_conflict_and_unprocessable() {
+        let not_failed = ExecutionError::NotFailed("completed".into());
+        assert_eq!(not_failed.http_status(), StatusCode::CONFLICT);
+        assert_eq!(not_failed.code(), "not_failed");
+
+        let invalid_step = ExecutionError::InvalidStep("out of range".into());
+        assert_eq!(invalid_step.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(invalid_step.code(), "invalid_step");
+    }
+
+    #[test]
+    fn retry_rejects_not_run_conditional_branch_before_failed_join_step() {
+        use crate::api::services::spaces::OrderedWorkflowStep;
+
+        // 1: Conditional -> 2: Main (executed) -> 3: Alt (not_run) -> 4: Join (failed)
+        let ordered: Vec<OrderedWorkflowStep> = [
+            ("cond", 1, "Conditional"),
+            ("main_branch", 2, "Agent"),
+            ("alt_branch", 3, "Agent"),
+            ("join", 4, "Agent"),
+        ]
+        .into_iter()
+        .map(|(id, num, st)| OrderedWorkflowStep {
+            step_id: id.to_string(),
+            number: num,
+            step_name: id.to_string(),
+            step_type: st.to_string(),
+            kind_label: st.to_string(),
+            connection_id: None,
+            root_step_id: id.to_string(),
+            loop_path: Vec::new(),
+            graph_scope: Vec::new(),
+        })
+        .collect();
+
+        let executed: HashSet<i32> = [1, 2, 4].into_iter().collect();
+
+        assert!(validate_retry_from_step(&ordered, &executed, Some(4), 1).is_ok());
+        assert!(validate_retry_from_step(&ordered, &executed, Some(4), 2).is_ok());
+        assert!(validate_retry_from_step(&ordered, &executed, Some(4), 4).is_ok());
+
+        let err = validate_retry_from_step(&ordered, &executed, Some(4), 3).unwrap_err();
+        assert!(
+            matches!(err, ExecutionError::InvalidStep(_)),
+            "expected InvalidStep for not_run branch step 3, got {err:?}"
+        );
+        assert_eq!(err.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.code(), "invalid_step");
+
+        // Even if no step summaries exist at all, step 1 stays valid while unreached >1 is rejected.
+        let empty = HashSet::new();
+        assert!(validate_retry_from_step(&ordered, &empty, None, 1).is_ok());
+        assert!(matches!(
+            validate_retry_from_step(&ordered, &empty, None, 3),
+            Err(ExecutionError::InvalidStep(_))
+        ));
+    }
+
+    #[test]
+    fn retry_diamond_dag_reachability_and_step_validation() {
+        use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let diamond = serde_json::json!({
+            "entryPoint": "cond",
+            "steps": {
+                "cond": { "stepType": "Conditional", "name": "Branch" },
+                "main_step": { "stepType": "Agent", "name": "Main", "agentId": "http" },
+                "alt_step": { "stepType": "Agent", "name": "Alt", "agentId": "http" },
+                "join_step": { "stepType": "Log", "name": "Join" },
+                "finish": { "stepType": "Finish", "name": "Done" }
+            },
+            "executionPlan": [
+                { "fromStep": "cond", "toStep": "alt_step", "label": "false" },
+                { "fromStep": "cond", "toStep": "main_step", "label": "true" },
+                { "fromStep": "main_step", "toStep": "join_step" },
+                { "fromStep": "alt_step", "toStep": "join_step" },
+                { "fromStep": "join_step", "toStep": "finish" }
+            ]
+        });
+
+        let ordered = ordered_workflow_steps(Some(&diamond), None);
+        assert_eq!(
+            ordered
+                .iter()
+                .find(|s| s.step_id == "alt_step")
+                .unwrap()
+                .number,
+            3
+        );
+        assert_eq!(
+            ordered
+                .iter()
+                .find(|s| s.step_id == "join_step")
+                .unwrap()
+                .number,
+            4
+        );
+
+        let now = chrono::Utc::now();
+        let mk_summary = |step_id: &str, status: StepStatus| StepSummary {
+            step_id: step_id.to_string(),
+            step_name: Some(step_id.to_string()),
+            step_type: "Agent".to_string(),
+            scope_id: None,
+            parent_scope_id: None,
+            status,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(5),
+            inputs: None,
+            outputs: None,
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+        let summaries = vec![
+            mk_summary("cond", StepStatus::Completed),
+            mk_summary("alt_step", StepStatus::Completed),
+            mk_summary("join_step", StepStatus::Failed),
+        ];
+        let (failed_num, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &summaries);
+        assert_eq!(failed_num, Some(4));
+
+        // main_step (#2) was NOT executed -> 422 invalid_step
+        assert!(matches!(
+            validate_retry_from_step(&ordered, &executed, failed_num, 2),
+            Err(ExecutionError::InvalidStep(_))
+        ));
+        // finish (#5) is beyond failed_step_num (4) -> 422 invalid_step
+        assert!(matches!(
+            validate_retry_from_step(&ordered, &executed, failed_num, 5),
+            Err(ExecutionError::InvalidStep(_))
+        ));
+        // alt_step (#3) and join_step (#4) are both valid!
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 3).is_ok());
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 4).is_ok());
+
+        // Retrying alt_step (3) only truncates alt_step -> join_step -> finish (NOT main_step/cond).
+        let (_, target_3) = reachable_retry_steps(Some(&diamond), &ordered, 3);
+        assert_eq!(target_3, vec!["alt_step", "finish", "join_step"]);
+
+        // Retrying join_step (4) only truncates join_step -> finish (NOT wiping alt_step!).
+        let (_, target_4) = reachable_retry_steps(Some(&diamond), &ordered, 4);
+        assert_eq!(target_4, vec!["finish", "join_step"]);
+    }
+
+    #[test]
+    fn failed_step_and_retry_validation_disambiguate_duplicate_subgraph_step_ids() {
+        use crate::api::services::spaces::ordered_workflow_steps;
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let def = serde_json::json!({
+            "entryPoint": "dup",
+            "steps": {
+                "dup": { "stepType": "SetState", "name": "Root Dup" },
+                "split_1": {
+                    "stepType": "Split",
+                    "name": "Split 1",
+                    "subgraph": {
+                        "entryPoint": "dup",
+                        "steps": {
+                            "dup": { "stepType": "SetState", "name": "Loop Dup" }
+                        },
+                        "executionPlan": []
+                    }
+                }
+            },
+            "executionPlan": [
+                { "fromStep": "dup", "toStep": "split_1" }
+            ]
+        });
+        let ordered = ordered_workflow_steps(Some(&def), None);
+        let now = chrono::Utc::now();
+        let summaries = vec![
+            StepSummary {
+                step_id: "dup".to_string(),
+                step_name: None,
+                step_type: "SetState".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(1),
+                inputs: None,
+                outputs: None,
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "split_1".to_string(),
+                step_name: None,
+                step_type: "Split".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(2),
+                inputs: None,
+                outputs: None,
+                error: Some(serde_json::json!("split err")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "dup".to_string(),
+                step_name: None,
+                step_type: "SetState".to_string(),
+                scope_id: Some("sc_split_1_0".to_string()),
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(3),
+                inputs: None,
+                outputs: None,
+                error: Some(serde_json::json!("loop dup err")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+        ];
+
+        let (failed_num, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &summaries);
+        // Step 3 (subgraph dup) failed, NOT step 1 (root dup)!
+        assert_eq!(failed_num, Some(3));
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 2).is_ok());
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 3).is_ok());
+
+        // If only root dup ran before split_1 failed (step 3 unreached), retrying step 3 is invalid.
+        let (failed_2, exec_2) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &summaries[..2]);
+        assert_eq!(failed_2, Some(2));
+        assert!(matches!(
+            validate_retry_from_step(&ordered, &exec_2, failed_2, 3),
+            Err(ExecutionError::InvalidStep(_))
+        ));
+    }
+
+    #[test]
+    fn failed_step_from_summaries_resolves_lisp_split_and_while_scoped_child() {
+        use crate::api::services::spaces::ordered_workflow_steps;
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let lisp_src = r#"
+(ns wf.fail-probe
+  (:require [runtara.core :as wf]))
+
+(defn run [data]
+  (do
+    (wf/set-state {:init true} {:id "init_step" :name "Init"})
+    ^{:id "my_while" :name "My While"} (loop [prev nil i 0] (if (and (< i 10) (< i 2)) (recur (wf/set-state {:i i} {:id "inner_set" :name "Inner Set"}) (inc i)) prev))))
+"#;
+        let ordered = ordered_workflow_steps(None, Some(lisp_src));
+        // The loop's body is an `if` (continue or end), a Conditional step before the set.
+        assert_eq!(ordered.len(), 4);
+        assert_eq!(ordered[0].step_id, "init_step");
+        assert_eq!(ordered[1].step_id, "my_while");
+        assert_eq!(ordered[2].step_id, "cond_1");
+        assert_eq!(ordered[3].step_id, "inner_set");
+
+        let now = chrono::Utc::now();
+        let summaries = vec![
+            StepSummary {
+                step_id: "init_step".to_string(),
+                step_name: None,
+                step_type: "SetState".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(1),
+                inputs: None,
+                outputs: None,
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "my_while".to_string(),
+                step_name: None,
+                step_type: "While".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(2),
+                inputs: None,
+                outputs: None,
+                error: Some(json!("inner failed")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "inner_set".to_string(),
+                step_name: None,
+                step_type: "SetState".to_string(),
+                scope_id: Some("sc_my_while_0".to_string()),
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(3),
+                inputs: None,
+                outputs: None,
+                error: Some(json!("boom")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+        ];
+
+        let (failed_num, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &summaries);
+        assert_eq!(failed_num, Some(4));
+        assert!(executed.contains(&4));
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 2).is_ok());
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 4).is_ok());
+    }
+
+    #[test]
+    fn failed_step_and_retry_disambiguate_ambiguous_sc_a_1_b_0_using_scope_ancestry() {
+        use crate::api::handlers::step_summaries::build_scope_ancestry_from_events;
+        use crate::api::services::spaces::ordered_workflow_steps;
+        use crate::runtime_types::{EventSummary, StepStatus, StepSummary};
+
+        let def = serde_json::json!({
+            "entryPoint": "a",
+            "steps": {
+                "a": {
+                    "stepType": "Split",
+                    "name": "Split a",
+                    "subgraph": {
+                        "entryPoint": "b",
+                        "steps": {
+                            "b": {
+                                "stepType": "While",
+                                "name": "While b",
+                                "subgraph": {
+                                    "entryPoint": "child",
+                                    "steps": { "child": { "stepType": "SetState", "name": "Nested Child" } },
+                                    "executionPlan": []
+                                }
+                            }
+                        },
+                        "executionPlan": []
+                    }
+                },
+                "a_1_b": {
+                    "stepType": "Split",
+                    "name": "Split a_1_b",
+                    "subgraph": {
+                        "entryPoint": "child",
+                        "steps": { "child": { "stepType": "SetState", "name": "Flat Child" } },
+                        "executionPlan": []
+                    }
+                }
+            },
+            "executionPlan": [{ "fromStep": "a", "toStep": "a_1_b" }]
+        });
+        let ordered = ordered_workflow_steps(Some(&def), None);
+        // 1: a, 2: b, 3: child (in Split a -> While b), 4: a_1_b, 5: child (in Split a_1_b)
+        assert_eq!(ordered.len(), 5);
+        assert_eq!(ordered[4].step_id, "child");
+        assert_eq!(
+            ordered[4].loop_path,
+            vec![("Split".to_string(), "a_1_b".to_string())]
+        );
+
+        let now = chrono::Utc::now();
+        let events = vec![EventSummary {
+            id: 1,
+            instance_id: "inst-ambig".to_string(),
+            event_type: "custom".to_string(),
+            checkpoint_id: None,
+            payload: Some(json!({
+                "scope_id": "sc_a_1_b_0",
+                "parent_scope_id": null,
+                "step_id": "a_1_b",
+            })),
+            created_at: now,
+            subtype: Some("scope_enter".to_string()),
+        }];
+        let ancestry = build_scope_ancestry_from_events(&events);
+
+        let summaries = vec![
+            StepSummary {
+                step_id: "a".to_string(),
+                step_name: None,
+                step_type: "Split".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(1),
+                inputs: None,
+                outputs: None,
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "a_1_b".to_string(),
+                step_name: None,
+                step_type: "Split".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(2),
+                inputs: None,
+                outputs: None,
+                error: Some(json!("flat child failed")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "child".to_string(),
+                step_name: None,
+                step_type: "SetState".to_string(),
+                scope_id: Some("sc_a_1_b_0".to_string()),
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(3),
+                inputs: None,
+                outputs: None,
+                error: Some(json!("boom")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+        ];
+
+        let (failed_num, executed) = ExecutionEngine::failed_step_from_summaries_with_ancestry(
+            &ordered,
+            &summaries,
+            Some(&ancestry),
+        );
+        // Must attribute to step 5 (Split a_1_b -> child), NOT step 3 (Split a -> While b -> child)!
+        assert_eq!(failed_num, Some(5));
+        assert!(executed.contains(&5));
+        assert!(!executed.contains(&3));
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 5).is_ok());
+        assert!(validate_retry_from_step(&ordered, &executed, failed_num, 3).is_err());
+    }
+
+    #[test]
+    fn failed_step_and_retry_align_with_compiled_manifests_across_seven_lisp_patterns() {
+        use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let compile_steps = |src: &str, id: &str| -> std::collections::HashSet<String> {
+            let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
+                runtara_workflows::direct_wasm::DirectLispCompilationInput {
+                    workflow_id: id.to_string(),
+                    version: 1,
+                    source_checksum: Some("test".to_string()),
+                    workflow: parsed,
+                    child_workflows: vec![],
+                    agent_id_map: std::collections::HashMap::new(),
+                    output_dir: tmp.path().to_path_buf(),
+                    track_events: true,
+                    agent_catalog: None,
+                    agent_slug: None,
+                },
+                runtara_workflows::direct_wasm::WorkflowRole::Root,
+                true,
+            )
+            .expect("compile");
+            let manifest: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&compiled.manifest_path).expect("manifest"),
+            )
+            .expect("json");
+            let mut ids = std::collections::HashSet::new();
+            for s in manifest
+                .pointer("/graph/steps")
+                .and_then(|v| v.as_array())
+                .unwrap()
+            {
+                if let Some(id_str) = s.get("id").and_then(|v| v.as_str()) {
+                    ids.insert(id_str.to_string());
+                }
+                if let Some(sub) = s
+                    .pointer("/nestedGraphs/0/graph/steps")
+                    .and_then(|v| v.as_array())
+                {
+                    for ns in sub {
+                        if let Some(id_str) = ns.get("id").and_then(|v| v.as_str()) {
+                            ids.insert(id_str.to_string());
+                        }
+                    }
+                }
+            }
+            ids
+        };
+
+        let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| StepSummary {
+            step_id: step_id.to_string(),
+            step_name: None,
+            step_type: "SetState".to_string(),
+            scope_id: scope_id.map(str::to_string),
+            parent_scope_id: None,
+            status,
+            started_at: chrono::Utc::now(),
+            completed_at: Some(chrono::Utc::now()),
+            duration_ms: Some(1),
+            inputs: None,
+            outputs: None,
+            error: (status == StepStatus::Failed).then(|| json!("boom")),
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+
+        // 1. do_if: cond_2 -> log_3 (true) -> set_state_5 (failed)
+        let do_if = r#"
+(ns wf.do-if (:require [runtara.core :as wf]))
+(defn run [data]
+  (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
+      (wf/set-state {:x 1})))
+"#;
+        let m = compile_steps(do_if, "do_if");
+        let ord = ordered_workflow_steps(None, Some(do_if));
+        assert!(m.contains("cond_2") && m.contains("log_3") && m.contains("set_state_5"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("cond_2", None, StepStatus::Completed),
+                mk_summary("log_3", None, StepStatus::Completed),
+                mk_summary("set_state_5", None, StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(4)); // set_state_5 is step 4
+        assert!(validate_retry_from_step(&ord, &ex, f, 4).is_ok());
+        assert!(validate_retry_from_step(&ord, &ex, f, 3).is_err()); // log_4 unreached
+        let (_, target_ids) = reachable_retry_steps(None, &ord, 4);
+        assert_eq!(target_ids, vec!["set_state_5"]);
+
+        // 2. tail_if_pure_then: cond_1 -> set_state_3 (failed)
+        let tail_if_pure = r#"
+(ns wf.tail-if-pure (:require [runtara.core :as wf]))
+(defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
+"#;
+        let m = compile_steps(tail_if_pure, "tail_if_pure");
+        let ord = ordered_workflow_steps(None, Some(tail_if_pure));
+        assert!(m.contains("set_state_3"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("cond_1", None, StepStatus::Completed),
+                mk_summary("set_state_3", None, StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(2));
+        assert!(validate_retry_from_step(&ord, &ex, f, 2).is_ok());
+
+        // 3. tail_if_both: cond_1 -> set_state_4 (failed)
+        let tail_if_both = r#"
+(ns wf.tail-if-both (:require [runtara.core :as wf]))
+(defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
+"#;
+        let m = compile_steps(tail_if_both, "tail_if_both");
+        let ord = ordered_workflow_steps(None, Some(tail_if_both));
+        assert!(m.contains("set_state_4"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("cond_1", None, StepStatus::Completed),
+                mk_summary("set_state_4", None, StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(3));
+        assert!(validate_retry_from_step(&ord, &ex, f, 3).is_ok());
+
+        // 4. cond_multi: cond_1 -> cond_4 -> set_state_7 (failed)
+        let cond_multi = r#"
+(ns wf.cond-multi (:require [runtara.core :as wf]))
+(defn run [data]
+  (cond (= (:x data) 1) (wf/log :info "1")
+        (= (:x data) 2) (wf/log :info "2")
+        :else (wf/set-state {:branch "else"})))
+"#;
+        let m = compile_steps(cond_multi, "cond_multi");
+        let ord = ordered_workflow_steps(None, Some(cond_multi));
+        assert!(m.contains("cond_1") && m.contains("cond_4") && m.contains("set_state_7"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("cond_1", None, StepStatus::Completed),
+                mk_summary("cond_4", None, StepStatus::Completed),
+                mk_summary("set_state_7", None, StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(5));
+        assert!(validate_retry_from_step(&ord, &ex, f, 5).is_ok());
+
+        // 5. case_multi: cond_1 -> cond_4 -> set_state_7 (failed)
+        let case_multi = r#"
+(ns wf.case-multi (:require [runtara.core :as wf]))
+(defn run [data]
+  (case (:k data)
+    "a" (wf/log :info "a")
+    "b" (wf/log :info "b")
+    (wf/set-state {:branch "else"})))
+"#;
+        let m = compile_steps(case_multi, "case_multi");
+        let ord = ordered_workflow_steps(None, Some(case_multi));
+        assert!(m.contains("cond_1") && m.contains("cond_4") && m.contains("set_state_7"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("cond_1", None, StepStatus::Completed),
+                mk_summary("cond_4", None, StepStatus::Completed),
+                mk_summary("set_state_7", None, StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(5));
+        assert!(validate_retry_from_step(&ord, &ex, f, 5).is_ok());
+
+        // 6. try_fail: log_3 (failed) -> log_1 (catch)
+        let try_fail = r#"
+(ns wf.try-fail (:require [runtara.core :as wf]))
+(defn run [data]
+  (wf/try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
+"#;
+        let m = compile_steps(try_fail, "try_fail");
+        let ord = ordered_workflow_steps(None, Some(try_fail));
+        assert!(m.contains("log_4") && m.contains("log_2"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("log_4", None, StepStatus::Completed),
+                mk_summary("log_2", None, StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(2));
+        assert!(validate_retry_from_step(&ord, &ex, f, 2).is_ok());
+
+        // 7. split_tail_if: sp -> cond_1 -> set_state_4 (failed in sc_sp_0)
+        let split_tail_if = r#"
+(ns wf.split-tail-if (:require [runtara.core :as wf]))
+(defn run [data]
+  ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
+"#;
+        let m = compile_steps(split_tail_if, "split_tail_if");
+        let ord = ordered_workflow_steps(None, Some(split_tail_if));
+        assert!(m.contains("sp") && m.contains("cond_1") && m.contains("set_state_4"));
+        let (f, ex) = ExecutionEngine::failed_step_from_summaries(
+            &ord,
+            &[
+                mk_summary("sp", None, StepStatus::Failed),
+                mk_summary("cond_1", Some("sc_sp_0"), StepStatus::Completed),
+                mk_summary("set_state_4", Some("sc_sp_0"), StepStatus::Failed),
+            ],
+        );
+        assert_eq!(f, Some(4));
+        assert!(validate_retry_from_step(&ord, &ex, f, 4).is_ok());
+    }
+
+    #[test]
+    fn failed_step_and_retry_resolve_do_try_catch_continuation_failure() {
+        use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let do_try = r#"
+(ns wf.do-try
+  (:require [runtara.core :as wf]))
+(defn run [data]
+  (do
+    (wf/try
+      (fn [] (wf/log :info "try"))
+      (fn [err] (wf/log :error "catch")))
+    (wf/set-state {:after true})))
+"#;
+        let ord = ordered_workflow_steps(None, Some(do_try));
+        let set_state_5_num = ord
+            .iter()
+            .find(|s| s.step_id == "set_state_6")
+            .expect("set_state_6 must be present in ordered steps")
+            .number;
+        assert_eq!(set_state_5_num, 3);
+
+        let now = chrono::Utc::now();
+        let summaries = vec![
+            StepSummary {
+                step_id: "log_5".to_string(),
+                step_name: None,
+                step_type: "Log".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(1),
+                inputs: None,
+                outputs: Some(json!({"logged": true})),
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+            StepSummary {
+                step_id: "set_state_6".to_string(),
+                step_name: None,
+                step_type: "SetState".to_string(),
+                scope_id: None,
+                parent_scope_id: None,
+                status: StepStatus::Failed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(2),
+                inputs: None,
+                outputs: None,
+                error: Some(json!("catch continuation failed")),
+                launched_at_ms: None,
+                settled_at_ms: None,
+            },
+        ];
+
+        let (failed_num, executed) = ExecutionEngine::failed_step_from_summaries(&ord, &summaries);
+        assert_eq!(failed_num, Some(set_state_5_num));
+        assert!(validate_retry_from_step(&ord, &executed, failed_num, set_state_5_num).is_ok());
+        assert!(validate_retry_from_step(&ord, &executed, failed_num, 2).is_ok());
+        assert!(matches!(
+            validate_retry_from_step(&ord, &executed, failed_num, 4),
+            Err(ExecutionError::InvalidStep(_))
+        ));
+
+        let (_, target_ids) = reachable_retry_steps(None, &ord, set_state_5_num);
+        assert!(target_ids.contains(&"set_state_6".to_string()));
     }
 }

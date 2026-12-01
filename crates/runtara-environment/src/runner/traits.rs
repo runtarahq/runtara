@@ -460,12 +460,12 @@ pub struct CompileElsewhere {
     pub timeout: Duration,
 }
 
-/// One call of an agent's capability, to be run as a guest with no run
-/// behind it ([`Runner::test_elsewhere`]).
+/// One ephemeral call (an agent capability test or WASM REPL eval), to be run
+/// as a guest with no durable run behind it ([`Runner::test_elsewhere`]).
 pub struct TestElsewhere {
     /// Who is testing.
     pub tenant_id: String,
-    /// The guest, in the artifact store: a workflow of one step, the call.
+    /// The guest, in the artifact store.
     pub artifact: runtara_artifact_store::Digest,
     /// Its input, as a run's.
     pub input: Vec<u8>,
@@ -476,20 +476,146 @@ pub struct TestElsewhere {
     pub memory_bytes: u64,
     /// How long it may take, from when it is placed.
     pub timeout: Duration,
+    /// Optional initial in-memory workflow state map (`wf/get-state` / `wf/set-state`).
+    pub initial_state: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Whether to capture `debug_start` / `debug_end` custom events from the guest.
+    pub track_events: bool,
+    /// Run it as a dry run ([`DryRunSetup`]): `artifact` must be a dry-run
+    /// build (`LispCompilationInput::dry_run`), whose mock agents only a dry
+    /// run links. Its agent calls, signals and actions are answered from the
+    /// mocks, its waits end at once on a virtual clock, its random draws come
+    /// from the seed, and it is invoked again after each park until it
+    /// completes or fails. `None` for an ordinary test or REPL eval.
+    pub dry_run: Option<DryRunSetup>,
 }
 
-/// What a test placed as a guest ended with.
+/// One capability's schemas and side-effect flag, for a dry run.
+pub use runtara_component_host::dry_run::DryRunCapability;
+/// One dry run: its mocks, clock, seed and what it knows of capabilities.
+pub use runtara_component_host::dry_run::DryRunSetup;
+/// One effect a dry run answered or passed.
+pub use runtara_component_host::dry_run::DryRunTraceEntry;
+/// How a dry run answers what it was not given a mock for.
+pub use runtara_component_host::dry_run::UnmockedMode;
+
+/// The code of a dry run that kept parking after every wait was ended.
+pub const DRY_RUN_PARKED: &str = "DRY_RUN_PARKED";
+/// How many times a dry run is invoked again after it parks.
+pub const DRY_RUN_MAX_ROUNDS: u64 = 1_000;
+
+/// What a test or ephemeral REPL eval placed as a guest ended with.
 #[derive(Debug)]
 pub enum TestedElsewhere {
-    /// It returned: its output.
-    Completed(Vec<u8>),
+    /// It returned: its output, optional updated ephemeral state, and any captured events.
+    Completed {
+        /// Serialized JSON output bytes returned by the guest workflow.
+        output: Vec<u8>,
+        /// Updated in-memory workflow state snapshot if the guest modified or carried state.
+        state: Option<serde_json::Map<String, serde_json::Value>>,
+        /// Captured custom events `(event_type, payload)` when `track_events` was enabled.
+        events: Vec<(String, Vec<u8>)>,
+        /// What a dry run answered or passed, in order; empty otherwise.
+        dry_run_trace: Vec<DryRunTraceEntry>,
+    },
     /// It failed.
     Failed {
         /// The error's code.
         code: String,
         /// What it says.
         message: String,
+        /// What a dry run answered or passed before it failed; empty
+        /// otherwise.
+        dry_run_trace: Vec<DryRunTraceEntry>,
     },
+}
+
+/// What one invocation of a dry run ended with, for [`DryRunRounds`].
+#[derive(Debug)]
+pub enum DryRunRound {
+    /// It returned its output.
+    Completed(Vec<u8>),
+    /// It failed with this code and message.
+    Failed {
+        /// The error's code.
+        code: String,
+        /// What it says.
+        message: String,
+    },
+    /// It parked: invoke it again once the clock reaches the latest of
+    /// `deadlines`. One that waits on other runs (`instances`) cannot go on.
+    Parked {
+        /// The `at` deadlines it parked on.
+        deadlines: Vec<u64>,
+        /// Whether it waits on other runs.
+        waits_on_instances: bool,
+    },
+}
+
+/// Drives a dry run to its end: after each park its waits are ended at once
+/// on the virtual clock, and it is invoked again, as the wake scheduler would
+/// have, with what it kept (its checkpoints) in its runtime.
+pub struct DryRunRounds {
+    host: std::sync::Arc<runtara_component_host::dry_run::DryRunHost>,
+    rounds: u64,
+}
+
+impl DryRunRounds {
+    /// The rounds of the dry run whose runtime is `host`.
+    pub fn new(host: std::sync::Arc<runtara_component_host::dry_run::DryRunHost>) -> Self {
+        Self { host, rounds: 0 }
+    }
+
+    /// What to do after an invocation ended with `round`: `Ok(None)` to
+    /// invoke it again, else how the test ended.
+    pub fn after(&mut self, round: DryRunRound) -> Option<TestedElsewhere> {
+        let trace = || self.host.trace();
+        // A failure of the dry run's own (no mock, a bad mock) says more
+        // than the trap or failure it caused in the guest.
+        if let Some(failure) = self.host.failure() {
+            return Some(TestedElsewhere::Failed {
+                code: failure.code,
+                message: failure.message,
+                dry_run_trace: trace(),
+            });
+        }
+        match round {
+            DryRunRound::Completed(output) => Some(TestedElsewhere::Completed {
+                output,
+                state: self.host.state_snapshot(),
+                events: self.host.take_events(),
+                dry_run_trace: trace(),
+            }),
+            DryRunRound::Failed { code, message } => Some(TestedElsewhere::Failed {
+                code,
+                message,
+                dry_run_trace: trace(),
+            }),
+            DryRunRound::Parked {
+                deadlines,
+                waits_on_instances,
+            } => {
+                self.rounds += 1;
+                if waits_on_instances || self.rounds > DRY_RUN_MAX_ROUNDS {
+                    return Some(TestedElsewhere::Failed {
+                        code: DRY_RUN_PARKED.into(),
+                        message: if waits_on_instances {
+                            "the dry run waits on other runs, which it does not start".into()
+                        } else {
+                            format!(
+                                "the dry run parked again after {DRY_RUN_MAX_ROUNDS} invocations"
+                            )
+                        },
+                        dry_run_trace: trace(),
+                    });
+                }
+                for deadline in deadlines {
+                    self.host.advance_clock_to(deadline);
+                }
+                self.host.next_round();
+                None
+            }
+        }
+    }
 }
 
 /// What a compiler placed as a guest answered. Input to whoever asked: it is

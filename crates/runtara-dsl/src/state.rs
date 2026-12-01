@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use crate::SchemaField;
-use crate::form::{value_matches_format, value_matches_type};
+use crate::form::value_matches_format;
 
 /// Why a state patch was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,21 +67,48 @@ pub fn check_value(
     declared: &SchemaField,
     value: &Value,
 ) -> Result<Value, StateIssue> {
+    check_value_parts(
+        field,
+        declared.field_type.as_str(),
+        declared.enum_values.as_deref(),
+        declared.format.as_deref(),
+        value,
+    )
+}
+
+/// DSL-format-neutral state field check & canonicalization shared by DSL 4.0 Lisp
+/// validation (`LispSchemaField`) and DSL 3.9 (`SchemaField`). `null` is always accepted.
+pub fn check_value_parts(
+    field: &str,
+    field_type: &str,
+    enum_values: Option<&[Value]>,
+    format: Option<&str>,
+    value: &Value,
+) -> Result<Value, StateIssue> {
     if value.is_null() {
         return Ok(Value::Null);
     }
-    if !value_matches_type(value, &declared.field_type) {
+    let matches_type = match field_type {
+        "string" | "connection" => value.is_string(),
+        "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" | "file" => value.is_object(),
+        _ => false,
+    };
+    if !matches_type {
         return Err(StateIssue {
             code: "STATE_TYPE_MISMATCH",
             field: field.to_owned(),
             message: format!(
                 "state field '{field}' expects {} but got {}",
-                type_name(declared),
+                type_name_str(field_type),
                 json_type(value)
             ),
         });
     }
-    if let Some(allowed) = &declared.enum_values
+    if let Some(allowed) = enum_values
         && !allowed.is_empty()
         && !allowed.contains(value)
     {
@@ -90,11 +117,12 @@ pub fn check_value(
             field: field.to_owned(),
             message: format!(
                 "state field '{field}' must be one of {}",
-                Value::Array(allowed.clone())
+                Value::Array(allowed.to_vec())
             ),
         });
     }
-    if let (Some(format), Some(text)) = (declared.format.as_deref(), value.as_str()) {
+    let normalized_format = format.map(|f| if f == "date-time" { "datetime" } else { f });
+    if let (Some(format), Some(text)) = (normalized_format, value.as_str()) {
         let bad = || StateIssue {
             code: "STATE_FORMAT_MISMATCH",
             field: field.to_owned(),
@@ -191,17 +219,17 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
-fn type_name(field: &SchemaField) -> &'static str {
-    use crate::SchemaFieldType::*;
-    match field.field_type {
-        String => "a string",
-        Integer => "an integer",
-        Number => "a number",
-        Boolean => "a boolean",
-        Array => "an array",
-        Object => "an object",
-        File => "a file object",
-        Connection => "a connection id",
+fn type_name_str(field_type: &str) -> &'static str {
+    match field_type {
+        "string" => "a string",
+        "integer" => "an integer",
+        "number" => "a number",
+        "boolean" => "a boolean",
+        "array" => "an array",
+        "object" => "an object",
+        "file" => "a file object",
+        "connection" => "a connection id",
+        _ => "a value",
     }
 }
 

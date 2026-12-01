@@ -152,7 +152,7 @@ fn retry_graph(retries: Option<u32>, kind: &str) -> ExecutionGraph {
             }})
         }
         "agent" => {
-            json!({"id": "call", "stepType": "Agent", "agentId": "utils", "capabilityId": "return-input", "inputMapping": {"value": immediate(json!(1))}})
+            json!({"id": "call", "stepType": "Agent", "agentId": "testkit", "capabilityId": "return-input", "inputMapping": {"value": immediate(json!(1))}})
         }
         _ => panic!("unknown retry fixture"),
     };
@@ -166,7 +166,7 @@ fn retry_graph(retries: Option<u32>, kind: &str) -> ExecutionGraph {
     let mut root = json!({"entryPoint": "call", "steps": {"call": step, "finish": finish("finish")},
         "executionPlan": [{"fromStep": "call", "toStep": "finish"}]});
     if kind == "ai-tools" {
-        root["steps"]["echo"] = json!({"id": "echo", "stepType": "Agent", "name": "Echo", "agentId": "utils", "capabilityId": "return-input", "inputMapping": {"value": immediate(json!(1))}});
+        root["steps"]["echo"] = json!({"id": "echo", "stepType": "Agent", "name": "Echo", "agentId": "testkit", "capabilityId": "return-input", "inputMapping": {"value": immediate(json!(1))}});
         root["executionPlan"]
             .as_array_mut()
             .unwrap()

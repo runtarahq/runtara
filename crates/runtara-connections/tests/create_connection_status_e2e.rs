@@ -64,7 +64,9 @@ impl PgFixture {
                 is_default_file_storage BOOLEAN DEFAULT FALSE,
                 refresh_token_hash TEXT DEFAULT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                space_id TEXT,
+                tags JSONB NOT NULL DEFAULT '[]'::jsonb
             )
             "#,
         )

@@ -56,7 +56,9 @@ impl PgFixture {
                 is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 valid_until TIMESTAMPTZ DEFAULT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                space_id TEXT,
+                tags JSONB NOT NULL DEFAULT '[]'::jsonb
             )
             "#,
         )
@@ -412,6 +414,8 @@ async fn rule_e_endpoint_edit_clears_tokens_and_evicts_cache() {
         is_default_file_storage: None,
         default_for: None,
         sealed_secrets: None,
+        space_id: None,
+        tags: None,
     };
     let dto = service
         .update_connection_entering("conn_rule_e", "tenant_gen", update)

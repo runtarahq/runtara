@@ -4,14 +4,14 @@
 # Exercises the full Object Model raw-SQL feature
 # against a self-contained server stack:
 #
-#   Leg 1  Main graph, all six motivating SQL features:
+#   Leg 1  Main workflow, all six motivating SQL features:
 #          create-instance x3 -> execute-sql DDL (CREATE TABLE IF NOT EXISTS)
 #          -> execute-sql computed UPDATE with a $1 reference param
 #          -> execute-sql advisory-locked CTE full-replace with a FILTER
 #             aggregate (INSERT...SELECT...GROUP BY write-back)
 #          -> query-sql with CROSS JOIN (VALUES ...), array_agg(... ORDER BY)
 #             subscript, and a typed result_schema
-#          -> Finish
+#          -> the run's output map
 #   Leg 2  Run the same compiled binary AGAIN: the full-replace must not
 #          duplicate derived rows (idempotent rebuild).
 #   Leg 3  SIGTERM exactly-once: counter-bump execute-sql -> delay; drain
@@ -163,10 +163,10 @@ wait_completed() {
     local id="$1" status=""
     for i in {1..90}; do
         status=$(instance_status "${id}")
-        case "${status}" in completed|failed|crashed|stopped) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
-    if [ "${status}" != "completed" ]; then
+    if [ "${status}" != "finished" ]; then
         print_error "Instance ${id} did not complete (status='${status}')"
         curl -sS "${API}/workflows/instances/${id}" | jq . || true
         tail -40 "${TEST_LOG}"
@@ -183,7 +183,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_agent_object_model.wasm runtara_agent_utils.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_workflow_stdlib.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -255,104 +255,42 @@ WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 echo "  Workflow ${WF_ID} ✓"
 
 print_step "Pushing rebuild workflow definition..."
-DEFINITION=$(jq -n --arg conn "${CONN_ID}" '{
-  name: "sql-rebuild",
-  steps: {
-    c1: {
-      stepType: "Agent", id: "c1",
-      agentId: "object_model", capabilityId: "create-instance",
-      connectionId: $conn,
-      inputMapping: {
-        schema_name: {valueType: "immediate", value: "StockSnapshot"},
-        data: {valueType: "immediate", value: {sku: "A", qty: 5}}
-      }
-    },
-    c2: {
-      stepType: "Agent", id: "c2",
-      agentId: "object_model", capabilityId: "create-instance",
-      connectionId: $conn,
-      inputMapping: {
-        schema_name: {valueType: "immediate", value: "StockSnapshot"},
-        data: {valueType: "immediate", value: {sku: "A", qty: 0}}
-      }
-    },
-    c3: {
-      stepType: "Agent", id: "c3",
-      agentId: "object_model", capabilityId: "create-instance",
-      connectionId: $conn,
-      inputMapping: {
-        schema_name: {valueType: "immediate", value: "StockSnapshot"},
-        data: {valueType: "immediate", value: {sku: "B", qty: 7}}
-      }
-    },
-    ddl: {
-      stepType: "Agent", id: "ddl",
-      agentId: "object_model", capabilityId: "execute-sql",
-      connectionId: $conn,
-      inputMapping: {
-        sql: {valueType: "immediate", value: "CREATE TABLE IF NOT EXISTS sku_velocity (sku TEXT PRIMARY KEY, in_stock BIGINT)"}
-      }
-    },
-    age: {
-      stepType: "Agent", id: "age",
-      agentId: "object_model", capabilityId: "execute-sql",
-      connectionId: $conn,
-      inputMapping: {
-        sql: {valueType: "immediate", value: "UPDATE obm_sql_e2e_stock SET age_days = (CURRENT_DATE - created_at::date) WHERE id::text = $1"},
-        params: {valueType: "composite", value: [
-          {valueType: "composite", value: {
-            type: {valueType: "immediate", value: "string"},
-            value: {valueType: "reference", value: "steps.c1.outputs.instance_id"}
-          }}
-        ]}
-      }
-    },
-    rebuild: {
-      stepType: "Agent", id: "rebuild",
-      agentId: "object_model", capabilityId: "execute-sql",
-      connectionId: $conn,
-      inputMapping: {
-        sql: {valueType: "immediate", value: "WITH lock AS (SELECT pg_advisory_xact_lock(hashtext($tag$rebuild:sku_velocity$tag$))), del AS (DELETE FROM sku_velocity WHERE (SELECT true FROM lock) RETURNING 1) INSERT INTO sku_velocity (sku, in_stock) SELECT sku, COALESCE(SUM(qty) FILTER (WHERE qty > 0), 0) FROM obm_sql_e2e_stock WHERE (SELECT count(*) FROM del) >= 0 GROUP BY sku"}
-      }
-    },
-    report: {
-      stepType: "Agent", id: "report",
-      agentId: "object_model", capabilityId: "query-sql",
-      connectionId: $conn,
-      inputMapping: {
-        sql: {valueType: "immediate", value: "SELECT w.win AS win, (array_agg(s.sku ORDER BY s.in_stock DESC))[1] AS top_sku, COUNT(*) AS sku_count FROM sku_velocity s CROSS JOIN (VALUES ($tag$all$tag$)) AS w(win) GROUP BY w.win"},
-        result_schema: {valueType: "immediate", value: [
-          {name: "win", type: "string"},
-          {name: "top_sku", type: "string"},
-          {name: "sku_count", type: "integer"}
-        ]}
-      }
-    },
-    finish: {
-      stepType: "Finish", id: "finish",
-      inputMapping: {
-        aged: {valueType: "reference", value: "steps.age.outputs.rows_affected"},
-        rebuilt: {valueType: "reference", value: "steps.rebuild.outputs.rows_affected"},
-        report_rows: {valueType: "reference", value: "steps.report.outputs.rows"},
-        report_count: {valueType: "reference", value: "steps.report.outputs.row_count"}
-      }
-    }
-  },
-  entryPoint: "c1",
-  executionPlan: [
-    {fromStep: "c1", toStep: "c2"},
-    {fromStep: "c2", toStep: "c3"},
-    {fromStep: "c3", toStep: "ddl"},
-    {fromStep: "ddl", toStep: "age"},
-    {fromStep: "age", toStep: "rebuild"},
-    {fromStep: "rebuild", toStep: "report"},
-    {fromStep: "report", toStep: "finish"}
-  ],
-  variables: {},
-  inputSchema: {},
-  outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${DEFINITION}}")
+# The rebuild workflow as Lisp source. Unquoted heredoc for the connection
+# id, so every SQL `$` is escaped.
+SOURCE=$(cat <<LISP
+(ns workflow.sql-rebuild
+  (:require [runtara.core :as wf]
+            [object-model :as om]))
+
+(def config
+  {:name "sql-rebuild"})
+
+(defn run [data]
+  (let [c1 (om/create-instance {:schema_name "StockSnapshot" :data {:sku "A" :qty 5}}
+                               {:connection "${CONN_ID}"})
+        c2 (om/create-instance {:schema_name "StockSnapshot" :data {:sku "A" :qty 0}}
+                               {:connection "${CONN_ID}"})
+        c3 (om/create-instance {:schema_name "StockSnapshot" :data {:sku "B" :qty 7}}
+                               {:connection "${CONN_ID}"})
+        ddl (om/execute-sql {:sql "CREATE TABLE IF NOT EXISTS sku_velocity (sku TEXT PRIMARY KEY, in_stock BIGINT)"}
+                            {:connection "${CONN_ID}"})
+        age (om/execute-sql {:sql "UPDATE obm_sql_e2e_stock SET age_days = (CURRENT_DATE - created_at::date) WHERE id::text = \$1"
+                             :params [{:type "string" :value (:instance_id c1)}]}
+                            {:connection "${CONN_ID}"})
+        rebuild (om/execute-sql {:sql "WITH lock AS (SELECT pg_advisory_xact_lock(hashtext(\$tag\$rebuild:sku_velocity\$tag\$))), del AS (DELETE FROM sku_velocity WHERE (SELECT true FROM lock) RETURNING 1) INSERT INTO sku_velocity (sku, in_stock) SELECT sku, COALESCE(SUM(qty) FILTER (WHERE qty > 0), 0) FROM obm_sql_e2e_stock WHERE (SELECT count(*) FROM del) >= 0 GROUP BY sku"}
+                                {:connection "${CONN_ID}"})
+        report (om/query-sql {:sql "SELECT w.win AS win, (array_agg(s.sku ORDER BY s.in_stock DESC))[1] AS top_sku, COUNT(*) AS sku_count FROM sku_velocity s CROSS JOIN (VALUES (\$tag\$all\$tag\$)) AS w(win) GROUP BY w.win"
+                              :result_schema [{:name "win" :type "string"}
+                                              {:name "top_sku" :type "string"}
+                                              {:name "sku_count" :type "integer"}]}
+                             {:connection "${CONN_ID}"})]
+    {:aged (:rows_affected age)
+     :rebuilt (:rows_affected rebuild)
+     :report_rows (:rows report)
+     :report_count (:row_count report)}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Workflow update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF_ID}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 echo "  Definition pushed (version ${VERSION}) ✓"
@@ -410,37 +348,23 @@ RESP=$(api_post /workflows/create '{"name": "sql-counter", "description": "count
 WF_COUNTER_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF_COUNTER_ID}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
 
-DEFINITION=$(jq -n --arg conn "${CONN_ID}" '{
-  name: "sql-counter",
-  steps: {
-    bump: {
-      stepType: "Agent", id: "bump",
-      agentId: "object_model", capabilityId: "execute-sql",
-      connectionId: $conn,
-      inputMapping: {
-        sql: {valueType: "immediate", value: "INSERT INTO sql_counter (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = sql_counter.n + 1"}
-      }
-    },
-    pace: {
-      stepType: "Agent", id: "pace",
-      agentId: "utils", capabilityId: "delay-in-ms",
-      inputMapping: { delay_value: {valueType: "immediate", value: 20000} }
-    },
-    finish: {
-      stepType: "Finish", id: "finish",
-      inputMapping: { bumped: {valueType: "reference", value: "steps.bump.outputs.rows_affected"} }
-    }
-  },
-  entryPoint: "bump",
-  executionPlan: [
-    {fromStep: "bump", toStep: "pace"},
-    {fromStep: "pace", toStep: "finish"}
-  ],
-  variables: {},
-  inputSchema: {},
-  outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_COUNTER_ID}/update" "{\"executionGraph\": ${DEFINITION}}")
+SOURCE=$(cat <<LISP
+(ns workflow.sql-counter
+  (:require [runtara.core :as wf]
+            [object-model :as om]
+            [testkit :as testkit]))
+
+(def config
+  {:name "sql-counter"})
+
+(defn run [data]
+  (let [bump (om/execute-sql {:sql "INSERT INTO sql_counter (id, n) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET n = sql_counter.n + 1"}
+                             {:connection "${CONN_ID}"})
+        pace (testkit/delay-in-ms {:delay_value 20000})]
+    {:bumped (:rows_affected bump)}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_COUNTER_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Workflow update failed: ${RESP}"; exit 1; }
 CVERSION=$(curl -sS "${API}/workflows/${WF_COUNTER_ID}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${WF_COUNTER_ID}/versions/${CVERSION}/compile" '{}' 900)

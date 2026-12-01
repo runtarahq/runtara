@@ -3,6 +3,7 @@ pub mod authorization;
 pub mod cors;
 pub mod entitlement;
 pub mod http_metrics;
+pub mod live_cursor;
 pub mod security_headers;
 pub mod sensitive_headers;
 pub mod tenant_auth;

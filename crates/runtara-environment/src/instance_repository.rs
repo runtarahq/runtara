@@ -86,6 +86,10 @@ pub struct InstanceDetail {
     pub wake_reason: Option<String>,
     /// Guest exit code.
     pub exit_code: Option<i32>,
+    /// When the most recent manual retry-from-step was requested.
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry-from-step.
+    pub retried_from_step: Option<i32>,
 }
 
 /// One instance as a list reports it.
@@ -117,6 +121,10 @@ pub struct InstanceListItem {
     pub termination_reason: Option<String>,
     /// Pending wake of a suspended instance.
     pub wake_reason: Option<String>,
+    /// When the most recent manual retry-from-step was requested.
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry-from-step.
+    pub retried_from_step: Option<i32>,
 }
 
 /// What an instance was launched from, as `instance_images` recorded it.
@@ -134,6 +142,8 @@ pub struct InstanceImageBinding {
     /// Effective execution timeout recorded at first launch; `None` for rows
     /// written before the column existed.
     pub timeout_seconds: Option<i64>,
+    /// When the run must have finished by (its workflow's `:max-lifetime`); `None` without one.
+    pub lifetime_deadline: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Options for listing instances.
@@ -152,6 +162,14 @@ pub struct ListInstancesOptions {
     /// Filter by status — a row matches if it holds any one of these. `None`
     /// (or an empty list) leaves the status unfiltered.
     pub statuses: Option<Vec<String>>,
+    /// Filter by 7-way runtime display status (`running`, `paused`, `waiting`,
+    /// `failed`, `finished`, `stopped`, `retrying`).
+    pub display_statuses: Option<Vec<String>>,
+    /// Filter to runs whose image workflow ID (`split_part(img.name, ':', 1)`)
+    /// is in this set. `Some(vec![])` matches zero instances.
+    pub workflow_ids: Option<Vec<String>>,
+    /// Filter to one exact instance ID.
+    pub exact_instance_id: Option<String>,
     /// Filter by image ID (exact match).
     pub image_id: Option<String>,
     /// Filter by image name prefix (e.g., `"workflow_id:"` matches every
@@ -209,23 +227,30 @@ impl InstanceRepository {
     /// primary key, so there is nothing to page and no join that could change
     /// the cardinality.
     pub async fn image_binding(&self, instance_id: &str) -> Result<Option<InstanceImageBinding>> {
-        let row: Option<(String, Option<serde_json::Value>, Option<i64>)> = sqlx::query_as(
-            "SELECT image_id, env, timeout_seconds FROM instance_images WHERE instance_id = $1",
+        #[allow(clippy::type_complexity)]
+        let row: Option<(
+            String,
+            Option<serde_json::Value>,
+            Option<i64>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )> = sqlx::query_as(
+            "SELECT image_id, env, timeout_seconds, lifetime_deadline FROM instance_images WHERE instance_id = $1",
         )
         .bind(instance_id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| Error::Other(format!("image_binding: {e}")))?;
 
-        Ok(
-            row.map(|(image_id, env, timeout_seconds)| InstanceImageBinding {
+        Ok(row.map(
+            |(image_id, env, timeout_seconds, lifetime_deadline)| InstanceImageBinding {
                 image_id,
                 env: env
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default(),
                 timeout_seconds,
-            }),
-        )
+                lifetime_deadline,
+            },
+        ))
     }
 
     /// Live tenant-owned instances of an exact workflow-name prefix that hold an
@@ -291,6 +316,8 @@ impl InstanceRepository {
             termination_reason: inst.termination_reason,
             wake_reason: inst.wake_reason,
             exit_code: inst.exit_code,
+            retried_at: inst.retried_at,
+            retried_from_step: inst.retried_from_step,
         }))
     }
 
@@ -319,11 +346,40 @@ impl InstanceRepository {
                         has_error: inst.error.is_some(),
                         termination_reason: inst.termination_reason,
                         wake_reason: inst.wake_reason,
+                        retried_at: inst.retried_at,
+                        retried_from_step: inst.retried_from_step,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?,
             total_count,
         })
+    }
+
+    /// Latest open managed input request ID per instance ID for a tenant.
+    pub async fn open_decision_ids_for_instances(
+        &self,
+        tenant_id: &str,
+        instance_ids: &[String],
+    ) -> Result<HashMap<String, String>> {
+        if instance_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT DISTINCT ON (r.instance_id) r.instance_id, r.request_id \
+             FROM instance_input_requests r \
+             JOIN instances i ON i.instance_id = r.instance_id \
+             WHERE r.tenant_id = $1 \
+               AND r.instance_id = ANY($2) \
+               AND r.state = 'open' \
+               AND (r.deadline IS NULL OR r.deadline > NOW() OR r.on_timeout = 'remind') \
+               AND i.status NOT IN ('completed', 'failed', 'cancelled') \
+             ORDER BY r.instance_id, r.created_at DESC",
+        )
+        .bind(tenant_id)
+        .bind(instance_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Count a tenant's instances in the given statuses.

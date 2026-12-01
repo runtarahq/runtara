@@ -374,6 +374,35 @@ pub async fn api_post(
     Ok(body)
 }
 
+/// Make an in-process request and hand back its status and body as they
+/// are, refusals included, for a tool that answers a refusal itself.
+pub async fn api_request_raw(
+    server: &SmoMcpServer,
+    method: Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<(axum::http::StatusCode, serde_json::Value), rmcp::ErrorData> {
+    let request = build_request(method, path, body, &server.tenant_id);
+    let response = server
+        .internal_router
+        .clone()
+        .oneshot(request)
+        .await
+        .map_err(|e| err(format!("Internal request failed: {}", e)))?;
+    let status = response.status();
+    let body_bytes = response
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| err(format!("Failed to read response: {}", e)))?
+        .to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| {
+        let text = String::from_utf8_lossy(&body_bytes);
+        serde_json::json!({ "error": text.to_string() })
+    });
+    Ok((status, body))
+}
+
 /// Make an in-process PUT request via the internal router.
 pub async fn api_put(
     server: &SmoMcpServer,

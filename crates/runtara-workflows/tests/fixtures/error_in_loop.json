@@ -6,7 +6,7 @@
       "stepType": "Agent",
       "id": "init",
       "name": "Initialize",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "inputMapping": {
         "value": {

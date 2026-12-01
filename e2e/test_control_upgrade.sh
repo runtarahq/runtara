@@ -1,5 +1,5 @@
 #!/bin/bash
-# E2E Test: parents parked on WaitForInstances survive a binary and bundle
+# E2E Test: parents parked on wf/wait-for-instances survive a binary and bundle
 # upgrade.
 #
 # Release N (server binary + component bundle) parks two parents on their
@@ -163,13 +163,13 @@ wait_status() {
     echo "timeout"
 }
 
-# Create a workflow, save `graph`, compile it, and echo "id version".
+# Create a workflow, save its Lisp `source`, compile it, and echo "id version".
 make_workflow() {
-    local name="$1" graph="$2" resp wf_id version
+    local name="$1" source="$2" resp wf_id version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"control upgrade e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf_id}/versions/${version}/compile" '{}' 900)
@@ -202,7 +202,7 @@ parked_reason() {
     psql_quiet -d "${TEST_DB_RUNTIME}" -c \
         "SELECT COALESCE(termination_reason::text, '') FROM instances WHERE instance_id = '$1'"
 }
-# Answer a child's open WaitForSignal request through the public API.
+# Answer a child's open wf/wait-for-signal request through the public API.
 answer() {
     local child="$1" approved="$2" request resp
     request=""
@@ -216,15 +216,6 @@ answer() {
         '{requestId: $r, operationId: $o, payload: {approved: $a}}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Answering ${child} failed: ${resp}"; exit 1; }
 }
-approvals_step() {
-    jq -n --arg id "$1" '{
-        id: $id, stepType: "Agent", agentId: "control", capabilityId: "start",
-        maxRetries: 0, durable: true, inputMapping: {
-            workflowId: { valueType: "reference", value: "data.approver" },
-            runLabel: { valueType: "immediate", value: $id },
-            parentClosePolicy: { valueType: "immediate", value: "cancel" },
-            inputs: { valueType: "immediate", value: { data: {}, variables: {} } } } }'
-}
 # Launch a parent; wait until it parks on both approvals; echo "parent finance legal".
 parked_parent() {
     local wf="$1" data="$2" parent finance legal
@@ -233,9 +224,9 @@ parked_parent() {
     finance=$(labelled "${parent}" finance); legal=$(labelled "${parent}" legal)
     [ -n "${finance}" ] && [ -n "${legal}" ] || { print_error "Parent ${parent} did not start both approvals"; exit 1; }
     for child in "${finance}" "${legal}"; do
-        [ "$(wait_status "${child}" suspended 90)" = "suspended" ] || { print_error "Approval ${child} did not park: $(instance_row "${child}")"; exit 1; }
+        [ "$(wait_status "${child}" waiting 90)" = "waiting" ] || { print_error "Approval ${child} did not park: $(instance_row "${child}")"; exit 1; }
     done
-    [ "$(wait_status "${parent}" suspended 90)" = "suspended" ] || { print_error "Parent ${parent} did not park: $(instance_row "${parent}")"; exit 1; }
+    [ "$(wait_status "${parent}" waiting 90)" = "waiting" ] || { print_error "Parent ${parent} did not park: $(instance_row "${parent}")"; exit 1; }
     for _ in {1..30}; do [ "$(parked_reason "${parent}")" = "waiting_instances" ] && break; sleep 0.5; done
     [ "$(parked_reason "${parent}")" = "waiting_instances" ] || { print_error "Parent ${parent} is not waiting on its children"; exit 1; }
     echo "${parent} ${finance} ${legal}"
@@ -245,7 +236,7 @@ parked_or_exit() { [ -n "${3:-}" ] || { print_error "No parked parent"; exit 1; 
 # control call after the wake read its finance approval.
 expect_resumed() {
     local parent="$1" finance="$2" out
-    [ "$(wait_status "${parent}" completed 180)" = "completed" ] || { print_error "Parent ${parent} did not resume: $(instance_row "${parent}")"; exit 1; }
+    [ "$(wait_status "${parent}" finished 180)" = "finished" ] || { print_error "Parent ${parent} did not resume: $(instance_row "${parent}")"; exit 1; }
     out=$(instance_output "${parent}")
     [ "$(echo "${out}" | jq -r '.result.resolution + "|" + (.result.finished | length | tostring)')" = "satisfied|2" ] \
         || { print_error "Unexpected result for ${parent}: ${out}"; exit 1; }
@@ -319,36 +310,50 @@ psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_RUNTIME}" >/dev/null
 print_step "Starting release N on :${TEST_PORT_PUBLIC}..."
 start_server "${RUNTARA_SERVER_BIN}"
 
-APPROVER_GRAPH=$(jq -n '{
-    name: "upgrade-approver", durable: true, entryPoint: "approve",
-    steps: { approve: { id: "approve", stepType: "WaitForSignal", name: "Approve",
-                        pollIntervalMs: 500,
-                        responseSchema: { approved: { type: "boolean", required: true } } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 decision: { valueType: "reference", value: "steps.approve.outputs" } } } },
-    executionPlan: [ { fromStep: "approve", toStep: "finish" } ],
-    variables: {}, outputSchema: {}, inputSchema: {}
-}')
-PARENT_GRAPH=$(jq -n --argjson finance "$(approvals_step finance)" --argjson legal "$(approvals_step legal)" '{
-    name: "upgrade-approvals", durable: true, entryPoint: "finance",
-    steps: { finance: $finance, legal: $legal,
-             wait: { id: "wait", stepType: "WaitForInstances", name: "Wait for approvals",
-                     instanceIds: { valueType: "composite", value: [
-                         { valueType: "reference", value: "steps.finance.outputs.instanceId" },
-                         { valueType: "reference", value: "steps.legal.outputs.instanceId" } ] },
-                     mode: "all" },
-             read: { id: "read", stepType: "Agent", agentId: "control", capabilityId: "get",
-                     maxRetries: 0, inputMapping: {
-                         instanceId: { valueType: "reference", value: "steps.finance.outputs.instanceId" } } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 result: { valueType: "reference", value: "steps.wait.outputs" },
-                 read: { valueType: "reference", value: "steps.read.outputs" } } } },
-    executionPlan: [ { fromStep: "finance", toStep: "legal" }, { fromStep: "legal", toStep: "wait" },
-                     { fromStep: "wait", toStep: "read" }, { fromStep: "read", toStep: "finish" } ],
-    variables: {}, outputSchema: {}, inputSchema: { approver: { type: "string", required: true } }
-}')
-read -r APPROVER_WF _ <<< "$(make_workflow upgrade-approver "${APPROVER_GRAPH}")"
-read -r PARENT_WF _ <<< "$(make_workflow upgrade-approvals "${PARENT_GRAPH}")"
+APPROVER_SOURCE=$(cat <<'LISP'
+(ns workflow.upgrade-approver
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "upgrade-approver"
+   :durable true})
+
+(defn run [data]
+  (let [approve (wf/wait-for-signal {:name "Approve"
+                                     :response-schema {:approved {:type :boolean :required true}}})]
+    {:decision approve}))
+LISP
+)
+# Each approval is a control:start of the approver, labelled with its step id.
+PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.upgrade-approvals
+  (:require [runtara.core :as wf]
+            [control :as control]))
+
+(def config
+  {:name "upgrade-approvals"
+   :durable true
+   :inputs {:approver {:type :string :required true}}})
+
+(defn run [data]
+  (let [finance (control/start {:workflowId (:approver data)
+                                :runLabel "finance"
+                                :parentClosePolicy "cancel"
+                                :inputs {:data {} :variables {}}}
+                               {:max-retries 0 :durable true})
+        legal (control/start {:workflowId (:approver data)
+                              :runLabel "legal"
+                              :parentClosePolicy "cancel"
+                              :inputs {:data {} :variables {}}}
+                             {:max-retries 0 :durable true})
+        wait (wf/wait-for-instances [(:instanceId finance) (:instanceId legal)]
+                                    {:mode :all :name "Wait for approvals"})
+        read (control/get {:instanceId (:instanceId finance)} {:max-retries 0})]
+    {:result wait :read read}))
+LISP
+)
+read -r APPROVER_WF _ <<< "$(make_workflow upgrade-approver "${APPROVER_SOURCE}")"
+read -r PARENT_WF _ <<< "$(make_workflow upgrade-approvals "${PARENT_SOURCE}")"
 DATA=$(jq -nc --arg a "${APPROVER_WF}" '{approver: $a}')
 
 print_step "Release N: parking two parents on their approvals..."
@@ -358,9 +363,9 @@ read -r P2 P2_FIN P2_LEG <<< "$(parked_parent "${PARENT_WF}" "${DATA}")"
 parked_or_exit "${P2:-}" "${P2_FIN:-}" "${P2_LEG:-}"
 # Partial progress before the upgrade: one of P2's approvals is answered.
 answer "${P2_FIN}" true
-[ "$(wait_status "${P2_FIN}" completed 90)" = "completed" ] || { print_error "P2's finance approval did not finish: $(instance_row "${P2_FIN}")"; exit 1; }
+[ "$(wait_status "${P2_FIN}" finished 90)" = "finished" ] || { print_error "P2's finance approval did not finish: $(instance_row "${P2_FIN}")"; exit 1; }
 sleep 2
-[ "$(instance_status "${P2}")" = "suspended" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${P2}")"; exit 1; }
+[ "$(instance_status "${P2}")" = "waiting" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${P2}")"; exit 1; }
 P1_IMAGE=$(bound_image "${P1}"); P2_IMAGE=$(bound_image "${P2}")
 [ -n "${P1_IMAGE}" ] && [ -n "${P2_IMAGE}" ] || { print_error "Parked parents have no bound image"; exit 1; }
 [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
@@ -373,7 +378,7 @@ start_server "${RUNTARA_SERVER_BIN_NEXT}"
 [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
     || { print_error "N+1 approved a control version"; exit 1; }
 for parent in "${P1}" "${P2}"; do
-    [ "$(instance_status "${parent}")" = "suspended" ] || { print_error "Parent ${parent} did not stay parked: $(instance_row "${parent}")"; exit 1; }
+    [ "$(instance_status "${parent}")" = "waiting" ] || { print_error "Parent ${parent} did not stay parked: $(instance_row "${parent}")"; exit 1; }
 done
 
 print_step "Release N+1: answering the remaining approvals..."

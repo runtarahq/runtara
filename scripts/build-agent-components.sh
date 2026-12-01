@@ -187,6 +187,11 @@ emit_workflow_component_meta \
 echo "==> runtara-workflow-api-probe"
 cargo build --release --target wasm32-wasip2 -p runtara-workflow-api-probe
 
+# Test-only agent (integration tests and e2e scripts call it); it lives
+# outside crates/agents, so stage-agent-components.py never ships it.
+echo "==> runtara-agent-testkit"
+cargo build --release --target wasm32-wasip2 -p runtara-agent-testkit
+
 # The components the compiler composes around a workflow's logic:
 # runtara:api and the run shim.
 echo "==> workflow API adapters"
@@ -205,6 +210,22 @@ emit_workflow_component_meta \
     "wasi:cli/run@0.3.0" \
     "$out_dir/runtara_workflow_api_run.wasm" \
     "$out_dir/runtara_workflow_api_run.meta.json"
+
+# The mock agent a dry run composes in place of every agent it does not keep
+# real (runtara_dry_run_mock.wasm; the compiler copies it per agent). It
+# imports runtara:dry-run/mocks, which only the dry-run host links.
+echo "==> runtara-dry-run-mock"
+cargo build --release --target wasm32-wasip2 -p runtara-dry-run-mock
+# With its metadata it is published in the server's component release, which
+# is what a dry-run compile composes from. The agent catalog reads only
+# runtara_agent_* metadata, so the mock is never an agent.
+emit_workflow_component_meta \
+    "runtara-dry-run-mock" \
+    "runtara:dry-run-mock" \
+    "dry-run-mock" \
+    "runtara:agent/capabilities@1.0.0" \
+    "$out_dir/runtara_dry_run_mock.wasm" \
+    "$out_dir/runtara_dry_run_mock.meta.json"
 
 if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
     # Single host-native pass: walks every agent crate's `agent_info()` and writes

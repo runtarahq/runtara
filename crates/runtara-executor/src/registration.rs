@@ -127,6 +127,7 @@ impl Registrar {
             port: self.port,
             max_runs: self.max_runs,
             running: self.runs.running(),
+            links_workflow_stdlib: true,
         };
         let body = serde_json::to_vec(&registration).map_err(|error| error.to_string())?;
         let answer = self.call(http::Method::PUT, Bytes::from(body)).await?;

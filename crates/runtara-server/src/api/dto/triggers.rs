@@ -38,9 +38,9 @@ pub struct InvocationTrigger {
     #[schema(example = "tenant-123")]
     pub tenant_id: Option<String>,
 
-    /// Reference to the workflow to be invoked
+    /// Reference to the workflow to be invoked (`None` for pending start triggers).
     #[schema(example = "workflow-456")]
-    pub workflow_id: String,
+    pub workflow_id: Option<String>,
 
     /// Type of trigger
     #[schema(example = "CRON")]
@@ -73,6 +73,32 @@ pub struct InvocationTrigger {
     /// Whether only a single instance of this trigger should run at a time
     #[schema(example = false)]
     pub single_instance: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+
+    #[sqlx(json)]
+    #[serde(default)]
+    pub tags: Vec<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_source: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_status: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub sample_payload: Option<Value>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_via: Option<String>,
 }
 
 // ============================================================================
@@ -113,28 +139,100 @@ pub struct CreateInvocationTriggerRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateInvocationTriggerRequest {
     /// Reference to the workflow to be invoked
+    #[serde(default)]
     #[schema(example = "workflow-456")]
-    pub workflow_id: String,
+    pub workflow_id: Option<String>,
 
     /// Type of trigger
+    #[serde(default)]
     #[schema(example = "CRON")]
-    pub trigger_type: TriggerType,
+    pub trigger_type: Option<TriggerType>,
 
     /// Whether the trigger is currently active
+    #[serde(default)]
     #[schema(example = true)]
-    pub active: bool,
+    pub active: Option<bool>,
 
     /// Trigger-specific configuration in JSON format
+    #[serde(default)]
     #[schema(value_type = Option<Object>, example = json!({"expression": "0 0 * * *", "timezone": "UTC"}))]
     pub configuration: Option<Value>,
 
     /// Remote tenant identifier for external system triggers
+    #[serde(default)]
     #[schema(example = "remote-tenant-789")]
     pub remote_tenant_id: Option<String>,
 
     /// Whether only a single instance of this trigger should run at a time
+    #[serde(default)]
     #[schema(example = false)]
-    pub single_instance: bool,
+    pub single_instance: Option<bool>,
+
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// R2/R3 request to issue a pending start before a workflow exists (`POST /api/runtime/triggers`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueStartRequest {
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    pub source: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub app: Option<String>,
+}
+
+/// R2/R3 pending start response (`POST/GET /api/runtime/triggers/{id}`, `POST /sample`).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingStart {
+    pub id: String,
+    pub space_id: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub source: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    pub status: String,
+    #[schema(value_type = Option<Object>)]
+    pub payload: Option<Value>,
+    pub received_via: Option<String>,
+    pub heading: String,
+    pub value: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_action: Option<String>,
+    pub waiting_line: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_action: Option<String>,
+    #[schema(value_type = String)]
+    pub created_at: DateTime<Utc>,
+    #[schema(value_type = String)]
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Request body for `POST /api/runtime/triggers/{id}/workflow`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkflowFromTriggerRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub open: bool,
+}
+
+/// Response data for `POST /api/runtime/triggers/{id}/workflow`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowFromTriggerResponse {
+    pub workflow: crate::api::dto::spaces::WorkflowSummary,
+    pub run_id: String,
+    pub editor_url: String,
 }
 
 // ============================================================================
@@ -147,4 +245,36 @@ fn default_active() -> bool {
 
 fn default_single_instance() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_start_serializes_null_payload_and_received_via() {
+        let now = Utc::now();
+        let start = PendingStart {
+            id: "trig-1".to_string(),
+            space_id: "sp-1".to_string(),
+            tags: vec![],
+            source: "request".to_string(),
+            name: "Orders".to_string(),
+            app: None,
+            status: "listening".to_string(),
+            payload: None,
+            received_via: None,
+            heading: "Here is its address.".to_string(),
+            value: "https://example.com/hook".to_string(),
+            value_action: Some("copy".to_string()),
+            waiting_line: "Listening".to_string(),
+            secondary_action: Some("Send a sample instead".to_string()),
+            created_at: now,
+            updated_at: now,
+        };
+        let val = serde_json::to_value(start).unwrap();
+        let obj = val.as_object().unwrap();
+        assert_eq!(obj.get("payload"), Some(&Value::Null));
+        assert_eq!(obj.get("receivedVia"), Some(&Value::Null));
+    }
 }

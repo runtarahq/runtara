@@ -1,11 +1,13 @@
 pub mod agents;
 pub mod connections;
 pub mod conversations;
+pub mod dry_run;
 pub mod executions;
-pub mod graph_mutations;
 pub mod internal_api;
 pub mod object_model;
+pub mod repl;
 pub mod run_query;
 pub mod signals;
+pub mod source;
 pub mod triggers;
 pub mod workflows;

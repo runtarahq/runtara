@@ -107,6 +107,27 @@ impl EnvironmentClient {
             .collect())
     }
 
+    pub async fn execution_display_counts(
+        &self,
+        options: &ListInstancesOptions,
+    ) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .instances()
+            .execution_display_counts(&list_instances_options(options))
+            .await?)
+    }
+
+    pub async fn open_decision_ids_for_instances(
+        &self,
+        tenant_id: &str,
+        instance_ids: &[String],
+    ) -> Result<HashMap<String, String>> {
+        Ok(self
+            .instances()
+            .open_decision_ids_for_instances(tenant_id, instance_ids)
+            .await?)
+    }
+
     pub async fn operation_failures(
         &self,
         tenant: &str,
@@ -168,6 +189,30 @@ impl EnvironmentClient {
         Ok(self.instances().active_operation_queues(tenant).await?)
     }
 
+    /// Look up a single cross-workflow decision source row by `request_id`.
+    pub async fn get_decision_source(
+        &self,
+        tenant: &str,
+        request_id: &str,
+    ) -> Result<Option<runtara_environment::operations::DecisionSourceRow>> {
+        Ok(self
+            .instances()
+            .get_decision_source(tenant, request_id)
+            .await?)
+    }
+
+    /// List open (or open + answered) decision source rows across all workflows in `tenant`.
+    pub async fn list_decision_sources(
+        &self,
+        tenant: &str,
+        include_answered: bool,
+    ) -> Result<Vec<runtara_environment::operations::DecisionSourceRow>> {
+        Ok(self
+            .instances()
+            .list_decision_sources(tenant, include_answered)
+            .await?)
+    }
+
     /// Project selected state fields in one batched read.
     pub async fn operation_state_projection(
         &self,
@@ -178,6 +223,19 @@ impl EnvironmentClient {
         Ok(self
             .instances()
             .operation_state_projection(tenant, ids, fields)
+            .await?)
+    }
+
+    /// Compact per-workflow runtime telemetry for SpaceOverview, Rollup, Groups, and GettingStarted.
+    pub async fn space_runtime_telemetry(
+        &self,
+        tenant: &str,
+        window_start_utc: chrono::DateTime<Utc>,
+        hour_buckets_utc: &[chrono::DateTime<Utc>],
+    ) -> Result<runtara_environment::operations::SpaceRuntimeTelemetry> {
+        Ok(self
+            .instances()
+            .space_runtime_telemetry(tenant, window_start_utc, hour_buckets_utc)
             .await?)
     }
 
@@ -256,6 +314,65 @@ impl EnvironmentClient {
             .await
     }
 
+    /// Cross-instance tenant-scoped lookup by `request_id`.
+    pub async fn get_input_by_request_id(
+        &self,
+        tenant: &str,
+        request: &str,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        runtara_core::persistence::inputs::InputRequest,
+    > {
+        self.state
+            .persistence
+            .input_requests()
+            .ok_or_else(|| {
+                runtara_core::persistence::inputs::InputError::Storage(
+                    "managed inputs unavailable".into(),
+                )
+            })?
+            .get_input_by_request_id(tenant, request)
+            .await
+    }
+
+    /// Look up a persisted batch submission receipt for `(tenant, operation_id)`.
+    pub async fn get_input_batch_receipt(
+        &self,
+        tenant: &str,
+        operation_id: &str,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        Option<runtara_core::persistence::inputs::InputBatchReceipt>,
+    > {
+        self.state
+            .persistence
+            .input_requests()
+            .ok_or_else(|| {
+                runtara_core::persistence::inputs::InputError::Storage(
+                    "managed inputs unavailable".into(),
+                )
+            })?
+            .get_input_batch_receipt(tenant, operation_id)
+            .await
+    }
+
+    /// Save or verify a persisted batch submission receipt.
+    pub async fn save_input_batch_receipt(
+        &self,
+        receipt: &runtara_core::persistence::inputs::InputBatchReceipt,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        runtara_core::persistence::inputs::InputBatchReceipt,
+    > {
+        self.state
+            .persistence
+            .input_requests()
+            .ok_or_else(|| {
+                runtara_core::persistence::inputs::InputError::Storage(
+                    "managed inputs unavailable".into(),
+                )
+            })?
+            .save_input_batch_receipt(receipt)
+            .await
+    }
+
     /// Validate and accept an external input with durable operation replay.
     pub async fn submit_input_response(
         &self,
@@ -318,12 +435,33 @@ impl EnvironmentClient {
     ) -> runtara_core::persistence::inputs::InputResult<
         runtara_core::persistence::inputs::InputReceipt,
     > {
+        self.submit_contextual_input_response_with_note(
+            tenant, instance, request, operation, payload, context, None, None,
+        )
+        .await
+    }
+
+    /// Commit trusted retry context, optional human note, and actor attribution.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn submit_contextual_input_response_with_note(
+        &self,
+        tenant: &str,
+        instance: &str,
+        request: &str,
+        operation: &str,
+        payload: &serde_json::Value,
+        context: &runtara_core::persistence::inputs::InputAcceptanceContext,
+        note: Option<&str>,
+        answered_by: Option<String>,
+    ) -> runtara_core::persistence::inputs::InputResult<
+        runtara_core::persistence::inputs::InputReceipt,
+    > {
         let inputs = self.state.persistence.input_requests().ok_or_else(|| {
             runtara_core::persistence::inputs::InputError::Storage(
                 "managed inputs unavailable".into(),
             )
         })?;
-        runtara_core::persistence::inputs::submit_input_with_context(
+        runtara_core::persistence::inputs::submit_input_with_context_and_note(
             inputs,
             tenant,
             instance,
@@ -331,6 +469,8 @@ impl EnvironmentClient {
             operation,
             payload,
             Some(context),
+            note,
+            answered_by,
         )
         .await
     }
@@ -411,6 +551,8 @@ impl EnvironmentClient {
                 .termination_reason
                 .and_then(|s| TerminationReason::from_str(&s)),
             exit_code: inst.exit_code,
+            retried_at: inst.retried_at,
+            retried_from_step: inst.retried_from_step,
         })
     }
 
@@ -603,6 +745,13 @@ impl EnvironmentClient {
                         inst.termination_reason.as_deref(),
                         inst.wake_reason.as_deref(),
                     ),
+                    termination_reason: inst
+                        .termination_reason
+                        .as_deref()
+                        .and_then(TerminationReason::from_str),
+                    wake_reason: inst.wake_reason,
+                    retried_at: inst.retried_at,
+                    retried_from_step: inst.retried_from_step,
                 })
                 .collect(),
             total_count: result.total_count as u32,
@@ -627,6 +776,7 @@ impl EnvironmentClient {
                 instance_id: options.instance_id,
                 input: options.input,
                 timeout_seconds: options.timeout_seconds.map(u64::from),
+                max_lifetime_seconds: options.max_lifetime_seconds,
                 env: options.env,
             },
         )
@@ -730,6 +880,26 @@ impl EnvironmentClient {
     ) -> Result<handlers::PauseInstanceOutcome> {
         info!("Pausing instance");
         Ok(handlers::handle_pause_instance(&self.state, instance_id).await?)
+    }
+
+    /// Retry a failed instance from a specific 1-based step number.
+    #[instrument(skip(self, request), fields(instance_id = %request.instance_id, from_step = request.from_step))]
+    pub async fn retry_instance(
+        &self,
+        request: handlers::RetryInstanceRequest,
+    ) -> Result<handlers::RetryInstanceOutcome> {
+        info!("Retrying instance from step");
+        Ok(handlers::handle_retry_instance(&self.state, request).await?)
+    }
+
+    /// List archived step attempts preserved across manual retries.
+    #[instrument(skip(self), fields(instance_id = %instance_id), level = "debug")]
+    pub async fn list_step_attempts(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>> {
+        Ok(handlers::handle_list_step_attempts(&self.state, tenant_id, instance_id).await?)
     }
 
     /// Receipts of control mutations, when the runtime store provides them.
@@ -1294,6 +1464,9 @@ fn list_instances_options(
                 .map(|status| status.as_str().to_string())
                 .collect()
         }),
+        display_statuses: options.display_statuses.clone(),
+        workflow_ids: options.workflow_ids.clone(),
+        exact_instance_id: options.exact_instance_id.clone(),
         image_id: options.image_id.clone(),
         image_name_prefix: options.image_name_prefix.clone(),
         created_after: options.created_after,

@@ -87,14 +87,14 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"artifact store e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -188,39 +188,32 @@ run_echo() {
     status=""
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
-    [ "${status}" = "completed" ] && echo "${resp}" \
+    [ "${status}" = "finished" ] && echo "${resp}" \
         | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
 
 #-------------------------------------------------------------------------
 print_step "1. A compiled workflow runs from the artifact store..."
-GRAPH='{
-  "name": "Answer",
-  "steps": {
-    "hash": {
-      "stepType": "Agent", "id": "hash", "agentId": "crypto", "capabilityId": "hash",
-      "inputMapping": { "data": { "valueType": "immediate", "value": "hello" } }
-    },
-    "finish": {
-      "stepType": "Finish", "id": "finish",
-      "inputMapping": {
-        "answer": { "valueType": "immediate", "value": 42 },
-        "hash": { "valueType": "reference", "value": "steps.hash.outputs.hash" }
-      }
-    }
-  },
-  "entryPoint": "hash",
-  "executionPlan": [{ "fromStep": "hash", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-WF_ID=$(create_and_compile "Answer" "${GRAPH}")
+SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  (let [hash (crypto/hash {:data "hello"})]
+    {:answer 42
+     :hash (:hash hash)}))
+LISP
+)
+WF_ID=$(create_and_compile "Answer" "${SOURCE}")
 run_echo
 ROW=$(runtime_sql "SELECT image_id || '|' || coalesce(binary_digest, '') || '|' || coalesce(binary_path, '') FROM images WHERE tenant_id = '${TENANT}'")
 [ "$(echo "${ROW}" | wc -l | tr -d ' ')" = "1" ] || { print_error "expected one image, got: ${ROW}"; exit 1; }
@@ -287,7 +280,7 @@ RESP=$(api_post "/agents/crypto/capabilities/hash/test" '{"input": {"data": "hel
 echo "${RESP}" | jq -e '.. | objects | select(has("hash")) | .hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
     || { print_error "testing crypto from the release failed: ${RESP}"; exit 1; }
 run_echo
-WF_ID=$(create_and_compile "Answer Again" "${GRAPH/\"Answer\"/\"Answer Again\"}")
+WF_ID=$(create_and_compile "Answer Again" "${SOURCE/\"Answer\"/\"Answer Again\"}")
 run_echo
 echo "  with no components directory: agents loaded from the release, served and tested; workflows compile and run ✓"
 

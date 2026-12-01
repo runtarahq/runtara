@@ -22,6 +22,7 @@ pub use database_host::DatabaseHost;
 pub mod outbound_http;
 pub use outbound_http::OutboundHttpHost;
 pub mod dispatcher;
+pub mod dry_run;
 pub mod engine;
 pub mod host_state;
 pub mod instance_wait_host;
@@ -45,7 +46,8 @@ pub mod workflow_manifest;
 pub use bindings::exports::runtara::agent::capabilities::ErrorInfo;
 pub use connection_resolver_host::ConnectionResolverHost;
 pub use dispatcher::{
-    ComponentDispatcherService, ResolvedConnection, TestCapabilityRequest, TestError, TestResult,
+    ComponentDispatcherService, NamespaceAgentEntry, ResolvedConnection, TestCapabilityRequest,
+    TestError, TestResult, discover_namespace_agents,
 };
 pub use engine::{EPOCH_TICK, EngineConfig, build_engine, spawn_epoch_ticker};
 pub use host_state::{CallContext, HostState};

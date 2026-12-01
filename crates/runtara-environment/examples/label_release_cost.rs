@@ -107,6 +107,7 @@ async fn run(pool: PgPool, runs: usize, workers: usize, policy: LabelConcurrency
                     input: None,
                     env: None,
                     timeout_seconds: None,
+                    lifetime_seconds: None,
                     shared_child_steps: Default::default(),
                 };
                 let t = Instant::now();

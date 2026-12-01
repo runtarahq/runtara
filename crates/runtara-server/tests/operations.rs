@@ -150,6 +150,7 @@ async fn answers_record_the_original_actor_and_keep_receipt_replay_compatible() 
                 ),
                 metadata: json!({"action_key":"approval"}),
                 deadline: None,
+                on_timeout: Default::default(),
             },
         )
         .await
@@ -353,6 +354,7 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
                     response_schema: Some(json!({"decision":{"type":"string","enum":[signal]}})),
                     metadata: json!({"action_key":"old_key","context":{"signal":signal}}),
                     deadline,
+                    on_timeout: Default::default(),
                 },
             )
             .await
@@ -371,6 +373,7 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
                 response_schema: None,
                 metadata: json!({"action_key":"old_key"}),
                 deadline: None,
+                on_timeout: Default::default(),
             },
         )
         .await
@@ -409,11 +412,12 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
     for (page, expected) in [(0, &small), (1, &large)] {
         let (status, Json(body)) = query_operation_requests(
             OrgId(fx.tenant.clone()),
+            None,
             State(engine.clone()),
             Json(QueryOperationRequests {
-                workflow_id: fx.workflow.clone(),
-                action_key: "old_key".into(),
-                query: QueryExecutionsRequest {
+                workflow_id: Some(fx.workflow.clone()),
+                action_key: Some("old_key".into()),
+                query: Some(QueryExecutionsRequest {
                     page: Some(page),
                     size: Some(2),
                     state_fields: vec!["amount".into(), "missing".into()],
@@ -422,7 +426,8 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
                         descending: false,
                     }),
                     ..Default::default()
-                },
+                }),
+                ..Default::default()
             }),
         )
         .await;
@@ -452,14 +457,16 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
     }
     let (_, Json(filtered)) = query_operation_requests(
         OrgId(fx.tenant.clone()),
+        None,
         State(engine.clone()),
         Json(QueryOperationRequests {
-            workflow_id: fx.workflow.clone(),
-            action_key: "old_key".into(),
-            query: serde_json::from_value(
-                json!({"state":[{"field":"amount","op":"gte","value":10}]}),
-            )
-            .unwrap(),
+            workflow_id: Some(fx.workflow.clone()),
+            action_key: Some("old_key".into()),
+            query: Some(
+                serde_json::from_value(json!({"state":[{"field":"amount","op":"gte","value":10}]}))
+                    .unwrap(),
+            ),
+            ..Default::default()
         }),
     )
     .await;
@@ -498,11 +505,13 @@ async fn queues_count_requests_filter_active_work_and_project_typed_state() {
     );
     let (status, Json(body)) = query_operation_requests(
         OrgId("foreign".into()),
+        None,
         State(engine.clone()),
         Json(QueryOperationRequests {
-            workflow_id: fx.workflow.clone(),
-            action_key: "old_key".into(),
-            query: QueryExecutionsRequest::default(),
+            workflow_id: Some(fx.workflow.clone()),
+            action_key: Some("old_key".into()),
+            query: Some(QueryExecutionsRequest::default()),
+            ..Default::default()
         }),
     )
     .await;

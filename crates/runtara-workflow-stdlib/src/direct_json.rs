@@ -25,6 +25,8 @@ use crate::template::{CompiledTemplate, render_template};
 use runtara_dsl::condition_eval::{
     contains, is_empty, is_truthy, length, ordering, value_in, values_equal,
 };
+use runtara_dsl::pure_expr::{PureExprIr, eval_pure_ir, eval_pure_ir_carried};
+use runtara_dsl::pure_value::{carried_child, carried_exact, plain};
 
 // ===========================================================================
 // Value interning ("scope handles").
@@ -372,6 +374,44 @@ pub(crate) fn materialize(value: Value) -> Value {
     }
 }
 
+// ===========================================================================
+// Carrying values between steps
+// ===========================================================================
+//
+// A value a step hands to another step inside the run (a bound expression, a split's items
+// and item results, a loop's state, a nested graph's result) is evaluated in carry mode: a
+// value JSON would change (a set, a map's key order, a key that is not a string) is written as a wrapper
+// that also holds it exactly (`runtara_dsl::pure_value::carry`), and the pure evaluator reads
+// it back as it was. Paths read through wrappers. Everything that leaves the run (an agent's
+// input, the run's output, a child's input, state, logs, debug events) is evaluated outside
+// carry mode, or stripped with `plain`.
+
+thread_local! {
+    static CARRYING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Carry mode until the guard drops.
+struct Carrying(bool);
+
+fn carrying() -> Carrying {
+    Carrying(CARRYING.with(|c| c.replace(true)))
+}
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        CARRYING.with(|c| c.set(self.0));
+    }
+}
+
+fn in_carry_mode() -> bool {
+    CARRYING.with(Cell::get)
+}
+
+/// `value` as a step outside the run should see it: plain JSON unless in carry mode.
+fn for_reader(value: Value) -> Value {
+    if in_carry_mode() { value } else { plain(value) }
+}
+
 /// Parsed direct-workflow manifest data needed by JSON stdlib calls.
 #[derive(Debug, Clone)]
 pub struct DirectJsonManifest {
@@ -522,6 +562,14 @@ impl DirectJsonManifest {
             .mappings
             .get(&mapping_id)
             .ok_or_else(|| format!("unknown direct mapping id {mapping_id}"))?;
+        // A nested graph's result (a split item's, a loop iteration's) stays in the run.
+        let _carrying = (mapping.purpose == "finish.inputMapping"
+            && source
+                .get("variables")
+                .and_then(|vars| vars.get("_manifest_graph_path"))
+                .and_then(Value::as_array)
+                .is_some_and(|path| !path.is_empty()))
+        .then(carrying);
         let resolved = self
             .compiled_mapping(mapping_id, &mapping.value)
             .eval(&source);
@@ -537,6 +585,27 @@ impl DirectJsonManifest {
         }
         serde_json::to_vec(&output)
             .map_err(|err| format!("failed to serialize mapping output: {err}"))
+    }
+
+    /// Evaluate a manifest mapping and store its output under `steps.<mapping.step_id>`,
+    /// returning the updated steps context (used by `DirectRunPlan::BindExpr`).
+    pub fn bind_mapping(&self, mapping_id: u32, source: &[u8]) -> Result<Vec<u8>, String> {
+        let _carrying = carrying();
+        let source: Value = serde_json::from_slice(source)
+            .map_err(|err| format!("failed to parse bind-mapping source: {err}"))?;
+        let mapping = self
+            .mappings
+            .get(&mapping_id)
+            .ok_or_else(|| format!("unknown direct mapping id {mapping_id}"))?;
+        let output = if mapping.value.get("valueType").is_some() {
+            apply_mapping_value(&mapping.value, &source)?
+        } else {
+            self.compiled_mapping(mapping_id, &mapping.value)
+                .eval(&source)?
+        };
+        let steps = insert_step_output(&source, &mapping.step_id, None, "BindExpr", output, None);
+        serde_json::to_vec(&Value::Object(steps))
+            .map_err(|err| format!("failed to serialize bind-mapping steps context: {err}"))
     }
 
     /// Evaluate a manifest condition against a source JSON envelope.
@@ -681,6 +750,7 @@ impl DirectJsonManifest {
             .get(&split_id)
             .ok_or_else(|| format!("unknown direct Split id {split_id}"))?;
         let declared = self.nested_declared_variables(&source, "split.subgraph", &split.step_id);
+        let _carrying = carrying();
         let variables = split_iteration_variables(split, &source, item, index, declared)?;
         serde_json::to_vec(&Value::Object(variables))
             .map_err(|err| format!("failed to serialize Split iteration variables: {err}"))
@@ -1015,6 +1085,7 @@ impl DirectJsonManifest {
         let state = parse_while_state(while_step, state)?;
         let declared =
             self.nested_declared_variables(&source, "while.subgraph", &while_step.step_id);
+        let _carrying = carrying();
         let variables = while_iteration_variables(while_step, &source, &state, declared)?;
         serde_json::to_vec(&Value::Object(variables))
             .map_err(|err| format!("failed to serialize While iteration variables: {err}"))
@@ -1076,7 +1147,7 @@ impl DirectJsonManifest {
     }
 
     /// The durable key of a While step's result:
-    /// `runtara:v2:["while", workflow, namespace, loop-path, [step]]`.
+    /// `runtara:v2:["while", workflow, namespace, loop-path, [scope, step]]`.
     pub fn while_cache_key(&self, while_id: u32, source: &[u8]) -> Result<Vec<u8>, String> {
         let source: Value = serde_json::from_slice(source)
             .map_err(|err| format!("failed to parse While cache-key source: {err}"))?;
@@ -1333,41 +1404,36 @@ impl DirectJsonManifest {
         ) {
             return Err(format!("direct step '{step_id}' is not a loop"));
         }
-        let kind = if matches!(step.step_type.as_str(), "Agent" | "EmbedWorkflow") {
-            if complete {
+        let (kind, legacy_kind) = match (step.step_type.as_str(), complete) {
+            ("Agent" | "EmbedWorkflow", true) => {
                 return Err(format!(
                     "{} completion uses its result checkpoint",
                     step.step_type
                 ));
             }
-            if step.step_type == "Agent" {
-                "agent-deadline"
-            } else {
-                "embed-deadline"
-            }
-        } else if complete {
-            "loop-complete"
-        } else {
-            "loop-deadline"
+            ("Agent", false) => ("agent-deadline", "agent-deadline"),
+            ("EmbedWorkflow", false) => ("embed-deadline", "embed-deadline"),
+            ("Split", false) => ("split-deadline", "loop-deadline"),
+            ("Split", true) => ("split-complete", "loop-complete"),
+            (_, false) => ("while-deadline", "loop-deadline"),
+            (_, true) => ("while-complete", "loop-complete"),
         };
-        Ok(durable_key_v2(
-            &source,
-            kind,
-            serde_json::json!([step.step_type, step.graph_scope, step_id]),
+        Ok(
+            durable_key_v2(&source, kind, serde_json::json!([step_id])).unwrap_or_else(|| {
+                let kind = legacy_kind;
+                format!(
+                    "runtara:loop:v1:{}",
+                    serde_json::json!([
+                        kind,
+                        durable_workflow(&source),
+                        durable_namespace(&source),
+                        identity_variable(&source, "_loop_indices"),
+                        step.step_type,
+                        step_id
+                    ])
+                )
+            }),
         )
-        .unwrap_or_else(|| {
-            format!(
-                "runtara:loop:v1:{}",
-                serde_json::json!([
-                    kind,
-                    durable_workflow(&source),
-                    durable_namespace(&source),
-                    identity_variable(&source, "_loop_indices"),
-                    step.step_type,
-                    step_id
-                ])
-            )
-        }))
     }
 
     /// Per-invocation durable Delay identity. New artifacts use structured v2
@@ -1539,7 +1605,7 @@ impl DirectJsonManifest {
             .map_err(|err| format!("failed to parse wait-signal-id source: {err}"))?;
         self.wait_step_scoped(step_id, &source)?;
         if let Some(key) =
-            durable_key_v2(&source, "wait", serde_json::json!([instance_id, step_id]))
+            durable_key_v2(&source, "wait", serde_json::json!([step_id, instance_id]))
         {
             return Ok(key);
         }
@@ -1577,7 +1643,7 @@ impl DirectJsonManifest {
         if let Some(key) = durable_key_v2(
             &source,
             "wait_tool",
-            serde_json::json!([instance_id, step_id, label, call_counter]),
+            serde_json::json!([step_id, instance_id, label, call_counter]),
         ) {
             return Ok(key);
         }
@@ -1794,18 +1860,76 @@ impl DirectJsonManifest {
             .unwrap_or(Value::Null);
         let correlation = wait_action_mapping(action, "correlation", &source)?;
         let context = wait_action_mapping(action, "context", &source)?;
+        let context_order: Vec<String> = action
+            .and_then(|a| a.get("context"))
+            .and_then(Value::as_object)
+            .map(|obj| obj.keys().cloned().collect())
+            .unwrap_or_default();
+        let warning = eval_wait_action_warning(action, &context, &source)?;
+        let assignee = eval_wait_action_assignee(action, &source)?;
+        let on_timeout = match action
+            .and_then(|a| a.get("onTimeout"))
+            .and_then(Value::as_str)
+        {
+            Some("remind") => "remind",
+            _ => "fail",
+        };
+        let timeout_ms = match step.body.get("timeoutMs") {
+            Some(timeout_mapping) => match apply_mapping_value(timeout_mapping, &source)? {
+                Value::Null => Value::Null,
+                Value::Number(number) => number
+                    .as_u64()
+                    .or_else(|| number.as_f64().filter(|f| *f >= 0.0).map(|ms| ms as u64))
+                    .map(Value::from)
+                    .unwrap_or(Value::Null),
+                _ => Value::Null,
+            },
+            None => Value::Null,
+        };
+        let message = eval_wait_message(step, action, &source)?;
 
-        let event = serde_json::json!({
-            "type": "external_input_requested",
-            "signal_id": signal_id,
-            "step_id": step.id,
-            "step_name": step.name.as_deref().unwrap_or("Unnamed"),
-            "response_schema": step.body.get("responseSchema").cloned().unwrap_or(Value::Null),
-            "action_key": action_key,
-            "correlation": correlation,
-            "context": context,
-        });
-        serde_json::to_vec(&event)
+        let mut event = Map::new();
+        event.insert(
+            "type".to_string(),
+            Value::String("external_input_requested".to_string()),
+        );
+        event.insert(
+            "signal_id".to_string(),
+            Value::String(signal_id.to_string()),
+        );
+        event.insert("step_id".to_string(), Value::String(step.id.clone()));
+        event.insert(
+            "step_name".to_string(),
+            Value::String(step.name.as_deref().unwrap_or("Unnamed").to_string()),
+        );
+        event.insert(
+            "response_schema".to_string(),
+            step.body
+                .get("responseSchema")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        event.insert("action_key".to_string(), action_key);
+        event.insert("correlation".to_string(), correlation);
+        event.insert("context".to_string(), context);
+        if !context_order.is_empty() {
+            event.insert(
+                "context_order".to_string(),
+                Value::Array(context_order.into_iter().map(Value::String).collect()),
+            );
+        }
+        event.insert("warning".to_string(), warning);
+        event.insert("assignee".to_string(), assignee);
+        event.insert(
+            "on_timeout".to_string(),
+            Value::String(on_timeout.to_string()),
+        );
+        event.insert("timeout_ms".to_string(), timeout_ms);
+        if !message.is_null() {
+            event.insert("message".to_string(), message);
+        }
+
+        serde_json::to_vec(&Value::Object(event))
             .map_err(|err| format!("failed to serialize wait event payload: {err}"))
     }
 
@@ -1867,7 +1991,7 @@ impl DirectJsonManifest {
     }
 
     /// The durable key of a WaitForInstances step:
-    /// `runtara:v2:["wait-instances", workflow, namespace, loop-path, [step]]`.
+    /// `runtara:v2:["wait-instances", workflow, namespace, loop-path, [scope, step]]`.
     /// The host hashes it into the step's wait id, and the settled wait is
     /// checkpointed under it. Only v2 artifacts carry the step.
     pub fn wait_instances_key(&self, step_id: &str, source: &[u8]) -> Result<String, String> {
@@ -3246,9 +3370,12 @@ impl DirectJsonManifest {
         }
         let source: Value = serde_json::from_slice(source)
             .map_err(|err| format!("failed to parse auxiliary Agent source: {err}"))?;
-        let parts = serde_json::json!([agent.step_id, agent.agent_id, agent.capability_id]);
-        let prefix = child_scope_v2(&source, "agent-aux", parts.clone())
-            .unwrap_or_else(|| child_cache_prefix(&format!("agent-aux:{parts}"), &source));
+        // The memory call's role (load or save) tells the step's two calls apart; which agent
+        // keeps the memory is not part of the position.
+        let parts = serde_json::json!([agent.step_id, agent.capability_id]);
+        let legacy_parts = serde_json::json!([agent.step_id, agent.agent_id, agent.capability_id]);
+        let prefix = child_scope_v2(&source, "agent-aux", parts)
+            .unwrap_or_else(|| child_cache_prefix(&format!("agent-aux:{legacy_parts}"), &source));
         source_with_cache_prefix(source, prefix)
     }
 
@@ -3693,7 +3820,7 @@ impl DirectJsonManifest {
         // entire input value verbatim on every iteration — multi-MB per event,
         // GB-scale per instance for a loop body. `bounded_debug_value` was only
         // wired into Split/While; apply it here so every step type is bounded.
-        payload.insert("inputs".to_string(), bounded_debug_value(inputs));
+        payload.insert("inputs".to_string(), bounded_debug_value(plain(inputs)));
         if let Some(input_mapping) = input_mapping {
             payload.insert("input_mapping".to_string(), input_mapping);
         }
@@ -3734,7 +3861,7 @@ impl DirectJsonManifest {
         // the stdlib, so resolve handles before bounding the real value.
         payload.insert(
             "outputs".to_string(),
-            bound_debug_output(materialize(self.debug_end_output(step, &source)?)),
+            bound_debug_output(plain(materialize(self.debug_end_output(step, &source)?))),
         );
         payload.insert(
             "duration_ms".to_string(),
@@ -3935,7 +4062,7 @@ impl DirectJsonManifest {
                     .unwrap_or_default();
                 Ok((Value::Object(values), None))
             }
-            "GetState" => Ok((Value::Object(Map::new()), None)),
+            "GetState" | "Journal" => Ok((Value::Object(Map::new()), None)),
             "Error" => Ok((Value::Null, None)),
             "Log" => {
                 let log = self
@@ -4091,7 +4218,7 @@ impl DirectJsonManifest {
                 .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
                 .cloned()
                 .ok_or_else(|| format!("missing direct WaitForInstances output for '{}'", step.id)),
-            "SetState" | "GetState" => source
+            "SetState" | "GetState" | "Journal" => source
                 .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
                 .cloned()
                 .ok_or_else(|| {
@@ -4118,6 +4245,10 @@ impl DirectJsonManifest {
                 .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
                 .cloned()
                 .ok_or_else(|| format!("missing direct While output for '{}'", step.id)),
+            "BindExpr" => source
+                .pointer(&format!("/steps/{}", escape_json_pointer_token(&step.id)))
+                .cloned()
+                .ok_or_else(|| format!("missing direct BindExpr output for '{}'", step.id)),
             other => Err(format!(
                 "direct step-debug-end does not support step type '{other}'"
             )),
@@ -4158,13 +4289,16 @@ impl DirectJsonManifest {
         }
     }
 
+    /// A step whose durable key and output go through `state-key` /
+    /// `state-output`: SetState, GetState, and Journal (`wf/now`, `wf/rand*`,
+    /// whose recorded value is kept the way a state read is).
     fn state_step_scoped(&self, step_id: &str, source: &Value) -> Result<&DirectJsonStep, String> {
         let step = self.step(step_id, source)?;
-        if matches!(step.step_type.as_str(), "SetState" | "GetState") {
+        if matches!(step.step_type.as_str(), "SetState" | "GetState" | "Journal") {
             Ok(step)
         } else {
             Err(format!(
-                "direct step '{step_id}' is {}, not SetState or GetState",
+                "direct step '{step_id}' is {}, not SetState, GetState or Journal",
                 step.step_type
             ))
         }
@@ -4217,7 +4351,7 @@ impl DirectJsonManifest {
     }
 
     /// The durable key of a SetState or GetState step:
-    /// `runtara:v2:[kind, workflow, namespace, loop-path, [step]]`, with kind
+    /// `runtara:v2:[kind, workflow, namespace, loop-path, [scope, step]]`, with kind
     /// `state` / `state-read` for the outer run's published state and
     /// `state-local` / `state-read-local` for local state.
     pub fn state_key(&self, step_id: &str, source: &[u8], local: bool) -> Result<String, String> {
@@ -4225,6 +4359,7 @@ impl DirectJsonManifest {
             .map_err(|err| format!("failed to parse state-key source: {err}"))?;
         let step = self.state_step_scoped(step_id, &source)?;
         let kind = match (step.step_type.as_str(), local) {
+            ("Journal", _) => "journal",
             ("SetState", false) => "state",
             ("SetState", true) => "state-local",
             (_, false) => "state-read",
@@ -4819,10 +4954,29 @@ fn durable_key_v2(source: &Value, kind: &str, parts: Value) -> Option<String> {
             durable_workflow(source),
             durable_namespace(source),
             identity_variable(source, "_loop_path"),
-            parts
+            position_parts(source, parts)
         ]);
         format!("{DURABLE_KEY_V2_PREFIX}{tuple}")
     })
+}
+
+/// The position parts of a key: the graph the step is in (`_manifest_graph_path`, `[]` at a
+/// graph's root), then `parts`, which start with the step id and add only sub-positions that do
+/// not change between versions of a workflow (a turn, a slot, a tool call's label and counter,
+/// the run whose signal a key is). A step id is unique only within one graph, so the graph is
+/// part of the position; what the step calls (an agent, a capability, its type) never is, so a
+/// new version with the same step at the same place has the same keys.
+fn position_parts(source: &Value, parts: Value) -> Value {
+    let scope = match identity_variable(source, "_manifest_graph_path") {
+        scope @ Value::Array(_) => scope,
+        _ => Value::Array(Vec::new()),
+    };
+    let mut out = vec![scope];
+    match parts {
+        Value::Array(items) => out.extend(items),
+        other => out.push(other),
+    }
+    Value::Array(out)
 }
 
 /// Where a checkpointed loop result (a Split's or a While's) carries the
@@ -4852,7 +5006,7 @@ fn child_scope_v2(source: &Value, kind: &str, parts: Value) -> Option<String> {
             kind,
             durable_workflow(source),
             identity_variable(source, "_loop_path"),
-            parts
+            position_parts(source, parts)
         ]));
         format!("{CHILD_SCOPE_V2_PREFIX}{}", Value::Array(frames))
     })
@@ -4962,11 +5116,7 @@ fn iteration_identity(
 }
 
 fn agent_cache_key(agent: &DirectJsonAgent, source: &Value) -> String {
-    if let Some(key) = durable_key_v2(
-        source,
-        "agent",
-        serde_json::json!([agent.agent_id, agent.capability_id, agent.step_id]),
-    ) {
+    if let Some(key) = durable_key_v2(source, "agent", serde_json::json!([agent.step_id])) {
         return key;
     }
     let variables = source.get("variables").and_then(Value::as_object);
@@ -5168,6 +5318,7 @@ fn collect_graph_manifest(
             .insert(
                 mapping.id,
                 DirectJsonMapping {
+                    step_id: mapping.step_id.clone(),
                     purpose: mapping.purpose.clone(),
                     value: mapping.value.clone(),
                 },
@@ -5366,11 +5517,18 @@ fn collect_graph_manifest(
 }
 
 fn split_items(split: &DirectJsonSplit, source: &Value) -> Result<Value, String> {
+    let _carrying = carrying();
     let value_mapping = split
         .value
         .get("value")
         .ok_or_else(|| format!("Split step '{}' config missing value", split.step_id))?;
     let input = apply_mapping_value(value_mapping, source)?;
+    // A carried collection (a set, or a vector holding one) is split into its elements, each
+    // carried.
+    let input = match runtara_dsl::pure_value::carried_items(&input) {
+        Some(items) => Value::Array(items),
+        None => input,
+    };
     let allow_null = split_bool_config(&split.value, "allowNull");
     let convert_single_value = split_bool_config(&split.value, "convertSingleValue");
 
@@ -6348,6 +6506,28 @@ struct DirectErrorResult {
 }
 
 fn apply_error(config: &Value, source: &Value) -> Result<DirectErrorResult, String> {
+    // A future's error re-raised at its deref: the error is the one the future failed with.
+    if let Some(mapping) = config.get("rethrow") {
+        let error = plain(apply_mapping_value(mapping, source)?);
+        let text = |key: &str, default: &str| {
+            error
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(default)
+                .to_string()
+        };
+        return Ok(DirectErrorResult {
+            category: text("category", "permanent"),
+            code: text("code", "ERROR"),
+            message: text("message", ""),
+            severity: text("severity", "error"),
+            context: error
+                .get("context")
+                .filter(|c| c.is_object())
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new())),
+        });
+    }
     let category = config
         .get("category")
         .and_then(Value::as_str)
@@ -7186,6 +7366,254 @@ fn wait_action_mapping(
     apply_input_mapping(mapping, source)
 }
 
+fn eval_wait_action_warning(
+    action: Option<&Map<String, Value>>,
+    context: &Value,
+    source: &Value,
+) -> Result<Value, String> {
+    let Some(warning) = action.and_then(|action| action.get("warning")) else {
+        return Ok(Value::Null);
+    };
+    if warning.is_null() {
+        return Ok(Value::Null);
+    }
+    if let Some(obj) = warning.as_object() {
+        if obj.contains_key("valueType") {
+            let evaluated = apply_mapping_value(warning, source)?;
+            return Ok(match evaluated {
+                Value::String(text) if !text.trim().is_empty() => Value::String(text),
+                Value::Number(num) => Value::String(num.to_string()),
+                Value::Bool(true) => Value::String("true".to_string()),
+                _ => Value::Null,
+            });
+        }
+        if let (Some(fact), Some(op), Some(text)) = (
+            obj.get("fact").and_then(Value::as_str),
+            obj.get("op").and_then(Value::as_str),
+            obj.get("text").and_then(Value::as_str),
+        ) {
+            if text.trim().is_empty() {
+                return Ok(Value::Null);
+            }
+            let fact_value = context
+                .get(fact)
+                .or_else(|| resolve_dotted_value(context, fact));
+            let target = obj.get("value");
+            if eval_warning_rule(fact_value, op, target) {
+                return Ok(Value::String(text.to_string()));
+            }
+            return Ok(Value::Null);
+        }
+    }
+    if let Some(text) = warning.as_str()
+        && !text.trim().is_empty()
+    {
+        return Ok(Value::String(text.to_string()));
+    }
+    Ok(Value::Null)
+}
+
+fn resolve_dotted_value<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = root;
+    for segment in path.split('.') {
+        current = current.get(segment)?;
+    }
+    Some(current)
+}
+
+fn value_as_f64(value: &Value) -> Option<f64> {
+    match value {
+        Value::Number(num) => num.as_f64().filter(|n| n.is_finite()),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if let Ok(parsed) = trimmed.parse::<f64>() {
+                return parsed.is_finite().then_some(parsed);
+            }
+            let cleaned: String = trimmed
+                .chars()
+                .filter(|c| !matches!(c, '$' | '€' | '£' | ','))
+                .collect();
+            let cleaned = cleaned.trim();
+            if cleaned.is_empty() {
+                None
+            } else {
+                cleaned.parse::<f64>().ok().filter(|n| n.is_finite())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn eval_warning_rule(fact_value: Option<&Value>, op: &str, target: Option<&Value>) -> bool {
+    let op_lower = op.to_ascii_lowercase();
+    match op_lower.as_str() {
+        "exists" | "is_defined" => fact_value.is_some_and(|value| {
+            !value.is_null() && value.as_str().is_none_or(|s| !s.trim().is_empty())
+        }),
+        "is_empty" => fact_value.is_none_or(is_empty),
+        "is_not_empty" => fact_value.is_some_and(|value| !is_empty(value)),
+        "gt" | "gte" | "lt" | "lte" => {
+            let Some(left) = fact_value.and_then(value_as_f64) else {
+                return false;
+            };
+            let Some(right) = target.and_then(value_as_f64) else {
+                return false;
+            };
+            match op_lower.as_str() {
+                "gt" => left > right,
+                "gte" => left >= right,
+                "lt" => left < right,
+                "lte" => left <= right,
+                _ => false,
+            }
+        }
+        "eq" | "neq" | "ne" => {
+            let matched = match (fact_value, target) {
+                (Some(left), Some(right)) => match (value_as_f64(left), value_as_f64(right)) {
+                    (Some(l), Some(r)) => (l - r).abs() < f64::EPSILON,
+                    _ => values_equal(left, right),
+                },
+                (None, None) | (Some(Value::Null), None) | (None, Some(Value::Null)) => true,
+                _ => false,
+            };
+            if op_lower == "eq" { matched } else { !matched }
+        }
+        "contains" => {
+            let (Some(left), Some(right)) = (fact_value, target) else {
+                return false;
+            };
+            match (left, right) {
+                (Value::String(hay), Value::String(needle)) => {
+                    !needle.is_empty() && hay.to_lowercase().contains(&needle.to_lowercase())
+                }
+                (Value::Array(items), Value::String(needle)) => {
+                    !needle.is_empty()
+                        && items.iter().any(|item| match item {
+                            Value::String(s) => s.eq_ignore_ascii_case(needle),
+                            other => values_equal(other, right),
+                        })
+                }
+                _ => contains(left, right),
+            }
+        }
+        _ => false,
+    }
+}
+
+fn eval_wait_action_assignee(
+    action: Option<&Map<String, Value>>,
+    source: &Value,
+) -> Result<Value, String> {
+    let Some(assignee) = action
+        .and_then(|action| action.get("assignee"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(Value::Null);
+    };
+
+    let kind = assignee
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("person");
+
+    if let Some(id_mapping) = assignee.get("id") {
+        let evaluated = if id_mapping.get("valueType").is_some() {
+            apply_mapping_value(id_mapping, source)?
+        } else {
+            id_mapping.clone()
+        };
+        let id = match evaluated {
+            Value::String(text) if !text.trim().is_empty() => text.trim().to_string(),
+            Value::Number(num) => num.to_string(),
+            _ => return Ok(Value::Null),
+        };
+        return Ok(if kind == "team" {
+            serde_json::json!({ "kind": "team", "teamId": id })
+        } else {
+            serde_json::json!({ "kind": "person", "personId": id })
+        });
+    }
+
+    match kind {
+        "team" => {
+            let Some(team_id) = assignee
+                .get("teamId")
+                .or_else(|| assignee.get("team_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                return Ok(Value::Null);
+            };
+            let mut out = Map::new();
+            out.insert("kind".to_string(), Value::String("team".to_string()));
+            out.insert("teamId".to_string(), Value::String(team_id.to_string()));
+            if let Some(team_name) = assignee
+                .get("teamName")
+                .or_else(|| assignee.get("team_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                out.insert("teamName".to_string(), Value::String(team_name.to_string()));
+            }
+            Ok(Value::Object(out))
+        }
+        _ => {
+            let Some(person_id) = assignee
+                .get("personId")
+                .or_else(|| assignee.get("person_id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                return Ok(Value::Null);
+            };
+            let mut out = Map::new();
+            out.insert("kind".to_string(), Value::String("person".to_string()));
+            out.insert("personId".to_string(), Value::String(person_id.to_string()));
+            if let Some(name) = assignee
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                out.insert("name".to_string(), Value::String(name.to_string()));
+            }
+            Ok(Value::Object(out))
+        }
+    }
+}
+
+fn eval_wait_message(
+    step: &DirectJsonStep,
+    action: Option<&Map<String, Value>>,
+    source: &Value,
+) -> Result<Value, String> {
+    let Some(message) = step
+        .body
+        .get("message")
+        .or_else(|| action.and_then(|action| action.get("message")))
+    else {
+        return Ok(Value::Null);
+    };
+    if message.is_null() {
+        return Ok(Value::Null);
+    }
+    if message.get("valueType").is_some() {
+        let evaluated = apply_mapping_value(message, source)?;
+        return Ok(match evaluated {
+            Value::String(text) if !text.trim().is_empty() => Value::String(text),
+            Value::Number(num) => Value::String(num.to_string()),
+            _ => Value::Null,
+        });
+    }
+    Ok(match message.as_str() {
+        Some(text) if !text.trim().is_empty() => Value::String(text.to_string()),
+        _ => Value::Null,
+    })
+}
+
 fn wait_step_value(step: &DirectJsonStep, signal_id: &str, signal_payload: Value) -> Value {
     serde_json::json!({
         "stepId": step.id,
@@ -7207,6 +7635,15 @@ fn group_key_string(value: &Value) -> String {
 }
 
 fn eval_condition_expression(expr: &Value, source: &Value) -> Result<bool, String> {
+    if expr.get("type").and_then(Value::as_str) == Some("pureExpr") {
+        let raw = expr
+            .get("expr")
+            .ok_or_else(|| "pureExpr condition missing expr".to_string())?;
+        let ir: PureExprIr = serde_json::from_value(raw.clone())
+            .map_err(|e| format!("invalid pureExpr condition: {e}"))?;
+        let val = eval_pure_expr_ir(&ir, source)?;
+        return Ok(!matches!(val, Value::Null | Value::Bool(false)));
+    }
     if is_condition_operation(expr) {
         eval_condition_operation(expr, source)
     } else {
@@ -7456,10 +7893,34 @@ fn apply_mapping_value(value: &Value, source: &Value) -> Result<Value, String> {
             // same kind of boundary, so hand minijinja a fully materialized,
             // handle-free view of the source. `materialize` is a no-op when
             // nothing was interned.
-            render_template(template, &materialize(source.clone())).map(Value::String)
+            render_template(template, &plain(materialize(source.clone()))).map(Value::String)
+        }
+        "expr" => {
+            let expr_val = map
+                .get("expr")
+                .ok_or_else(|| "expr mapping value missing 'expr' field".to_string())?;
+            let ir: PureExprIr = serde_json::from_value(expr_val.clone())
+                .map_err(|err| format!("invalid expr mapping: {err}"))?;
+            eval_pure_expr_ir(&ir, source)
         }
         other => Err(format!("unsupported mapping valueType '{other}'")),
     }
+}
+
+fn eval_pure_expr_ir(ir: &PureExprIr, source: &Value) -> Result<Value, String> {
+    let resolve_ref = |path: &str| -> Value {
+        let segments = path_to_segments(path);
+        match resolve_lookup(lookup_segments_detailed(source, &segments), None) {
+            Ok(val) => materialize(val),
+            Err(_) => Value::Null,
+        }
+    };
+    if in_carry_mode() {
+        eval_pure_ir_carried(ir, &resolve_ref, &BTreeMap::new())
+    } else {
+        eval_pure_ir(ir, &resolve_ref, &BTreeMap::new())
+    }
+    .map_err(|e| e.to_string())
 }
 
 pub(crate) fn apply_reference(map: &Map<String, Value>, source: &Value) -> Result<Value, String> {
@@ -7468,10 +7929,10 @@ pub(crate) fn apply_reference(map: &Map<String, Value>, source: &Value) -> Resul
         .and_then(Value::as_str)
         .ok_or_else(|| "reference mapping value must be a string path".to_string())?;
     let default = map.get("default").cloned();
-    let value = resolve_lookup(
+    let value = for_reader(resolve_lookup(
         lookup_segments_detailed(source, &path_to_segments(path)),
         default.clone(),
-    )?;
+    )?);
     coerce_reference_value(
         value,
         map.get("type").and_then(Value::as_str),
@@ -7926,6 +8387,16 @@ fn lookup_segments_detailed(source: &Value, segments: &[String]) -> Lookup {
         current = Cow::Owned(deref_handle(source).into_owned());
     }
     for (depth, segment) in segments.iter().enumerate() {
+        // A carried value is read by its exact form, so the child keeps what JSON would lose.
+        if carried_exact(&current).is_some() {
+            match carried_child(&current, segment) {
+                Some(child) => {
+                    current = Cow::Owned(child);
+                    continue;
+                }
+                None => return Lookup::Absent,
+            }
+        }
         // Borrow the child through inline (non-handle) nodes; clone only when we
         // must deref a `$wfref` handle or when the parent is already owned (its
         // borrow can't outlive this step). The common case — an inline path like
@@ -8096,6 +8567,11 @@ enum CompiledCondition {
     Op(Box<CompiledOp>),
     /// Non-operation node: `is_truthy(eval_condition_value(..))`.
     Truthy(CompiledMapping),
+    /// Native DSL 4.0 Lisp condition evaluated via `eval_pure_ir` with exact
+    /// truthiness (only `nil` and `false` are falsy).
+    PureExpr(Box<PureExprIr>),
+    /// Deferred compile error for malformed condition nodes.
+    Error(String),
 }
 
 /// Compiled operation — mirrors `eval_condition_operation`.
@@ -8153,9 +8629,12 @@ enum CompiledMapping {
     /// keeps `CompiledMapping` (held in every `Vec<CompiledMapping>` and
     /// condition node) small for the common non-template variants.
     Template(Box<CompiledTemplate>),
+    /// Pure expression IR deserialized once at manifest init and evaluated
+    /// directly via `runtara_dsl::pure_expr::eval_pure_ir`.
+    Expr(Box<PureExprIr>),
     /// Deferred error (not an object / missing valueType / bad reference path /
     /// non-string template / template parse error / unsupported valueType /
-    /// bad composite).
+    /// bad composite / bad expr).
     Error(String),
 }
 
@@ -8176,6 +8655,15 @@ struct CompiledReference {
 // ---- Compilation (infallible; defers errors to Error nodes) ----
 
 fn compile_condition(expr: &Value) -> CompiledCondition {
+    if expr.get("type").and_then(Value::as_str) == Some("pureExpr") {
+        return match expr.get("expr") {
+            Some(raw) => match serde_json::from_value::<PureExprIr>(raw.clone()) {
+                Ok(ir) => CompiledCondition::PureExpr(Box::new(ir)),
+                Err(e) => CompiledCondition::Error(format!("invalid pureExpr condition: {e}")),
+            },
+            None => CompiledCondition::Error("pureExpr condition missing expr".to_string()),
+        };
+    }
     if is_condition_operation(expr) {
         CompiledCondition::Op(Box::new(compile_op(expr)))
     } else {
@@ -8315,6 +8803,13 @@ fn compile_mapping(value: &Value) -> CompiledMapping {
             },
             None => CompiledMapping::Error("template mapping value must be a string".to_string()),
         },
+        "expr" => match map.get("expr") {
+            Some(expr_val) => match serde_json::from_value::<PureExprIr>(expr_val.clone()) {
+                Ok(ir) => CompiledMapping::Expr(Box::new(ir)),
+                Err(err) => CompiledMapping::Error(format!("invalid expr mapping: {err}")),
+            },
+            None => CompiledMapping::Error("expr mapping value missing 'expr' field".to_string()),
+        },
         other => CompiledMapping::Error(format!("unsupported mapping valueType '{other}'")),
     }
 }
@@ -8342,6 +8837,9 @@ impl CompiledCondition {
         match self {
             CompiledCondition::Op(op) => op.eval(source),
             CompiledCondition::Truthy(value) => value.eval(source).map(|v| is_truthy(&v)),
+            CompiledCondition::PureExpr(ir) => eval_pure_expr_ir(ir, source)
+                .map(|v| !matches!(v, Value::Null | Value::Bool(false))),
+            CompiledCondition::Error(message) => Err(message.clone()),
         }
     }
 }
@@ -8449,7 +8947,7 @@ fn compiled_length_value(args: &[CompiledArgValue], source: &Value) -> Result<Va
 impl CompiledMapping {
     fn eval(&self, source: &Value) -> Result<Value, String> {
         match self {
-            CompiledMapping::Reference(reference) => reference.resolve(source),
+            CompiledMapping::Reference(reference) => reference.resolve(source).map(for_reader),
             CompiledMapping::Immediate(value) => Ok(value.clone()),
             CompiledMapping::Composite(composite) => composite.eval(source),
             CompiledMapping::Template(template) => {
@@ -8458,9 +8956,10 @@ impl CompiledMapping {
                 // view of the source (see the interpreter arm in
                 // `apply_mapping_value` for why).
                 template
-                    .render(&materialize(source.clone()))
+                    .render(&plain(materialize(source.clone())))
                     .map(Value::String)
             }
+            CompiledMapping::Expr(ir) => eval_pure_expr_ir(ir, source),
             CompiledMapping::Error(message) => Err(message.clone()),
         }
     }
@@ -8733,6 +9232,7 @@ struct AgentWire {
 
 #[derive(Debug, Clone)]
 struct DirectJsonMapping {
+    step_id: String,
     purpose: String,
     value: Value,
 }
@@ -10760,12 +11260,12 @@ mod tests {
         let slot = |turn| DirectJsonManifest::ai_turn_slot_key("ai", turn, &source).unwrap();
         assert_eq!(
             slot(1),
-            r#"runtara:v2:["ai_turn_slot","wf",[],null,["ai",1]]"#
+            r#"runtara:v2:["ai_turn_slot","wf",[],null,[[],"ai",1]]"#
         );
         assert_eq!(slot(1), slot(3));
         assert_eq!(
             slot(2),
-            r#"runtara:v2:["ai_turn_slot","wf",[],null,["ai",0]]"#
+            r#"runtara:v2:["ai_turn_slot","wf",[],null,[[],"ai",0]]"#
         );
         assert_ne!(
             slot(1),
@@ -10777,17 +11277,17 @@ mod tests {
         );
         assert_eq!(
             DirectJsonManifest::ai_agent_result_key("ai", &source).unwrap(),
-            r#"runtara:v2:["ai_agent","wf",[],null,["ai"]]"#
+            r#"runtara:v2:["ai_agent","wf",[],null,[[],"ai"]]"#
         );
         assert_eq!(
             DirectJsonManifest::ai_summary_key("ai", &source).unwrap(),
-            r#"runtara:v2:["ai_summary","wf",[],null,["ai"]]"#
+            r#"runtara:v2:["ai_summary","wf",[],null,[[],"ai"]]"#
         );
         // A tool call's rows sit under a frame whose parts start with the step.
         let tool = DirectJsonManifest::tool_scope_source("ai", "lookup", 4, &source).unwrap();
         assert_eq!(
             DirectJsonManifest::ai_turn_response_key("inner", 1, &tool).unwrap(),
-            r#"runtara:v2:["ai_turn_response","wf",[["tool-child","wf",null,["ai","lookup",4]]],null,["inner",1]]"#
+            r#"runtara:v2:["ai_turn_response","wf",[["tool-child","wf",null,[[],"ai","lookup",4]]],null,[[],"inner",1]]"#
         );
 
         let legacy = build_source(b"{}", b"{}", b"{}").expect("source");
@@ -11876,7 +12376,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             String::from_utf8(manifest.while_cache_key(0, &source).unwrap()).unwrap(),
-            r#"runtara:v2:["while","wf",[],[["Split","outer",3]],["loop"]]"#
+            r#"runtara:v2:["while","wf",[],[["Split","outer",3]],[[],"loop"]]"#
         );
         let legacy = build_source(b"{}", b"{}", b"{}").expect("source");
         assert!(
@@ -13392,6 +13892,187 @@ mod tests {
     }
 
     #[test]
+    fn wait_event_evaluates_warning_assignee_and_timeout_metadata() {
+        let manifest = DirectJsonManifest::parse(&wait_manifest(json!({
+            "id": "wait",
+            "stepType": "WaitForSignal",
+            "name": "Review Invoice",
+            "timeoutMs": { "valueType": "immediate", "value": 3600000 },
+            "responseSchema": {
+                "decision": { "type": "string", "required": true, "enum": ["approve", "reject"] }
+            },
+            "action": {
+                "key": "invoice_approval",
+                "correlation": {
+                    "invoice_id": { "valueType": "reference", "value": "data.invoice_id" }
+                },
+                "context": {
+                    "amount": { "valueType": "reference", "value": "data.amount" },
+                    "vendor": { "valueType": "reference", "value": "data.vendor" }
+                },
+                "warning": {
+                    "fact": "amount",
+                    "op": "gt",
+                    "value": 5000,
+                    "text": "High-value invoice over $5,000"
+                },
+                "assignee": {
+                    "kind": "person",
+                    "id": { "valueType": "reference", "value": "data.reviewer_id" }
+                },
+                "onTimeout": "remind"
+            }
+        })))
+        .expect("manifest");
+        let source = build_source(
+            br#"{"invoice_id":"inv-1","amount":7500,"vendor":"Acme","reviewer_id":"usr-9"}"#,
+            b"{}",
+            b"{}",
+        )
+        .expect("source");
+
+        let event = manifest
+            .wait_event("wait", "inst-1/root/wait", &source)
+            .expect("wait event");
+        let event: Value = serde_json::from_slice(&event).expect("event json");
+
+        assert_eq!(event["warning"], json!("High-value invoice over $5,000"));
+        assert_eq!(
+            event["assignee"],
+            json!({ "kind": "person", "personId": "usr-9" })
+        );
+        assert_eq!(event["on_timeout"], json!("remind"));
+        assert_eq!(event["timeout_ms"], json!(3600000));
+        assert!(event["context_order"].is_array());
+
+        // Dynamic mapping warning + static team assignee + rule non-match case
+        let manifest_mapping = DirectJsonManifest::parse(&wait_manifest(json!({
+            "id": "wait",
+            "stepType": "WaitForSignal",
+            "name": "Review Invoice",
+            "action": {
+                "key": "invoice_approval",
+                "context": {
+                    "amount": { "valueType": "reference", "value": "data.amount" }
+                },
+                "warning": {
+                    "valueType": "template",
+                    "value": "Vendor {{data.vendor}} requires review"
+                },
+                "assignee": {
+                    "kind": "team",
+                    "teamId": "space-finance",
+                    "teamName": "Finance"
+                }
+            }
+        })))
+        .expect("manifest_mapping");
+        let event_mapping = manifest_mapping
+            .wait_event("wait", "inst-1/root/wait", &source)
+            .expect("wait event mapping");
+        let event_mapping: Value = serde_json::from_slice(&event_mapping).expect("event json");
+
+        assert_eq!(
+            event_mapping["warning"],
+            json!("Vendor Acme requires review")
+        );
+        assert_eq!(
+            event_mapping["assignee"],
+            json!({ "kind": "team", "teamId": "space-finance", "teamName": "Finance" })
+        );
+        assert_eq!(event_mapping["on_timeout"], json!("fail"));
+    }
+
+    #[test]
+    fn wait_event_warning_rule_parity_for_currency_exists_and_contains() {
+        let eval_rule_event = |rule: Value, data: &str| -> Value {
+            let manifest = DirectJsonManifest::parse(&wait_manifest(json!({
+                "id": "wait",
+                "stepType": "WaitForSignal",
+                "name": "Review Invoice",
+                "action": {
+                    "key": "invoice_approval",
+                    "context": {
+                        "amount": { "valueType": "reference", "value": "data.amount" },
+                        "vendor": { "valueType": "reference", "value": "data.vendor" },
+                        "notes": { "valueType": "reference", "value": "data.notes" }
+                    },
+                    "warning": rule
+                }
+            })))
+            .expect("manifest");
+            let source = build_source(data.as_bytes(), b"{}", b"{}").expect("source");
+            let bytes = manifest
+                .wait_event("wait", "inst-1/root/wait", &source)
+                .expect("wait_event");
+            let event: Value = serde_json::from_slice(&bytes).expect("event json");
+            event["warning"].clone()
+        };
+
+        // Currency-prefixed & comma-grouped strings parse numerically
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "amount", "op": "gt", "value": 1000, "text": "Over limit" }),
+                r#"{"amount":"$7,500","vendor":"Acme Corp","notes":""}"#,
+            ),
+            json!("Over limit")
+        );
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "amount", "op": "gte", "value": 1200.5, "text": "Euro threshold" }),
+                r#"{"amount":"€1,200.50","vendor":"Acme Corp","notes":""}"#,
+            ),
+            json!("Euro threshold")
+        );
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "amount", "op": "lt", "value": 100, "text": "Under 100 GBP" }),
+                r#"{"amount":"£99","vendor":"Acme Corp","notes":""}"#,
+            ),
+            json!("Under 100 GBP")
+        );
+
+        // `exists` ignores empty and whitespace-only strings
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "notes", "op": "exists", "text": "Has notes" }),
+                r#"{"amount":"$10","vendor":"Acme Corp","notes":""}"#,
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "notes", "op": "exists", "text": "Has notes" }),
+                r#"{"amount":"$10","vendor":"Acme Corp","notes":"   "}"#,
+            ),
+            Value::Null
+        );
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "notes", "op": "exists", "text": "Has notes" }),
+                r#"{"amount":"$10","vendor":"Acme Corp","notes":"Rush"}"#,
+            ),
+            json!("Has notes")
+        );
+
+        // `contains` is case-insensitive and ignores empty needle
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "vendor", "op": "contains", "value": "acme", "text": "Acme vendor" }),
+                r#"{"amount":"$10","vendor":"Acme Corp","notes":""}"#,
+            ),
+            json!("Acme vendor")
+        );
+        assert_eq!(
+            eval_rule_event(
+                json!({ "fact": "vendor", "op": "contains", "value": "", "text": "Empty needle" }),
+                r#"{"amount":"$10","vendor":"Acme Corp","notes":""}"#,
+            ),
+            Value::Null
+        );
+    }
+
+    #[test]
     fn wait_output_stores_generated_step_shape_and_preserves_existing_steps() {
         let manifest = DirectJsonManifest::parse(&wait_manifest(json!({
             "id": "wait",
@@ -14142,6 +14823,47 @@ mod tests {
             String::from_utf8(key).expect("utf8"),
             "wf-42::agent::utils::normalize::agent::[0,2,\"x\"]"
         );
+    }
+
+    /// A key is the step's position only: a new version whose step at the same place calls
+    /// another agent or capability has the same key, and the same step id in another graph
+    /// (a nested graph's, an onWait handler's) has another.
+    #[test]
+    fn an_agent_key_is_its_position_whatever_it_calls() {
+        let manifest_calling = |agent: &str, capability: &str| {
+            let mut manifest: Value = serde_json::from_slice(&agent_manifest(json!({}))).unwrap();
+            manifest["graph"]["agents"][0]["agentId"] = json!(agent);
+            manifest["graph"]["agents"][0]["capabilityId"] = json!(capability);
+            DirectJsonManifest::parse(&serde_json::to_vec(&manifest).unwrap()).expect("manifest")
+        };
+        let source_in = |graph: Value| {
+            build_source(
+                br#"{"value":"in"}"#,
+                serde_json::to_vec(&json!({
+                    "_workflow_id": "wf-42",
+                    "_durable_key_version": 2,
+                    "_loop_path": [],
+                    "_manifest_graph_path": graph,
+                }))
+                .unwrap()
+                .as_slice(),
+                b"{}",
+            )
+            .expect("source")
+        };
+        let key = |manifest: &DirectJsonManifest, graph: Value| {
+            String::from_utf8(manifest.agent_cache_key(0, &source_in(graph)).unwrap()).unwrap()
+        };
+        let v1 = manifest_calling("utils", "normalize");
+        let v2 = manifest_calling("transform", "map-fields");
+        assert_eq!(
+            key(&v1, json!([])),
+            r#"runtara:v2:["agent","wf-42",[],[],[[],"agent"]]"#
+        );
+        assert_eq!(key(&v1, json!([])), key(&v2, json!([])));
+        let on_wait = json!([["waitForSignal.onWait", "approval"]]);
+        assert_ne!(key(&v1, json!([])), key(&v1, on_wait.clone()));
+        assert_eq!(key(&v1, on_wait.clone()), key(&v2, on_wait));
     }
 
     #[test]
@@ -16543,11 +17265,11 @@ mod invoke_error_and_delay_key_tests {
         let source = state_source(json!({}), None);
         assert_eq!(
             manifest.state_key("set", &source, false).unwrap(),
-            r#"runtara:v2:["state","wf",[],[],["set"]]"#
+            r#"runtara:v2:["state","wf",[],[],[[],"set"]]"#
         );
         assert_eq!(
             manifest.state_key("get", &source, false).unwrap(),
-            r#"runtara:v2:["state-read","wf",[],[],["get"]]"#
+            r#"runtara:v2:["state-read","wf",[],[],[[],"get"]]"#
         );
         assert!(
             manifest
@@ -16610,7 +17332,7 @@ mod invoke_error_and_delay_key_tests {
         // Another invocation's state is independent.
         let child = state_source(
             json!({"count": 5}),
-            Some(r#"runtara:scope:v2:[["child","wf",[],["embed"]]]"#),
+            Some(r#"runtara:scope:v2:[["child","wf",[],[[],"embed"]]]"#),
         );
         let child_read: Value =
             serde_json::from_slice(&manifest.state_local_get("get", &child).unwrap()).unwrap();
@@ -16622,7 +17344,7 @@ mod invoke_error_and_delay_key_tests {
                 "set",
                 &state_source(
                     json!({"stage": "received", "count": 5}),
-                    Some(r#"runtara:scope:v2:[["child","wf",[],["embed"]]]"#),
+                    Some(r#"runtara:scope:v2:[["child","wf",[],[[],"embed"]]]"#),
                 ),
             )
             .unwrap_err();
@@ -16682,7 +17404,7 @@ mod invoke_error_and_delay_key_tests {
             .unwrap();
         assert_eq!(
             key,
-            r#"runtara:v2:["wait-instances","wf",[],null,["wait"]]"#
+            r#"runtara:v2:["wait-instances","wf",[],null,[[],"wait"]]"#
         );
         let iteration = manifest
             .wait_instances_key(
@@ -16864,6 +17586,193 @@ mod invoke_error_and_delay_key_tests {
         // Unknown steps fail loudly.
         assert!(manifest.delay_sleep_key("nope", b"{}").is_err());
     }
+
+    #[test]
+    fn expr_mapping_evaluates_arithmetic_map_vector_transforms_conditions_and_errors() {
+        let source = json!({
+            "data": {
+                "price": 25,
+                "qty": 4,
+                "order": {"id": "o1", "tmp": "drop", "tags": ["a"]},
+                "extra": {"tier": "vip"}
+            },
+            "variables": {"_loop_indices": [1, 3]}
+        });
+
+        // 1. Both interpreter (`apply_mapping_value`) and compiled fast path (`compile_mapping`)
+        let expr_mapping = json!({
+            "valueType": "expr",
+            "expr": {
+                "kind": "call",
+                "op": "assoc",
+                "args": [
+                    {
+                        "kind": "call",
+                        "op": "merge",
+                        "args": [
+                            {
+                                "kind": "call",
+                                "op": "dissoc",
+                                "args": [
+                                    {"kind": "ref", "path": "data.order"},
+                                    {"kind": "lit", "value": "tmp"}
+                                ]
+                            },
+                            {"kind": "ref", "path": "data.extra"}
+                        ]
+                    },
+                    {"kind": "lit", "value": "total"},
+                    {
+                        "kind": "call",
+                        "op": "mul",
+                        "args": [
+                            {"kind": "ref", "path": "data.price"},
+                            {"kind": "ref", "path": "data.qty"}
+                        ]
+                    }
+                ]
+            }
+        });
+
+        let interp_out = apply_mapping_value(&expr_mapping, &source).expect("interpreter eval");
+        let compiled_out = compile_mapping(&expr_mapping)
+            .eval(&source)
+            .expect("compiled eval");
+        // `(dissoc order "tmp")` removes the key `:tmp`: a keyword is its string.
+        let expected = json!({
+            "id": "o1",
+            "tags": ["a"],
+            "tier": "vip",
+            "total": 100
+        });
+        assert_eq!(interp_out, expected);
+        assert_eq!(compiled_out, expected);
+
+        // 2. Expr inside a condition (`GT(expr(price * qty), 50)`)
+        let cond = json!({
+            "type": "operation",
+            "op": "GT",
+            "arguments": [
+                {
+                    "valueType": "expr",
+                    "expr": {
+                        "kind": "call",
+                        "op": "mul",
+                        "args": [
+                            {"kind": "ref", "path": "data.price"},
+                            {"kind": "ref", "path": "data.qty"}
+                        ]
+                    }
+                },
+                {"valueType": "immediate", "value": 50}
+            ]
+        });
+        assert!(eval_condition_expression(&cond, &source).unwrap());
+        assert!(compile_condition(&cond).eval(&source).unwrap());
+
+        // 3. Division by zero returns a clean error string (never panics)
+        let div_zero = json!({
+            "valueType": "expr",
+            "expr": {
+                "kind": "call",
+                "op": "div",
+                "args": [
+                    {"kind": "lit", "value": 10},
+                    {"kind": "lit", "value": 0}
+                ]
+            }
+        });
+        assert!(
+            apply_mapping_value(&div_zero, &source)
+                .unwrap_err()
+                .contains("division by zero")
+        );
+        assert!(
+            compile_mapping(&div_zero)
+                .eval(&source)
+                .unwrap_err()
+                .contains("division by zero")
+        );
+
+        // 4. Invalid expr IR returns an error cleanly
+        let invalid = json!({"valueType": "expr", "expr": {"kind": "nope"}});
+        assert!(apply_mapping_value(&invalid, &source).is_err());
+        assert!(compile_mapping(&invalid).eval(&source).is_err());
+
+        // 5. Pure-core completion IR nodes: `reduce`, `sort-by`, `str-split`, `assoc-in`, vector destructuring + `:or`
+        let pure_core_expr = json!({
+            "valueType": "expr",
+            "expr": {
+                "kind": "let",
+                "bindings": [
+                    {
+                        "pattern": {
+                            "kind": "vector",
+                            "items": [{"kind": "ident", "name": "firstTag"}],
+                            "rest": {"kind": "ident", "name": "otherTags"}
+                        },
+                        "value": {
+                            "kind": "call",
+                            "op": "str-split",
+                            "args": [
+                                {"kind": "lit", "value": "alpha,beta,gamma,"},
+                                {"kind": "lit", "value": ","}
+                            ]
+                        }
+                    },
+                    {
+                        "pattern": {
+                            "kind": "keys",
+                            "keys": ["id", "fallback"],
+                            "defaults": {
+                                "fallback": {"kind": "lit", "value": "default-val"}
+                            }
+                        },
+                        "value": {"kind": "ref", "path": "data.order"}
+                    }
+                ],
+                "body": {
+                    "kind": "map",
+                    "entries": {
+                        "firstTag": {"kind": "local", "name": "firstTag"},
+                        "otherTags": {"kind": "local", "name": "otherTags"},
+                        "id": {"kind": "local", "name": "id"},
+                        "fallback": {"kind": "local", "name": "fallback"},
+                        "sum": {
+                            "kind": "coll",
+                            "op": {"name": "reduce"},
+                            "params": ["acc", "x"],
+                            "init": {"kind": "lit", "value": 0},
+                            "collection": {"kind": "lit", "value": [10, 20, 30]},
+                            "body": {
+                                "kind": "call",
+                                "op": "add",
+                                "args": [
+                                    {"kind": "local", "name": "acc"},
+                                    {"kind": "local", "name": "x"}
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        let expected_pc = json!({
+            "firstTag": "alpha",
+            "otherTags": ["beta", "gamma"],
+            "id": "o1",
+            "fallback": "default-val",
+            "sum": 60
+        });
+        assert_eq!(
+            apply_mapping_value(&pure_core_expr, &source).unwrap(),
+            expected_pc
+        );
+        assert_eq!(
+            compile_mapping(&pure_core_expr).eval(&source).unwrap(),
+            expected_pc
+        );
+    }
 }
 
 #[cfg(test)]
@@ -16956,5 +17865,169 @@ mod api_error_json_tests {
             json,
             serde_json::json!({"code": "not-child", "message": "say \"no\"", "retryAfterMs": 5})
         );
+    }
+}
+
+#[cfg(test)]
+mod bind_mapping_and_pure_expr_condition_tests {
+    use super::DirectJsonManifest;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn bind_mapping_evaluates_pure_expr_and_stores_step_output_with_debug_end() {
+        let manifest_json = json!({
+            "version": 1,
+            "templateMajorVersion": "12",
+            "graph": {
+                "entryPoint": "b1",
+                "steps": [
+                    { "id": "b1", "stepType": "BindExpr", "body": { "id": "b1", "stepType": "BindExpr" }, "edges": [] }
+                ],
+                "mappings": [
+                    {
+                        "id": 1,
+                        "stepId": "b1",
+                        "stepType": "BindExpr",
+                        "purpose": "bind.value",
+                        "value": {
+                            "valueType": "expr",
+                            "expr": {
+                                "kind": "call",
+                                "op": "add",
+                                "args": [
+                                    { "kind": "ref", "path": "data.a" },
+                                    { "kind": "lit", "value": 10 }
+                                ]
+                            }
+                        }
+                    }
+                ],
+                "conditions": [
+                    {
+                        "id": 1,
+                        "ownerId": "c1",
+                        "purpose": "conditional.condition",
+                        "value": {
+                            "type": "pureExpr",
+                            "expr": { "kind": "ref", "path": "data.v" }
+                        }
+                    }
+                ],
+                "splits": [],
+                "whiles": [],
+                "filters": [],
+                "switches": [],
+                "groupBys": [],
+                "delays": [],
+                "logs": [],
+                "errors": [],
+                "agents": []
+            },
+            "childWorkflows": []
+        });
+
+        let manifest =
+            DirectJsonManifest::parse(&serde_json::to_vec(&manifest_json).unwrap()).unwrap();
+
+        // 1. bind_mapping inserts steps.b1.outputs = data.a + 10
+        let source = serde_json::to_vec(&json!({ "data": { "a": 32 }, "steps": {} })).unwrap();
+        let updated_steps_bytes = manifest.bind_mapping(1, &source).unwrap();
+        let updated_steps: Value = serde_json::from_slice(&updated_steps_bytes).unwrap();
+        assert_eq!(updated_steps["b1"]["outputs"], json!(42));
+        assert_eq!(updated_steps["b1"]["stepType"], json!("BindExpr"));
+
+        // 2. step_debug_end succeeds for BindExpr under track_events
+        let source_after = serde_json::to_vec(&json!({
+            "data": { "a": 32 },
+            "steps": updated_steps,
+            "variables": {}
+        }))
+        .unwrap();
+        let debug_end_bytes = manifest.step_debug_end("b1", &source_after, 0, 0).unwrap();
+        let debug_end: Value = serde_json::from_slice(&debug_end_bytes).unwrap();
+        assert_eq!(debug_end["outputs"]["outputs"], json!(42));
+
+        // 3. CompiledCondition::PureExpr follows exact truthiness:
+        //    only `false` and `null` are falsy; `0`, `""`, `[]`, `{}` are truthy!
+        for (val, expected) in [
+            (json!(false), false),
+            (json!(null), false),
+            (json!(true), true),
+            (json!(0), true),
+            (json!(""), true),
+            (json!([]), true),
+            (json!({}), true),
+            (json!("hi"), true),
+        ] {
+            let cond_source = serde_json::to_vec(&json!({ "data": { "v": val } })).unwrap();
+            assert_eq!(
+                manifest.eval_condition(1, &cond_source).unwrap(),
+                expected,
+                "PureExpr truthiness failed for {val}"
+            );
+        }
+    }
+
+    /// A bound value JSON would change reaches the next step as it was, and leaves the run
+    /// (an agent's input, a debug event) as plain JSON.
+    #[test]
+    fn a_bound_value_is_carried_inside_the_run_and_plain_outside_it() {
+        let expr = |e: Value| json!({ "valueType": "expr", "expr": e });
+        let set_of_a = json!({ "kind": "set", "items": [{ "kind": "kw", "name": "a" }] });
+        let manifest_json = json!({
+            "version": 1,
+            "templateMajorVersion": "12",
+            "graph": {
+                "entryPoint": "b1",
+                "steps": [
+                    { "id": "b1", "stepType": "BindExpr", "body": { "id": "b1", "stepType": "BindExpr" }, "edges": [] }
+                ],
+                "mappings": [
+                    { "id": 1, "stepId": "b1", "stepType": "BindExpr", "purpose": "bind.expr",
+                      "value": expr(set_of_a) },
+                    // What a later step computes from it: `(set? b1)`, `(string? (first b1))`.
+                    { "id": 2, "stepId": "b2", "stepType": "BindExpr", "purpose": "bind.expr",
+                      "value": expr(json!({ "kind": "vector", "items": [
+                          { "kind": "call", "op": "set-pred", "args": [{ "kind": "ref", "path": "steps.b1.outputs" }] },
+                          { "kind": "call", "op": "string-pred", "args": [
+                              { "kind": "call", "op": "first", "args": [{ "kind": "ref", "path": "steps.b1.outputs" }] }
+                          ] }
+                      ] })) },
+                    // An agent's input that passes it on.
+                    { "id": 3, "stepId": "ag", "stepType": "Agent", "purpose": "agent.inputMapping",
+                      "value": { "tags": expr(json!({ "kind": "ref", "path": "steps.b1.outputs" })) } }
+                ],
+                "conditions": [], "splits": [], "whiles": [], "filters": [], "switches": [],
+                "groupBys": [], "delays": [], "logs": [], "errors": [], "agents": []
+            },
+            "childWorkflows": []
+        });
+        let manifest =
+            DirectJsonManifest::parse(&serde_json::to_vec(&manifest_json).unwrap()).unwrap();
+        let source = serde_json::to_vec(&json!({ "data": {}, "steps": {} })).unwrap();
+        let steps: Value =
+            serde_json::from_slice(&manifest.bind_mapping(1, &source).unwrap()).unwrap();
+        // Kept exactly, next to its JSON.
+        let stored = &steps["b1"]["outputs"];
+        assert!(
+            runtara_dsl::pure_value::carried_exact(stored).is_some(),
+            "{stored}"
+        );
+        assert_eq!(runtara_dsl::pure_value::plain(stored.clone()), json!(["a"]));
+
+        // Through a checkpoint (bytes and back) and into the next step: still a set.
+        let source =
+            serde_json::to_vec(&json!({ "data": {}, "steps": steps, "variables": {} })).unwrap();
+        let next: Value =
+            serde_json::from_slice(&manifest.bind_mapping(2, &source).unwrap()).unwrap();
+        assert_eq!(next["b2"]["outputs"], json!([true, true]));
+
+        // An agent receives plain JSON, and so does a debug event.
+        let input: Value =
+            serde_json::from_slice(&manifest.apply_mapping(3, &source).unwrap()).unwrap();
+        assert_eq!(input, json!({ "tags": ["a"] }));
+        let debug: Value =
+            serde_json::from_slice(&manifest.step_debug_end("b1", &source, 0, 0).unwrap()).unwrap();
+        assert_eq!(debug["outputs"]["outputs"], json!(["a"]));
     }
 }

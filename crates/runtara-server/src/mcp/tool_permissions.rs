@@ -42,71 +42,34 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
     use Permission::*;
     match tool {
         // ── Metadata: static schemas and catalogs, no tenant data ───────────────────────
-        "get_workflow_authoring_schema"
-        | "get_step_type_schema"
-        | "list_step_types"
-        | "list_agents"
-        | "get_agent"
-        | "get_capability" => ToolAuthz::Metadata,
+        "get_workflow_authoring_schema" | "list_agents" | "get_agent" | "get_capability" => {
+            ToolAuthz::Metadata
+        }
 
         // ── Workflow reads ──────────────────────────────────────────────────────────────
         "list_workflows"
         | "get_workflow"
+        | "read_source"
+        | "search_source"
+        | "diff_versions"
         | "list_workflow_folders"
-        | "summarize_workflow"
-        | "get_workflow_metadata"
-        | "get_workflow_slice"
-        | "diff_workflow_versions"
-        | "find_references"
-        | "list_references"
-        | "list_unmapped_inputs"
-        | "list_edges"
-        | "list_steps"
-        | "get_step"
-        | "get_step_edges"
-        | "get_step_mappings"
-        | "get_input_schema"
-        | "get_output_schema"
-        | "get_state_schema"
         | "get_signal_schema"
-        | "list_variables"
-        | "validate_graph"
-        | "validate_mappings"
         | "preflight_compile" => ToolAuthz::Needs(WorkflowRead),
 
         // ── Workflow create ─────────────────────────────────────────────────────────────
         "create_workflow" => ToolAuthz::Needs(WorkflowCreate),
 
         // ── Workflow update: graph mutations, metadata, versioning, deploy ──────────────
-        "update_workflow"
+        "edit_source"
+        | "write_source"
         | "compile_workflow"
-        | "deploy_workflow"
         | "deploy_latest"
         | "set_current_version"
         | "restore_version"
         | "set_workflow_slug"
-        | "set_workflow_metadata"
         | "move_workflow"
         | "publish_workflow_agent"
-        | "unpublish_workflow_agent"
-        | "add_agent_step"
-        | "add_step"
-        | "remove_step"
-        | "update_step"
-        | "patch_step"
-        | "connect_steps"
-        | "disconnect_steps"
-        | "set_entry_point"
-        | "set_mapping"
-        | "remove_mapping"
-        | "set_input_schema"
-        | "set_input_schema_field"
-        | "remove_input_schema_field"
-        | "set_output_schema"
-        | "set_state_schema"
-        | "set_variable"
-        | "remove_variable"
-        | "apply_graph_mutations" => ToolAuthz::Needs(WorkflowUpdate),
+        | "unpublish_workflow_agent" => ToolAuthz::Needs(WorkflowUpdate),
 
         // ── Workflow delete ─────────────────────────────────────────────────────────────
         "delete_workflow" => ToolAuthz::Needs(WorkflowDelete),
@@ -122,6 +85,9 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "submit_action_response"
         | "conversation_send"
         | "conversation_stop"
+        | "eval_repl"
+        | "dry_run_prepare"
+        | "dry_run"
         | "test_capability" => ToolAuthz::Needs(WorkflowExecute),
 
         // ── Invocation history reads (executions, steps, pending signals) ───────────────
@@ -131,7 +97,6 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "get_step_summaries"
         | "inspect_step"
         | "why_execution_failed"
-        | "trace_reference"
         | "conversation_read"
         | "conversation_list"
         | "list_pending_signals"
@@ -200,14 +165,10 @@ mod tests {
     /// route gate alone and showing up for every scoped session). Keep this list in sync with
     /// the `#[tool]` functions in `mcp::server`.
     const ALL_TOOLS: &[&str] = &[
-        "add_agent_step",
-        "add_step",
-        "apply_graph_mutations",
         "bulk_create_instances",
         "bulk_delete_instances",
         "bulk_update_instances",
         "compile_workflow",
-        "connect_steps",
         "conversation_list",
         "conversation_read",
         "conversation_send",
@@ -220,55 +181,42 @@ mod tests {
         "delete_trigger",
         "delete_workflow",
         "deploy_latest",
-        "deploy_workflow",
         "describe_connection",
         "describe_run_state",
-        "diff_workflow_versions",
-        "disconnect_steps",
         "execute_sql",
         "execute_workflow",
         "execute_workflow_sync",
         "execute_workflow_wait",
-        "find_references",
         "get_agent",
         "get_capability",
         "get_execution",
-        "get_input_schema",
         "get_integration",
         "get_object_schema",
-        "get_output_schema",
         "get_signal_schema",
-        "get_state_schema",
-        "get_step",
-        "get_step_edges",
         "get_step_events",
-        "get_step_mappings",
         "get_step_summaries",
-        "get_step_type_schema",
         "get_trigger",
         "get_workflow",
         "get_workflow_authoring_schema",
-        "get_workflow_metadata",
-        "get_workflow_slice",
+        "read_source",
+        "edit_source",
+        "write_source",
+        "search_source",
+        "diff_versions",
+        "dry_run_prepare",
+        "dry_run",
         "inspect_step",
         "list_agents",
         "list_connections",
-        "list_edges",
         "list_executions",
         "list_integrations",
         "list_object_instances",
         "list_object_schemas",
         "list_pending_signals",
-        "list_references",
-        "list_steps",
-        "list_step_types",
         "list_triggers",
-        "list_unmapped_inputs",
-        "list_variables",
         "list_workflow_folders",
         "list_workflows",
         "move_workflow",
-        "patch_step",
         "pause_execution",
         "preflight_compile",
         "publish_workflow_agent",
@@ -278,46 +226,30 @@ mod tests {
         "query_sql",
         "query_sql_one",
         "query_sql_raw",
-        "remove_input_schema_field",
-        "remove_mapping",
-        "remove_step",
-        "remove_variable",
         "resolve_connection_resource",
         "restore_version",
         "resume_execution",
         "set_current_version",
-        "set_entry_point",
-        "set_input_schema",
-        "set_input_schema_field",
-        "set_mapping",
-        "set_output_schema",
-        "set_state_schema",
-        "set_variable",
-        "set_workflow_metadata",
         "set_workflow_slug",
         "start_connection_authorization",
         "stop_execution",
         "submit_action_response",
         "submit_signal_response",
-        "summarize_workflow",
         "test_capability",
-        "trace_reference",
         "unpublish_workflow_agent",
         "update_object_instance",
         "update_object_schema",
-        "update_step",
         "update_trigger",
-        "update_workflow",
-        "validate_graph",
-        "validate_mappings",
         "why_execution_failed",
     ];
 
     #[test]
     fn every_tool_is_classified() {
-        let unknown: Vec<&str> = ALL_TOOLS
+        let registered = crate::mcp::server::registered_tool_names();
+        let unknown: Vec<&str> = registered
             .iter()
-            .copied()
+            .map(String::as_str)
+            .chain(ALL_TOOLS.iter().copied())
             .filter(|t| tool_authz(t) == ToolAuthz::Unknown)
             .collect();
         assert!(unknown.is_empty(), "unclassified MCP tools: {unknown:?}");
@@ -334,7 +266,10 @@ mod tests {
     fn read_only_allows_reads_and_metadata_but_not_writes() {
         assert!(scope_allows_tool(ApiKeyScope::ReadOnly, "list_workflows"));
         assert!(scope_allows_tool(ApiKeyScope::ReadOnly, "query_sql"));
-        assert!(scope_allows_tool(ApiKeyScope::ReadOnly, "list_step_types")); // metadata
+        assert!(scope_allows_tool(
+            ApiKeyScope::ReadOnly,
+            "get_workflow_authoring_schema"
+        )); // metadata
         assert!(!scope_allows_tool(ApiKeyScope::ReadOnly, "create_workflow"));
         assert!(!scope_allows_tool(ApiKeyScope::ReadOnly, "execute_sql"));
         assert!(!scope_allows_tool(

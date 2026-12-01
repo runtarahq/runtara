@@ -12,6 +12,10 @@ categories = ["development-tools", "wasm"]
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+lisp-poc = ["runtara-dsl/lisp-poc", "runtara-workflows/lisp-poc"]
+
 [dependencies]
 # The browser validator no longer embeds the agent set — the host page
 # pushes it in via `initAgentCatalog(json)` after a one-shot

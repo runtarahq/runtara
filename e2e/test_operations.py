@@ -5,7 +5,6 @@ The server must use disposable test databases and local auth. No services or
 resources are deleted by this test. Optional --output writes the created IDs.
 """
 import argparse
-import copy
 import json
 import time
 import uuid
@@ -56,50 +55,59 @@ def instance(run):
         raise
 
 
-def immediate(value): return {'valueType': 'immediate', 'value': value}
-def reference(value): return {'valueType': 'reference', 'value': value}
-
-
 name = '[E2E test] Operations ' + uuid.uuid4().hex[:8]
 workflow = api('/workflows/create', {'name': name, 'description': 'Operations live acceptance test'})['data']['id']
-graph = {
-    'name': name, 'entryPoint': 'publish',
-    'inputSchema': {'order': {'type': 'string'}, 'amount': {'type': 'number'}},
-    'stateSchema': {
-        'order': {'type': 'string', 'label': 'Order'},
-        'amount': {'type': 'number', 'label': 'Amount'},
-        'stage': {'type': 'string', 'enum': ['approval', 'approve', 'reject'], 'label': 'Stage'},
-        'dueAt': {'type': 'string', 'format': 'datetime', 'label': 'Due'},
-    },
-    'steps': {
-        'publish': {'id': 'publish', 'stepType': 'SetState', 'values': {'order': reference('data.order'), 'amount': reference('data.amount'), 'stage': immediate('approval'), 'dueAt': immediate('2026-09-28T10:00:00Z')}},
-        'review': {'id': 'review', 'name': 'Review orders', 'stepType': 'WaitForSignal', 'action': {'key': 'approval', 'context': {'amount': reference('data.amount')}}, 'responseSchema': {
-            'decision': {'type': 'string', 'enum': ['approve', 'reject'], 'required': True},
-            'reason': {'type': 'string', 'label': 'Reason', 'min': 3, 'pattern': '^[A-Za-z ]+$', 'requiredWhen': {'field': 'decision', 'equals': 'reject'}},
-        }},
-        'record': {'id': 'record', 'stepType': 'SetState', 'values': {'stage': reference('steps.review.outputs.decision')}},
-        'finish': {'id': 'finish', 'stepType': 'Finish', 'inputMapping': {'decision': reference('steps.review.outputs.decision')}},
-    },
-    'executionPlan': [{'fromStep': a, 'toStep': b} for a, b in [('publish', 'review'), ('review', 'record'), ('record', 'finish')]],
-}
 
 
-def save_and_compile(definition, workflow=workflow):
-    assert api(f'/workflows/{workflow}/update', {'executionGraph': definition})['success']
+def operations_source(action_key='approval', reason_min=3):
+    """The workflow: publish state, wait for a review answer, record it."""
+    return """(ns workflow.operations-e2e
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name @NAME@
+   :inputs {:order {:type :string}
+            :amount {:type :number}}
+   :state {:order {:type :string :label "Order"}
+           :amount {:type :number :label "Amount"}
+           :stage {:type :string :enum ["approval" "approve" "reject"] :label "Stage"}
+           :dueAt {:type :string :format "datetime" :label "Due"}}})
+
+(defn run [data]
+  (let [publish (wf/set-state {:order (:order data)
+                               :amount (:amount data)
+                               :stage "approval"
+                               :dueAt "2026-09-28T10:00:00Z"})
+        review (wf/wait-for-signal
+                 {:name "Review orders"
+                  :action {:key @ACTION_KEY@
+                           :context {:amount (:amount data)}}
+                  :response-schema
+                  {:decision {:type :string :enum ["approve" "reject"] :required true}
+                   :reason {:type :string :label "Reason" :min @REASON_MIN@
+                            :pattern "^[A-Za-z ]+$"
+                            :required-when (fn [form] (= (:decision form) "reject"))}}})
+        record (wf/set-state {:stage (:decision review)})]
+    {:decision (:decision review)}))
+""".replace('@NAME@', json.dumps(name)).replace('@ACTION_KEY@', json.dumps(action_key)).replace('@REASON_MIN@', str(reason_min))
+
+
+def save_and_compile(source, workflow=workflow):
+    assert api(f'/workflows/{workflow}/update', {'lispSource': source})['success']
     versions = api(f'/workflows/{workflow}/versions')['data']
     version = max(v.get('version', v.get('versionNumber', 0)) for v in versions)
     assert api(f'/workflows/{workflow}/versions/{version}/compile', {})['success']
     return version
 
 
-version = save_and_compile(graph)
+version = save_and_compile(operations_source())
 print('Created and compiled workflow', workflow, 'version', version, flush=True)
 
 
 def start(label, amount):
     response = api(f'/workflows/{workflow}/execute', {'runLabel': label, 'inputs': {'data': {'order': label or 'unlabeled', 'amount': amount}, 'variables': {}}})
     run = response['data']['instanceId']
-    poll(lambda: instance(run), lambda r: r['status'] == 'suspended', 'run waiting for an answer')
+    poll(lambda: instance(run), lambda r: r['status'] == 'waiting', 'run waiting for an answer')
     return run
 
 
@@ -123,7 +131,7 @@ for payload in [{'decision': 'other'}, {'decision': 'reject'}, {'decision': 'rej
     assert result['code'] == 'INPUT_INVALID_PAYLOAD', result
 answer = {'requestId': first['requestId'], 'operationId': operation, 'payload': {'decision': 'reject', 'reason': 'Needs review'}}
 receipt = api(f'/signals/{runs[0]}', answer)['data']
-poll(lambda: instance(runs[0]), lambda r: r['status'] == 'completed', 'answer resumes workflow')
+poll(lambda: instance(runs[0]), lambda r: r['status'] == 'finished', 'answer resumes workflow')
 assert api(f'/signals/{runs[0]}', answer)['data']['receiptId'] == receipt['receiptId']
 assert api(f'/workflows/{workflow}/instances/{runs[0]}')['data']['instance']['state']['stage'] == 'reject'
 assert requests()['totalElements'] == 2
@@ -136,25 +144,34 @@ updated = api('/operations/views/' + view['id'], {'configuration': configuration
 api('/operations/views/' + view['id'], {'configuration': configuration, 'revision': view['revision']}, method='PUT', expected=409)
 assert updated['revision'] == 2
 
-# Removing an action key from the current graph must not hide older work.
-new_graph = copy.deepcopy(graph)
-new_graph['steps']['review']['action']['key'] = 'new_approval'
-new_graph['steps']['review']['responseSchema']['reason']['min'] = 8
-new_version = save_and_compile(new_graph)
+# Removing an action key from the current version must not hide older work.
+new_version = save_and_compile(operations_source(action_key='new_approval', reason_min=8))
 queues = api('/operations/queues')['data']
 assert any(q['workflowId'] == workflow and q['actionKey'] == 'approval' and q['count'] == 2 for q in queues)
 assert any(q['workflowId'] == workflow and q['actionKey'] == 'new_approval' for q in queues)
 assert requests()['content'][0]['inputSchema']['reason']['min'] == 3
 replayed = api(f'/workflows/instances/{runs[0]}/replay', {})['data']['instanceId']
-replay = poll(lambda: instance(replayed), lambda r: r['status'] == 'suspended', 'replay waiting')
+replay = poll(lambda: instance(replayed), lambda r: r['status'] == 'waiting', 'replay waiting')
 assert replay['runLabel'] == 'ORDER-123' and replay['id'] != runs[0]
 assert replay['usedVersion'] == new_version
 assert requests('new_approval')['content'][0]['inputSchema']['reason']['min'] == 8
 print('Validated shared views, stale edit refusal, old queues, registered schemas, and Replay labels', flush=True)
 # A real structured failure exercises Runs and its Replay affordance.
 failure_workflow = api('/workflows/create', {'name': name + ' failure', 'description': 'Runs Replay acceptance'})['data']['id']
-failure_graph = {'name': name + ' failure', 'entryPoint': 'fail', 'steps': {'fail': {'id': 'fail', 'stepType': 'Error', 'code': 'TEMPORARY_FAILURE', 'message': 'Intentional E2E failure to verify Replay', 'category': 'transient', 'severity': 'warning'}}, 'executionPlan': []}
-save_and_compile(failure_graph, failure_workflow)
+failure_source = """(ns workflow.operations-e2e-failure
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name @NAME@})
+
+(defn run [data]
+  (wf/fail {:category :transient
+            :code "TEMPORARY_FAILURE"
+            :message "Intentional E2E failure to verify Replay"
+            :severity :warning
+            :id "fail"}))
+""".replace('@NAME@', json.dumps(name + ' failure'))
+save_and_compile(failure_source, failure_workflow)
 failure_label = 'RETRY-' + uuid.uuid4().hex[:8]
 failure_run = api(f'/workflows/{failure_workflow}/execute', {'runLabel': failure_label, 'inputs': {'data': {}, 'variables': {}}})['data']['instanceId']
 poll(lambda: instance(failure_run), lambda r: r['status'] == 'failed', 'structured failure')

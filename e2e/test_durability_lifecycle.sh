@@ -137,23 +137,24 @@ instance_row() {
 
 # Create + compile a single-Delay workflow, echo its id.
 make_delay_workflow() {
-    local name="$1" duration_ms="$2" durable="$3" resp wf_id definition version
+    local name="$1" duration_ms="$2" durable="$3" resp wf_id src version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"durability lifecycle\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    definition=$(jq -n --argjson ms "${duration_ms}" --argjson durable "${durable}" '{
-      name: "durability-lifecycle",
-      durable: $durable,
-      entryPoint: "delay",
-      steps: {
-        delay: { stepType: "Delay", id: "delay", name: "Wait", durationMs: { valueType: "immediate", value: $ms } },
-        finish: { stepType: "Finish", id: "finish",
-                  inputMapping: { waited: { valueType: "immediate", value: true } } }
-      },
-      executionPlan: [ { fromStep: "delay", toStep: "finish" } ],
-      variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${definition}}")
+    src=$(cat <<LISP
+(ns workflow.durability-lifecycle
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "durability-lifecycle"
+   :durable ${durable}})
+
+(defn run [data]
+  (let [delay (wf/delay ${duration_ms} {:name "Wait"})]
+    {:waited true}))
+LISP
+)
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${src}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf_id}/versions/${version}/compile" '{}' 900)
@@ -175,7 +176,7 @@ wait_status() {
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(field "${inst}" status)
         [ "${st}" = "${want}" ] && return 0
-        if [ "${want}" != "failed" ] && { [ "${st}" = "failed" ] || [ "${st}" = "cancelled" ]; }; then
+        if [ "${want}" != "failed" ] && { [ "${st}" = "failed" ] || [ "${st}" = "stopped" ]; }; then
             print_error "${inst} ended ${st} while waiting for ${want}: $(execution "${inst}" | jq -c '.data | {status, error, suspensionReason, executionPhase}')"
             exit 1
         fi
@@ -212,7 +213,7 @@ print_step "Case 1: a durable Delay parks under the run's root lease..."
 WF_PARK=$(make_delay_workflow "durability-park" 6000 true)
 INST=$(execute "${WF_PARK}")
 echo "  Instance ${INST}"
-wait_status "${INST}" suspended 30
+wait_status "${INST}" waiting 30
 LEASE=$(lease_row "${INST}")
 IFS='|' read -r L_OWNER L_EPOCH L_ACTIVE L_RELEASED <<< "${LEASE}"
 echo "  lease owner=${L_OWNER} epoch=${L_EPOCH} active=${L_ACTIVE} released_by=${L_RELEASED}"
@@ -229,7 +230,7 @@ echo "  executionPhase=${PHASE} suspensionReason=${REASON}"
 [ "${REASON}" = "sleeping" ] || { print_error "expected suspensionReason=sleeping, got '${REASON}'"; exit 1; }
 print_success "Parked under its lease, reported as suspended ✓"
 
-wait_status "${INST}" completed 60
+wait_status "${INST}" finished 60
 LEASE=$(lease_row "${INST}")
 IFS='|' read -r L_OWNER2 L_EPOCH2 L_ACTIVE2 L_RELEASED2 <<< "${LEASE}"
 echo "  after wake: lease owner=${L_OWNER2} epoch=${L_EPOCH2} active=${L_ACTIVE2} released_by=${L_RELEASED2}"
@@ -249,7 +250,7 @@ print_step "Case 2: pausing a parked run records a paused event..."
 WF_LONG=$(make_delay_workflow "durability-pause" 600000 true)
 INST=$(execute "${WF_LONG}")
 echo "  Instance ${INST}"
-wait_status "${INST}" suspended 30
+wait_status "${INST}" waiting 30
 RESP=$(api_post "/workflows/instances/${INST}/pause" '{}')
 echo "  pause -> $(echo "${RESP}" | jq -c '.data // .')"
 for _ in {1..20}; do
@@ -334,22 +335,22 @@ MOCK_PID=$!
 RESP=$(api_post /workflows/create '{"name": "durability-in-process", "description": "durability lifecycle"}')
 WF_INPROC=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF_INPROC}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
-DEFINITION=$(jq -n --arg url "http://127.0.0.1:${TEST_MOCK_PORT}/flaky" '{
-  name: "durability-in-process",
-  durable: false,
-  entryPoint: "call",
-  steps: {
-    call: { stepType: "Agent", id: "call", name: "Call", agentId: "http", capabilityId: "http-request",
-            maxRetries: 2, retryDelay: 4000,
-            inputMapping: { url: { valueType: "immediate", value: $url },
-                            method: { valueType: "immediate", value: "GET" } } },
-    finish: { stepType: "Finish", id: "finish",
-              inputMapping: { called: { valueType: "immediate", value: true } } }
-  },
-  executionPlan: [ { fromStep: "call", toStep: "finish" } ],
-  variables: {}, inputSchema: {}, outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_INPROC}/update" "{\"executionGraph\": ${DEFINITION}}")
+SOURCE=$(cat <<LISP
+(ns workflow.durability-in-process
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "durability-in-process"
+   :durable false})
+
+(defn run [data]
+  (let [call (http/http-request {:url "http://127.0.0.1:${TEST_MOCK_PORT}/flaky" :method "GET"}
+                                {:name "Call" :max-retries 2 :retry-delay-ms 4000})]
+    {:called true}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_INPROC}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF_INPROC}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${WF_INPROC}/versions/${VERSION}/compile" '{}' 900)
@@ -362,7 +363,7 @@ DEADLINE=$(( $(date +%s) + 40 ))
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     STATE=$(execution "${INST}" | jq -r '.data.status + "|" + (.data.executionPhase // "")')
     [ "${STATE}" = "running|waiting_in_process" ] && { SAW_WAITING="yes"; break; }
-    case "${STATE%%|*}" in completed|failed|cancelled) break ;; esac
+    case "${STATE%%|*}" in finished|failed|stopped) break ;; esac
     sleep 0.3
 done
 [ -n "${SAW_WAITING}" ] || { print_error "never saw executionPhase=waiting_in_process (last ${STATE})"; exit 1; }

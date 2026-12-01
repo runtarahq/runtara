@@ -43,6 +43,9 @@ impl InputAuthority {
     }
 }
 
+/// Maximum character length allowed on a human decision note.
+pub const MAX_INPUT_NOTE_CHARS: usize = 2000;
+
 /// Immutable facts supplied when a logical wait first becomes available.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InputRequestSpec {
@@ -55,6 +58,9 @@ pub struct InputRequestSpec {
     /// Original absolute deadline in persistence time; replay cannot move it.
     /// Hosts rebase guest deadlines with [`persistence_deadline_ms`] first.
     pub deadline: Option<DateTime<Utc>>,
+    /// Behavior when `deadline` elapses without an answer (`fail` or `remind`).
+    #[serde(default)]
+    pub on_timeout: runtara_dsl::ActionTimeoutBehavior,
 }
 
 impl InputRequestSpec {
@@ -76,6 +82,10 @@ impl InputRequestSpec {
                     .ok_or(InputError::InvalidRequest)
             })
             .transpose()?;
+        let on_timeout = match metadata.get("on_timeout").and_then(Value::as_str) {
+            Some("remind") => runtara_dsl::ActionTimeoutBehavior::Remind,
+            _ => runtara_dsl::ActionTimeoutBehavior::Fail,
+        };
         let spec = Self {
             signal_id,
             response_schema: metadata
@@ -84,6 +94,7 @@ impl InputRequestSpec {
                 .cloned(),
             metadata,
             deadline,
+            on_timeout,
         };
         spec.validate()?;
         Ok(spec)
@@ -172,6 +183,27 @@ pub struct InputReceipt {
     /// Canonical trusted submission context. Internal persistence data, never
     /// include this or the accepted payload in a public acknowledgement DTO.
     pub acceptance_context: Option<Vec<u8>>,
+    /// Optional human note persisted with the decision answer (<= 2000 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// User/actor identifier persisted with the decision answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<String>,
+}
+
+/// Durable batch submission receipt for tenant-scoped `operationId` idempotency.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputBatchReceipt {
+    /// Tenant owning this batch operation.
+    pub tenant_id: String,
+    /// Caller batch operation identity.
+    pub operation_id: String,
+    /// Canonical SHA-256 hex digest of the normalized batch request.
+    pub request_hash: String,
+    /// Serialized `AnswerManyResult` JSON returned to the caller.
+    pub response_json: Value,
+    /// Persistence creation timestamp.
+    pub created_at: DateTime<Utc>,
 }
 
 /// Retry identity for a trusted adapter that enriches a caller's payload.
@@ -243,6 +275,18 @@ fn is_user_attribution(context: &[u8]) -> bool {
         .is_some_and(|context| context["source"] == "user")
 }
 
+fn principal_of_user_attribution(context: &[u8]) -> Option<String> {
+    let parsed: Value = serde_json::from_slice(context).ok()?;
+    if parsed["source"] == "user" {
+        parsed["principal"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    } else {
+        None
+    }
+}
+
 /// Durable request state. Accepted is final; consumption does not reopen it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -280,13 +324,19 @@ pub struct InputRequest {
     pub state: InputState,
     /// Retryable notification intent; never implies permission to resume a pause.
     pub wake_pending: bool,
+    /// First persistence timestamp at which an overdue `on_timeout = "remind"` wait
+    /// passed its deadline without closing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reminded_at: Option<DateTime<Utc>>,
 }
 
 impl InputRequest {
     /// Whether this record is open at a persistence timestamp. The caller must
     /// additionally check root and logical invocation eligibility atomically.
     pub fn open_at(&self, now: DateTime<Utc>) -> bool {
-        self.state == InputState::Open && self.spec.deadline.is_none_or(|at| at > now)
+        self.state == InputState::Open
+            && (self.spec.on_timeout == runtara_dsl::ActionTimeoutBehavior::Remind
+                || self.spec.deadline.is_none_or(|at| at > now))
     }
 
     /// Close only unanswered requests, retaining successful receipts forever.
@@ -301,6 +351,22 @@ impl InputRequest {
     }
 }
 
+/// Normalize and validate an optional decision note (`<= 2000` characters).
+pub fn normalize_input_note(note: Option<&str>) -> InputResult<Option<String>> {
+    let Some(raw) = note else {
+        return Ok(None);
+    };
+    if raw.chars().count() > MAX_INPUT_NOTE_CHARS {
+        return Err(InputError::InvalidRequest);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_owned()))
+    }
+}
+
 /// A new response validated against the exact immutable request specification.
 /// Private fields prevent adapters from bypassing schema validation.
 #[derive(Clone, Debug)]
@@ -309,6 +375,8 @@ pub struct ValidatedInputResponse {
     operation_id: String,
     payload: Vec<u8>,
     acceptance_context: Option<InputAcceptanceContext>,
+    note: Option<String>,
+    answered_by: Option<String>,
 }
 
 impl ValidatedInputResponse {
@@ -326,12 +394,29 @@ impl ValidatedInputResponse {
             operation_id: operation_id.into(),
             payload: canonical_payload(payload),
             acceptance_context: None,
+            note: None,
+            answered_by: None,
         })
     }
 
     /// Attach trusted context without weakening effective-payload validation.
     pub fn with_context(mut self, context: &InputAcceptanceContext) -> Self {
+        if self.answered_by.is_none() {
+            self.answered_by = principal_of_user_attribution(context.as_bytes());
+        }
         self.acceptance_context = Some(context.clone());
+        self
+    }
+
+    /// Attach an optional validated human note (`<= 2000` chars).
+    pub fn with_note(mut self, note: Option<&str>) -> InputResult<Self> {
+        self.note = normalize_input_note(note)?;
+        Ok(self)
+    }
+
+    /// Attach an explicit actor identifier (`answered_by`).
+    pub fn with_answered_by(mut self, answered_by: Option<String>) -> Self {
+        self.answered_by = answered_by.filter(|s| !s.trim().is_empty());
         self
     }
 
@@ -340,6 +425,16 @@ impl ValidatedInputResponse {
         self.acceptance_context
             .as_ref()
             .map(InputAcceptanceContext::as_bytes)
+    }
+
+    /// Validated normalized note persisted with the receipt.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Validated actor attribution persisted with the receipt.
+    pub fn answered_by(&self) -> Option<&str> {
+        self.answered_by.as_deref()
     }
 
     /// Identity used for the receipt check under the acceptance lock.
@@ -463,6 +558,27 @@ pub trait InputRequests: Send + Sync {
         request: &str,
     ) -> InputResult<InputRequest>;
 
+    /// Cross-instance tenant-scoped lookup by `request_id` (open, accepted, or closed).
+    async fn get_input_by_request_id(
+        &self,
+        tenant: &str,
+        request: &str,
+    ) -> InputResult<InputRequest>;
+
+    /// Look up a persisted batch idempotency receipt for `(tenant, operation_id)`.
+    async fn get_input_batch_receipt(
+        &self,
+        tenant: &str,
+        operation_id: &str,
+    ) -> InputResult<Option<InputBatchReceipt>>;
+
+    /// Atomically persist or verify a batch idempotency receipt. Returns `OperationConflict`
+    /// if the same `operation_id` was previously recorded with a different `request_hash`.
+    async fn save_input_batch_receipt(
+        &self,
+        receipt: &InputBatchReceipt,
+    ) -> InputResult<InputBatchReceipt>;
+
     /// Fenced guest read. Expire an unanswered request using persistence time
     /// before returning its state; acceptance and this transition arbitrate
     /// under the same lock. Accepted bytes remain readable after the deadline.
@@ -545,6 +661,26 @@ pub async fn submit_input_with_context(
     payload: &Value,
     context: Option<&InputAcceptanceContext>,
 ) -> InputResult<InputReceipt> {
+    submit_input_with_context_and_note(
+        inputs, tenant, instance, request, operation, payload, context, None, None,
+    )
+    .await
+}
+
+/// Validated acceptance with optional human note (`<= 2000` chars) and actor attribution.
+#[allow(clippy::too_many_arguments)]
+pub async fn submit_input_with_context_and_note(
+    inputs: &dyn InputRequests,
+    tenant: &str,
+    instance: &str,
+    request: &str,
+    operation: &str,
+    payload: &Value,
+    context: Option<&InputAcceptanceContext>,
+    note: Option<&str>,
+    answered_by: Option<String>,
+) -> InputResult<InputReceipt> {
+    let normalized_note = normalize_input_note(note)?;
     let canonical = canonical_payload(payload);
     let identity = || match context {
         Some(context) if is_user_attribution(context.as_bytes()) => {
@@ -557,16 +693,23 @@ pub async fn submit_input_with_context(
         .replay_input(tenant, instance, request, operation, identity())
         .await?
     {
+        if receipt.note.as_deref() != normalized_note.as_deref() {
+            return Err(InputError::OperationConflict);
+        }
         return Ok(receipt);
     }
     let registered = inputs.get_input(tenant, instance, request).await?;
-    let validated =
-        ValidatedInputResponse::new(&registered.spec, operation, payload).map(|response| {
-            match context {
-                Some(context) => response.with_context(context),
-                None => response,
+    let validated = ValidatedInputResponse::new(&registered.spec, operation, payload).and_then(
+        |mut response| {
+            if let Some(context) = context {
+                response = response.with_context(context);
             }
-        });
+            if let Some(actor) = answered_by.clone() {
+                response = response.with_answered_by(Some(actor));
+            }
+            response.with_note(normalized_note.as_deref())
+        },
+    );
     match validated {
         Ok(response) => inputs.accept_input(tenant, instance, &response).await,
         Err(error) => {
@@ -576,7 +719,13 @@ pub async fn submit_input_with_context(
                 .replay_input(tenant, instance, request, operation, identity())
                 .await?
             {
-                Some(receipt) => Ok(receipt),
+                Some(receipt) => {
+                    if receipt.note.as_deref() != normalized_note.as_deref() {
+                        Err(InputError::OperationConflict)
+                    } else {
+                        Ok(receipt)
+                    }
+                }
                 None => Err(error),
             }
         }
@@ -599,6 +748,8 @@ mod tests {
             accepted_at: Utc::now(),
             payload: canonical.clone(),
             acceptance_context: None,
+            note: None,
+            answered_by: None,
         };
         let direct = InputReplayIdentity::Payload(&canonical);
         assert!(direct.matches(&receipt));
@@ -639,6 +790,7 @@ mod tests {
                 response_schema: Some(schema),
                 metadata: json!({}),
                 deadline: None,
+                on_timeout: runtara_dsl::ActionTimeoutBehavior::Fail,
             };
             assert!(
                 ValidatedInputResponse::new(&spec, "operation", &json!({"answer":"yes"})).is_ok()
@@ -652,5 +804,86 @@ mod tests {
                 Err(InputError::InvalidPayload(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn remind_deadline_stays_open_stamps_reminded_at_and_persists_note_and_batch_receipt() {
+        use crate::domain::InstanceStatus;
+        use crate::persistence::{Persistence, memory::InMemoryPersistence};
+
+        let store = InMemoryPersistence::new();
+        let tenant = "t-m5";
+        let instance = "inst-m5";
+        store.register_instance(instance, tenant).await.unwrap();
+        store
+            .update_instance_status(instance, InstanceStatus::Running, None)
+            .await
+            .unwrap();
+
+        let owner = InputAuthority::Root {
+            tenant_id: tenant.to_owned(),
+            instance_id: instance.to_owned(),
+        };
+        let past_deadline = Utc::now() - chrono::Duration::seconds(30);
+        let spec = InputRequestSpec {
+            signal_id: "inst-m5/root/wait".into(),
+            response_schema: Some(json!({ "decision": { "type": "string", "required": true } })),
+            metadata: json!({ "action_key": "review" }),
+            deadline: Some(past_deadline),
+            on_timeout: runtara_dsl::ActionTimeoutBehavior::Remind,
+        };
+        let registered = store.register_input(&owner, &spec).await.unwrap();
+        assert_eq!(registered.state, InputState::Open);
+        assert!(registered.reminded_at.is_none());
+
+        // Polling past deadline stamps reminded_at and keeps the request open for Remind.
+        let polled = store
+            .poll_input(&owner, &registered.request_id)
+            .await
+            .unwrap();
+        assert_eq!(polled.state, InputState::Open);
+        assert!(polled.reminded_at.is_some());
+        assert!(polled.open_at(Utc::now()));
+
+        // Accepting persists note and answered_by and replays idempotently.
+        let receipt = submit_input_with_context_and_note(
+            &store,
+            tenant,
+            instance,
+            &registered.request_id,
+            "op-m5-1",
+            &json!({ "decision": "approve" }),
+            None,
+            Some("  Checked invoice  "),
+            Some("usr_alice".into()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.note.as_deref(), Some("Checked invoice"));
+        assert_eq!(receipt.answered_by.as_deref(), Some("usr_alice"));
+
+        let by_id = store
+            .get_input_by_request_id(tenant, &registered.request_id)
+            .await
+            .unwrap();
+        assert!(matches!(by_id.state, InputState::Accepted { .. }));
+
+        // Batch receipt enforces request_hash on conflict.
+        let batch = InputBatchReceipt {
+            tenant_id: tenant.to_owned(),
+            operation_id: "batch-op-1".into(),
+            request_hash: "hash-a".into(),
+            response_json: json!({ "answered": [] }),
+            created_at: Utc::now(),
+        };
+        store.save_input_batch_receipt(&batch).await.unwrap();
+        let conflict = InputBatchReceipt {
+            request_hash: "hash-b".into(),
+            ..batch
+        };
+        assert!(matches!(
+            store.save_input_batch_receipt(&conflict).await,
+            Err(InputError::OperationConflict)
+        ));
     }
 }

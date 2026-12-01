@@ -70,7 +70,9 @@ impl Fixture {
                 is_default_file_storage BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 valid_until TIMESTAMPTZ DEFAULT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                space_id TEXT,
+                tags JSONB NOT NULL DEFAULT '[]'::jsonb
             )"#,
             r#"CREATE TABLE connection_defaults (
                 tenant_id VARCHAR(255) NOT NULL,
@@ -206,6 +208,7 @@ impl Fixture {
                 tenants,
                 ..OAuthOptions::default()
             },
+            host_hooks: None,
         }
     }
 }

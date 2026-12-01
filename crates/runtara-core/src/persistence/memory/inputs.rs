@@ -178,6 +178,7 @@ impl InputRequests for InMemoryPersistence {
             created_at: Utc::now(),
             state: InputState::Open,
             wake_pending: false,
+            reminded_at: None,
         };
         if !request.open_at(request.created_at) {
             request.close(InputClosure::Expired, request.created_at);
@@ -199,6 +200,51 @@ impl InputRequests for InMemoryPersistence {
             .get(&(instance.into(), request.into()))
             .cloned()
             .ok_or(InputError::NotFound)
+    }
+
+    async fn get_input_by_request_id(
+        &self,
+        tenant: &str,
+        request: &str,
+    ) -> InputResult<InputRequest> {
+        let store = self.store.lock().unwrap();
+        store
+            .input_requests
+            .values()
+            .filter(|r| r.tenant_id == tenant && r.request_id == request)
+            .max_by_key(|r| r.created_at)
+            .cloned()
+            .ok_or(InputError::NotFound)
+    }
+
+    async fn get_input_batch_receipt(
+        &self,
+        tenant: &str,
+        operation_id: &str,
+    ) -> InputResult<Option<InputBatchReceipt>> {
+        validate_operation_id(operation_id)?;
+        let store = self.store.lock().unwrap();
+        Ok(store
+            .input_batch_receipts
+            .get(&(tenant.to_owned(), operation_id.to_owned()))
+            .cloned())
+    }
+
+    async fn save_input_batch_receipt(
+        &self,
+        receipt: &InputBatchReceipt,
+    ) -> InputResult<InputBatchReceipt> {
+        validate_operation_id(&receipt.operation_id)?;
+        let mut store = self.store.lock().unwrap();
+        let key = (receipt.tenant_id.clone(), receipt.operation_id.clone());
+        if let Some(existing) = store.input_batch_receipts.get(&key) {
+            if existing.request_hash != receipt.request_hash {
+                return Err(InputError::OperationConflict);
+            }
+            return Ok(existing.clone());
+        }
+        store.input_batch_receipts.insert(key, receipt.clone());
+        Ok(receipt.clone())
     }
 
     async fn replay_input(
@@ -224,7 +270,13 @@ impl InputRequests for InMemoryPersistence {
             .ok_or(InputError::NotFound)?;
         let now = Utc::now();
         if r.spec.deadline.is_some_and(|deadline| deadline <= now) {
-            r.close(InputClosure::Expired, now);
+            if r.spec.on_timeout == runtara_dsl::ActionTimeoutBehavior::Remind {
+                if r.state == InputState::Open && r.reminded_at.is_none() {
+                    r.reminded_at = Some(now);
+                }
+            } else {
+                r.close(InputClosure::Expired, now);
+            }
         }
         Ok(r.clone())
     }
@@ -245,6 +297,9 @@ impl InputRequests for InMemoryPersistence {
             response.operation_id(),
             response.replay_identity(),
         )? {
+            if receipt.note.as_deref() != response.note() {
+                return Err(InputError::OperationConflict);
+            }
             return Ok(receipt);
         }
         if root.status.is_terminal() {
@@ -269,6 +324,8 @@ impl InputRequests for InMemoryPersistence {
             accepted_at: now,
             payload: response.payload().to_vec(),
             acceptance_context: response.acceptance_context().map(<[u8]>::to_vec),
+            note: response.note().map(str::to_owned),
+            answered_by: response.answered_by().map(str::to_owned),
         };
         let request = store.input_requests.get_mut(&key).unwrap();
         request.state = InputState::Accepted {
@@ -293,7 +350,8 @@ impl InputRequests for InMemoryPersistence {
             .ok_or(InputError::NotFound)?;
         let now = Utc::now();
         if reason != InputClosure::Expired
-            || r.spec.deadline.is_some_and(|deadline| deadline <= now)
+            || (r.spec.on_timeout != runtara_dsl::ActionTimeoutBehavior::Remind
+                && r.spec.deadline.is_some_and(|deadline| deadline <= now))
         {
             r.close(reason, now);
         }

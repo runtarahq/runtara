@@ -188,6 +188,7 @@ impl Fixture {
                     metadata: json!({"step_id": step, "step_name": "Approve",
                         "action_key": key, "context": {"order": 7}}),
                     deadline: None,
+                    on_timeout: Default::default(),
                 },
             )
             .await
@@ -604,6 +605,7 @@ async fn pending_signals_list_open_requests_and_cap_the_page() {
                     response_schema: Some(schema.clone()),
                     metadata: json!({"step_id": step}),
                     deadline: None,
+                    on_timeout: Default::default(),
                 },
             )
             .await
@@ -1201,6 +1203,7 @@ async fn send_signal_answers_once_per_operation() {
                     response_schema: None,
                     metadata: json!({"step_id": "approve", "action_key": "finance"}),
                     deadline: None,
+                    on_timeout: Default::default(),
                 },
             )
             .await
@@ -1289,15 +1292,37 @@ async fn public_pause_is_immediate_for_waiting_runs_and_resume_refuses_terminal_
     fx.wait_for_signal(&waiting, "approve", None, json!({}))
         .await;
     assert!(matches!(
-        pause_for(&runtime, &fx.tenant, &waiting).await.unwrap(),
+        pause_for(&runtime, &fx.tenant, &waiting, true)
+            .await
+            .unwrap(),
         PauseOutcome::Paused {
             effect: CommandEffect::Applied,
             ..
         }
     ));
     assert!(matches!(
-        pause_for(&runtime, &fx.tenant, &waiting).await.unwrap(),
+        pause_for(&runtime, &fx.tenant, &waiting, true)
+            .await
+            .unwrap(),
         PauseOutcome::AlreadyPaused
+    ));
+    // A launching (`Pending`) run is rejected by control (`allow_pending = false`),
+    // while the public API (`allow_pending = true`) requests a pause at its next checkpoint.
+    let pending = fx.run("pending", &fx.tenant).await;
+    assert!(matches!(
+        pause_for(&runtime, &fx.tenant, &pending, false)
+            .await
+            .unwrap(),
+        PauseOutcome::NotPausable { ref status } if status == "pending"
+    ));
+    assert!(matches!(
+        pause_for(&runtime, &fx.tenant, &pending, true)
+            .await
+            .unwrap(),
+        PauseOutcome::Paused {
+            ref previous_status,
+            effect: CommandEffect::Requested,
+        } if previous_status == "pending"
     ));
     // The public resume relaunches any suspended run.
     assert!(matches!(
@@ -1318,7 +1343,11 @@ async fn public_pause_is_immediate_for_waiting_runs_and_resume_refuses_terminal_
     }
     // Another tenant's run is not found.
     let foreign = fx.run("foreign", "another-tenant").await;
-    assert!(pause_for(&runtime, &fx.tenant, &foreign).await.is_err());
+    assert!(
+        pause_for(&runtime, &fx.tenant, &foreign, true)
+            .await
+            .is_err()
+    );
 }
 
 /// Every mutation attempt is audited, successes and refusals alike, without
@@ -1657,6 +1686,16 @@ async fn start_admits_children_that_get_query_and_lifecycle_follow() {
     assert_eq!(
         launched.instance.parent_instance_id.as_deref(),
         Some(parent.as_str())
+    );
+    // A launched (`Pending`) child run is also not pausable via ControlService
+    // until it is running or parked.
+    assert_eq!(
+        cx.control
+            .pause(&op("p_pending"), second.instance_id.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ControlErrorCode::NotPausable
     );
 
     // query(parent) merges both, pages by admission, and filters by state.

@@ -36,10 +36,11 @@ const DURABLE_KEY_V2_PREFIX: &str = "runtara:v2:";
 const DERIVED_KEY_SUFFIXES: [&str; 3] = ["::attempt::", "::retry_sleep::", "::retry::"];
 
 /// The identity of an operation-scoped call site, parsed from the canonical
-/// v2 Agent checkpoint key the compiler hands `scope.enter`. Frozen: the key is
-/// `runtara:v2:["agent", workflow, namespace, loop-path, [agent, capability, step]]`,
-/// so it differs per loop iteration and per embedding and is the same on every
-/// replay and retry of the same site.
+/// v2 Agent checkpoint key the compiler hands `scope.enter`. The key is
+/// `runtara:v2:["agent", workflow, namespace, loop-path, [scope, step]]`: the
+/// site's position, so it differs per loop iteration and per embedding and is
+/// the same on every replay and retry of the same site, and in a new version
+/// with the same step at the same place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationIdentity {
     /// The checkpoint key as entered.
@@ -48,8 +49,6 @@ pub struct OperationIdentity {
     pub op_hash: String,
     /// One-based attempt of the entering site.
     pub attempt: u32,
-    /// Agent id of the call site.
-    pub agent_id: String,
     /// Step id of the call site.
     pub step_id: String,
 }
@@ -95,21 +94,21 @@ pub fn parse_agent_operation_key(key: &str, attempt: u32) -> Result<OperationIde
     if parts[0].as_str() != Some("agent") {
         return Err("only Agent call sites are operations".into());
     }
-    let site: Vec<&str> = parts[4]
-        .as_array()
-        .map(|site| site.iter().filter_map(serde_json::Value::as_str).collect())
-        .unwrap_or_default();
-    let [agent_id, _capability_id, step_id] = site[..] else {
-        return Err("an Agent operation key names its agent, capability and step".into());
+    let site = parts[4].as_array().map(Vec::as_slice).unwrap_or_default();
+    let [
+        serde_json::Value::Array(_),
+        serde_json::Value::String(step_id),
+    ] = site
+    else {
+        return Err("an Agent operation key names its position: its graph and step".into());
     };
-    if agent_id.is_empty() || step_id.is_empty() {
-        return Err("an Agent operation key names its agent, capability and step".into());
+    if step_id.is_empty() {
+        return Err("an Agent operation key names its position: its graph and step".into());
     }
     Ok(OperationIdentity {
         key: key.to_owned(),
         op_hash: operation_hash(key),
         attempt,
-        agent_id: agent_id.to_owned(),
         step_id: step_id.to_owned(),
     })
 }
@@ -126,24 +125,17 @@ mod tests {
     fn key(workflow: &str, loop_path: serde_json::Value, step: &str) -> String {
         format!(
             "runtara:v2:{}",
-            serde_json::json!([
-                "agent",
-                workflow,
-                [],
-                loop_path,
-                ["control", "cancel", step]
-            ])
+            serde_json::json!(["agent", workflow, [], loop_path, [[], step]])
         )
     }
 
     #[test]
-    fn agent_keys_parse_into_the_frozen_identity() {
+    fn agent_keys_parse_into_their_position() {
         let root = key("wf", serde_json::json!([]), "stop-child");
         let identity = parse_agent_operation_key(&root, 2).unwrap();
         assert_eq!(identity.key, root);
         assert_eq!(identity.op_hash, operation_hash(&root));
         assert_eq!(identity.attempt, 2);
-        assert_eq!(identity.agent_id, "control");
         assert_eq!(identity.step_id, "stop-child");
         // Each iteration is its own operation.
         let iteration = key(
@@ -162,7 +154,7 @@ mod tests {
         let root = key("wf", serde_json::json!([]), "stop-child");
         let delay = format!(
             "runtara:v2:{}",
-            serde_json::json!(["delay", "wf", [], [], ["wait"]])
+            serde_json::json!(["delay", "wf", [], [], [[], "wait"]])
         );
         let spaced = root.replace(",", ", ");
         let refused = [
@@ -173,7 +165,8 @@ mod tests {
             format!("{root}::attempt::2"),
             format!("{root}::retry_sleep::1"),
             format!("{root}::retry::3"),
-            "runtara:v2:[\"agent\",\"wf\",[],[],[\"control\",\"cancel\"]]".into(),
+            "runtara:v2:[\"agent\",\"wf\",[],[],[\"control\",\"cancel\",\"stop-child\"]]".into(),
+            "runtara:v2:[\"agent\",\"wf\",[],[],[[],\"\"]]".into(),
             format!("runtara:v2:{}", "x".repeat(MAX_OPERATION_KEY_BYTES)),
         ];
         for key in refused {

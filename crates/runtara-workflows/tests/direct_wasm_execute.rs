@@ -53,6 +53,12 @@ fn store_checkpoint(checkpoints: &mut HashMap<String, Vec<u8>>, id: String, stat
 
 // Independent description of the persisted v2 key contract (not a production
 // helper): fixtures that preload checkpoints must name the actual artifact key.
+//
+// Fixtures name a key by its kind and the step (with any sub-positions) in the order the
+// stdlib once wrote them; the key's parts are the step's position: the graph it is in, derived
+// here as the stdlib does (an embedded child's embed graph, then one nested graph per
+// enclosing loop; another workflow's child starts at its root), then the step and its
+// sub-positions. What a step calls is never in a key.
 fn expected_key(
     kind: &str,
     workflow: &str,
@@ -60,10 +66,104 @@ fn expected_key(
     loops: Value,
     namespace: Value,
 ) -> String {
+    let frames_in = namespace.as_array().cloned().unwrap_or_default();
+    let mut frames = Vec::new();
+    // The graph the current level starts in: an embedded child (the same workflow, compiled
+    // into its caller) runs in its call's embed graph; another workflow starts at its root.
+    let mut base: Vec<Value> = Vec::new();
+    for (i, frame) in frames_in.iter().enumerate() {
+        let mut frame = frame.clone();
+        let mut next_base = Vec::new();
+        if let Some(fields) = frame.as_array_mut()
+            && fields.len() == 4
+        {
+            let frame_kind = fields[0].as_str().unwrap_or_default().to_string();
+            let mut frame_scope = base.clone();
+            frame_scope.extend(graph_of(&fields[2]));
+            let site = position_of(&frame_kind, fields[3].clone(), frame_scope);
+            let inner_workflow = frames_in
+                .get(i + 1)
+                .and_then(|f| f.get(1))
+                .and_then(Value::as_str)
+                .unwrap_or(workflow);
+            if frame_kind == "child" && fields[1].as_str() == Some(inner_workflow) {
+                next_base = vec![serde_json::json!(["embedWorkflow", site[1].clone()])];
+            }
+            fields[3] = Value::Array(site);
+        }
+        base = next_base;
+        frames.push(frame);
+    }
+    let mut scope = base;
+    scope.extend(graph_of(&loops));
+    let (kind, parts) = rename_kind(kind, &parts);
+    let parts = Value::Array(position_of(&kind, parts, scope));
     format!(
         "runtara:v2:{}",
-        serde_json::json!([kind, workflow, namespace, loops, parts])
+        serde_json::json!([kind, workflow, frames, loops, parts])
     )
+}
+
+/// The nested graphs enclosing loops open: one per loop.
+fn graph_of(loops: &Value) -> Vec<Value> {
+    loops
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let [kind, step, _] = l.as_array()?.as_slice() else {
+                return None;
+            };
+            let role = if kind == "Split" {
+                "split.subgraph"
+            } else {
+                "while.subgraph"
+            };
+            Some(serde_json::json!([role, step]))
+        })
+        .collect()
+}
+
+/// A deadline row's kind names its owner's type, which its parts once held.
+fn rename_kind(kind: &str, parts: &Value) -> (String, Value) {
+    let p = parts.as_array().cloned().unwrap_or_default();
+    match (kind, p.as_slice()) {
+        ("loop-deadline" | "loop-complete", [Value::String(owner), _, step]) => {
+            let side = if kind == "loop-deadline" {
+                "deadline"
+            } else {
+                "complete"
+            };
+            let owner = if owner == "Split" { "split" } else { "while" };
+            (format!("{owner}-{side}"), serde_json::json!([step]))
+        }
+        ("agent-deadline" | "embed-deadline", [_, _, step]) => {
+            (kind.to_string(), serde_json::json!([step]))
+        }
+        _ => (kind.to_string(), parts.clone()),
+    }
+}
+
+/// `[scope, step, ...]` from parts in the stdlib's old order.
+fn position_of(kind: &str, parts: Value, scope: Vec<Value>) -> Vec<Value> {
+    let p = parts.as_array().cloned().unwrap_or_default();
+    let rest: Vec<Value> = match (kind, p.as_slice()) {
+        ("agent", [_, _, step]) => vec![step.clone()],
+        ("wait", [instance, step]) => vec![step.clone(), instance.clone()],
+        ("wait_tool", [instance, step, label, counter]) => {
+            vec![
+                step.clone(),
+                instance.clone(),
+                label.clone(),
+                counter.clone(),
+            ]
+        }
+        ("agent-aux", [step, _, capability]) => vec![step.clone(), capability.clone()],
+        _ => p,
+    };
+    let mut out = vec![Value::Array(scope)];
+    out.extend(rest);
+    out
 }
 
 fn root_key(kind: &str, workflow: &str, parts: Value) -> String {
@@ -118,7 +218,7 @@ const AGENT_CACHED_REPLAY: &str = r#"{
       "stepType": "Agent",
       "id": "agent",
       "name": "Return Cached Value",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {
@@ -224,7 +324,7 @@ const SINGLE_AGENT_NO_FINISH: &str = r#"{
       "stepType": "Agent",
       "id": "agent",
       "name": "Random Double",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "random-double",
       "maxRetries": 1,
       "retryDelay": 1000
@@ -246,7 +346,7 @@ const AGENT_CHAIN_NO_FINISH: &str = r#"{
       "stepType": "Agent",
       "id": "first",
       "name": "Random Double",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "random-double",
       "maxRetries": 1,
       "retryDelay": 1000
@@ -255,7 +355,7 @@ const AGENT_CHAIN_NO_FINISH: &str = r#"{
       "stepType": "Agent",
       "id": "second",
       "name": "Random Double Again",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "random-double",
       "maxRetries": 1,
       "retryDelay": 1000
@@ -278,22 +378,22 @@ const FANOUT_DIAMOND_NO_FINISH: &str = r#"{
   "steps": {
     "start": {
       "stepType": "Agent", "id": "start", "name": "Start",
-      "agentId": "utils", "capabilityId": "random-double",
+      "agentId": "testkit", "capabilityId": "random-double",
       "maxRetries": 0, "retryDelay": 1000
     },
     "left": {
       "stepType": "Agent", "id": "left", "name": "Left",
-      "agentId": "utils", "capabilityId": "random-double",
+      "agentId": "testkit", "capabilityId": "random-double",
       "maxRetries": 0, "retryDelay": 1000
     },
     "right": {
       "stepType": "Agent", "id": "right", "name": "Right",
-      "agentId": "utils", "capabilityId": "random-double",
+      "agentId": "testkit", "capabilityId": "random-double",
       "maxRetries": 0, "retryDelay": 1000
     },
     "join": {
       "stepType": "Agent", "id": "join", "name": "Join",
-      "agentId": "utils", "capabilityId": "random-double",
+      "agentId": "testkit", "capabilityId": "random-double",
       "maxRetries": 0, "retryDelay": 1000
     }
   },
@@ -331,31 +431,31 @@ const FANOUT_CROSS_BRANCH_REFERENCE: &str = r#"{
     },
     "hit": {
       "stepType": "Agent", "id": "hit", "name": "Hit",
-      "agentId": "utils", "capabilityId": "return-input",
+      "agentId": "testkit", "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {"value": {"valueType": "immediate", "value": "H"}}
     },
     "gate": {
       "stepType": "Agent", "id": "gate", "name": "Gate",
-      "agentId": "utils", "capabilityId": "return-input",
+      "agentId": "testkit", "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {"value": {"valueType": "immediate", "value": "G"}}
     },
     "left": {
       "stepType": "Agent", "id": "left", "name": "Left",
-      "agentId": "utils", "capabilityId": "return-input",
+      "agentId": "testkit", "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {"value": {"valueType": "immediate", "value": "L"}}
     },
     "right": {
       "stepType": "Agent", "id": "right", "name": "Right",
-      "agentId": "utils", "capabilityId": "return-input",
+      "agentId": "testkit", "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {"value": {"valueType": "immediate", "value": "R"}}
     },
     "after_left": {
       "stepType": "Agent", "id": "after_left", "name": "After Left",
-      "agentId": "utils", "capabilityId": "return-input",
+      "agentId": "testkit", "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {"value": {"valueType": "reference", "value": "steps.right.outputs"}}
     },
@@ -2741,7 +2841,7 @@ fn direct_wasm_execute_breakpoint_summarises_large_scope_values() {
                 "stepType": "Agent",
                 "id": "agent",
                 "name": "Return Input",
-                "agentId": "utils",
+                "agentId": "testkit",
                 "capabilityId": "return-input",
                 "maxRetries": 0,
                 "inputMapping": {
@@ -2837,7 +2937,7 @@ fn direct_wasm_execute_agent_input_mapping_failure_records_step_error() {
       "executionPlan": [{"fromStep":"echo","toStep":"finish"}],
       "steps": {
         "echo": {"id":"echo","stepType":"Agent","name":"Echo",
-          "agentId":"utils","capabilityId":"return-input","inputMapping":{
+          "agentId":"testkit","capabilityId":"return-input","inputMapping":{
             "value": {"valueType":"template","value":"{{ data.missing.deep }}"}
           }},
         "finish": {"id":"finish","stepType":"Finish","inputMapping":{
@@ -3964,7 +4064,7 @@ fn ai_agent_tool_loop_graph_json() -> String {
           "provider":{"valueType":"immediate","value":"openai"},
           "model":{"valueType":"immediate","value":"gpt-4o"}}},
         "echo_tool": {"id":"echo_tool","stepType":"Agent","name":"echo",
-          "agentId":"utils","capabilityId":"return-input","inputMapping":{}},
+          "agentId":"testkit","capabilityId":"return-input","inputMapping":{}},
         "finish": {"id":"finish","stepType":"Finish","inputMapping":{
           "answer": {"valueType":"reference","value":"steps.ai.outputs.response"}
         }}
@@ -4011,7 +4111,7 @@ fn direct_wasm_execute_ai_embed_tool_in_an_embedded_child_keeps_its_context() {
                 "model": {"valueType": "immediate", "value": "gpt-4o"}}},
             "tool": {"id": "tool", "stepType": "EmbedWorkflow", "name": "lookup",
                 "childWorkflowId": "tool-child", "childVersion": "latest", "inputMapping": {}},
-            "after": {"id": "after", "stepType": "Agent", "agentId": "utils",
+            "after": {"id": "after", "stepType": "Agent", "agentId": "testkit",
                 "capabilityId": "return-input", "inputMapping": {
                     "value": {"valueType": "reference", "value": "variables.who"}}},
             "done": {"id": "done", "stepType": "Finish", "inputMapping": {
@@ -4029,7 +4129,7 @@ fn direct_wasm_execute_ai_embed_tool_in_an_embedded_child_keeps_its_context() {
         "entryPoint": "leaf",
         "executionPlan": [{"fromStep": "leaf", "toStep": "done"}],
         "steps": {
-            "leaf": {"id": "leaf", "stepType": "Agent", "agentId": "utils",
+            "leaf": {"id": "leaf", "stepType": "Agent", "agentId": "testkit",
                 "capabilityId": "return-input", "inputMapping": {
                     "value": {"valueType": "reference", "value": "variables.who"}}},
             "done": {"id": "done", "stepType": "Finish", "inputMapping": {
@@ -4537,7 +4637,7 @@ fn ai_agent_tool_only_no_next_graph_json() -> String {
           "provider":{"valueType":"immediate","value":"openai"},
           "model":{"valueType":"immediate","value":"gpt-4o"}}},
         "echo_tool": {"id":"echo_tool","stepType":"Agent","name":"echo",
-          "agentId":"utils","capabilityId":"return-input","inputMapping":{}}
+          "agentId":"testkit","capabilityId":"return-input","inputMapping":{}}
       }
     }"##
     .to_string()
@@ -5075,7 +5175,7 @@ fn ai_agent_tool_loop_durable_graph_json(durable: bool) -> String {
           "provider":{{"valueType":"immediate","value":"openai"}},
           "model":{{"valueType":"immediate","value":"gpt-4o"}}}}}},
         "echo_tool": {{"id":"echo_tool","stepType":"Agent","name":"echo",
-          "agentId":"utils","capabilityId":"return-input","inputMapping":{{}}}},
+          "agentId":"testkit","capabilityId":"return-input","inputMapping":{{}}}},
         "finish": {{"id":"finish","stepType":"Finish","inputMapping":{{
           "answer": {{"valueType":"reference","value":"steps.ai.outputs.response"}}
         }}}}
@@ -5970,10 +6070,8 @@ fn direct_wasm_execute_wait_delay_finish_resumes_after_drain() {
         deadline_ids
     );
     assert!(
-        deadline_ids
-            .iter()
-            .any(|id| key_fields(id)[0] == "delay"
-                && key_fields(id)[4] == serde_json::json!(["delay"])),
+        deadline_ids.iter().any(|id| key_fields(id)[0] == "delay"
+            && key_fields(id)[4] == serde_json::json!([[], "delay"])),
         "one deadline must be keyed by the durable Delay, got: {:?}",
         deadline_ids
     );
@@ -6103,7 +6201,7 @@ fn direct_wasm_execute_durable_agent_invokes_and_saves_checkpoint() {
     let checkpoint_id = root_key(
         "agent",
         workflow_id,
-        serde_json::json!(["utils", "return-input", "agent"]),
+        serde_json::json!(["testkit", "return-input", "agent"]),
     );
 
     let result = run_direct_workflow_with_events(
@@ -6156,7 +6254,7 @@ fn direct_wasm_execute_agent_round_trips_floats_exactly() {
         root_key(
             "agent",
             workflow_id,
-            serde_json::json!(["utils", "return-input", "agent"]),
+            serde_json::json!(["testkit", "return-input", "agent"]),
         )
     );
     assert_eq!(String::from_utf8_lossy(&save.state), exact);
@@ -6279,7 +6377,7 @@ fn direct_wasm_execute_durable_agent_uses_cached_checkpoint() {
     let checkpoint_id = root_key(
         "agent",
         workflow_id,
-        serde_json::json!(["utils", "return-input", "agent"]),
+        serde_json::json!(["testkit", "return-input", "agent"]),
     );
 
     let captured = run_direct_workflow_capture_with_preloaded_checkpoints(
@@ -8356,7 +8454,7 @@ fn embed_in_embed_graphs() -> (
         "steps": {
             "mid": {"stepType": "EmbedWorkflow", "id": "mid", "childWorkflowId": "inner",
                 "childVersion": "latest", "inputMapping": {}},
-            "after": {"stepType": "Agent", "id": "after", "agentId": "utils",
+            "after": {"stepType": "Agent", "id": "after", "agentId": "testkit",
                 "capabilityId": "return-input", "inputMapping": {
                     "value": {"valueType": "reference", "value": "variables.who"}}},
             "done": {"stepType": "Finish", "id": "done", "inputMapping": {
@@ -8377,7 +8475,7 @@ fn embed_in_embed_graphs() -> (
     let inner = serde_json::from_value(serde_json::json!({
         "name": "Inner",
         "steps": {
-            "leaf": {"stepType": "Agent", "id": "leaf", "agentId": "utils",
+            "leaf": {"stepType": "Agent", "id": "leaf", "agentId": "testkit",
                 "capabilityId": "return-input", "inputMapping": {
                     "value": {"valueType": "reference", "value": "variables.who"}}},
             "done": {"stepType": "Finish", "id": "done", "inputMapping": {
@@ -8457,7 +8555,7 @@ fn direct_wasm_execute_embed_in_embed_keeps_the_middle_childs_context() {
         let after = expected_key(
             "agent",
             "embed-nest",
-            serde_json::json!(["utils", "return-input", "after"]),
+            serde_json::json!(["testkit", "return-input", "after"]),
             serde_json::json!([]),
             serde_json::json!([["child", "embed-nest", [], ["call"]]]),
         );
@@ -8532,7 +8630,7 @@ const DURABLE_WHILE: &str = r#"{
       "subgraph": {
         "name": "Poll once", "entryPoint": "r",
         "steps": {
-          "r": {"stepType": "Agent", "id": "r", "agentId": "utils",
+          "r": {"stepType": "Agent", "id": "r", "agentId": "testkit",
             "capabilityId": "random-double", "inputMapping": {}},
           "done": {"stepType": "Finish", "id": "done", "inputMapping": {
             "value": {"valueType": "reference", "value": "steps.r.outputs"}}}
@@ -13122,7 +13220,7 @@ fn parallel_http_branches_graph(url: &str, durable: bool) -> String {
             "start": {{
                 "stepType": "Agent",
                 "id": "start",
-                "agentId": "utils",
+                "agentId": "testkit",
                 "capabilityId": "get-current-iso-datetime",
                 "maxRetries": 0,
                 "inputMapping": {{}}
@@ -13193,7 +13291,7 @@ fn parallel_http_chain_branches_graph(url: &str) -> String {
         "durable": false,
         "steps": {{
             "start": {{
-                "stepType": "Agent", "id": "start", "agentId": "utils",
+                "stepType": "Agent", "id": "start", "agentId": "testkit",
                 "capabilityId": "get-current-iso-datetime", "maxRetries": 0, "inputMapping": {{}}
             }},
             {b1}, {b2}, {c1}, {c2},
@@ -13486,12 +13584,12 @@ fn direct_wasm_execute_parallel_branches_with_sync_log_step() {
         "name": "Parallel Branches With Sync Step",
         "durable": false,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
-            "b1": {"stepType":"Agent","id":"b1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"B1"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "b1": {"stepType":"Agent","id":"b1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"B1"}}},
             "blog": {"stepType":"Log","id":"blog","name":"branch log","level":"info","message":"in branch b"},
-            "b2": {"stepType":"Agent","id":"b2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"B2"}}},
-            "c1": {"stepType":"Agent","id":"c1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
-            "c2": {"stepType":"Agent","id":"c2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
+            "b2": {"stepType":"Agent","id":"b2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"B2"}}},
+            "c1": {"stepType":"Agent","id":"c1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
+            "c2": {"stepType":"Agent","id":"c2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b":{"valueType":"reference","value":"steps.b2.outputs"},"c":{"valueType":"reference","value":"steps.c2.outputs"}}}
         },
         "entryPoint": "start",
@@ -13538,13 +13636,13 @@ fn direct_wasm_execute_parallel_branches_with_inbranch_conditional() {
         "name": "Parallel Branches With Conditional",
         "durable": false,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
             "bcond": {"stepType":"Conditional","id":"bcond","condition":{"type":"operation","op":"EQ","arguments":[{"value":"x","valueType":"immediate"},{"value":"x","valueType":"immediate"}]}},
-            "bt": {"stepType":"Agent","id":"bt","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"TOOK_TRUE"}}},
-            "bf": {"stepType":"Agent","id":"bf","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"TOOK_FALSE"}}},
-            "bmerge": {"stepType":"Agent","id":"bmerge","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.bt.outputs"}}},
-            "c1": {"stepType":"Agent","id":"c1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
-            "c2": {"stepType":"Agent","id":"c2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
+            "bt": {"stepType":"Agent","id":"bt","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"TOOK_TRUE"}}},
+            "bf": {"stepType":"Agent","id":"bf","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"TOOK_FALSE"}}},
+            "bmerge": {"stepType":"Agent","id":"bmerge","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.bt.outputs"}}},
+            "c1": {"stepType":"Agent","id":"c1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
+            "c2": {"stepType":"Agent","id":"c2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b":{"valueType":"reference","value":"steps.bmerge.outputs"},"c":{"valueType":"reference","value":"steps.c2.outputs"}}}
         },
         "entryPoint": "start",
@@ -13592,16 +13690,16 @@ fn direct_wasm_execute_parallel_branches_with_inbranch_while() {
         "name": "Parallel Branches With While",
         "durable": false,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
             "bloop": {
                 "stepType":"While","id":"bloop","name":"loop",
                 "condition":{"type":"operation","op":"LT","arguments":[{"valueType":"reference","value":"loop.index"},{"valueType":"immediate","value":2}]},
                 "subgraph":{"name":"iter","entryPoint":"iterfin","steps":{"iterfin":{"stepType":"Finish","id":"iterfin","inputMapping":{"n":{"valueType":"immediate","value":5}}}},"executionPlan":[]},
                 "config":{"maxIterations":10}
             },
-            "bafter": {"stepType":"Agent","id":"bafter","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"AFTER_LOOP"}}},
-            "c1": {"stepType":"Agent","id":"c1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
-            "c2": {"stepType":"Agent","id":"c2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
+            "bafter": {"stepType":"Agent","id":"bafter","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"AFTER_LOOP"}}},
+            "c1": {"stepType":"Agent","id":"c1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
+            "c2": {"stepType":"Agent","id":"c2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b":{"valueType":"reference","value":"steps.bafter.outputs"},"c":{"valueType":"reference","value":"steps.c2.outputs"}}}
         },
         "entryPoint": "start",
@@ -13650,11 +13748,11 @@ fn direct_wasm_execute_parallel_branches_with_inbranch_wait() {
         "name": "Parallel Branches With Wait",
         "durable": true,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
             "bwait": {"stepType":"WaitForSignal","id":"bwait","name":"Approval","pollIntervalMs":0,"responseSchema":{"approved":{"type":"boolean","required":true}}},
-            "bafter": {"stepType":"Agent","id":"bafter","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.bwait.outputs.approved"}}},
-            "c1": {"stepType":"Agent","id":"c1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
-            "c2": {"stepType":"Agent","id":"c2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
+            "bafter": {"stepType":"Agent","id":"bafter","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.bwait.outputs.approved"}}},
+            "c1": {"stepType":"Agent","id":"c1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
+            "c2": {"stepType":"Agent","id":"c2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b":{"valueType":"reference","value":"steps.bafter.outputs"},"c":{"valueType":"reference","value":"steps.c2.outputs"}}}
         },
         "entryPoint": "start",
@@ -13734,7 +13832,7 @@ fn direct_wasm_execute_parallel_branches_with_inbranch_while_delay() {
         "name": "Parallel Branches With While+Delay",
         "durable": true,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
             "bloop": {
                 "stepType":"While","id":"bloop","name":"loop",
                 "condition":{"type":"operation","op":"LT","arguments":[{"valueType":"reference","value":"loop.index"},{"valueType":"immediate","value":2}]},
@@ -13744,9 +13842,9 @@ fn direct_wasm_execute_parallel_branches_with_inbranch_while_delay() {
                 },"executionPlan":[{"fromStep":"idelay","toStep":"iterfin"}]},
                 "config":{"maxIterations":10}
             },
-            "bafter": {"stepType":"Agent","id":"bafter","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"AFTER_LOOP"}}},
-            "c1": {"stepType":"Agent","id":"c1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
-            "c2": {"stepType":"Agent","id":"c2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
+            "bafter": {"stepType":"Agent","id":"bafter","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"AFTER_LOOP"}}},
+            "c1": {"stepType":"Agent","id":"c1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
+            "c2": {"stepType":"Agent","id":"c2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C2"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b":{"valueType":"reference","value":"steps.bafter.outputs"},"c":{"valueType":"reference","value":"steps.c2.outputs"}}}
         },
         "entryPoint": "start",
@@ -13793,11 +13891,11 @@ fn direct_wasm_execute_parallel_branches_scheduler_unbalanced_chains() {
         "name": "Parallel Branches Scheduler Unbalanced",
         "durable": false,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
-            "a1": {"stepType":"Agent","id":"a1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"A1"}}},
-            "a2": {"stepType":"Agent","id":"a2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.a1.outputs"}}},
-            "a3": {"stepType":"Agent","id":"a3","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"A3"}}},
-            "b1": {"stepType":"Agent","id":"b1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"B1"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "a1": {"stepType":"Agent","id":"a1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"A1"}}},
+            "a2": {"stepType":"Agent","id":"a2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.a1.outputs"}}},
+            "a3": {"stepType":"Agent","id":"a3","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"A3"}}},
+            "b1": {"stepType":"Agent","id":"b1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"B1"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"a":{"valueType":"reference","value":"steps.a3.outputs"},"b":{"valueType":"reference","value":"steps.b1.outputs"}}}
         },
         "entryPoint": "start",
@@ -13845,12 +13943,12 @@ fn direct_wasm_execute_parallel_branches_sibling_completes_before_wait() {
         "name": "Sibling Completes Before Wait",
         "durable": true,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"go"}}},
             "bwait": {"stepType":"WaitForSignal","id":"bwait","name":"Approval","pollIntervalMs":50,"timeoutMs":{"valueType":"immediate","value":250}},
-            "bafter": {"stepType":"Agent","id":"bafter","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"AFTER"}}},
-            "c1": {"stepType":"Agent","id":"c1","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
-            "c2": {"stepType":"Agent","id":"c2","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.c1.outputs"}}},
-            "c3": {"stepType":"Agent","id":"c3","agentId":"utils","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C3"}}},
+            "bafter": {"stepType":"Agent","id":"bafter","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"AFTER"}}},
+            "c1": {"stepType":"Agent","id":"c1","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C1"}}},
+            "c2": {"stepType":"Agent","id":"c2","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"reference","value":"steps.c1.outputs"}}},
+            "c3": {"stepType":"Agent","id":"c3","agentId":"testkit","capabilityId":"return-input","maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":"C3"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b":{"valueType":"reference","value":"steps.bafter.outputs"},"c":{"valueType":"reference","value":"steps.c3.outputs"}}}
         },
         "entryPoint": "start",
@@ -14032,7 +14130,7 @@ fn direct_wasm_execute_breakpoint_in_parallel_branch_fires_and_resumes() {
         "name": "Breakpoint In Parallel Branch",
         "durable": true,
         "steps": {
-            "start": {"stepType":"Agent","id":"start","agentId":"utils","capabilityId":"get-current-iso-datetime","maxRetries":0,"inputMapping":{}},
+            "start": {"stepType":"Agent","id":"start","agentId":"testkit","capabilityId":"get-current-iso-datetime","maxRetries":0,"inputMapping":{}},
             "b": {"stepType":"Agent","id":"b","agentId":"http","capabilityId":"http-request","maxRetries":0,"breakpoint":true,"inputMapping":{"method":{"valueType":"immediate","value":"GET"},"url":{"valueType":"immediate","value":"http://slow.invalid/slow-item"}}},
             "c": {"stepType":"Agent","id":"c","agentId":"http","capabilityId":"http-request","maxRetries":0,"inputMapping":{"method":{"valueType":"immediate","value":"GET"},"url":{"valueType":"immediate","value":"http://slow.invalid/slow-item"}}},
             "finish": {"stepType":"Finish","id":"finish","inputMapping":{"b_status":{"valueType":"reference","value":"steps.b.outputs.status_code"},"c_status":{"valueType":"reference","value":"steps.c.outputs.status_code"}}}
@@ -14072,7 +14170,7 @@ fn direct_wasm_execute_breakpoint_in_parallel_branch_fires_and_resumes() {
         run1.checkpoints
             .iter()
             .any(|c| key_fields(&c.checkpoint_id)[0] == "breakpoint"
-                && key_fields(&c.checkpoint_id)[4] == serde_json::json!(["b"])),
+                && key_fields(&c.checkpoint_id)[4] == serde_json::json!([[], "b"])),
         "run 1 must write the breakpoint checkpoint for `b`: {cp_ids:?}"
     );
     // The sibling `c` ran in parallel and checkpointed BEFORE the suspend...
@@ -14080,8 +14178,7 @@ fn direct_wasm_execute_breakpoint_in_parallel_branch_fires_and_resumes() {
         run1.checkpoints
             .iter()
             .any(|c| key_fields(&c.checkpoint_id)[0] == "agent"
-                && key_fields(&c.checkpoint_id)[4][1] == "http-request"
-                && key_fields(&c.checkpoint_id)[4][2] == "c"
+                && key_fields(&c.checkpoint_id)[4][1] == "c"
                 && !c.state.is_empty()),
         "sibling branch `c` must complete + checkpoint before the breakpoint suspend: {cp_ids:?}"
     );
@@ -14097,8 +14194,7 @@ fn direct_wasm_execute_breakpoint_in_parallel_branch_fires_and_resumes() {
             .checkpoints
             .iter()
             .any(|c| key_fields(&c.checkpoint_id)[0] == "agent"
-                && key_fields(&c.checkpoint_id)[4][1] == "http-request"
-                && key_fields(&c.checkpoint_id)[4][2] == "b"
+                && key_fields(&c.checkpoint_id)[4][1] == "b"
                 && !c.state.is_empty()),
         "`b`'s invoke must NOT have run before the breakpoint suspend: {cp_ids:?}"
     );
@@ -16025,4 +16121,238 @@ fn direct_wasm_execute_on_error_inside_an_on_error_handler_routes() {
     let output = result.output_json.expect("inner handler output");
     assert_eq!(output["stage"], "inner handler", "{output}");
     assert_eq!(output["failed"], "recover", "{output}");
+}
+
+/// `wf/now`, `wf/random-uuid` and `wf/rand-int` record their value once: a run
+/// that parks on a one-hour `wf/delay` and is relaunched with the clock moved
+/// an hour on sees the values the first launch recorded, not fresh ones, and
+/// each journal key is written exactly once across both launches.
+#[test]
+fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
+    let components_dir = direct_e2e_components_dir();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let source = r#"(ns demo.journal-replay
+  (:require [runtara.core :as wf]))
+
+(defn run [_]
+  (let [t (wf/now)
+        id (wf/random-uuid)
+        die (wf/rand-int 1000)
+        _ (wf/delay 3600000 {:id "pause"})
+        later (wf/now)]
+    {:t t :id id :die die :later later}))"#;
+    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+        source,
+        &HashMap::new(),
+        runtara_workflows::lisp_compile::LispCompileOptions {
+            output_dir: temp.path().join("build"),
+            runtime_components_dir: components_dir.clone(),
+            agents_dirs: Vec::new(),
+            workflow_id: "journal-replay".to_string(),
+            tenant_id: "direct-wasm-execute".to_string(),
+            version: 1,
+            track_events: false,
+            stdlib: None,
+        },
+    )
+    .expect("journal workflow compiles");
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let legs = drive_wake_scheduler(
+        &compiled.binary_path,
+        host.clone(),
+        b"{}".to_vec(),
+        2,
+        |_, _, _| {},
+    );
+    assert_eq!(
+        legs.len(),
+        2,
+        "one park on the delay, then one completing relaunch"
+    );
+    let output: Value = serde_json::from_slice(legs[1].output()).expect("output is JSON");
+
+    let t = output["t"].as_i64().expect("t is epoch ms");
+    let later = output["later"].as_i64().expect("later is epoch ms");
+    assert!(
+        later - t >= 3_600_000,
+        "`t` must be the value recorded before the park, not re-read after the \
+         clock moved an hour: t={t} later={later}"
+    );
+    let id = output["id"].as_str().expect("id is a string");
+    assert_eq!(id.len(), 36, "{id}");
+    assert_eq!(&id[14..15], "4", "a v4 UUID: {id}");
+    let die = output["die"].as_i64().expect("die is an integer");
+    assert!((0..1000).contains(&die), "{die}");
+
+    let written = host.written.lock().unwrap().clone();
+    let is_journal = |key: &str| key.starts_with("runtara:v2:[\"journal\"");
+    let journal: Vec<&String> = written.iter().filter(|id| is_journal(id)).collect();
+    assert_eq!(
+        journal.len(),
+        4,
+        "four journal steps, each recorded once across both launches: {written:?}"
+    );
+    let mut unique = journal.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        4,
+        "no journal key re-recorded on replay: {journal:?}"
+    );
+    let checkpoints = host.checkpoints.lock().unwrap();
+    assert!(
+        checkpoints
+            .iter()
+            .any(|(key, value)| is_journal(key) && value.as_slice() == t.to_string().as_bytes()),
+        "the clock reading is checkpointed as its JSON number"
+    );
+}
+
+/// A Split or While body reads the enclosing `let` bindings — a journaled
+/// `wf/now` and a field of the input — as the values they had in the parent
+/// scope, not as references resolved in the body's own nested scope (where
+/// they used to read `nil`).
+#[test]
+fn direct_wasm_execute_lisp_loop_bodies_see_enclosing_bindings() {
+    let components_dir = direct_e2e_components_dir();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let source = r#"(ns demo.captures
+  (:require [runtara.core :as wf]))
+
+(defn run [data]
+  (let [t (wf/now)
+        label (:label data)
+        each (map-indexed (fn [idx item]
+                            (let [_ (wf/log :info "item")]
+                              {:t t :label label :item item}))
+                          [1 2])
+        loops (loop [prev nil idx 0]
+                (let [_ (wf/log :info "tick")]
+                  (if (< idx 2) (recur (conj (or prev []) [t label idx]) (inc idx)) prev)))]
+    {:t t :each each :loops loops}))"#;
+    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+        source,
+        &HashMap::new(),
+        runtara_workflows::lisp_compile::LispCompileOptions {
+            output_dir: temp.path().join("build"),
+            runtime_components_dir: components_dir.clone(),
+            agents_dirs: Vec::new(),
+            workflow_id: "captures".to_string(),
+            tenant_id: "direct-wasm-execute".to_string(),
+            version: 1,
+            track_events: false,
+            stdlib: None,
+        },
+    )
+    .expect("capture workflow compiles");
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let exit = run_invoke_once(&compiled.binary_path, host, br#"{"label":"L"}"#.to_vec());
+    let runtara_component_host::InvokeExit::Completed(output) = exit else {
+        panic!("expected a completed run, got {exit:?}");
+    };
+    let output: Value = serde_json::from_slice(&output).expect("output is JSON");
+    let t = output["t"].clone();
+    assert!(t.is_i64(), "{output}");
+    assert_eq!(
+        output["each"],
+        serde_json::json!([
+            {"t": t, "label": "L", "item": 1},
+            {"t": t, "label": "L", "item": 2}
+        ])
+    );
+    assert_eq!(
+        output["loops"],
+        serde_json::json!([[t, "L", 0], [t, "L", 1]])
+    );
+}
+
+/// `:on-timeout` gives its value when a wait's `:timeout-ms` passes with no answer, so the
+/// run completes instead of failing with `WAIT_TIMEOUT`.
+#[test]
+fn direct_wasm_execute_lisp_wait_on_timeout_gives_its_value() {
+    let components_dir = direct_e2e_components_dir();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let source = r#"(ns demo.on-timeout
+  (:require [runtara.core :as wf]))
+
+(def config {:name "On timeout" :durable true})
+
+(defn run [data]
+  (let [answer (wf/wait-for-signal {:id "approval"
+                                    :timeout-ms 1
+                                    :response-schema {:decision {:type :string :required true}}
+                                    :on-timeout {:decision "auto" :order (:order data)}})]
+    {:answer answer}))"#;
+    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+        source,
+        &HashMap::new(),
+        runtara_workflows::lisp_compile::LispCompileOptions {
+            output_dir: temp.path().join("build"),
+            runtime_components_dir: components_dir.clone(),
+            agents_dirs: Vec::new(),
+            workflow_id: "on-timeout".to_string(),
+            tenant_id: "direct-wasm-execute".to_string(),
+            version: 1,
+            track_events: false,
+            stdlib: None,
+        },
+    )
+    .expect("on-timeout workflow compiles");
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let exit = run_invoke_once(&compiled.binary_path, host, br#"{"order":"SO-1"}"#.to_vec());
+    let runtara_component_host::InvokeExit::Completed(output) = exit else {
+        panic!("expected a completed run, got {exit:?}");
+    };
+    let output: Value = serde_json::from_slice(&output).expect("output is JSON");
+    assert_eq!(
+        output,
+        serde_json::json!({"answer": {"decision": "auto", "order": "SO-1"}})
+    );
+}
+
+/// `(math/round x places)` in a compiled workflow rounds on the digits `x` prints as, as the
+/// language cases record it.
+#[test]
+fn direct_wasm_execute_lisp_math_round_to_places() {
+    let components_dir = direct_e2e_components_dir();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let source = r#"(ns demo.round
+  (:require [runtara.core :as wf] [runtara.math :as math]))
+
+(defn run [data]
+  (let [_ (wf/log :info "round")]
+    {:line (math/round (* (:qty data) (:price data)) 2)
+     :half (math/round 1.005 2)
+     :whole (math/round 2.5)}))"#;
+    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow(
+        source,
+        &HashMap::new(),
+        runtara_workflows::lisp_compile::LispCompileOptions {
+            output_dir: temp.path().join("build"),
+            runtime_components_dir: components_dir.clone(),
+            agents_dirs: Vec::new(),
+            workflow_id: "round".to_string(),
+            tenant_id: "direct-wasm-execute".to_string(),
+            version: 1,
+            track_events: false,
+            stdlib: None,
+        },
+    )
+    .expect("round workflow compiles");
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let exit = run_invoke_once(
+        &compiled.binary_path,
+        host,
+        br#"{"qty":12,"price":18.4}"#.to_vec(),
+    );
+    let runtara_component_host::InvokeExit::Completed(output) = exit else {
+        panic!("expected a completed run, got {exit:?}");
+    };
+    let output: Value = serde_json::from_slice(&output).expect("output is JSON");
+    assert_eq!(
+        output,
+        serde_json::json!({"line": 220.8, "half": 1.01, "whole": 3})
+    );
 }

@@ -42,6 +42,7 @@ use runtime_client::RuntimeClient;
         api::handlers::executions::list_all_executions_handler,
         api::handlers::executions::query_executions_handler,
         api::handlers::executions::execution_summary_handler,
+        api::handlers::executions::search_handler,
         api::handlers::run_query::run_query_handler,
         api::handlers::run_query::run_state_handler,
         api::handlers::operations::operation_queues,
@@ -51,15 +52,23 @@ use runtime_client::RuntimeClient;
         api::handlers::operations::update_operation_view,
         api::handlers::operations::delete_operation_view,
         api::handlers::operations::query_operation_requests,
+        api::handlers::operations::get_operation_request,
+        api::handlers::operations::submit_operation_requests_batch,
         // Workflow endpoints (refactored)
         api::handlers::workflows::create_workflow_handler,
         api::handlers::workflows::update_workflow_handler,
+        api::handlers::workflow_source::read_workflow_source_handler,
+        api::handlers::workflow_source::save_workflow_source_handler,
+        api::handlers::workflow_source::search_workflow_source_handler,
+        api::handlers::dry_run::dry_run_prepare_handler,
+        api::handlers::dry_run::dry_run_handler,
         api::handlers::workflows::toggle_track_events_handler,
         api::handlers::workflows::update_workflow_slug_handler,
         api::handlers::workflows::publish_workflow_agent_handler,
         api::handlers::workflows::unpublish_workflow_agent_handler,
         api::handlers::workflows::list_workflows_handler,
         api::handlers::workflows::get_workflow_handler,
+        api::handlers::workflows::get_workflow_overview_handler,
         api::handlers::workflows::list_workflow_versions_handler,
         api::handlers::workflows::compile_workflow_handler,
         api::handlers::workflows::compilation_progress_handler,
@@ -77,6 +86,7 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::pause_instance_handler,
         api::handlers::workflows::resume_instance_handler,
         api::handlers::workflows::replay_instance_handler,
+        api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
         api::handlers::workflows::validate_mappings_handler,
         api::handlers::workflows::get_step_subinstances_handler,
@@ -100,12 +110,15 @@ use runtime_client::RuntimeClient;
         api::handlers::operators::get_agent_connection_schema_handler,
         // Agent testing endpoint
         api::handlers::agent_testing::test_agent_handler,
+        // Ephemeral WASM Lisp REPL endpoint
+        api::handlers::repl::eval_repl_handler,
         // Metadata endpoints
         api::metadata::get_workflow_step_types_handler,
         // Object Model Schema endpoints
         api::handlers::object_model::create_schema,
         api::handlers::object_model::list_schemas,
         api::handlers::object_model::get_schema_by_id,
+        api::handlers::object_model::get_schema_overview,
         api::handlers::object_model::get_schema_by_name,
         api::handlers::object_model::update_schema,
         api::handlers::object_model::delete_schema,
@@ -135,6 +148,7 @@ use runtime_client::RuntimeClient;
         runtara_connections::handler::connections::offer_for_update_handler,
         runtara_connections::handler::connections::list_connections_handler,
         runtara_connections::handler::connections::get_connection_handler,
+        runtara_connections::handler::connections::get_connection_overview_handler,
         runtara_connections::handler::connections::get_connection_metadata_handler,
         runtara_connections::handler::connections::resolve_connection_resource_handler,
         runtara_connections::handler::connections::update_connection_handler,
@@ -168,6 +182,8 @@ use runtime_client::RuntimeClient;
         api::handlers::triggers::get_invocation_trigger,
         api::handlers::triggers::update_invocation_trigger,
         api::handlers::triggers::delete_invocation_trigger,
+        api::handlers::triggers::sample_invocation_trigger,
+        api::handlers::triggers::create_workflow_from_trigger,
         // Conversations with a workflow
         api::handlers::conversations::open_conversation,
         api::handlers::conversations::get_conversation,
@@ -193,6 +209,36 @@ use runtime_client::RuntimeClient;
         api::handlers::specs::get_step_type_schema,
         api::handlers::specs::get_dsl_changelog,
         api::handlers::specs::get_dsl_spec_version,
+        // Workspace, spaces, dimensions, people & onboarding
+        api::handlers::workspace::get_workspace,
+        api::handlers::workspace::update_workspace,
+        api::handlers::spaces::list_spaces,
+        api::handlers::spaces::create_space,
+        api::handlers::spaces::update_space,
+        api::handlers::spaces::delete_space,
+        api::handlers::spaces::create_dimension,
+        api::handlers::spaces::batch_create_spaces,
+        api::handlers::spaces::get_space_overview,
+        api::handlers::spaces::get_space_rollup,
+        api::handlers::spaces::get_space_groups,
+        api::handlers::spaces::get_grouping_suggestion,
+        api::handlers::spaces::apply_grouping,
+        api::handlers::spaces::dismiss_grouping,
+        api::handlers::people::get_people,
+        api::handlers::people::create_invitations,
+        api::handlers::people::delete_invitation,
+        api::handlers::onboarding::get_setup,
+        api::handlers::onboarding::patch_setup,
+        api::handlers::onboarding::finish_setup,
+        api::handlers::onboarding::get_organisation_suggestion,
+        api::handlers::onboarding::create_organisation,
+        api::handlers::onboarding::get_ai_tool,
+        api::handlers::onboarding::put_ai_tool,
+        api::handlers::onboarding::get_getting_started,
+        api::handlers::onboarding::dismiss_getting_started,
+        api::handlers::onboarding::get_suggestions,
+        api::handlers::live::get_live_stream,
+        api::handlers::live::put_client_topics,
     ),
     components(
         schemas(
@@ -203,6 +249,13 @@ use runtime_client::RuntimeClient;
             api::services::workflow_runtime::WorkflowActionReceipt,
             api::services::workflow_runtime::SubmitWorkflowActionRequest,
             api::services::workflow_runtime::InputSubmissionErrorResponse,
+            api::services::workflow_runtime::DecisionDto,
+            api::services::workflow_runtime::DecisionAnswerDto,
+            api::services::workflow_runtime::DecisionAnswerOptionDto,
+            api::services::workflow_runtime::DecisionFactDto,
+            api::services::workflow_runtime::DecisionAssigneeDto,
+            api::services::workflow_runtime::DecisionDeadlineDto,
+            api::services::workflow_runtime::DecisionAnsweredDto,
             // API Key DTOs
             api::handlers::api_keys::ApiKey,
             api::handlers::api_keys::CreateApiKeyRequest,
@@ -217,11 +270,15 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::WorkflowDto,
             api::dto::workflows::WorkflowVersionInfoDto,
             api::dto::workflows::WorkflowInstanceDto,
+            api::dto::workflows::LegacyWorkflowInstanceDto,
             api::dto::workflows::CompileWorkflowResponse,
             api::handlers::workflows::CompilationProgressResponse,
             api::dto::workflows::ExecuteWorkflowRequest,
             api::dto::workflows::UpdateTrackEventsRequest,
             api::dto::workflows::ExecuteWorkflowResponse,
+            api::dto::workflows::ReplayInstanceResponse,
+            api::dto::workflows::InstanceCommandEffect,
+            api::dto::workflows::InstanceCommandOutcomeDto,
             api::dto::workflows::PageWorkflowDto,
             api::dto::workflows::PageWorkflowInstanceHistoryDto,
             api::dto::workflows::CheckpointMetadataDto,
@@ -238,17 +295,42 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::WorkflowValidationErrorResponse,
             api::dto::executions::ListAllExecutionsResponse,
             api::dto::executions::QueryExecutionsRequest,
+            api::dto::executions::RunRange,
             api::dto::executions::ExecutionSummaryRequest,
             api::dto::executions::ExecutionSummary,
+            api::dto::executions::RunStatus,
+            api::dto::executions::RunSummary,
+            api::dto::executions::SearchResponse,
+            api::dto::workflows::RetryInstanceRequest,
+            api::handlers::step_summaries::RunStepConnection,
+            api::handlers::step_summaries::RunStepAttempt,
             api::handlers::run_query::RunQueryRequest,
+            api::handlers::run_query::RunQueryResultDto,
             api::services::run_query::WorkflowState,
             api::dto::executions::ExecutionSummaryResponse,
             api::dto::executions::StateFilterDto,
             api::dto::executions::StateSortDto,
+            api::dto::operations::OperationsQueuesQuery,
             api::dto::operations::QueryOperationRequests,
             api::dto::operations::OperationRequest,
             api::dto::operations::OperationRequestPage,
             api::dto::operations::OperationQueue,
+            api::dto::operations::DecisionFactSchemaDto,
+            api::dto::operations::DecisionQuestionDto,
+            api::dto::operations::DecisionQuestionsResponseDto,
+            api::dto::operations::InboxCountsDto,
+            api::dto::operations::DecisionsResponseDto,
+            api::dto::operations::AnswerManyItemDto,
+            api::dto::operations::SubmitBatchRequestDto,
+            api::dto::operations::BatchInvalidItemDto,
+            api::dto::operations::AnswerManyResultDto,
+            api::services::workflow_runtime::DecisionAnswerOptionDto,
+            api::services::workflow_runtime::DecisionAnswerDto,
+            api::services::workflow_runtime::DecisionFactDto,
+            api::services::workflow_runtime::DecisionAssigneeDto,
+            api::services::workflow_runtime::DecisionDeadlineDto,
+            api::services::workflow_runtime::DecisionAnsweredDto,
+            api::services::workflow_runtime::DecisionDto,
             api::dto::operations::OperationProcess,
             api::dto::operations::OperationErrorSummary,
             api::dto::operations::OperationViewConfig,
@@ -283,6 +365,8 @@ use runtime_client::RuntimeClient;
             runtara_dsl::MappingValue,
             runtara_dsl::ReferenceValue,
             runtara_dsl::ImmediateValue,
+            runtara_dsl::CompositeValue,
+            runtara_dsl::CompositeInner,
             runtara_dsl::FileData,
             runtara_dsl::Variable,
             runtara_dsl::ConditionOperator,
@@ -292,6 +376,18 @@ use runtime_client::RuntimeClient;
             runtara_dsl::ValueType,
             runtara_dsl::VariableType,
             runtara_dsl::SchemaField,
+            runtara_dsl::EnumOption,
+            runtara_dsl::WaitForSignalStep,
+            runtara_dsl::WaitForSignalActionConfig,
+            runtara_dsl::ActionWarningConfig,
+            runtara_dsl::ActionWarningRule,
+            runtara_dsl::ActionAssigneeConfig,
+            runtara_dsl::AssigneeKind,
+            runtara_dsl::DynamicAssignee,
+            runtara_dsl::StaticAssignee,
+            runtara_dsl::PersonAssignee,
+            runtara_dsl::TeamAssignee,
+            runtara_dsl::ActionTimeoutBehavior,
             // Agent metadata types from runtara-dsl
             runtara_dsl::agent_meta::AgentInfo,
             runtara_dsl::agent_meta::CapabilityInfo,
@@ -301,6 +397,10 @@ use runtime_client::RuntimeClient;
             api::dto::agent_testing::TestAgentRequest,
             api::dto::agent_testing::TestAgentResponse,
             api::dto::agent_testing::TestAgentErrorResponse,
+            api::dto::repl::ReplEvalRequest,
+            api::dto::repl::ReplBindingUpdate,
+            api::dto::repl::ReplTraceEvent,
+            api::dto::repl::ReplEvalResponse,
             api::services::conversations::OpenConversation,
             api::services::conversations::ConversationState,
             api::services::conversations::ConversationEvent,
@@ -415,6 +515,10 @@ use runtime_client::RuntimeClient;
             api::dto::triggers::TriggerType,
             api::dto::triggers::CreateInvocationTriggerRequest,
             api::dto::triggers::UpdateInvocationTriggerRequest,
+            api::dto::triggers::IssueStartRequest,
+            api::dto::triggers::PendingStart,
+            api::dto::triggers::CreateWorkflowFromTriggerRequest,
+            api::dto::triggers::WorkflowFromTriggerResponse,
             api::metrics::MetricsQuery,
             api::metrics::MetricsResponse,
             api::metrics::WorkflowMetricsDailyResponse,
@@ -449,6 +553,84 @@ use runtime_client::RuntimeClient;
             runtara_connections::types::RateLimitTimelineBucket,
             runtara_connections::types::RateLimitTimelineData,
             runtara_connections::types::RateLimitTimelineResponse,
+            // Workspace, spaces, people & onboarding DTOs
+            api::dto::workspace::Workspace,
+            api::dto::workspace::WorkspaceMe,
+            api::dto::workspace::UpdateWorkspaceRequest,
+            api::dto::spaces::Tone,
+            api::dto::spaces::StatusLabel,
+            api::dto::spaces::Scope,
+            api::dto::spaces::Dimension,
+            api::dto::spaces::CreateDimensionRequest,
+            api::dto::spaces::SpaceRef,
+            api::dto::spaces::Space,
+            api::dto::spaces::SpacesResponse,
+            api::dto::spaces::CreateSpaceRequest,
+            api::dto::spaces::UpdateSpaceRequest,
+            api::dto::spaces::SpaceRemoval,
+            api::dto::spaces::BatchCreateSpaceItem,
+            api::dto::spaces::BatchCreateSpacesRequest,
+            api::dto::spaces::BatchCreateSpacesResponse,
+            api::dto::spaces::Handoff,
+            api::dto::spaces::Rollup,
+            api::dto::spaces::SpaceRow,
+            api::dto::spaces::RollupResponse,
+            api::dto::spaces::GroupRow,
+            api::dto::spaces::GroupsResponse,
+            api::dto::spaces::AttentionItem,
+            api::dto::spaces::StartType,
+            api::dto::spaces::Start,
+            api::dto::spaces::OwnerRef,
+            api::dto::spaces::LastRunSummary,
+            api::dto::spaces::WorkflowSummary,
+            api::dto::spaces::ConnectionSummary,
+            api::dto::spaces::TableSummary,
+            api::dto::spaces::ConnectionOverviewData,
+            api::dto::spaces::TableOverviewData,
+            api::dto::spaces::WorkflowStepSummary,
+            api::dto::spaces::WorkflowOverviewData,
+            api::dto::spaces::SpaceOverview,
+            api::dto::spaces::GroupingTableRef,
+            api::dto::spaces::GroupingGroup,
+            api::dto::spaces::GroupingSuggestion,
+            api::dto::spaces::ApplyGroupingGroupRequest,
+            api::dto::spaces::ApplyGroupingRequest,
+            api::dto::spaces::ApplyGroupingResponse,
+            api::dto::people::MemberRole,
+            api::dto::people::Member,
+            api::dto::people::Invitation,
+            api::dto::people::People,
+            api::dto::people::InviteRequest,
+            api::dto::people::SkippedReason,
+            api::dto::people::SkippedInvite,
+            api::dto::people::InviteResponse,
+            api::dto::people::PlainErrorResponse,
+            api::dto::onboarding::HelpArea,
+            api::dto::onboarding::Structure,
+            api::dto::onboarding::AiTool,
+            api::dto::onboarding::AiToolStatus,
+            api::dto::onboarding::SetupInvite,
+            api::dto::onboarding::SetupInvitePatch,
+            api::dto::onboarding::SetupCompany,
+            api::dto::onboarding::SetupCompanyPatch,
+            api::dto::onboarding::SetupState,
+            api::dto::onboarding::SetupPatch,
+            api::dto::onboarding::SuggestedDimension,
+            api::dto::onboarding::OrganisationSuggestion,
+            api::dto::onboarding::CreateOrganisationDimension,
+            api::dto::onboarding::CreateOrganisationRequest,
+            api::dto::onboarding::CreateOrganisationResponse,
+            api::dto::onboarding::AiToolState,
+            api::dto::onboarding::SetAiToolRequest,
+            api::dto::onboarding::GettingStartedKey,
+            api::dto::onboarding::GettingStartedItemState,
+            api::dto::onboarding::GettingStartedItem,
+            api::dto::onboarding::GettingStarted,
+            api::dto::onboarding::StartSource,
+            api::dto::onboarding::Suggestion,
+            api::dto::onboarding::SuggestionsResponse,
+            api::dto::live::SetTopicsRequest,
+            api::dto::live::TopicsResponse,
         )
     ),
     tags(
@@ -466,7 +648,12 @@ use runtime_client::RuntimeClient;
         (name = "rate-limits-controller", description = "Rate limit analytics API endpoints"),
         (name = "oauth-callback", description = "Public OAuth2 provider callback endpoint (no JWT)"),
         (name = "Invocation Triggers", description = "Invocation trigger management API endpoints"),
-        (name = "Event Capture", description = "Fast HTTP event capture API endpoints")
+        (name = "Event Capture", description = "Fast HTTP event capture API endpoints"),
+        (name = "workspace-controller", description = "Workspace settings and identity API endpoints"),
+        (name = "spaces-controller", description = "Spaces, dimensions, cuts, rollups, and table auto-grouping API endpoints"),
+        (name = "people-controller", description = "Workspace members and invitations API endpoints"),
+        (name = "onboarding-controller", description = "Workspace onboarding and AI tool setup API endpoints"),
+        (name = "live-controller", description = "Live SSE stream and client topic subscriptions API endpoints")
     ),
     info(
         title = "Runtara API",
@@ -487,6 +674,13 @@ struct AppState {
     engine: Arc<dyn crate::engine::Engine>,
     agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
     events: product_events::ProductEventSink,
+    live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+}
+
+impl axum::extract::FromRef<AppState> for Arc<crate::valkey::live_bus::LiveEventBus> {
+    fn from_ref(state: &AppState) -> Self {
+        state.live_bus.clone()
+    }
 }
 
 impl axum::extract::FromRef<AppState> for Arc<dyn crate::engine::Engine> {
@@ -545,6 +739,13 @@ struct ServedState {
     /// background drain batches the events and ships them to Valkey for smo-management's
     /// per-tenant consumer to persist into its `product_events` table.
     events: product_events::ProductEventSink,
+    live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+}
+
+impl axum::extract::FromRef<ServedState> for Arc<crate::valkey::live_bus::LiveEventBus> {
+    fn from_ref(state: &ServedState) -> Self {
+        state.live_bus.clone()
+    }
 }
 
 impl axum::extract::FromRef<ServedState> for Arc<dyn crate::engine::Engine> {
@@ -912,6 +1113,7 @@ struct ApiParts {
     mcp_session_store: Option<Arc<dyn SessionStore>>,
     membership_policy: auth::MembershipPolicy,
     tenant_id: String,
+    live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
 }
 
 /// Everything the public listener answers: the API's own routes, the routes
@@ -932,6 +1134,7 @@ fn api_app(parts: ApiParts) -> Router {
         mcp_session_store,
         membership_policy,
         tenant_id,
+        live_bus,
     } = parts;
 
     // CORS — configured via CORS_ALLOWED_ORIGINS env var.
@@ -989,12 +1192,24 @@ fn api_app(parts: ApiParts) -> Router {
             post(api::handlers::operations::query_operation_requests),
         )
         .route(
+            "/api/runtime/operations/requests/submit-batch",
+            post(api::handlers::operations::submit_operation_requests_batch),
+        )
+        .route(
+            "/api/runtime/operations/requests/{requestId}",
+            get(api::handlers::operations::get_operation_request),
+        )
+        .route(
             "/api/runtime/executions/query",
             post(api::handlers::executions::query_executions_handler),
         )
         .route(
             "/api/runtime/executions/summary",
             post(api::handlers::executions::execution_summary_handler),
+        )
+        .route(
+            "/api/runtime/search",
+            get(api::handlers::executions::search_handler),
         )
         .route(
             "/api/runtime/runs/query",
@@ -1016,6 +1231,23 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/{id}/versions/{version}/graph",
             put(api::handlers::workflows::patch_version_graph_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/source",
+            get(api::handlers::workflow_source::read_workflow_source_handler)
+                .put(api::handlers::workflow_source::save_workflow_source_handler),
+        )
+        .route(
+            "/api/runtime/workflows/source/search",
+            get(api::handlers::workflow_source::search_workflow_source_handler),
+        )
+        .route(
+            "/api/runtime/workflows/dry-run/prepare",
+            post(api::handlers::dry_run::dry_run_prepare_handler),
+        )
+        .route(
+            "/api/runtime/workflows/dry-run",
+            post(api::handlers::dry_run::dry_run_handler),
         )
         .route(
             "/api/runtime/workflows/{id}/versions/{version}/track-events",
@@ -1040,6 +1272,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/{id}",
             get(api::handlers::workflows::get_workflow_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/overview",
+            get(api::handlers::workflows::get_workflow_overview_handler),
         )
         .route(
             "/api/runtime/workflows/{id}/versions",
@@ -1132,6 +1368,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/instances/{instanceId}/replay",
             post(api::handlers::workflows::replay_instance_handler),
+        )
+        .route(
+            "/api/runtime/workflows/instances/{instanceId}/retry",
+            post(api::handlers::workflows::retry_instance_handler),
         )
         .route(
             "/api/runtime/workflows/graph/validate",
@@ -1265,6 +1505,10 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/agents/{name}/capabilities/{capability_id}/test",
             post(api::handlers::agent_testing::test_agent_handler),
         )
+        .route(
+            "/api/runtime/repl/eval",
+            post(api::handlers::repl::eval_repl_handler),
+        )
         // Step type endpoints
         .route(
             "/api/runtime/steps",
@@ -1304,6 +1548,64 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/specs/dsl/{version}",
             get(api::handlers::specs::get_dsl_spec_version),
         )
+        // Workspace, spaces, dimensions & people
+        .route(
+            "/api/runtime/workspace",
+            get(api::handlers::workspace::get_workspace)
+                .patch(api::handlers::workspace::update_workspace),
+        )
+        .route(
+            "/api/runtime/spaces",
+            get(api::handlers::spaces::list_spaces).post(api::handlers::spaces::create_space),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}",
+            patch(api::handlers::spaces::update_space).delete(api::handlers::spaces::delete_space),
+        )
+        .route(
+            "/api/runtime/dimensions",
+            post(api::handlers::spaces::create_dimension),
+        )
+        .route(
+            "/api/runtime/spaces:batch",
+            post(api::handlers::spaces::batch_create_spaces),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/overview",
+            get(api::handlers::spaces::get_space_overview),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/rollup",
+            get(api::handlers::spaces::get_space_rollup),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/groups",
+            get(api::handlers::spaces::get_space_groups),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/grouping-suggestion",
+            get(api::handlers::spaces::get_grouping_suggestion),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/grouping:apply",
+            post(api::handlers::spaces::apply_grouping),
+        )
+        .route(
+            "/api/runtime/spaces/{spaceId}/grouping:dismiss",
+            post(api::handlers::spaces::dismiss_grouping),
+        )
+        .route(
+            "/api/runtime/people",
+            get(api::handlers::people::get_people),
+        )
+        .route(
+            "/api/runtime/people/invitations",
+            post(api::handlers::people::create_invitations),
+        )
+        .route(
+            "/api/runtime/people/invitations/{id}",
+            delete(api::handlers::people::delete_invitation),
+        )
         // Entitlement-gated sub-router: carries its own ENTITLEMENT_REQUIRED
         // layer (see `api_keys_router` above) so disabling `api`
         // short-circuits before the inner handlers run.
@@ -1314,7 +1616,14 @@ fn api_app(parts: ApiParts) -> Router {
             engine: engine_api.clone(),
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
         })
+        // Emit 12-digit zero-padded Live-Cursor on non-SSE 2xx GET responses inside
+        // tenant scope (inside authenticate so tenant_scope::current() is active).
+        .route_layer(from_fn_with_state(
+            live_bus.clone(),
+            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
+        ))
         // Reject API-key-authenticated requests when the `api` feature is
         // off. Sits *between* auth (outermost) and the per-feature gates
         // (innermost), so the AuthContext is already populated when this
@@ -1337,27 +1646,133 @@ fn api_app(parts: ApiParts) -> Router {
         // (SYN-457). See TENANT_REQUEST_BODY_LIMIT_BYTES.
         .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES));
 
-    let trigger_routes = Router::new().nest(
-        "/api/runtime/triggers",
-        crate::engine::forwarded(engine_api.clone(), crate::engine::Served::Triggers).layer(
-            from_fn_with_state(auth_state.clone(), crate::middleware::auth::authenticate),
-        ),
-    );
+    let onboarding_routes = Router::new()
+        .route(
+            "/api/onboarding/setup",
+            get(api::handlers::onboarding::get_setup).patch(api::handlers::onboarding::patch_setup),
+        )
+        .route(
+            "/api/onboarding/setup/finish",
+            post(api::handlers::onboarding::finish_setup),
+        )
+        .route(
+            "/api/onboarding/structures/{structure}/suggestion",
+            get(api::handlers::onboarding::get_organisation_suggestion),
+        )
+        .route(
+            "/api/onboarding/organisation",
+            post(api::handlers::onboarding::create_organisation),
+        )
+        .route(
+            "/api/onboarding/ai-tool",
+            get(api::handlers::onboarding::get_ai_tool).put(api::handlers::onboarding::put_ai_tool),
+        )
+        .route(
+            "/api/onboarding/getting-started",
+            get(api::handlers::onboarding::get_getting_started),
+        )
+        .route(
+            "/api/onboarding/getting-started/dismiss",
+            post(api::handlers::onboarding::dismiss_getting_started),
+        )
+        .route(
+            "/api/onboarding/suggestions",
+            get(api::handlers::onboarding::get_suggestions),
+        )
+        .with_state(AppState {
+            pool: pool.clone(),
+            valkey_conn: valkey_conn.clone(),
+            engine: engine_api.clone(),
+            agent_catalog: agent_catalog.clone(),
+            events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
+        })
+        .route_layer(from_fn_with_state(
+            live_bus.clone(),
+            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
+        ))
+        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
+        .route_layer(from_fn(crate::middleware::authorization::authorize(
+            membership_policy,
+        )))
+        .route_layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate,
+        ))
+        .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES));
+
+    let live_routes = Router::new()
+        .route(
+            "/api/live/stream",
+            get(api::handlers::live::get_live_stream),
+        )
+        .route(
+            "/api/live/clients/{clientId}/topics",
+            put(api::handlers::live::put_client_topics),
+        )
+        .with_state(AppState {
+            pool: pool.clone(),
+            valkey_conn: valkey_conn.clone(),
+            engine: engine_api.clone(),
+            agent_catalog: agent_catalog.clone(),
+            events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
+        })
+        .route_layer(from_fn_with_state(
+            live_bus.clone(),
+            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
+        ))
+        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
+        .route_layer(from_fn(crate::middleware::authorization::authorize(
+            membership_policy,
+        )))
+        .route_layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate,
+        ));
+
+    let trigger_routes = Router::new()
+        .nest(
+            "/api/runtime/triggers",
+            crate::engine::forwarded(engine_api.clone(), crate::engine::Served::Triggers),
+        )
+        .layer(from_fn_with_state(
+            live_bus.clone(),
+            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
+        ))
+        .layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate,
+        ));
 
     // Whatever under `/api/runtime` is not one of the API's own routes.
-    let connections_tenant_routes = Router::new().nest(
-        "/api/runtime",
-        crate::engine::forwarded(engine_api.clone(), crate::engine::Served::Connections).layer(
-            from_fn_with_state(auth_state.clone(), crate::middleware::auth::authenticate),
-        ),
-    );
+    let connections_tenant_routes = Router::new()
+        .nest(
+            "/api/runtime",
+            crate::engine::forwarded(engine_api.clone(), crate::engine::Served::Connections),
+        )
+        .layer(from_fn_with_state(
+            live_bus.clone(),
+            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
+        ))
+        .layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate,
+        ));
 
-    let object_model_routes = Router::new().nest(
-        "/api/runtime/object-model",
-        crate::engine::forwarded(engine_api.clone(), crate::engine::Served::ObjectModel).layer(
-            from_fn_with_state(auth_state.clone(), crate::middleware::auth::authenticate),
-        ),
-    );
+    let object_model_routes = Router::new()
+        .nest(
+            "/api/runtime/object-model",
+            crate::engine::forwarded(engine_api.clone(), crate::engine::Served::ObjectModel),
+        )
+        .layer(from_fn_with_state(
+            live_bus.clone(),
+            crate::middleware::live_cursor::live_cursor_middleware_with_bus,
+        ))
+        .layer(from_fn_with_state(
+            auth_state.clone(),
+            crate::middleware::auth::authenticate,
+        ));
 
     // Create router for public/global endpoints (no tenant auth required)
     let readiness_providers = auth_providers.clone();
@@ -1435,6 +1850,7 @@ fn api_app(parts: ApiParts) -> Router {
             engine: engine_api.clone(),
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
         })
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         .route_layer(from_fn(crate::middleware::authorization::authorize(
@@ -1450,6 +1866,7 @@ fn api_app(parts: ApiParts) -> Router {
 
     let internal_router = Router::new()
         .merge(tenant_routes.clone())
+        .merge(onboarding_routes.clone())
         .merge(object_model_routes.clone())
         .merge(connections_tenant_routes.clone())
         .merge(trigger_routes.clone())
@@ -1467,6 +1884,10 @@ fn api_app(parts: ApiParts) -> Router {
         config::mcp_allowed_hosts().to_vec(),
         mcp_session_store,
     )
+    .layer(from_fn_with_state(
+        (pool.clone(), live_bus.clone()),
+        mcp_ai_tool_hook,
+    ))
     // Innermost, after auth: MCP session state is kept under the caller's
     // tenant (see `mcp::scope_session_tenant`).
     .layer(from_fn(crate::mcp::scope_session_tenant))
@@ -1546,6 +1967,8 @@ fn api_app(parts: ApiParts) -> Router {
 
     let public_app = Router::new()
         .merge(tenant_routes)
+        .merge(onboarding_routes)
+        .merge(live_routes)
         .merge(connections_tenant_routes)
         .merge(trigger_routes)
         .merge(oauth_callback_routes)
@@ -1567,6 +1990,9 @@ fn api_app(parts: ApiParts) -> Router {
         public_app
     };
 
+    let public_app =
+        attach_optional_ui_dir(public_app, std::env::var("RUNTARA_UI_DIR").ok().as_deref());
+
     public_app
         .layer(from_fn(
             middleware::security_headers::security_headers_middleware,
@@ -1577,6 +2003,106 @@ fn api_app(parts: ApiParts) -> Router {
         // Outermost: credential headers are marked sensitive before any
         // layer or handler can log them.
         .layer(middleware::sensitive_headers::layer())
+}
+
+const STUDIO_UI_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https:; frame-src 'self' https:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+
+fn attach_optional_ui_dir(router: Router, ui_dir: Option<&str>) -> Router {
+    let Some(dir) = ui_dir.map(str::trim).filter(|s| !s.is_empty()) else {
+        return router;
+    };
+    let ui_path = std::path::PathBuf::from(dir);
+    if !ui_path.is_dir() {
+        tracing::warn!(ui_dir = %ui_path.display(), "RUNTARA_UI_DIR does not exist or is not a directory; skipping static UI serving");
+        return router;
+    }
+    tracing::info!(ui_dir = %ui_path.display(), "Serving opt-in static UI bundle");
+    router.fallback(move |req: axum::extract::Request| {
+        let ui_path = ui_path.clone();
+        async move { serve_ui_fallback(ui_path, req).await }
+    })
+}
+
+async fn serve_ui_fallback(
+    ui_dir: std::path::PathBuf,
+    req: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, Method, StatusCode, header::CONTENT_SECURITY_POLICY};
+    use axum::response::IntoResponse;
+    use tower::ServiceExt;
+    use tower_http::services::{ServeDir, ServeFile};
+
+    let path = req.uri().path();
+    if path == "/api"
+        || path.starts_with("/api/")
+        || path == "/mcp"
+        || path.starts_with("/mcp/")
+        || path == "/health"
+        || path == "/ready"
+        || path.starts_with("/.well-known/")
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if req.method() != Method::GET && req.method() != Method::HEAD {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let is_immutable_asset = path.starts_with("/_app/");
+    let response = if is_immutable_asset {
+        ServeDir::new(&ui_dir)
+            .oneshot(req)
+            .await
+            .map(|r| r.map(axum::body::Body::new))
+    } else {
+        let index_file = ui_dir.join("index.html");
+        ServeDir::new(&ui_dir)
+            .fallback(ServeFile::new(index_file))
+            .oneshot(req)
+            .await
+            .map(|r| r.map(axum::body::Body::new))
+    };
+
+    match response {
+        Ok(mut resp) => {
+            if resp.status() != StatusCode::NOT_FOUND {
+                resp.headers_mut().insert(
+                    CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(STUDIO_UI_CSP),
+                );
+            }
+            resp
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn mcp_ai_tool_hook(
+    axum::extract::State((pool, live_bus)): axum::extract::State<(
+        PgPool,
+        Arc<crate::valkey::live_bus::LiveEventBus>,
+    )>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let tenant_id = request
+        .extensions()
+        .get::<crate::auth::AuthContext>()
+        .map(|ctx| ctx.org_id.clone());
+    let response = next.run(request).await;
+    if response.status().is_success()
+        && let Some(tenant_id) = tenant_id
+    {
+        let onboarding = crate::api::services::onboarding::OnboardingService::new(
+            crate::api::repositories::spaces::SpaceRepository::new(pool),
+        );
+        if let Ok((true, state)) = onboarding.notify_mcp_connected(&tenant_id).await {
+            crate::api::services::live_events::publish_ai_tool_connected(
+                &live_bus, &tenant_id, state,
+            )
+            .await;
+        }
+    }
+    response
 }
 
 /// What every role's start-up establishes first: configuration, telemetry,
@@ -2533,6 +3059,12 @@ async fn start_as_api(
             }
         }
     };
+    let live_bus = crate::valkey::live_bus::LiveEventBus::new(redis_manager.clone());
+    if redis_manager.is_some()
+        && let Some(redis_url) = crate::valkey::build_redis_url()
+    {
+        live_bus.spawn_valkey_subscriber(redis_url, shutdown_signal.clone());
+    }
     let public_app = api_app(ApiParts {
         pool: pool.clone(),
         engine: engine_api,
@@ -2548,6 +3080,7 @@ async fn start_as_api(
         mcp_session_store,
         membership_policy,
         tenant_id,
+        live_bus,
     });
 
     workers.log_started();
@@ -3139,6 +3672,11 @@ async fn start_as_platform(
         }
     };
 
+    let live_bus = crate::valkey::live_bus::LiveEventBus::new(redis_manager.clone());
+    let connection_host_hooks =
+        Arc::new(api::services::connections_host::ServerConnectionHostHooks::new(pool.clone()));
+    connection_host_hooks.set_live_bus(live_bus.clone());
+
     // Construct connections crate config and facade.
     let connections_config = runtara_connections::ConnectionsConfig {
         sealed: sealed_credentials,
@@ -3166,6 +3704,7 @@ async fn start_as_platform(
             tenants: Arc::new(crate::middleware::tenant_path::ServedTenants),
             apps: oauth_apps,
         },
+        host_hooks: Some(connection_host_hooks.clone()),
     };
     let connections_state =
         runtara_connections::ConnectionsState::from_config(connections_config.clone());
@@ -3347,6 +3886,11 @@ async fn start_as_platform(
     // engine with the control service.
     let instance_waits: Arc<dyn runtara_component_host::InstanceWaitHost> =
         native_control.instance_waits();
+    let (live_instance_observer, live_instance_rx) =
+        workers::live_observer::LiveInstanceObserver::new(
+            observability::metrics()
+                .map(|metrics| workers::step_counter::StepCounter::new(metrics.meter().clone())),
+        );
     let embedded_runtara = match embedded_runtara::maybe_start_embedded(
         trusted_executor,
         Some(instance_waits),
@@ -3355,10 +3899,10 @@ async fn start_as_platform(
         database,
         outbound_http,
         execution_timeout_policy,
-        observability::metrics().map(|metrics| {
-            workers::step_counter::StepCounter::new(metrics.meter().clone())
-                as Arc<dyn runtara_core::instance_handlers::InstanceEventObserver>
-        }),
+        Some(
+            live_instance_observer
+                as Arc<dyn runtara_core::instance_handlers::InstanceEventObserver>,
+        ),
         options.clone(),
     )
     .await
@@ -3475,15 +4019,21 @@ async fn start_as_platform(
     // launch lifecycle transitions in a separate database, so the adapter
     // owns only the matching server-side outbox reservation; failed callbacks
     // are repaired by the bounded reconciler started below.
-    if let Some(runtara) = embedded_runtara.as_ref() {
+    let admission_lifecycle_observer = if let Some(runtara) = embedded_runtara.as_ref() {
         let observer = Arc::new(
             workers::execution_outbox::ExecutionAdmissionLifecycleObserver::new(
                 workers::execution_outbox::ExecutionOutbox::new(pool.clone()),
             ),
         );
-        runtara.launch_lifecycle_observers().install(observer).await;
+        runtara
+            .launch_lifecycle_observers()
+            .install(observer.clone())
+            .await;
         println!("✓ Execution admission lifecycle observer installed");
-    }
+        Some(observer)
+    } else {
+        None
+    };
 
     // Coordinate intake shutdown and retain the grace period used by the
     // embedded runtime to drain active instances.
@@ -3561,9 +4111,11 @@ async fn start_as_platform(
     // runtime client; do not turn this into a broad instance-table scan.
     if let Some(runtime_client) = runtime_client.clone() {
         let reconciler = workers::execution_outbox::ExecutionAdmissionReconciler::new(
-            workers::execution_outbox::ExecutionOutbox::new(pool.clone()),
+            workers::execution_outbox::ExecutionOutbox::new(pool.clone())
+                .with_live_bus(live_bus.clone()),
             runtime_client,
-        );
+        )
+        .with_live_bus(live_bus.clone());
         let reconcile_shutdown = shutdown_signal.clone();
         workers.intake(
             crate::roles::Role::Engine,
@@ -3875,7 +4427,8 @@ async fn start_as_platform(
         // source lose an accepted execution.
         if let Some(publisher) = trigger_stream.clone() {
             let relay = workers::execution_outbox::ExecutionOutboxRelay::new(
-                workers::execution_outbox::ExecutionOutbox::new(pool.clone()),
+                workers::execution_outbox::ExecutionOutbox::new(pool.clone())
+                    .with_live_bus(live_bus.clone()),
                 publisher,
             );
             let relay_shutdown = shutdown_signal.clone();
@@ -3994,9 +4547,26 @@ async fn start_as_platform(
         .with_agent_testing(agent_testing.clone())
         .with_agents(agents_service.clone())
         .with_connections(connections_facade.clone())
-        .with_valkey(redis_manager.clone()),
+        .with_object_store_manager(object_store_manager.clone())
+        .with_valkey(redis_manager.clone())
+        .with_live_bus(live_bus.clone()),
     );
     let engine_api: Arc<dyn crate::engine::Engine> = local_engine.clone();
+    connection_host_hooks.set_engine(engine_api.clone());
+    execution_engine.install_live(Arc::downgrade(&engine_api), live_bus.clone());
+    if let (Some(observer), Some(rt)) = (&admission_lifecycle_observer, &runtime_client) {
+        observer.install_live(Arc::downgrade(&engine_api), live_bus.clone(), rt.clone());
+    }
+    if let Some(rt) = &runtime_client {
+        workers::live_observer::spawn_live_instance_consumer(
+            live_instance_rx,
+            pool.clone(),
+            rt.clone(),
+            Arc::downgrade(&engine_api),
+            live_bus.clone(),
+            shutdown_signal.clone(),
+        );
+    }
     native_control.install_engine(execution_engine.clone());
     native_control.install_conversations(local_engine.conversations());
     {
@@ -4119,6 +4689,14 @@ async fn start_as_platform(
                     .put(api::handlers::triggers::update_invocation_trigger)
                     .delete(api::handlers::triggers::delete_invocation_trigger),
             )
+            .route(
+                "/api/runtime/triggers/{id}/sample",
+                post(api::handlers::triggers::sample_invocation_trigger),
+            )
+            .route(
+                "/api/runtime/triggers/{id}/workflow",
+                post(api::handlers::triggers::create_workflow_from_trigger),
+            )
             .with_state(ServedState {
                 pool: pool.clone(),
                 object_store_manager: object_store_manager.clone(),
@@ -4128,6 +4706,7 @@ async fn start_as_platform(
                 engine: engine_api.clone(),
                 agent_catalog: agent_catalog.clone(),
                 events: product_event_sink.clone(),
+                live_bus: live_bus.clone(),
             })
             .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
             .route_layer(from_fn(crate::middleware::authorization::authorize(
@@ -4173,6 +4752,7 @@ async fn start_as_platform(
         pool: pool.clone(),
         connections: connections_facade.clone(),
         events: product_event_sink.clone(),
+        engine: Some(engine_api.clone()),
     });
 
     let object_model_served = Router::new()
@@ -4188,6 +4768,10 @@ async fn start_as_platform(
         .route(
             "/api/runtime/object-model/schemas/{id}",
             get(api::handlers::object_model::get_schema_by_id),
+        )
+        .route(
+            "/api/runtime/object-model/schemas/{id}/overview",
+            get(api::handlers::object_model::get_schema_overview),
         )
         .route(
             "/api/runtime/object-model/schemas/name/{name}",
@@ -4326,6 +4910,7 @@ async fn start_as_platform(
             engine: engine_api.clone(),
             agent_catalog: agent_catalog.clone(),
             events: product_event_sink.clone(),
+            live_bus: live_bus.clone(),
         })
         // Defense in depth: cap the request body on these public,
         // unauthenticated webhook ingest routes. events.rs also enforces this
@@ -4425,6 +5010,12 @@ async fn start_as_platform(
 
     // The API's routes: its own, and the mounts that hand the engine what it
     // serves.
+    if roles.runs(crate::roles::Role::Api)
+        && valkey_conn.is_some()
+        && let Some(redis_url) = crate::valkey::build_redis_url()
+    {
+        live_bus.spawn_valkey_subscriber(redis_url, shutdown_signal.clone());
+    }
     let public_app = roles.runs(crate::roles::Role::Api).then(|| {
         api_app(ApiParts {
             pool: pool.clone(),
@@ -4442,6 +5033,7 @@ async fn start_as_platform(
             mcp_session_store,
             membership_policy,
             tenant_id: tenant_id.clone(),
+            live_bus,
         })
     });
 
@@ -4655,6 +5247,110 @@ mod health_handler_tests {
 }
 
 #[cfg(test)]
+mod ui_static_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header::CONTENT_SECURITY_POLICY};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn headless_default_omits_ui_fallback() {
+        let app =
+            attach_optional_ui_dir(Router::new().route("/health", get(|| async { "ok" })), None)
+                .layer(from_fn(
+                    middleware::security_headers::security_headers_middleware,
+                ));
+        let res = app
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            res.headers().get(CONTENT_SECURITY_POLICY).unwrap(),
+            "default-src 'none'; frame-ancestors 'none'"
+        );
+    }
+
+    #[tokio::test]
+    async fn opt_in_ui_dir_serves_spa_with_studio_csp_and_keeps_api_404_strict() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("index.html"), "<html>studio</html>").unwrap();
+        std::fs::create_dir_all(dir.path().join("_app")).unwrap();
+        std::fs::write(dir.path().join("_app/app.js"), "console.log(1);").unwrap();
+
+        let app = attach_optional_ui_dir(
+            Router::new().route("/health", get(|| async { "ok" })),
+            dir.path().to_str(),
+        )
+        .layer(from_fn(
+            middleware::security_headers::security_headers_middleware,
+        ));
+
+        // API 404 stays 404 with strict default-src 'none' CSP
+        let api_res = app
+            .clone()
+            .oneshot(
+                Request::get("/api/runtime/workspace")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(api_res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            api_res.headers().get(CONTENT_SECURITY_POLICY).unwrap(),
+            "default-src 'none'; frame-ancestors 'none'"
+        );
+
+        // Missing _app asset returns 404 instead of index.html
+        let missing_asset = app
+            .clone()
+            .oneshot(
+                Request::get("/_app/missing.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
+
+        // Static asset gets Studio CSP
+        let asset_res = app
+            .clone()
+            .oneshot(Request::get("/_app/app.js").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(asset_res.status(), StatusCode::OK);
+        let csp = asset_res
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("'wasm-unsafe-eval'"), "{csp}");
+
+        // Client-side SPA route falls back to index.html with Studio CSP
+        let spa_res = app
+            .oneshot(
+                Request::get("/workflows/wf_123")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spa_res.status(), StatusCode::OK);
+        let spa_csp = spa_res
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(spa_csp.contains("'wasm-unsafe-eval'"), "{spa_csp}");
+        assert!(spa_csp.contains("font-src 'self' data:"), "{spa_csp}");
+    }
+}
+
+#[cfg(test)]
 mod credential_cipher_tests {
     use super::*;
     use runtara_connections::crypto::aes_gcm::AesGcmCipher;
@@ -4712,5 +5408,518 @@ struct EntitledAgents;
 impl runtara_connections::AgentAccess for EntitledAgents {
     fn is_agent_enabled(&self, tenant: &str, agent_id: &str) -> bool {
         config::entitlements_for(tenant).is_agent_enabled(agent_id)
+    }
+}
+
+#[cfg(test)]
+mod openapi_doc_tests {
+    use super::*;
+
+    #[test]
+    fn openapi_contains_fixed_wrappers_and_m1_schemas() {
+        let doc = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| serde_json::to_value(ApiDoc::openapi()).expect("openapi serializes"))
+            .expect("spawn openapi thread")
+            .join()
+            .expect("openapi thread completes");
+
+        let paths = doc["paths"].as_object().expect("paths object");
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("schemas object");
+
+        // All 7 target endpoints have ApiResponse wrappers on 200 and ErrorResponse on errors.
+        let instance_get = &paths["/api/runtime/workflows/instances/{instance_id}"]["get"];
+        assert_eq!(
+            instance_get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ApiResponse_WorkflowInstanceDto"
+        );
+
+        let replay_post = &paths["/api/runtime/workflows/instances/{instance_id}/replay"]["post"];
+        assert_eq!(
+            replay_post["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ApiResponse_ReplayInstanceResponse"
+        );
+
+        for action in ["stop", "pause", "resume"] {
+            let p = format!("/api/runtime/workflows/instances/{{instance_id}}/{action}");
+            assert_eq!(
+                paths[&p]["post"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+                "#/components/schemas/ApiResponse_InstanceCommandOutcomeDto",
+                "missing ApiResponse<InstanceCommandOutcomeDto> on {p}"
+            );
+            assert_eq!(
+                paths[&p]["post"]["responses"]["409"]["content"]["application/json"]["schema"]["$ref"],
+                "#/components/schemas/ErrorResponse",
+                "missing 409 ErrorResponse on {p}"
+            );
+        }
+
+        assert_eq!(
+            schemas["WorkflowInstanceDto"]["properties"]["status"]["$ref"],
+            "#/components/schemas/RunStatus"
+        );
+        assert_eq!(
+            schemas["LegacyWorkflowInstanceDto"]["properties"]["status"]["$ref"],
+            "#/components/schemas/ExecutionStatus"
+        );
+        let attempt_props = schemas["RunStepAttempt"]["properties"].as_object().unwrap();
+        assert!(attempt_props.contains_key("at"));
+        assert!(attempt_props.contains_key("text"));
+        let attempt_req = schemas["RunStepAttempt"]["required"].as_array().unwrap();
+        assert!(attempt_req.iter().any(|v| v == "at"));
+        assert!(attempt_req.iter().any(|v| v == "text"));
+        assert!(
+            schemas["ExecutionSummary"]["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "byDisplayStatus")
+        );
+
+        let runs_state = &paths["/api/runtime/runs/state"]["get"];
+        assert_eq!(
+            runs_state["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ApiResponse_Vec_WorkflowState"
+        );
+        assert_eq!(
+            runs_state["responses"]["500"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ErrorResponse"
+        );
+
+        let runs_query = &paths["/api/runtime/runs/query"]["post"];
+        assert_eq!(
+            runs_query["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ApiResponse_RunQueryResultDto"
+        );
+        assert_eq!(
+            runs_query["responses"]["400"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ErrorResponse"
+        );
+
+        for required in [
+            "ReplayInstanceResponse",
+            "InstanceCommandEffect",
+            "InstanceCommandOutcomeDto",
+            "RunQueryResultDto",
+            "RunRange",
+            "DecisionDto",
+            "EnumOption",
+            "WaitForSignalActionConfig",
+        ] {
+            assert!(
+                schemas.contains_key(required),
+                "missing component schema {required}"
+            );
+        }
+        assert!(
+            schemas["SchemaField"]["properties"]
+                .as_object()
+                .unwrap()
+                .contains_key("enumOptions")
+        );
+        let action_props = schemas["WaitForSignalActionConfig"]["properties"]
+            .as_object()
+            .unwrap();
+        for prop in ["warning", "assignee", "onTimeout"] {
+            assert!(
+                action_props.contains_key(prop),
+                "missing WaitForSignalActionConfig.{prop}"
+            );
+        }
+    }
+
+    fn collect_json_refs(value: &serde_json::Value, path: &str, out: &mut Vec<(String, String)>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(ref_val) = map.get("$ref") {
+                    let ref_str = ref_val
+                        .as_str()
+                        .unwrap_or_else(|| panic!("non-string $ref at {path}: {ref_val}"));
+                    out.push((path.to_string(), ref_str.to_string()));
+                }
+                for (k, v) in map {
+                    collect_json_refs(v, &format!("{path}.{k}"), out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (idx, item) in items.iter().enumerate() {
+                    collect_json_refs(item, &format!("{path}[{idx}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn openapi_has_no_dangling_refs_and_error_response_requires_code() {
+        let doc = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| serde_json::to_value(ApiDoc::openapi()).expect("openapi serializes"))
+            .expect("spawn openapi thread")
+            .join()
+            .expect("openapi thread completes");
+
+        let schemas = doc["components"]["schemas"]
+            .as_object()
+            .expect("schemas object");
+
+        let mut refs = Vec::new();
+        collect_json_refs(&doc, "", &mut refs);
+        assert!(
+            !refs.is_empty(),
+            "expected OpenAPI document to contain $refs"
+        );
+
+        let mut dangling = Vec::new();
+        for (path, target) in &refs {
+            let Some(name) = target.strip_prefix("#/components/schemas/") else {
+                dangling.push((path.clone(), target.clone()));
+                continue;
+            };
+            if !schemas.contains_key(name) {
+                dangling.push((path.clone(), target.clone()));
+            }
+        }
+        assert!(
+            dangling.is_empty(),
+            "found dangling OpenAPI $refs: {dangling:?}"
+        );
+
+        let err_schema = &schemas["ErrorResponse"];
+        let err_props = err_schema["properties"]
+            .as_object()
+            .expect("ErrorResponse.properties object");
+        for prop in ["success", "error", "code", "message"] {
+            assert!(
+                err_props.contains_key(prop),
+                "missing ErrorResponse.properties.{prop}"
+            );
+        }
+        let err_required: Vec<&str> = err_schema["required"]
+            .as_array()
+            .expect("ErrorResponse.required array")
+            .iter()
+            .map(|v| v.as_str().expect("required field name string"))
+            .collect();
+        for req in ["success", "error", "code"] {
+            assert!(
+                err_required.contains(&req),
+                "missing {req} in ErrorResponse.required: {err_required:?}"
+            );
+        }
+
+        for expected in [
+            "ConnectionErrorResponse",
+            "CompositeValue",
+            "CompositeInner",
+            "Workspace",
+            "Space",
+            "Dimension",
+            "SpacesResponse",
+            "Rollup",
+            "RollupResponse",
+            "SpaceOverview",
+            "GroupsResponse",
+            "GroupRow",
+            "People",
+            "InviteResponse",
+            "PlainErrorResponse",
+            "SetupState",
+            "OrganisationSuggestion",
+            "CreateOrganisationResponse",
+            "AiToolState",
+            "GettingStarted",
+            "SuggestionsResponse",
+            "GroupingSuggestion",
+            "ApplyGroupingResponse",
+        ] {
+            assert!(
+                schemas.contains_key(expected),
+                "missing component schema {expected}"
+            );
+        }
+
+        let paths = doc["paths"].as_object().expect("paths object");
+        for path in [
+            "/api/runtime/workspace",
+            "/api/runtime/spaces",
+            "/api/runtime/spaces/{spaceId}",
+            "/api/runtime/dimensions",
+            "/api/runtime/spaces:batch",
+            "/api/runtime/spaces/{spaceId}/overview",
+            "/api/runtime/spaces/{spaceId}/rollup",
+            "/api/runtime/spaces/{spaceId}/groups",
+            "/api/runtime/spaces/{spaceId}/grouping-suggestion",
+            "/api/runtime/spaces/{spaceId}/grouping:apply",
+            "/api/runtime/spaces/{spaceId}/grouping:dismiss",
+            "/api/runtime/people",
+            "/api/runtime/people/invitations",
+            "/api/runtime/people/invitations/{id}",
+            "/api/onboarding/setup",
+            "/api/onboarding/setup/finish",
+            "/api/onboarding/structures/{structure}/suggestion",
+            "/api/onboarding/organisation",
+            "/api/onboarding/ai-tool",
+            "/api/onboarding/getting-started",
+            "/api/onboarding/getting-started/dismiss",
+            "/api/onboarding/suggestions",
+        ] {
+            assert!(paths.contains_key(path), "missing OpenAPI path {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn m2_onboarding_and_authz_router_contract() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use tower::ServiceExt;
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused/unused")
+            .expect("lazy pool");
+        let engine = crate::engine::without_runtime();
+        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(1);
+        let live_bus = crate::valkey::live_bus::LiveEventBus::new(None);
+        let state = AppState {
+            pool,
+            valkey_conn: None,
+            engine,
+            agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::new()),
+            events: product_events::ProductEventSink::new(event_tx),
+            live_bus: live_bus.clone(),
+        };
+
+        let inject_auth = |role: crate::authz::Role| {
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                let mut auth_ctx = crate::auth::AuthContext::new(
+                    "acme".to_string(),
+                    "user-1".to_string(),
+                    crate::auth::AuthMethod::Jwt,
+                );
+                auth_ctx.role = Some(role);
+                req.extensions_mut().insert(auth_ctx);
+                async move { runtara_store_postgres::tenant_scope::scoped("acme", next.run(req)).await }
+            }
+        };
+
+        let build_router = |role: crate::authz::Role| {
+            Router::new()
+                .route(
+                    "/api/onboarding/setup",
+                    get(api::handlers::onboarding::get_setup)
+                        .patch(api::handlers::onboarding::patch_setup),
+                )
+                .route(
+                    "/api/onboarding/setup/finish",
+                    post(api::handlers::onboarding::finish_setup),
+                )
+                .route(
+                    "/api/onboarding/structures/{structure}/suggestion",
+                    get(api::handlers::onboarding::get_organisation_suggestion),
+                )
+                .route(
+                    "/api/onboarding/organisation",
+                    post(api::handlers::onboarding::create_organisation),
+                )
+                .route(
+                    "/api/runtime/people/invitations",
+                    post(api::handlers::people::create_invitations),
+                )
+                .route(
+                    "/api/runtime/spaces/{spaceId}/grouping:dismiss",
+                    post(api::handlers::spaces::dismiss_grouping),
+                )
+                .with_state(state.clone())
+                .route_layer(from_fn(
+                    crate::middleware::live_cursor::live_cursor_middleware,
+                ))
+                .route_layer(from_fn(crate::middleware::authorization::authorize(
+                    crate::auth::MembershipPolicy::Required,
+                )))
+                .route_layer(from_fn(inject_auth(role)))
+        };
+
+        // 1. GET /api/onboarding/structures/team/suggestion emits Live-Cursor + ApiResponse<OrganisationSuggestion>
+        let res = build_router(crate::authz::Role::Viewer)
+            .oneshot(
+                Request::get("/api/onboarding/structures/team/suggestion")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get("Live-Cursor")
+                .and_then(|v| v.to_str().ok()),
+            Some("000000000000")
+        );
+        let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["success"], true);
+        assert_eq!(json["data"]["structure"], "team");
+        assert_eq!(json["data"]["dimensions"][0]["key"], "function");
+
+        // 2. GET /api/onboarding/structures/clean/suggestion returns 404 with error + code + message
+        let res = build_router(crate::authz::Role::Viewer)
+            .oneshot(
+                Request::get("/api/onboarding/structures/clean/suggestion")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(err_json["success"], false);
+        assert_eq!(err_json["error"], "not_found");
+        assert_eq!(err_json["code"], "not_found");
+        assert!(err_json["message"].is_string());
+
+        // 3. Member is denied 403 PERMISSION_DENIED on organisation, invitations, and grouping:dismiss
+        for (path, body) in [
+            (
+                "/api/onboarding/organisation",
+                r#"{"structure":"clean","dimensions":[]}"#,
+            ),
+            (
+                "/api/runtime/people/invitations",
+                r#"{"emails":["a@b.com"],"role":"member"}"#,
+            ),
+            ("/api/runtime/spaces/sp_1/grouping:dismiss", "{}"),
+        ] {
+            let res = build_router(crate::authz::Role::Member)
+                .oneshot(
+                    Request::post(path)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                res.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 on {path}"
+            );
+            let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+                .await
+                .unwrap();
+            let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(err_json["error"], "PERMISSION_DENIED");
+            assert_eq!(err_json["code"], "PERMISSION_DENIED");
+        }
+
+        // 4. Member and Viewer are denied 403 PERMISSION_DENIED (with both error & code) when
+        // patching company or non-empty invitations on PATCH /api/onboarding/setup.
+        for role in [crate::authz::Role::Member, crate::authz::Role::Viewer] {
+            for body in [
+                r#"{"company":{"name":"Acme"}}"#,
+                r#"{"invitations":[{"email":"attacker@evil.test","role":"owner"}]}"#,
+            ] {
+                let res = build_router(role)
+                    .oneshot(
+                        Request::patch("/api/onboarding/setup")
+                            .header("content-type", "application/json")
+                            .body(Body::from(body))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    res.status(),
+                    StatusCode::FORBIDDEN,
+                    "expected 403 for {role:?} on PATCH /api/onboarding/setup with {body}"
+                );
+                let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+                    .await
+                    .unwrap();
+                let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(err_json["success"], false);
+                assert_eq!(err_json["error"], "PERMISSION_DENIED");
+                assert_eq!(err_json["code"], "PERMISSION_DENIED");
+                assert!(err_json["message"].is_string());
+            }
+        }
+
+        // 5. Viewer clears the authorize gate (200) on PATCH /api/onboarding/setup (no company /
+        // no non-empty invitations) and POST /api/onboarding/setup/finish, while ReadOnly key
+        // is still blocked 403 API_KEY_SCOPE_DENIED.
+        let gate_app = |role: crate::authz::Role, scope: crate::authz::ApiKeyScope| {
+            Router::new()
+                .route(
+                    "/api/onboarding/setup",
+                    axum::routing::patch(|| async { StatusCode::OK }),
+                )
+                .route(
+                    "/api/onboarding/setup/finish",
+                    post(|| async { StatusCode::OK }),
+                )
+                .route_layer(from_fn(crate::middleware::authorization::authorize(
+                    crate::auth::MembershipPolicy::Required,
+                )))
+                .route_layer(from_fn(
+                    move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                        let mut auth_ctx = crate::auth::AuthContext::new(
+                            "acme".to_string(),
+                            "user-1".to_string(),
+                            crate::auth::AuthMethod::Jwt,
+                        );
+                        auth_ctx.role = Some(role);
+                        auth_ctx.api_key_scope = scope;
+                        req.extensions_mut().insert(auth_ctx);
+                        next.run(req)
+                    },
+                ))
+        };
+
+        let res = gate_app(crate::authz::Role::Viewer, crate::authz::ApiKeyScope::Full)
+            .oneshot(
+                Request::patch("/api/onboarding/setup")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"page":2}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = gate_app(crate::authz::Role::Viewer, crate::authz::ApiKeyScope::Full)
+            .oneshot(
+                Request::post("/api/onboarding/setup/finish")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let res = gate_app(
+            crate::authz::Role::Owner,
+            crate::authz::ApiKeyScope::ReadOnly,
+        )
+        .oneshot(
+            Request::patch("/api/onboarding/setup")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"page":2}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let err_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(err_json["error"], "API_KEY_SCOPE_DENIED");
+        assert_eq!(err_json["code"], "API_KEY_SCOPE_DENIED");
     }
 }

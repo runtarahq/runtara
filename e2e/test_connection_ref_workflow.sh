@@ -4,9 +4,9 @@
 #
 # Proves the workflow-as-agent connection design end to end: a workflow
 # declares a `connection`-typed
-# INPUT and an Agent step binds to it with
-#   "connectionRef": { "valueType": "reference", "value": "data.conn" }
-# instead of a compile-time-pinned `connectionId`. The concrete id is supplied
+# INPUT and an agent call binds to it with
+#   {:connection (:conn data)}
+# instead of a compile-time-pinned connection id. The concrete id is supplied
 # by the caller in `data` at execute time and resolved at runtime.
 #
 # The observable is the native outbound service's error: the `http` agent forwards
@@ -20,15 +20,15 @@
 #
 # Full loop, all via the HTTP API of a self-contained server:
 #   1. Create + update (save+validate) + compile a workflow:
-#        http-request bound via connectionRef=data.conn → finish
+#        http-request bound via {:connection (:conn data)} → output map
 #      (a `connection`-typed input + a ref-bound step must save clean — C4 —
 #       and compile through the emitter — C3.)
 #   2. Execute twice with two distinct connection ids in `data.conn`.
 #   3. Assert each run's proxy error names EXACTLY the id that run supplied.
 #
-# Part 2 (nested scope): a Split iterates a list of items and its subgraph's
-# http step binds connectionRef=data.conn — where `data` is the CURRENT ITEM,
-# not the top level (which has no `conn`). Feeding items whose `conn` id exists
+# Part 2 (nested scope): a `mapv` over an effect iterates a list of items and its body's
+# http call binds {:connection (:conn item)} — the CURRENT ITEM, not the top
+# level (which has no `conn`). Feeding items whose `conn` id exists
 # ONLY inside the item proves the ref resolves against the iteration scope: if
 # it wrongly used the top-level source, `data.conn` would be absent and the
 # proxy would never name that id. This exercises the uniform resolution's
@@ -121,7 +121,7 @@ assert_ref_resolves_to() {
     for _ in {1..90}; do
         resp=$(curl -sS "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // .status // empty')
-        case "${status}" in completed|failed|crashed|stopped) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     err=$(echo "${resp}" | jq -r '.data.error // .error // empty')
@@ -223,38 +223,23 @@ if [ -z "${WF_ID}" ]; then
 fi
 echo "  Workflow ${WF_ID} ✓"
 
-print_step "Saving graph: http step bound via connectionRef=data.conn (save+validate)..."
-GRAPH='{
-  "name": "conn-ref-e2e",
-  "steps": {
-    "call": {
-      "stepType": "Agent",
-      "id": "call",
-      "agentId": "http",
-      "capabilityId": "http-request",
-      "connectionRef": { "valueType": "reference", "value": "data.conn" },
-      "inputMapping": {
-        "url": { "valueType": "immediate", "value": "https://example.com/probe" },
-        "method": { "valueType": "immediate", "value": "GET" }
-      }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": {
-        "boundConnection": { "valueType": "reference", "value": "data.conn" }
-      }
-    }
-  },
-  "entryPoint": "call",
-  "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": {
-    "conn": { "type": "connection", "integration": "api_key", "required": true }
-  },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${GRAPH}}")
+print_step "Saving source: http call bound via {:connection (:conn data)} (save+validate)..."
+SOURCE=$(cat <<'LISP'
+(ns workflow.conn-ref-e2e
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "conn-ref-e2e"
+   :inputs {:conn {:type :connection :integration "api_key" :required true}}})
+
+(defn run [data]
+  (let [call (http/http-request {:url "https://example.com/probe" :method "GET"}
+                                {:connection (:conn data)})]
+    {:boundConnection (:conn data)}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 if [ "$(echo "${RESP}" | jq -r '.success // false')" != "true" ]; then
     print_error "Update/validate failed (a connection input + connectionRef step must save clean): ${RESP}"
     exit 1
@@ -282,47 +267,32 @@ assert_ref_resolves_to "conn-ref-probe-BETA-$$"
 #-------------------------------------------------------------------------
 # Part 2 — nested (Split) scope: the ref must resolve against the ITERATION
 # item, not the top-level source.
-print_step "Creating Split workflow: subgraph http step binds connectionRef=data.conn (item)..."
+print_step "Creating Split workflow: body http call binds {:connection (:conn item)}..."
 RESP=$(api_post /workflows/create '{"name":"conn-ref-split-e2e","description":"nested connectionRef scope"}')
 SPLIT_WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 if [ -z "${SPLIT_WF_ID}" ]; then
     print_error "Split workflow create failed: ${RESP}"
     exit 1
 fi
-SPLIT_GRAPH='{
-  "name": "conn-ref-split-e2e",
-  "steps": {
-    "split": {
-      "stepType": "Split", "id": "split",
-      "config": { "value": { "valueType": "reference", "value": "data.items" }, "sequential": true },
-      "inputSchema": { "conn": { "type": "connection", "integration": "api_key", "required": true } },
-      "subgraph": {
-        "steps": {
-          "call": {
-            "stepType": "Agent", "id": "call", "agentId": "http", "capabilityId": "http-request",
-            "connectionRef": { "valueType": "reference", "value": "data.conn" },
-            "inputMapping": {
-              "url": { "valueType": "immediate", "value": "https://example.com/probe" },
-              "method": { "valueType": "immediate", "value": "GET" }
-            }
-          },
-          "sfinish": { "stepType": "Finish", "id": "sfinish",
-            "inputMapping": { "out": { "valueType": "reference", "value": "steps.call.outputs" } } }
-        },
-        "entryPoint": "call",
-        "executionPlan": [{ "fromStep": "call", "toStep": "sfinish" }]
-      }
-    },
-    "finish": { "stepType": "Finish", "id": "finish",
-      "inputMapping": { "results": { "valueType": "reference", "value": "steps.split.outputs" } } }
-  },
-  "entryPoint": "split",
-  "executionPlan": [{ "fromStep": "split", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": { "items": { "type": "array", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${SPLIT_WF_ID}/update" "{\"executionGraph\": ${SPLIT_GRAPH}}")
+# Sequential (parallelism 1), so the Split fails fast on item 0.
+SPLIT_SOURCE=$(cat <<'LISP'
+(ns workflow.conn-ref-split-e2e
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "conn-ref-split-e2e"
+   :inputs {:items {:type :array :required true}}})
+
+(defn run [data]
+  (let [split ^{:parallelism 1
+                         :input-schema {:conn {:type :connection :integration "api_key" :required true}}} (map-indexed (fn [idx item] (let [call (http/http-request {:url "https://example.com/probe" :method "GET"}
+                                                        {:connection (:conn item)})]
+                            {:out call})) (:items data))]
+    {:results split}))
+LISP
+)
+RESP=$(api_post "/workflows/${SPLIT_WF_ID}/update" "$(jq -nc --arg src "${SPLIT_SOURCE}" '{lispSource: $src}')")
 if [ "$(echo "${RESP}" | jq -r '.success // false')" != "true" ]; then
     print_error "Split update/validate failed: ${RESP}"
     exit 1
@@ -337,8 +307,8 @@ if [ "$(echo "${RESP}" | jq -r '.success // false')" != "true" ]; then
 fi
 echo "  Split compiled ✓"
 
-# The first item's `conn` id exists ONLY inside data.items[0].conn — never at
-# top-level `data.conn`. A sequential Split fails-fast on item 0, so the proxy
+# The first item's `conn` id exists ONLY inside items[0].conn — never at
+# top-level (:conn data). A sequential Split fails-fast on item 0, so the proxy
 # error must name that item-scoped id.
 ITEM_ID="split-item-conn-${$}"
 print_step "Executing Split with items[0].conn='${ITEM_ID}'..."
@@ -349,7 +319,7 @@ SPLIT_STATUS=""
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${SPLIT_INSTANCE}")
     SPLIT_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${SPLIT_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${SPLIT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 SPLIT_ERR=$(echo "${RESP}" | jq -r '.data.error // .error // empty')

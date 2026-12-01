@@ -8,7 +8,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use crate::PostgresPersistence;
 
 // Shared by paged discovery and batched flags.
-const ACTIONABLE_FILTER: &str = "r.tenant_id=$1 AND r.instance_id=ANY($2) AND r.state='open' AND (r.deadline IS NULL OR r.deadline>$3) AND i.status NOT IN ('completed','failed','cancelled')";
+const ACTIONABLE_FILTER: &str = "r.tenant_id=$1 AND r.instance_id=ANY($2) AND r.state='open' AND (r.deadline IS NULL OR r.deadline>$3 OR r.on_timeout='remind') AND i.status NOT IN ('completed','failed','cancelled')";
 
 fn storage(error: impl std::fmt::Display) -> InputError {
     InputError::Storage(error.to_string())
@@ -28,9 +28,23 @@ struct RequestRow {
     accepted_payload: Option<Vec<u8>>,
     acceptance_context: Option<Vec<u8>>,
     accepted_at: Option<DateTime<Utc>>,
+    note: Option<String>,
+    answered_by: Option<String>,
+    #[allow(dead_code)]
+    on_timeout: String,
+    reminded_at: Option<DateTime<Utc>>,
     closure_reason: Option<String>,
     closed_at: Option<DateTime<Utc>>,
     wake_pending: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct BatchReceiptRow {
+    tenant_id: String,
+    operation_id: String,
+    request_hash: String,
+    response_json: Value,
+    created_at: DateTime<Utc>,
 }
 
 fn required<T>(value: Option<T>) -> InputResult<T> {
@@ -49,6 +63,8 @@ impl RequestRow {
                     accepted_at: required(self.accepted_at)?,
                     payload: required(self.accepted_payload)?,
                     acceptance_context: self.acceptance_context,
+                    note: self.note,
+                    answered_by: self.answered_by,
                 },
             },
             "closed" => InputState::Closed {
@@ -66,6 +82,7 @@ impl RequestRow {
             created_at: self.created_at,
             state,
             wake_pending: self.wake_pending,
+            reminded_at: self.reminded_at,
         })
     }
 }
@@ -322,12 +339,18 @@ impl InputRequests for PostgresPersistence {
                 return Err(InputError::RawSignalConflict);
             }
             let at = now(&mut tx).await?;
-            let expired = spec.deadline.is_some_and(|deadline| deadline <= at);
-            sqlx::query("INSERT INTO instance_input_requests (instance_id,tenant_id,request_id,signal_id,spec,created_at,deadline,state,closure_reason,closed_at,action_key) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+            let expired = spec.on_timeout != runtara_dsl::ActionTimeoutBehavior::Remind
+                && spec.deadline.is_some_and(|deadline| deadline <= at);
+            let on_timeout = match spec.on_timeout {
+                runtara_dsl::ActionTimeoutBehavior::Remind => "remind",
+                runtara_dsl::ActionTimeoutBehavior::Fail => "fail",
+            };
+            sqlx::query("INSERT INTO instance_input_requests (instance_id,tenant_id,request_id,signal_id,spec,created_at,deadline,state,closure_reason,closed_at,action_key,on_timeout) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
                 .bind(owner.instance_id()).bind(owner.tenant_id()).bind(&id).bind(&spec.signal_id)
                 .bind(serde_json::to_string(spec).map_err(storage)?).bind(at).bind(spec.deadline)
                 .bind(if expired { "closed" } else { "open" }).bind(expired.then_some("expired")).bind(expired.then_some(at))
                 .bind(spec.metadata.get("action_key").and_then(serde_json::Value::as_str).filter(|key| !key.contains('\0')))
+                .bind(on_timeout)
                 .execute(&mut *tx).await.map_err(storage)?;
         }
         let record = load(&mut tx, owner.instance_id(), &id)
@@ -352,6 +375,97 @@ impl InputRequests for PostgresPersistence {
         Ok(record)
     }
 
+    async fn get_input_by_request_id(
+        &self,
+        tenant: &str,
+        request: &str,
+    ) -> InputResult<InputRequest> {
+        let mut tx = self.read_transaction().await?;
+        let record = sqlx::query_as::<_, RequestRow>(
+            "SELECT r.* FROM instance_input_requests r \
+             JOIN instances i ON i.instance_id = r.instance_id \
+             WHERE r.tenant_id = $1 AND i.tenant_id = $1 AND r.request_id = $2 \
+             ORDER BY r.created_at DESC LIMIT 1",
+        )
+        .bind(tenant)
+        .bind(request)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage)?
+        .map(RequestRow::record)
+        .transpose()?
+        .ok_or(InputError::NotFound)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(record)
+    }
+
+    async fn get_input_batch_receipt(
+        &self,
+        tenant: &str,
+        operation_id: &str,
+    ) -> InputResult<Option<InputBatchReceipt>> {
+        validate_operation_id(operation_id)?;
+        let mut tx = self.read_transaction().await?;
+        let row = sqlx::query_as::<_, BatchReceiptRow>(
+            "SELECT tenant_id, operation_id, request_hash, response_json, created_at \
+             FROM input_batch_receipts WHERE tenant_id=$1 AND operation_id=$2",
+        )
+        .bind(tenant)
+        .bind(operation_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(row.map(|r| InputBatchReceipt {
+            tenant_id: r.tenant_id,
+            operation_id: r.operation_id,
+            request_hash: r.request_hash,
+            response_json: r.response_json,
+            created_at: r.created_at,
+        }))
+    }
+
+    async fn save_input_batch_receipt(
+        &self,
+        receipt: &InputBatchReceipt,
+    ) -> InputResult<InputBatchReceipt> {
+        validate_operation_id(&receipt.operation_id)?;
+        let mut tx = self.input_transaction().await?;
+        sqlx::query(
+            "INSERT INTO input_batch_receipts (tenant_id, operation_id, request_hash, response_json, created_at) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (tenant_id, operation_id) DO NOTHING",
+        )
+        .bind(&receipt.tenant_id)
+        .bind(&receipt.operation_id)
+        .bind(&receipt.request_hash)
+        .bind(&receipt.response_json)
+        .bind(receipt.created_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(storage)?;
+        let stored = sqlx::query_as::<_, BatchReceiptRow>(
+            "SELECT tenant_id, operation_id, request_hash, response_json, created_at \
+             FROM input_batch_receipts WHERE tenant_id=$1 AND operation_id=$2",
+        )
+        .bind(&receipt.tenant_id)
+        .bind(&receipt.operation_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        if stored.request_hash != receipt.request_hash {
+            return Err(InputError::OperationConflict);
+        }
+        Ok(InputBatchReceipt {
+            tenant_id: stored.tenant_id,
+            operation_id: stored.operation_id,
+            request_hash: stored.request_hash,
+            response_json: stored.response_json,
+            created_at: stored.created_at,
+        })
+    }
+
     async fn replay_input(
         &self,
         tenant: &str,
@@ -371,9 +485,42 @@ impl InputRequests for PostgresPersistence {
 
     async fn poll_input(&self, owner: &InputAuthority, request: &str) -> InputResult<InputRequest> {
         // Conditional expiry is also the guest's authoritative read. It returns
-        // open before the deadline and retains a response that won acceptance.
-        self.close_input(owner, request, InputClosure::Expired)
-            .await
+        // open before the deadline, stamps `reminded_at` for `on_timeout=remind`
+        // past deadline without closing, and retains a response that won acceptance.
+        let mut tx = self.input_transaction().await?;
+        authority(&mut tx, owner).await?;
+        let mut record = load(&mut tx, owner.instance_id(), request)
+            .await?
+            .ok_or(InputError::NotFound)?;
+        let at = now(&mut tx).await?;
+        if record.state == InputState::Open && record.spec.deadline.is_some_and(|d| d <= at) {
+            if record.spec.on_timeout == runtara_dsl::ActionTimeoutBehavior::Remind {
+                if record.reminded_at.is_none() {
+                    sqlx::query(
+                        "UPDATE instance_input_requests \
+                         SET reminded_at = COALESCE(reminded_at, $3) \
+                         WHERE instance_id=$1 AND request_id=$2 AND state='open'",
+                    )
+                    .bind(owner.instance_id())
+                    .bind(request)
+                    .bind(at)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                    record = load(&mut tx, owner.instance_id(), request)
+                        .await?
+                        .ok_or(InputError::NotFound)?;
+                }
+            } else {
+                sqlx::query("UPDATE instance_input_requests SET state=CASE WHEN state='open' THEN 'closed' ELSE state END, closure_reason=CASE WHEN state='open' THEN 'expired' ELSE closure_reason END, closed_at=CASE WHEN state='open' THEN $3 ELSE closed_at END, wake_pending=CASE WHEN state='open' THEN false ELSE wake_pending END WHERE instance_id=$1 AND request_id=$2")
+                    .bind(owner.instance_id()).bind(request).bind(at).execute(&mut *tx).await.map_err(storage)?;
+                record = load(&mut tx, owner.instance_id(), request)
+                    .await?
+                    .ok_or(InputError::NotFound)?;
+            }
+        }
+        tx.commit().await.map_err(storage)?;
+        Ok(record)
     }
 
     async fn accept_input(
@@ -395,6 +542,9 @@ impl InputRequests for PostgresPersistence {
         )
         .await?
         {
+            if receipt.note.as_deref() != response.note() {
+                return Err(InputError::OperationConflict);
+            }
             tx.commit().await.map_err(storage)?;
             return Ok(receipt);
         }
@@ -421,11 +571,13 @@ impl InputRequests for PostgresPersistence {
             accepted_at: at,
             payload: response.payload().to_vec(),
             acceptance_context: response.acceptance_context().map(<[u8]>::to_vec),
+            note: response.note().map(str::to_owned),
+            answered_by: response.answered_by().map(str::to_owned),
         };
         // The root lock already serializes writers; the state guard keeps a
         // future lock-free writer from turning closed into accepted.
-        let updated = sqlx::query("UPDATE instance_input_requests SET state='accepted', receipt_id=$3::uuid, operation_id=$4, accepted_payload=$5, accepted_at=$6, acceptance_context=$7, wake_pending=true WHERE instance_id=$1 AND request_id=$2 AND state='open'")
-            .bind(instance).bind(&id).bind(&receipt.receipt_id).bind(&receipt.operation_id).bind(&receipt.payload).bind(at).bind(&receipt.acceptance_context)
+        let updated = sqlx::query("UPDATE instance_input_requests SET state='accepted', receipt_id=$3::uuid, operation_id=$4, accepted_payload=$5, accepted_at=$6, acceptance_context=$7, note=$8, answered_by=$9, wake_pending=true WHERE instance_id=$1 AND request_id=$2 AND state='open'")
+            .bind(instance).bind(&id).bind(&receipt.receipt_id).bind(&receipt.operation_id).bind(&receipt.payload).bind(at).bind(&receipt.acceptance_context).bind(&receipt.note).bind(&receipt.answered_by)
             .execute(&mut *tx).await.map_err(storage)?;
         if updated.rows_affected() != 1 {
             return Err(InputError::Inactive);
@@ -450,7 +602,8 @@ impl InputRequests for PostgresPersistence {
             .ok_or(InputError::NotFound)?;
         let at = now(&mut tx).await?;
         if reason != InputClosure::Expired
-            || record.spec.deadline.is_some_and(|deadline| deadline <= at)
+            || (record.spec.on_timeout != runtara_dsl::ActionTimeoutBehavior::Remind
+                && record.spec.deadline.is_some_and(|deadline| deadline <= at))
         {
             let reason = serde_json::to_value(reason).map_err(storage)?;
             sqlx::query("UPDATE instance_input_requests SET state=CASE WHEN state='open' THEN 'closed' ELSE state END, closure_reason=CASE WHEN state='open' THEN $3 ELSE closure_reason END, closed_at=CASE WHEN state='open' THEN $4 ELSE closed_at END, wake_pending=CASE WHEN state='open' THEN false ELSE wake_pending END WHERE instance_id=$1 AND request_id=$2")

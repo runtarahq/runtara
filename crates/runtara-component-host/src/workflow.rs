@@ -308,6 +308,17 @@ pub struct WorkflowState {
 }
 
 impl WorkflowState {
+    /// Where a host import of the run sends a workflow API request of its
+    /// own, and the binding it carries.
+    pub(crate) fn api_route(
+        &self,
+    ) -> Option<(
+        Arc<dyn crate::workflow_api::WorkflowApiTransport>,
+        runtara_workflow_api::Binding,
+    )> {
+        self.api_hooks.route()
+    }
+
     fn begin_active_execution(&mut self, timeout: Duration) {
         let deadline = tokio::time::Instant::now() + timeout;
         self.http_deadline = deadline;
@@ -691,6 +702,24 @@ impl WorkflowExecutor {
             });
         };
         let binding = runtime.workflow_api_binding().unwrap_or_else(local);
+        let launches = Arc::clone(self.workflow_api());
+        if let Some(control) = runtime.standalone_control() {
+            if let Err(error) = launches.begin_test(
+                binding.clone(),
+                input.to_vec(),
+                control,
+                Arc::downgrade(&runtime),
+            ) {
+                tracing::warn!(%error, "the ephemeral test launch is not served the workflow API");
+                return None;
+            }
+            let _ = store.data().api_binding.set(binding.clone());
+            return Some(ApiLaunch {
+                launches,
+                launch_id: binding.launch_id,
+                standalone: false,
+            });
+        }
         use crate::trusted::TrustedLaunch;
         let info = runtara_workflow_api::RunInfo {
             instance_id: binding.instance_id.clone(),
@@ -717,7 +746,6 @@ impl WorkflowExecutor {
             cleanup_alarm: Some(store.data().cleanup_alarm.clone()),
             alarm_shortens_deadline: false,
         };
-        let launches = Arc::clone(self.workflow_api());
         if let Err(error) = launches.begin(
             binding.clone(),
             info,
@@ -820,6 +848,37 @@ impl WorkflowExecutor {
     pub async fn prepare_path(&self, wasm_path: &Path) -> Result<PreparedWorkflow> {
         let bytes = std::fs::read(wasm_path)
             .with_context(|| format!("read workflow component {}", wasm_path.display()))?;
+        self.prepare_from_bytes(bytes).await
+    }
+
+    /// [`Self::prepare_from_bytes`] for a dry run's artifact: its linker also
+    /// has `runtara:dry-run/mocks`, which the mock agent imports and no other
+    /// run is given ([`crate::dry_run`]). Run it only with a
+    /// [`crate::dry_run::DryRunHost`] as the runtime.
+    pub async fn prepare_dry_run_from_bytes(&self, bytes: Vec<u8>) -> Result<PreparedWorkflow> {
+        let engine = Arc::clone(&self.engine);
+        let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
+            .await
+            .context("workflow component compile task panicked")??;
+        anyhow::ensure!(
+            crate::lifecycle::component_exports_workflow_entry(&component, &self.engine),
+            "workflow component does not export the workflow entry `{}`",
+            crate::lifecycle::ENTRY_INTERFACE_NAME
+        );
+        self.pinned_workflow_stdlib(&component).await?;
+        let mut linker = self.linker_with_trusted_pins(&component)?;
+        crate::dry_run::add_mocks_to_linker(&mut linker)?;
+        let instance_pre = Arc::new(
+            linker
+                .instantiate_pre(&component)
+                .map_err(|error| anyhow::anyhow!("link dry-run workflow component: {error:#}"))?,
+        );
+        Ok(PreparedWorkflow { instance_pre })
+    }
+
+    /// Compile and link an in-memory WASM workflow component without entering
+    /// the global path cache.
+    pub async fn prepare_from_bytes(&self, bytes: Vec<u8>) -> Result<PreparedWorkflow> {
         let engine = Arc::clone(&self.engine);
         let component = tokio::task::spawn_blocking(move || Component::new(&engine, &bytes))
             .await
@@ -991,6 +1050,20 @@ impl WorkflowExecutor {
         env.sort();
         for (k, v) in env {
             builder.env(k, v);
+        }
+        // A dry run draws its randomness from its seed, so the same seed
+        // gives the same run.
+        if let Some(seed) = spec
+            .runtime
+            .as_ref()
+            .and_then(|runtime| runtime.random_seed())
+        {
+            let mut seeded = crate::dry_run::SeededRandom::new(seed);
+            let insecure_seed = (u128::from(seeded.draw()) << 64) | u128::from(seeded.draw());
+            builder
+                .secure_random(crate::dry_run::SeededRandom::new(seeded.draw()))
+                .insecure_random(crate::dry_run::SeededRandom::new(seeded.draw()))
+                .insecure_random_seed(insecure_seed);
         }
         let host_stderr = match &spec.stderr {
             Some(file) => match file.try_clone() {

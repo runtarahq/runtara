@@ -315,7 +315,7 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
     ];
     for (case, body) in refused {
         let (status, body) = create(&acme, body).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}: {body}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{case}: {body}");
     }
     let (status, body) = create(
         &api(&fixture, "beta", oauth(true).await),
@@ -324,7 +324,7 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
     .await;
     assert_eq!(
         status,
-        StatusCode::BAD_REQUEST,
+        StatusCode::UNPROCESSABLE_ENTITY,
         "a tenant without the app: {body}"
     );
     let (status, body) = create(
@@ -334,7 +334,7 @@ async fn a_platform_app_is_refused_where_it_does_not_fit() {
     .await;
     assert_eq!(
         status,
-        StatusCode::BAD_REQUEST,
+        StatusCode::UNPROCESSABLE_ENTITY,
         "no shared callback: {body}"
     );
     // A form submitting the type's default scopes asks for the app's set.
@@ -415,7 +415,7 @@ async fn moving_between_a_platform_app_and_the_tenants_own_needs_reauthorization
         )),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     // Off it, only with the tenant's own credentials.
     let (status, _) = send(
@@ -428,7 +428,7 @@ async fn moving_between_a_platform_app_and_the_tenants_own_needs_reauthorization
         )),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, body) = send(
         &api,
         "PUT",

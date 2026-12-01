@@ -74,6 +74,14 @@ interface json {
         source: list<u8>,
     ) -> result<list<u8>, string>;
 
+    /// Evaluate manifest mapping `mapping-id` against `source`, record its
+    /// output under `steps.<mapping.step-id>`, and return the updated steps context.
+    bind-mapping: func(
+        ctx: u64,
+        mapping-id: u32,
+        source: list<u8>,
+    ) -> result<list<u8>, string>;
+
     eval-condition: func(
         ctx: u64,
         condition-id: u32,

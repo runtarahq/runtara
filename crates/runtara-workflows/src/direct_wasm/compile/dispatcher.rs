@@ -117,6 +117,39 @@ pub(super) fn emit_run_plan_mapping(
                 route_len_local,
             );
         }
+        DirectRunPlan::BindExpr {
+            step_id,
+            mapping_id,
+            breakpoint,
+            next_plan,
+        } => {
+            emit_step_context_plan(
+                body,
+                indices,
+                static_data,
+                track_events,
+                variables,
+                step_id,
+                indices.stdlib_bind_mapping,
+                *mapping_id,
+                *breakpoint,
+                next_plan,
+                data_ptr_local,
+                data_len_local,
+                steps_ptr_local,
+                steps_len_local,
+                source_ptr_local,
+                source_len_local,
+                output_ptr_local,
+                output_len_local,
+                route_ptr_local,
+                route_len_local,
+                workflow_log_kind,
+                workflow_error_kind,
+                failure_target,
+                handled_target,
+            );
+        }
         DirectRunPlan::Filter {
             step_id,
             filter_id,
@@ -610,6 +643,42 @@ pub(super) fn emit_run_plan_mapping(
                 handled_target,
             );
         }
+        DirectRunPlan::Journal {
+            step_id,
+            random,
+            checkpoint,
+            breakpoint,
+            next_plan,
+        } => {
+            super::journal::emit_journal_plan(
+                body,
+                indices,
+                static_data,
+                track_events,
+                variables,
+                super::journal::JournalStep {
+                    step_id,
+                    random: *random,
+                    checkpoint: *checkpoint,
+                    breakpoint: *breakpoint,
+                },
+                next_plan,
+                data_ptr_local,
+                data_len_local,
+                steps_ptr_local,
+                steps_len_local,
+                source_ptr_local,
+                source_len_local,
+                output_ptr_local,
+                output_len_local,
+                route_ptr_local,
+                route_len_local,
+                workflow_log_kind,
+                workflow_error_kind,
+                failure_target,
+                handled_target,
+            );
+        }
         DirectRunPlan::Log {
             step_id,
             log_id,
@@ -804,6 +873,7 @@ pub(super) fn emit_run_plan_mapping(
             step_id,
             error_id,
             breakpoint,
+            error_plan,
         } => {
             emit_error_plan(
                 body,
@@ -819,7 +889,36 @@ pub(super) fn emit_run_plan_mapping(
                 output_len_local,
                 workflow_error_kind,
                 failure_target,
+                error_plan.is_some(),
             );
+            // Inside a `wf/try`: the error runs the handler, as a failed agent's does.
+            if let Some(error_plan) = error_plan {
+                super::agent_error::emit_agent_error_route_or_fail(
+                    body,
+                    indices,
+                    static_data,
+                    track_events,
+                    variables,
+                    step_id,
+                    output_ptr_local,
+                    output_len_local,
+                    steps_ptr_local,
+                    steps_len_local,
+                    source_ptr_local,
+                    source_len_local,
+                    output_ptr_local,
+                    output_len_local,
+                    route_ptr_local,
+                    route_len_local,
+                    Some(error_plan),
+                    data_ptr_local,
+                    data_len_local,
+                    workflow_log_kind,
+                    workflow_error_kind,
+                    failure_target,
+                    handled_target,
+                );
+            }
         }
         DirectRunPlan::Conditional {
             step_id,

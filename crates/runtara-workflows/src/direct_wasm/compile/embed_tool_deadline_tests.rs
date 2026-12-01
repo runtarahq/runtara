@@ -822,7 +822,7 @@ async fn ai_response_preserves_agent_and_signal_tool_decisions_across_resume() -
     ))?;
     graph["steps"]["ai"]["connectionId"] = "conn".into();
     graph["steps"]["ai"]["config"]["userPrompt"] = json!({"valueType":"immediate","value":"go"});
-    graph["steps"]["echo"] = json!({"id":"echo","stepType":"Agent","agentId":"utils","capabilityId":"return-input","inputMapping":{}});
+    graph["steps"]["echo"] = json!({"id":"echo","stepType":"Agent","agentId":"testkit","capabilityId":"return-input","inputMapping":{}});
     graph["executionPlan"]
         .as_array_mut()
         .unwrap()

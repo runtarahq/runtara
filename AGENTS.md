@@ -69,6 +69,11 @@ scoped README files, examples.
 ## Working Rules
 
 - Make the smallest correct change and follow patterns in the affected module.
+- The workflow language is Runtara Lisp (`.rt` files; pure namespaces
+  `runtara.string`, `runtara.math`, `runtara.time`). A new or changed
+  function or form comes with its cases in
+  `crates/runtara-dsl/tests/language_cases/cases.tsv`: `=` with the result it
+  gives, or `refuse` with the reason it is refused.
 - Search for every exhaustive match or registry when adding DSL variants,
   metadata fields, error types, or connection types.
 - Keep host and WASM boundaries explicit. WASM agents do not receive raw

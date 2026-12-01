@@ -46,6 +46,9 @@ pub fn set_wake_gate(gate: Arc<dyn WakeGate>) {
     let _ = WAKE_GATE.set(gate);
 }
 
+/// The error a run past its workflow's `:max-lifetime` fails with.
+pub const LIFETIME_EXCEEDED: &str = "the run outlived its workflow's :max-lifetime and was stopped";
+
 /// How long a held wake waits before it is offered again.
 const HELD_WAKE_RETRY: Duration = Duration::from_secs(30);
 
@@ -284,6 +287,12 @@ impl WakeScheduler {
                         warn!(%error, "Parent-close cascade pass failed");
                     }
                 }));
+            }
+
+            if !this.drain.is_draining()
+                && let Err(error) = this.run_lifetime_pass().await
+            {
+                warn!(%error, "Lifetime pass failed");
             }
 
             let claimed = match Arc::clone(&this).process_pending_wakes().await {
@@ -600,6 +609,76 @@ impl WakeScheduler {
         Ok(stats)
     }
 
+    /// Fail a run that outlived its workflow's `:max-lifetime`.
+    async fn fail_past_lifetime(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> crate::error::Result<()> {
+        warn!(%instance_id, "Failing run past its :max-lifetime");
+        self.persistence
+            .complete_instance(
+                CompleteInstanceParams::new(
+                    instance_id,
+                    runtara_core::domain::InstanceStatus::Failed,
+                )
+                .with_error(LIFETIME_EXCEEDED),
+            )
+            .await?;
+        self.lifecycle_observers.notify_instance_released(
+            tenant_id.to_string(),
+            instance_id.to_string(),
+            "lifetime_exceeded",
+        );
+        Ok(())
+    }
+
+    /// Fail the runs past their `:max-lifetime` that are parked with no wake time (an open
+    /// signal wait): nothing else would end them. A run parked on a timer that ends after its
+    /// deadline is woken now, and failed when that wake is claimed; a running one, when it
+    /// next parks or relaunches. Returns how many it failed or woke.
+    pub async fn run_lifetime_pass(&self) -> crate::error::Result<usize> {
+        let due: Vec<(String, String)> = sqlx::query_as(
+            r#"
+            SELECT i.tenant_id, i.instance_id
+            FROM instance_images AS ii
+            JOIN instances AS i
+                ON i.instance_id = ii.instance_id AND i.tenant_id = ii.tenant_id
+            WHERE ii.lifetime_deadline <= NOW()
+              AND i.status = 'suspended'
+              AND i.sleep_until IS NULL
+            ORDER BY ii.lifetime_deadline
+            LIMIT $1
+            "#,
+        )
+        .bind(self.config.batch_size.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+        for (tenant_id, instance_id) in &due {
+            self.fail_past_lifetime(tenant_id, instance_id).await?;
+        }
+        // A run asleep past its deadline is woken now, so its wake is claimed and fails it
+        // (`fail_past_lifetime` on a claimed wake) at the deadline rather than when the timer
+        // ends. A wake further out than any claim lease reaches is not a claim in progress.
+        let woken = sqlx::query(
+            r#"
+            UPDATE instances AS i
+            SET sleep_until = NOW()
+            FROM instance_images AS ii
+            WHERE ii.instance_id = i.instance_id
+              AND ii.tenant_id = i.tenant_id
+              AND ii.lifetime_deadline <= NOW()
+              AND i.status = 'suspended'
+              AND i.sleep_until > NOW() + make_interval(secs => $1)
+            "#,
+        )
+        .bind(2.0 * self.config.claim_lease.as_secs_f64())
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(due.len() + woken as usize)
+    }
+
     /// Apply cancellation only while the instance is still parked. A concurrent
     /// launch that wins the running transition must observe its pending command.
     async fn cancel_without_launch(&self, instance_id: &str) -> crate::error::Result<bool> {
@@ -708,6 +787,16 @@ impl WakeScheduler {
             .image_binding(&instance.instance_id)
             .await?
         {
+            // A run past its workflow's `:max-lifetime` fails instead of waking.
+            Some(binding)
+                if binding
+                    .lifetime_deadline
+                    .is_some_and(|deadline| deadline <= chrono::Utc::now()) =>
+            {
+                self.fail_past_lifetime(&instance.tenant_id, &instance.instance_id)
+                    .await?;
+                return Ok(());
+            }
             Some(binding) => binding.image_id,
             None => {
                 let message = "Instance has no associated image";

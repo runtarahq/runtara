@@ -51,6 +51,8 @@ impl<'r> FromRow<'r, PgRow> for InstanceRow {
             recovery_attempts: row.try_get("recovery_attempts").unwrap_or_default(),
             recovery_marker: row.try_get("recovery_marker").unwrap_or_default(),
             parent: parent_link(row)?,
+            retried_at: row.try_get("retried_at").unwrap_or_default(),
+            retried_from_step: row.try_get("retried_from_step").unwrap_or_default(),
         }))
     }
 }

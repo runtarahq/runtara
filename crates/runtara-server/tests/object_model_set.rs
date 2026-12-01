@@ -145,6 +145,7 @@ async fn a_tenants_object_model_database_is_entered_once_and_stored_sealed() {
             )),
             connection_events: None,
             oauth: Default::default(),
+            host_hooks: None,
         },
     )));
     let service = InstanceService::new(Arc::new(ObjectStoreManager::new()), connections);

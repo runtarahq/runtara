@@ -19,6 +19,9 @@ use std::{
 };
 use wasm_bindgen::prelude::*;
 
+mod lisp_bindings;
+pub use lisp_bindings::*;
+
 /// Cached snapshot of the agent catalog, populated by the host via
 /// [`init_agent_catalog`]. Wrapped in `RwLock` (not `OnceLock`) so a
 /// long-running browser session can refresh the catalog if the server
@@ -638,7 +641,7 @@ mod tests {
 
     // Tests replace the process-global catalog. Serialize those mutations so
     // parallel test execution cannot make validation depend on test order.
-    static CATALOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static CATALOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn public_runtime_variables_are_the_dsls() {
@@ -711,7 +714,7 @@ mod tests {
 
     #[test]
     fn browser_validator_rejects_an_on_wait_step_sharing_a_checkpointing_id() {
-        let call = json!({"id":"call","stepType":"Agent","agentId":"utils","capabilityId":"random-double","inputMapping":{}});
+        let call = json!({"id":"call","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","inputMapping":{}});
         let response = validate_execution_graph_json_impl(&json!({"entryPoint":"wait", "steps":{
             "wait":{"id":"wait","stepType":"WaitForSignal","onWait":{"entryPoint":"call","steps":{"call":call.clone()}}},
             "call":call

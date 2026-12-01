@@ -2,8 +2,9 @@
 # E2E Test: workflow saves enforce one finite execution-timeout policy.
 #
 # This starts a local server with a deliberately smaller deployment maximum
-# (300 seconds) and exercises the public save route. It proves invalid JSON
-# never becomes a stored workflow that could later reach the async start,
+# (300 seconds) and exercises the public save route. It proves an invalid
+# `:execution-timeout-ms` in a workflow's Lisp source never becomes a stored
+# workflow that could later reach the async start,
 # resume, or wake paths through a narrowing conversion.
 #
 # Prereqs: a reachable Postgres (host psql or runtara-dev-postgres container)
@@ -97,26 +98,49 @@ post_status() {
         -X POST "${API}${path}" -H 'Content-Type: application/json' -d "${body}"
 }
 
+lisp_body() {
+    jq -nc --arg src "$1" '{lispSource: $src}'
+}
+
+# A workflow that returns {:ok true}; $2 is extra config entries (an
+# `:execution-timeout-ms`), spliced in as written.
+base_source() {
+    local name="$1" extra="$2"
+    cat <<LISP
+(ns workflow.${name}
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "${name}"${extra}})
+
+(defn run [data]
+  {:ok true})
+LISP
+}
+
+# A timeout that is not a positive integer is refused by the parser (naming
+# `:execution-timeout-ms`); one above the deployment cap by the save policy
+# (naming executionTimeoutSeconds, which the milliseconds round up to).
 expect_rejected() {
-    local label="$1" graph="$2" body status
-    body="$(jq -nc --argjson graph "${graph}" '{executionGraph: $graph}')"
-    status="$(post_status "/workflows/${WORKFLOW_ID}/update" "${body}" "${TEST_LOG}.${label}.json")"
+    local label="$1" src="$2" status
+    status="$(post_status "/workflows/${WORKFLOW_ID}/update" "$(lisp_body "${src}")" "${TEST_LOG}.${label}.json")"
     [ "${status}" = "400" ] || fail "${label}: expected HTTP 400, got ${status}: $(cat "${TEST_LOG}.${label}.json")"
-    jq -e '.. | strings | select(test("executionTimeoutSeconds"))' "${TEST_LOG}.${label}.json" >/dev/null \
-        || fail "${label}: response did not identify executionTimeoutSeconds: $(cat "${TEST_LOG}.${label}.json")"
+    jq -e '.. | strings | select(test("executionTimeoutSeconds|execution-timeout-ms"))' "${TEST_LOG}.${label}.json" >/dev/null \
+        || fail "${label}: response did not identify the execution timeout: $(cat "${TEST_LOG}.${label}.json")"
     echo "  ✓ ${label} rejected at save boundary"
 }
 
-expect_step_timeout_rejected() {
-    local label="$1" step_id="$2" graph="$3" body status response
+# Agent and child-workflow step timeouts (`:timeout-ms`) are cooperative guest
+# deadlines (E128 was retired with #237): the save is accepted.
+expect_step_timeout_accepted() {
+    local label="$1" src="$2" status response
     response="$(mktemp -t runtara_execution_timeout_step_XXXXXX)"
-    body="$(jq -nc --argjson graph "${graph}" '{executionGraph: $graph}')"
-    status="$(post_status "/workflows/${WORKFLOW_ID}/update" "${body}" "${response}")"
-    [ "${status}" = "400" ] || fail "${label} step timeout: expected HTTP 400, got ${status}: $(cat "${response}")"
-    jq -e --arg step_id "${step_id}" '.validationErrors[] | select(.code == "E128" and .stepId == $step_id and .fieldName == "timeout")' "${response}" >/dev/null \
-        || fail "${label} step timeout: response did not expose E128 on ${step_id}.timeout: $(cat "${response}")"
+    status="$(post_status "/workflows/${WORKFLOW_ID}/update" "$(lisp_body "${src}")" "${response}")"
+    [ "${status}" = "200" ] || fail "${label} step timeout: expected HTTP 200, got ${status}: $(cat "${response}")"
+    jq -e '.success == true' "${response}" >/dev/null \
+        || fail "${label} step timeout: response was not successful: $(cat "${response}")"
     rm -f "${response}"
-    echo "  ✓ unsupported ${label} timeout rejected at save boundary"
+    echo "  ✓ ${label} timeout accepted as a cooperative deadline"
 }
 
 echo '==============================================================='
@@ -141,81 +165,62 @@ WORKFLOW_ID="$(jq -r '.data.id // empty' "${CREATE_RESPONSE}")"
 rm -f "${CREATE_RESPONSE}"
 [ -n "${WORKFLOW_ID}" ] || fail 'workflow create returned no id'
 
-BASE_GRAPH='{
-  "name": "execution-timeout-policy",
-  "entryPoint": "finish",
-  "steps": {
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": { "ok": { "valueType": "immediate", "value": true } }
-    }
-  },
-  "executionPlan": [],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-
 step 'Rejecting invalid timeout representations through the live API...'
-expect_rejected zero "$(jq -c '. + {executionTimeoutSeconds: 0}' <<<"${BASE_GRAPH}")"
-expect_rejected negative "$(jq -c '. + {executionTimeoutSeconds: -1}' <<<"${BASE_GRAPH}")"
-expect_rejected string "$(jq -c '. + {executionTimeoutSeconds: "120"}' <<<"${BASE_GRAPH}")"
-expect_rejected above_deployment_cap "$(jq -c '. + {executionTimeoutSeconds: 301}' <<<"${BASE_GRAPH}")"
+expect_rejected zero "$(base_source execution-timeout-policy $'\n   :execution-timeout-ms 0')"
+expect_rejected negative "$(base_source execution-timeout-policy $'\n   :execution-timeout-ms -1')"
+expect_rejected string "$(base_source execution-timeout-policy $'\n   :execution-timeout-ms "120000"')"
+expect_rejected above_deployment_cap "$(base_source execution-timeout-policy $'\n   :execution-timeout-ms 301000')"
 
-AGENT_STEP_TIMEOUT_GRAPH='{
-  "name": "execution-timeout-policy",
-  "entryPoint": "agent",
-  "steps": {
-    "agent": {
-      "stepType": "Agent",
-      "id": "agent",
-      "agentId": "utils",
-      "capabilityId": "get-current-iso-datetime",
-      "inputMapping": {},
-      "timeout": 1000
-    },
-    "finish": {"stepType": "Finish", "id": "finish"}
-  },
-  "executionPlan": [{"fromStep": "agent", "toStep": "finish"}],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
+AGENT_STEP_TIMEOUT_SOURCE=$(cat <<'LISP'
+(ns workflow.execution-timeout-policy
+  (:require [runtara.core :as wf]
+            [testkit :as testkit]))
 
-step 'Rejecting unsupported Agent step timeouts through the live API...'
-expect_step_timeout_rejected Agent agent "${AGENT_STEP_TIMEOUT_GRAPH}"
+(def config
+  {:name "execution-timeout-policy"})
 
-EMBED_WORKFLOW_STEP_TIMEOUT_GRAPH='{
-  "name": "execution-timeout-policy",
-  "entryPoint": "embed",
-  "steps": {
-    "embed": {
-      "stepType": "EmbedWorkflow",
-      "id": "embed",
-      "childWorkflowId": "00000000-0000-0000-0000-000000000000",
-      "childVersion": "latest",
-      "inputMapping": {},
-      "timeout": 1000
-    },
-    "finish": {"stepType": "Finish", "id": "finish"}
-  },
-  "executionPlan": [{"fromStep": "embed", "toStep": "finish"}],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
+(defn run [data]
+  (let [agent (testkit/get-current-iso-datetime {} {:timeout-ms 1000})]
+    {:ok true}))
+LISP
+)
 
-step 'Rejecting unsupported EmbedWorkflow step timeouts through the live API...'
-expect_step_timeout_rejected EmbedWorkflow embed "${EMBED_WORKFLOW_STEP_TIMEOUT_GRAPH}"
+step 'Accepting Agent step timeouts as cooperative deadlines through the live API...'
+expect_step_timeout_accepted Agent "${AGENT_STEP_TIMEOUT_SOURCE}"
+
+step 'Creating a child workflow to embed...'
+CHILD_RESPONSE="$(mktemp -t runtara_execution_timeout_child_XXXXXX)"
+[ "$(post_status /workflows/create '{"name":"execution-timeout-child","description":"embedded child"}' "${CHILD_RESPONSE}")" = '200' ] \
+    || fail "child workflow create failed: $(cat "${CHILD_RESPONSE}")"
+CHILD_ID="$(jq -r '.data.id // empty' "${CHILD_RESPONSE}")"
+[ -n "${CHILD_ID}" ] || fail 'child workflow create returned no id'
+CHILD_BODY="$(lisp_body "$(base_source execution-timeout-child '')")"
+[ "$(post_status "/workflows/${CHILD_ID}/update" "${CHILD_BODY}" "${CHILD_RESPONSE}")" = '200' ] \
+    || fail "child workflow update failed: $(cat "${CHILD_RESPONSE}")"
+rm -f "${CHILD_RESPONSE}"
+EMBED_WORKFLOW_STEP_TIMEOUT_SOURCE=$(cat <<LISP
+(ns workflow.execution-timeout-policy
+  (:require [runtara.core :as wf]
+            [workflow.${CHILD_ID} :as child]))
+
+(def config
+  {:name "execution-timeout-policy"})
+
+(defn run [data]
+  (let [embed (child/run {} {:timeout-ms 1000})]
+    {:ok true}))
+LISP
+)
+
+step 'Accepting child-workflow step timeouts as cooperative deadlines through the live API...'
+expect_step_timeout_accepted EmbedWorkflow "${EMBED_WORKFLOW_STEP_TIMEOUT_SOURCE}"
 
 step 'Accepting a timeout within the deployment policy...'
-VALID_GRAPH="$(jq -c '. + {executionTimeoutSeconds: 300}' <<<"${BASE_GRAPH}")"
-VALID_BODY="$(jq -nc --argjson graph "${VALID_GRAPH}" '{executionGraph: $graph}')"
+VALID_BODY="$(lisp_body "$(base_source execution-timeout-policy $'\n   :execution-timeout-ms 300000')")"
 VALID_RESPONSE="$(mktemp -t runtara_execution_timeout_valid_XXXXXX)"
 VALID_STATUS="$(post_status "/workflows/${WORKFLOW_ID}/update" "${VALID_BODY}" "${VALID_RESPONSE}")"
 [ "${VALID_STATUS}" = '200' ] || fail "valid timeout save failed: $(cat "${VALID_RESPONSE}")"
 jq -e '.success == true' "${VALID_RESPONSE}" >/dev/null || fail "valid timeout response was not successful: $(cat "${VALID_RESPONSE}")"
 rm -f "${VALID_RESPONSE}"
 
-echo -e "${GREEN}[SUCCESS]${NC} live server rejects unsafe timeouts and accepts bounded ones"
+echo -e "${GREEN}[SUCCESS]${NC} live server rejects unsafe execution timeouts, accepts bounded ones, and takes step timeouts as cooperative deadlines"

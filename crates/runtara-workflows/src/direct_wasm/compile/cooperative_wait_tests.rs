@@ -34,7 +34,7 @@ enum Context {
 
 fn emitted_helper(context: Context, scope_alarm: bool) -> Vec<u8> {
     let graph = serde_json::from_value(serde_json::json!({"durable":false,"entryPoint":"agent",
-        "steps":{"agent":{"id":"agent","stepType":"Agent","agentId":"utils",
+        "steps":{"agent":{"id":"agent","stepType":"Agent","agentId":"testkit",
             "capabilityId":"random-double","maxRetries":0},
             "finish":{"id":"finish","stepType":"Finish"}},
         "executionPlan":[{"fromStep":"agent","toStep":"finish"}]}))

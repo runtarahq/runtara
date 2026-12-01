@@ -25,7 +25,6 @@ runtara-agent-control = { path = "../agents/runtara-agent-control" }
 runtara-agent-conversation = { path = "../agents/runtara-agent-conversation" }
 runtara-agent-crypto = { path = "../agents/runtara-agent-crypto" }
 runtara-agent-csv = { path = "../agents/runtara-agent-csv" }
-runtara-agent-datetime = { path = "../agents/runtara-agent-datetime" }
 runtara-agent-ebay = { path = "../agents/runtara-agent-ebay" }
 runtara-agent-http = { path = "../agents/runtara-agent-http" }
 runtara-agent-hubspot = { path = "../agents/runtara-agent-hubspot" }
@@ -52,6 +51,8 @@ runtara-agent-text = { path = "../agents/runtara-agent-text" }
 runtara-agent-transform = { path = "../agents/runtara-agent-transform" }
 runtara-agent-ups = { path = "../agents/runtara-agent-ups" }
 runtara-agent-utils = { path = "../agents/runtara-agent-utils" }
+# Test-only: its meta.json is written beside its wasm for tests; never staged.
+runtara-agent-testkit = { path = "../runtara-agent-testkit" }
 runtara-agent-woocommerce = { path = "../agents/runtara-agent-woocommerce" }
 runtara-agent-xero = { path = "../agents/runtara-agent-xero" }
 runtara-agent-xlsx = { path = "../agents/runtara-agent-xlsx" }

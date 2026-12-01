@@ -199,8 +199,8 @@ all_complete() {
     for instance in "$@"; do
         for _ in $(seq 1 "$((seconds * 2))"); do
             status="$(instance_status "${instance}")"
-            [ "${status}" = "completed" ] && continue 2
-            [ "${status}" = "failed" ] || [ "${status}" = "cancelled" ] \
+            [ "${status}" = "finished" ] && continue 2
+            [ "${status}" = "failed" ] || [ "${status}" = "stopped" ] \
                 && { print_error "instance ${instance} ended ${status}"; exit 1; }
             sleep 0.5
         done
@@ -249,7 +249,7 @@ start_server
 RESP=$(api_post /workflows/create '{"name":"scalable executors e2e","description":"conditional"}')
 WORKFLOW=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WORKFLOW}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-GRAPH=$(cat "${PROJECT_ROOT}/examples/workflows/01-conditional.json")
+SOURCE=$(jq -nc --arg src "$(cat "${PROJECT_ROOT}/examples/workflows/01-conditional.rt")" '{lispSource: $src}')
 
 # --- 0 ------------------------------------------------------------------
 # A workflow is compiled where workflows run: on an executor, by a compiler
@@ -261,13 +261,13 @@ grep -q "Workflows are compiled on an executor" "${SERVER_LOG}" \
     || { print_error "the server does not say it validates and compiles on an executor"; exit 1; }
 # Saving validates, and validating is placed too: with no executor the save
 # is refused, after a short wait for one to say it is here.
-RESP=$(api_post "/workflows/${WORKFLOW}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WORKFLOW}/update" "${SOURCE}")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "false" ] \
     && echo "${RESP}" | grep -q "could not be validated" \
     || { print_error "with no executor a workflow was saved, or refused otherwise: ${RESP}"; exit 1; }
 start_executor 0
 wait_for_log "${SERVER_LOG}" "an executor registered" 20
-RESP=$(api_post "/workflows/${WORKFLOW}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WORKFLOW}/update" "${SOURCE}")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WORKFLOW}/versions" \
     | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
@@ -287,7 +287,7 @@ print_step "1. With no executor, a run is not failed..."
 EARLY=$(execute)
 sleep 8
 STATUS="$(instance_status "${EARLY}")"
-[ "${STATUS}" != "failed" ] && [ "${STATUS}" != "completed" ] \
+[ "${STATUS}" != "failed" ] && [ "${STATUS}" != "finished" ] \
     || { print_error "with no executor the run is ${STATUS}"; exit 1; }
 echo "  the run is ${STATUS}"
 

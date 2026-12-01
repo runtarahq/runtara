@@ -187,17 +187,22 @@ pub async fn test(
             acts_for_tenant: canonical_agent_id(agent) == CONTROL_AGENT_ID,
             memory_bytes: MEMORY_BYTES,
             timeout: TIMEOUT,
+            initial_state: None,
+            track_events: false,
+            dry_run: None,
         })
         .await
         .ok_or("this runner places no tests")??;
     Ok(match tested {
-        TestedElsewhere::Completed(output) => {
+        TestedElsewhere::Completed { output, .. } => {
             let output: Value = serde_json::from_slice(&output)
                 .map_err(|error| format!("the call's output is not JSON: {error}"))?;
             Tested::Returned(output.get("output").cloned().unwrap_or(Value::Null))
         }
-        TestedElsewhere::Failed { code, message } if code.is_empty() => Tested::Failed(message),
-        TestedElsewhere::Failed { code, message } => Tested::Failed(format!("{code}: {message}")),
+        TestedElsewhere::Failed { code, message, .. } if code.is_empty() => Tested::Failed(message),
+        TestedElsewhere::Failed { code, message, .. } => {
+            Tested::Failed(format!("{code}: {message}"))
+        }
     })
 }
 

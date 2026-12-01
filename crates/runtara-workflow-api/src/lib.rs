@@ -15,6 +15,7 @@
 mod binding;
 mod connections;
 mod control;
+pub mod dry_run;
 mod error;
 pub mod headers;
 mod keys;

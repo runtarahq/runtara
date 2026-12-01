@@ -58,14 +58,14 @@ fn single(step: Value) -> Value {
 }
 
 /// The operation-scoped diagnostics as `(code, step id)`, sorted.
-fn diagnostics(graph: Value) -> Vec<(&'static str, String)> {
+fn diagnostics(graph: Value) -> Vec<(String, String)> {
     let graph: ExecutionGraph = serde_json::from_value(graph).expect("graph");
     let result = validate_workflow(&graph, &catalog());
     operation_diagnostics(&result)
 }
 
-fn operation_diagnostics(result: &ValidationResult) -> Vec<(&'static str, String)> {
-    let mut found: Vec<(&'static str, String)> = result
+fn operation_diagnostics(result: &ValidationResult) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = result
         .errors
         .iter()
         .filter_map(|error| match error {
@@ -73,7 +73,7 @@ fn operation_diagnostics(result: &ValidationResult) -> Vec<(&'static str, String
             | ValidationError::SuspendingCapabilityMissingTimeout { step_id, .. }
             | ValidationError::SuspendingCapabilityUnsupportedContext { step_id, .. }
             | ValidationError::ControlCapabilityUnsupportedContext { step_id, .. } => {
-                Some((error.code(), step_id.clone()))
+                Some((error.code().to_string(), step_id.clone()))
             }
             _ => None,
         })
@@ -83,7 +83,7 @@ fn operation_diagnostics(result: &ValidationResult) -> Vec<(&'static str, String
             | ValidationWarning::OperationScopedStepUnderEnclosingRetry { step_id, .. }
             | ValidationWarning::DynamicControlStartTarget { step_id }
             | ValidationWarning::WaitTimeoutBelowDeadlineMargin { step_id, .. } => {
-                Some((warning.code(), step_id.clone()))
+                Some((warning.code().to_string(), step_id.clone()))
             }
             _ => None,
         }))
@@ -92,8 +92,8 @@ fn operation_diagnostics(result: &ValidationResult) -> Vec<(&'static str, String
     found
 }
 
-fn one(code: &'static str, step: &str) -> Vec<(&'static str, String)> {
-    vec![(code, step.to_string())]
+fn one(code: &str, step: &str) -> Vec<(String, String)> {
+    vec![(code.to_string(), step.to_string())]
 }
 
 #[test]

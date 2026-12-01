@@ -1,0 +1,11 @@
+;; Passes its `input` straight through to the `result` output.
+(ns workflow.simple-passthrough
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Simple Passthrough"
+   :description "A simple workflow that passes input directly to output"
+   :inputs {:input {:type :object :description "Passthrough input data"}}})
+
+(defn run [data]
+  {:result (:input data)})

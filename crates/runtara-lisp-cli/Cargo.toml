@@ -1,0 +1,24 @@
+[package]
+name = "runtara-lisp-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Interactive REPL, runner, and WASM compiler CLI for the Runtara Lisp DSL 4.0 PoC"
+
+[[bin]]
+name = "runtara-lisp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+runtara-component-host = { path = "../runtara-component-host", version = "12.0" }
+runtara-dsl = { path = "../runtara-dsl", version = "12.0", features = ["fs"] }
+runtara-workflows = { path = "../runtara-workflows", version = "12.0", features = ["compiler"] }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+runtara-core = { path = "../runtara-core", features = ["test-support"] }
+tempfile = "3"

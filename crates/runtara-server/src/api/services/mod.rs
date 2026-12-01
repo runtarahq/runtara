@@ -4,16 +4,21 @@
 
 pub mod agent_testing;
 pub mod compilation;
+pub mod connections_host;
 pub mod csv_import_export;
 pub mod endpoint_ref;
 pub mod input_validation;
 pub mod instance_waits;
+pub mod live_events;
 pub mod object_model;
+pub mod onboarding;
 pub mod operators;
 pub mod pending_inputs;
+pub mod people;
 pub mod run_activity;
 pub mod run_query;
 pub mod schema_validator;
+pub mod spaces;
 pub mod triggers;
 pub mod webhook_verification;
 pub mod workflow_runtime;

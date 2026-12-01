@@ -1,0 +1,17 @@
+;; Routes execution down one of two branches based on a numeric threshold.
+;; Demonstrates `if`: the value of the branch taken is the workflow's output.
+;; Input: {"amount": 150}
+(ns workflow.example-conditional
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Example: Conditional branching"
+   :description "Routes execution down one of two branches based on a numeric threshold. Demonstrates `if` returning a different output from each branch. Input: { \"amount\": 150 }."
+   :inputs {:amount {:type :number :required true}}
+   :outputs {:tier {:type :string}
+             :amount {:type :number}}})
+
+(defn run [data]
+  (if (> (:amount data) 100)
+    {:tier "high" :amount (:amount data)}
+    {:tier "low" :amount (:amount data)}))

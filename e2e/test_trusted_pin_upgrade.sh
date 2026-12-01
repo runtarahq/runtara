@@ -207,19 +207,19 @@ wait_terminal() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in completed|failed|cancelled) echo "${st}"; return 0 ;; esac
+        case "${st}" in finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
 }
 
-# Create a workflow, save `graph`, compile it, and echo "id version".
+# Create a workflow, save its Lisp `source`, compile it, and echo "id version".
 make_workflow() {
-    local name="$1" graph="$2" resp wf_id version
+    local name="$1" source="$2" resp wf_id version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"trusted pin upgrade\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(lisp_body "${source}")")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf_id}/versions/${version}/compile" '{}' 900)
@@ -239,17 +239,27 @@ launch() {
     print_error "Execute never launched: ${resp}"; exit 1
 }
 
-sign_step() {
-    jq -n --arg conn "$1" '{
-        id: "sign", stepType: "Agent", agentId: "s3-storage",
-        capabilityId: "storage-generate-presigned-url", maxRetries: 0,
-        connectionId: $conn,
-        inputMapping: {
-            bucket: { valueType: "immediate", value: "uploads" },
-            key: { valueType: "immediate", value: "report.csv" },
-            operation: { valueType: "immediate", value: "download" }
-        }
-    }'
+# The update request body for a Lisp source.
+lisp_body() { jq -nc --arg src "$1" '{lispSource: $src}'; }
+
+# sign_source NAME DURABLE: a workflow that presigns with the S3 connection
+# ${CONN} as the step `sign` and returns the URL.
+sign_source() {
+    cat <<LISP
+(ns workflow.$1
+  (:require [runtara.core :as wf]
+            [s3-storage :as s3]))
+
+(def config
+  {:name "$1"
+   :durable $2})
+
+(defn run [data]
+  (let [sign (s3/storage-generate-presigned-url
+               {:bucket "uploads" :key "report.csv" :operation "download"}
+               {:connection "${CONN}" :max-retries 0})]
+    {:url (:url sign)}))
+LISP
 }
 
 echo "==============================================================="
@@ -281,29 +291,31 @@ RESP=$(connection_post '{"title":"trusted-pin-e2e","integrationId":"s3_compatibl
 CONN=$(echo "${RESP}" | jq -r '.data.id // .id // .connectionId // empty')
 [ -n "${CONN}" ] || { print_error "Connection create failed: ${RESP}"; exit 1; }
 
-SIGN_GRAPH=$(jq -n --argjson sign "$(sign_step "${CONN}")" '{
-    name: "trusted-pin-sign", durable: true, entryPoint: "sign",
-    steps: { sign: $sign,
-             finish: { id: "finish", stepType: "Finish",
-                       inputMapping: { url: { valueType: "reference", value: "steps.sign.outputs.url" } } } },
-    executionPlan: [ { fromStep: "sign", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {}
-}')
-PARK_GRAPH=$(jq -n --argjson sign "$(sign_step "${CONN}")" --argjson ms "${PARK_DELAY_MS}" '{
-    name: "trusted-pin-park", durable: true, entryPoint: "delay",
-    steps: { delay: { id: "delay", stepType: "Delay", name: "Wait", durationMs: { valueType: "immediate", value: $ms } },
-             sign: $sign,
-             finish: { id: "finish", stepType: "Finish",
-                       inputMapping: { url: { valueType: "reference", value: "steps.sign.outputs.url" } } } },
-    executionPlan: [ { fromStep: "delay", toStep: "sign" }, { fromStep: "sign", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {}
-}')
+SIGN_SOURCE=$(sign_source trusted-pin-sign true)
+# The same presign call after a ${PARK_DELAY_MS}ms durable Delay (step `delay`).
+PARK_SOURCE=$(cat <<LISP
+(ns workflow.trusted-pin-park
+  (:require [runtara.core :as wf]
+            [s3-storage :as s3]))
+
+(def config
+  {:name "trusted-pin-park"
+   :durable true})
+
+(defn run [data]
+  (let [delay (wf/delay ${PARK_DELAY_MS} {:name "Wait"})
+        sign (s3/storage-generate-presigned-url
+               {:bucket "uploads" :key "report.csv" :operation "download"}
+               {:connection "${CONN}" :max-retries 0})]
+    {:url (:url sign)}))
+LISP
+)
 
 # ---------------------------------------------------------------------------
 # Unchanged bundle: the pinned artifact is ready and reused.
 # ---------------------------------------------------------------------------
 print_step "Compiling and running the presign workflow..."
-SIGN_WORKFLOW=$(make_workflow trusted-pin-sign "${SIGN_GRAPH}")
+SIGN_WORKFLOW=$(make_workflow trusted-pin-sign "${SIGN_SOURCE}")
 read -r SIGN_WF SIGN_V <<< "${SIGN_WORKFLOW}"
 BEFORE=$(compilation_row "${SIGN_WF}" "${SIGN_V}")
 IFS='|' read -r B_STATUS B_IMAGE B_PINS B_AT <<< "${BEFORE}"
@@ -314,7 +326,7 @@ case "${B_PINS}" in runtara:trusted-artifacts/s3-storage-h*) ;; *) print_error "
 
 for run in 1 2; do
     INST=$(launch "${SIGN_WF}")
-    [ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Run ${run} did not complete: $(instance_row "${INST}")"; exit 1; }
+    [ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Run ${run} did not complete: $(instance_row "${INST}")"; exit 1; }
     instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Run ${run} has no signed URL: $(instance_row "${INST}")"; exit 1; }
 done
 [ "$(compilation_row "${SIGN_WF}" "${SIGN_V}")" = "${BEFORE}" ] || { print_error "An unchanged bundle recompiled: $(compilation_row "${SIGN_WF}" "${SIGN_V}")"; exit 1; }
@@ -324,8 +336,7 @@ print_step "Publishing a presigning workflow-agent and a parent that calls it...
 RESP=$(api_post /workflows/create '{"name":"Trusted Pin Signer","description":"trusted pin upgrade","slug":"trusted-pin-signer"}')
 SIGNER_WF=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${SIGNER_WF}" ] || { print_error "Signer create failed: ${RESP}"; exit 1; }
-SIGNER_GRAPH=$(echo "${SIGN_GRAPH}" | jq '.name = "trusted-pin-signer" | .durable = false')
-RESP=$(api_post "/workflows/${SIGNER_WF}/update" "{\"executionGraph\": ${SIGNER_GRAPH}}")
+RESP=$(api_post "/workflows/${SIGNER_WF}/update" "$(lisp_body "$(sign_source trusted-pin-signer false)")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Signer update failed: ${RESP}"; exit 1; }
 publish_signer() {
     local resp
@@ -334,25 +345,32 @@ publish_signer() {
         || { print_error "publish-agent failed: ${resp}"; exit 1; }
 }
 publish_signer
-PARENT_GRAPH=$(jq -n '{
-    name: "trusted-pin-parent", durable: true, entryPoint: "call",
-    steps: { call: { id: "call", stepType: "Agent", agentId: "trusted-pin-signer", capabilityId: "run", maxRetries: 0 },
-             finish: { id: "finish", stepType: "Finish",
-                       inputMapping: { url: { valueType: "reference", value: "steps.call.outputs.url" } } } },
-    executionPlan: [ { fromStep: "call", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {}
-}')
-PARENT_WORKFLOW=$(make_workflow trusted-pin-parent "${PARENT_GRAPH}")
+# Calls the published workflow-agent `trusted-pin-signer` as the step `call`.
+PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.trusted-pin-parent
+  (:require [runtara.core :as wf]
+            [trusted-pin-signer :as signer]))
+
+(def config
+  {:name "trusted-pin-parent"
+   :durable true})
+
+(defn run [data]
+  (let [call (signer/run {} {:max-retries 0})]
+    {:url (:url call)}))
+LISP
+)
+PARENT_WORKFLOW=$(make_workflow trusted-pin-parent "${PARENT_SOURCE}")
 read -r PARENT_WF PARENT_V <<< "${PARENT_WORKFLOW}"
 [ "$(compilation_row "${PARENT_WF}" "${PARENT_V}" | cut -d'|' -f3)" = "${B_PINS}" ] \
     || { print_error "Parent does not record the child's pin: $(compilation_row "${PARENT_WF}" "${PARENT_V}")"; exit 1; }
 INST=$(launch "${PARENT_WF}")
-[ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Parent run did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Parent run did not complete: $(instance_row "${INST}")"; exit 1; }
 instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Parent run has no signed URL: $(instance_row "${INST}")"; exit 1; }
 print_success "Parent presigns through the published workflow-agent and records its pin ✓"
 
 print_step "Parking an instance on the current artifact (${PARK_DELAY_MS}ms Delay before the trusted step)..."
-PARK_WORKFLOW=$(make_workflow trusted-pin-park "${PARK_GRAPH}")
+PARK_WORKFLOW=$(make_workflow trusted-pin-park "${PARK_SOURCE}")
 read -r PARK_WF PARK_V <<< "${PARK_WORKFLOW}"
 PARKED=$(launch "${PARK_WF}")
 echo "  parked workflow ${PARK_WF} v${PARK_V}"
@@ -383,7 +401,7 @@ print_success "Boot recorded both s3-storage versions in the approved history �
 
 print_step "Next launch recompiles once against the installed version..."
 INST=$(launch "${SIGN_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Post-upgrade run did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Post-upgrade run did not complete: $(instance_row "${INST}")"; exit 1; }
 instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Post-upgrade run has no signed URL: $(instance_row "${INST}")"; exit 1; }
 AFTER=$(compilation_row "${SIGN_WF}" "${SIGN_V}")
 IFS='|' read -r A_STATUS A_IMAGE A_PINS A_AT <<< "${AFTER}"
@@ -392,7 +410,7 @@ echo "  compilation: status=${A_STATUS} image=${A_IMAGE} pins=${A_PINS}"
     || { print_error "Expected a new image and pin after the upgrade: before=${BEFORE} after=${AFTER}"; exit 1; }
 [ "$(version_compiled "${SIGN_WF}" "${SIGN_V}")" = "true" ] || { print_error "Rebuilt artifact not reported compiled"; exit 1; }
 INST=$(launch "${SIGN_WF}")
-[ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Second post-upgrade run failed: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Second post-upgrade run failed: $(instance_row "${INST}")"; exit 1; }
 [ "$(compilation_row "${SIGN_WF}" "${SIGN_V}")" = "${AFTER}" ] || { print_error "The rebuilt artifact recompiled again"; exit 1; }
 print_success "Recompiled once to image ${A_IMAGE}, then reused ✓"
 
@@ -447,7 +465,7 @@ print_success "Stale workflow-agent: parent fails terminally with a republish di
 print_step "Republishing the workflow-agent; the parent's next launch recompiles by itself..."
 publish_signer
 INST=$(launch "${PARENT_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Parent did not complete after republish: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Parent did not complete after republish: $(instance_row "${INST}")"; exit 1; }
 [ "$(compilation_row "${PARENT_WF}" "${PARENT_V}" | cut -d'|' -f1,3)" = "success|${A_PINS}" ] \
     || { print_error "Parent does not pin the installed version: $(compilation_row "${PARENT_WF}" "${PARENT_V}")"; exit 1; }
 instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Republished parent run has no signed URL: $(instance_row "${INST}")"; exit 1; }
@@ -457,7 +475,7 @@ print_step "Waiting for the parked instance to wake on its old artifact..."
 ST=$(wait_terminal "${PARKED}" $(( PARK_DELAY_MS / 1000 + 120 )))
 ROW=$(instance_row "${PARKED}")
 echo "  status=${ST} row=$(echo "${ROW}" | head -c 400)"
-[ "${ST}" = "completed" ] || { print_error "Old instance should wake and presign under its approved pin, got ${ST}: ${ROW}"; exit 1; }
+[ "${ST}" = "finished" ] || { print_error "Old instance should wake and presign under its approved pin, got ${ST}: ${ROW}"; exit 1; }
 echo "${ROW}" | grep -q "X-Amz-Signature=" \
     || { print_error "Old instance has no signed URL: ${ROW}"; exit 1; }
 if echo "${ROW} $(instance_json "${PARKED}")" | grep -q "TRUSTED_VERSION_REQUIRED"; then
@@ -477,7 +495,7 @@ upgrade_metadata "${BUNDLE_DIR}/runtara_agent_s3_storage.meta.json"
 RESP=$(api_post /workflows/create '{"name": "trusted-pin-drift", "description": "trusted pin upgrade"}')
 DRIFT_WF=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${DRIFT_WF}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${DRIFT_WF}/update" "{\"executionGraph\": $(echo "${SIGN_GRAPH}" | jq '.name = "trusted-pin-drift"')}")
+RESP=$(api_post "/workflows/${DRIFT_WF}/update" "$(lisp_body "$(sign_source trusted-pin-drift true)")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${RESP}"; exit 1; }
 DRIFT_V=$(curl -sS "${API}/workflows/${DRIFT_WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(compile_version "${DRIFT_WF}" "${DRIFT_V}")
@@ -494,7 +512,7 @@ stop_server
 start_server
 [ "$(version_compiled "${DRIFT_WF}" "${DRIFT_V}")" = "false" ] || { print_error "The artifact pinning the replaced version is still reported compiled"; exit 1; }
 INST=$(launch "${DRIFT_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Run after the restart did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Run after the restart did not complete: $(instance_row "${INST}")"; exit 1; }
 REBUILT=$(compilation_row "${DRIFT_WF}" "${DRIFT_V}")
 [ "$(echo "${REBUILT}" | cut -d'|' -f1)" = "success" ] && [ "$(echo "${REBUILT}" | cut -d'|' -f3)" != "${A_PINS}" ] \
     || { print_error "Expected a rebuild pinning the new version: ${REBUILT}"; exit 1; }
@@ -510,7 +528,7 @@ start_server
 [ "$(version_compiled "${DRIFT_WF}" "${DRIFT_V}")" = "false" ] \
     || { print_error "An artifact composed from the previous release is still reported compiled"; exit 1; }
 INST=$(launch "${DRIFT_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Run on the new release did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Run on the new release did not complete: $(instance_row "${INST}")"; exit 1; }
 RELEASED=$(compilation_row "${DRIFT_WF}" "${DRIFT_V}")
 [ "$(echo "${RELEASED}" | cut -d'|' -f1)" = "success" ] \
     && [ "$(echo "${RELEASED}" | cut -d'|' -f3)" = "$(echo "${REBUILT}" | cut -d'|' -f3)" ] \
@@ -524,7 +542,7 @@ start_server
 [ "$(version_compiled "${DRIFT_WF}" "${DRIFT_V}")" = "true" ] \
     || { print_error "An unchanged release made the artifact stale"; exit 1; }
 INST=$(launch "${DRIFT_WF}")
-[ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Run on the same release did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Run on the same release did not complete: $(instance_row "${INST}")"; exit 1; }
 [ "$(compilation_row "${DRIFT_WF}" "${DRIFT_V}")" = "${RELEASED}" ] \
     || { print_error "An unchanged release recompiled: $(compilation_row "${DRIFT_WF}" "${DRIFT_V}")"; exit 1; }
 print_success "The same release keeps the artifact compiled and reuses it ✓"

@@ -278,6 +278,9 @@ pub struct StartInstanceRequest {
     pub input: Option<serde_json::Value>,
     /// Optional execution timeout in seconds.
     pub timeout_seconds: Option<u64>,
+    /// The workflow's `:max-lifetime` in seconds: the run fails if it is still going this long
+    /// after it starts, parks included.
+    pub max_lifetime_seconds: Option<u64>,
     /// Custom environment variables (override system vars).
     pub env: std::collections::HashMap<String, String>,
 }
@@ -803,6 +806,9 @@ pub async fn handle_start_instance(
             i64::try_from(timeout.as_secs())
                 .expect("bounded execution timeout fits in database integer"),
         ),
+        lifetime_seconds: request
+            .max_lifetime_seconds
+            .map(|secs| i64::try_from(secs).unwrap_or(i64::MAX)),
         shared_child_steps,
     };
 
@@ -1339,6 +1345,140 @@ pub async fn handle_resume_instance(
             error: Some(format!("Resume could not be queued: {error}")),
             rejection: None,
         }),
+    }
+}
+
+/// Request to retry a failed instance from a specific 1-based step number.
+#[derive(Debug, Clone)]
+pub struct RetryInstanceRequest {
+    /// Owning tenant ID.
+    pub tenant_id: String,
+    /// Instance ID to retry.
+    pub instance_id: String,
+    /// 1-based step number from which the run will re-execute.
+    pub from_step: i32,
+    /// Step IDs at or after `from_step` to archive and clear.
+    pub target_step_ids: Vec<String>,
+    /// Scope-qualified `(step_id, loop_path)` targets at or after `from_step`
+    /// to disambiguate duplicate `step_id`s across root and `Split`/`While` subgraphs.
+    pub target_step_scopes: Vec<runtara_core::persistence::RetryStepTarget>,
+    /// Precomputed `SetState` `operation_id`s at or after `from_step`.
+    pub state_operation_ids: Vec<String>,
+}
+
+/// Outcome of [`handle_retry_instance`].
+#[derive(Debug, Clone)]
+pub enum RetryInstanceOutcome {
+    /// Failed instance state was truncated and relaunch queued cleanly.
+    Enqueued(runtara_core::persistence::RetryPrepareOutcome),
+    /// Instance does not exist or belongs to another tenant.
+    NotFound,
+    /// Instance is not in `failed` state.
+    NotFailed {
+        /// Actual stored status string.
+        status: String,
+    },
+    /// Requested `from_step` is invalid.
+    InvalidStep(String),
+    /// Retry could not be scheduled (e.g. missing image binding or single-instance conflict).
+    Conflict(String),
+}
+
+/// Archive failed step attempts, truncate checkpoints/events/state from
+/// `from_step` onward, and enqueue `LaunchKind::Resume` on the same instance.
+#[instrument(skip(state, request), fields(instance_id = %request.instance_id, from_step = request.from_step))]
+pub async fn handle_retry_instance(
+    state: &EnvironmentHandlerState,
+    request: RetryInstanceRequest,
+) -> Result<RetryInstanceOutcome> {
+    if request.from_step < 1 {
+        return Ok(RetryInstanceOutcome::InvalidStep(
+            "fromStep must be >= 1".to_string(),
+        ));
+    }
+
+    let Some((status, owner_tenant)) =
+        db::instance_identity(&state.pool, &request.instance_id).await?
+    else {
+        return Ok(RetryInstanceOutcome::NotFound);
+    };
+    if owner_tenant != request.tenant_id {
+        return Ok(RetryInstanceOutcome::NotFound);
+    }
+    if status != "failed" {
+        return Ok(RetryInstanceOutcome::NotFailed { status });
+    }
+
+    let image_id = match InstanceRepository::new(state.pool.clone())
+        .image_binding(&request.instance_id)
+        .await?
+    {
+        Some(binding) => binding.image_id,
+        None => {
+            return Ok(RetryInstanceOutcome::Conflict(
+                "Instance has no associated image".to_string(),
+            ));
+        }
+    };
+
+    let plan = runtara_core::persistence::RetryTruncationPlan {
+        from_step: request.from_step,
+        target_step_ids: request.target_step_ids,
+        target_step_scopes: request.target_step_scopes,
+        state_operation_ids: request.state_operation_ids,
+        retried_at: Utc::now(),
+    };
+    let vocabulary = crate::step_vocabulary::workflow_steps();
+    let prepared = match state
+        .persistence
+        .prepare_retry_from_step(&request.tenant_id, &request.instance_id, &plan, vocabulary)
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(runtara_core::error::CoreError::InstanceNotFound { .. }) => {
+            return Ok(RetryInstanceOutcome::NotFound);
+        }
+        Err(runtara_core::error::CoreError::InvalidInstanceState { actual, .. }) => {
+            return Ok(RetryInstanceOutcome::NotFailed { status: actual });
+        }
+        Err(runtara_core::error::CoreError::ValidationError { message, .. }) => {
+            return Ok(RetryInstanceOutcome::InvalidStep(message));
+        }
+        Err(e) => return Err(e.into()),
+    };
+
+    let repository = LaunchRepository::new(state.pool.clone());
+    for released in repository
+        .reconcile_released_instance(&request.instance_id)
+        .await
+        .map_err(|error| {
+            crate::error::Error::Other(format!("Failed to reconcile parked launch: {error}"))
+        })?
+    {
+        state
+            .lifecycle_observers
+            .notify_released(&released, "reconciled");
+    }
+    let enqueue = EnqueueRequest::immediate(
+        uuid::Uuid::new_v4().to_string(),
+        request.instance_id.clone(),
+        request.tenant_id,
+        image_id,
+        LaunchKind::Resume,
+        DEFAULT_LAUNCH_QUEUE_TIMEOUT,
+    );
+    match repository.enqueue(enqueue).await {
+        Ok(EnqueueOutcome::Enqueued(_)) | Ok(EnqueueOutcome::Existing(_)) => {
+            state.launch_notifier.notify_one();
+            Ok(RetryInstanceOutcome::Enqueued(prepared))
+        }
+        Ok(EnqueueOutcome::SingleInstanceActive) => Ok(RetryInstanceOutcome::Conflict(
+            "Retry deferred because this single-instance workflow already has active work"
+                .to_string(),
+        )),
+        Err(error) => Err(crate::error::Error::Other(format!(
+            "Retry could not be queued: {error}"
+        ))),
     }
 }
 
@@ -2419,6 +2559,24 @@ pub async fn handle_list_step_summaries(
     })
 }
 
+/// List archived step attempts preserved across manual retries for an instance.
+pub async fn handle_list_step_attempts(
+    state: &EnvironmentHandlerState,
+    tenant_id: &str,
+    instance_id: &str,
+) -> Result<Vec<runtara_core::persistence::StepAttemptRecord>> {
+    if instance_id.is_empty() {
+        return Err(crate::error::Error::InvalidRequest(
+            "instance_id is required".to_string(),
+        ));
+    }
+    state
+        .persistence
+        .list_step_attempts(tenant_id, instance_id)
+        .await
+        .map_err(Into::into)
+}
+
 /// One scope in an ancestry chain.
 #[derive(Debug)]
 pub struct ScopeInfo {
@@ -2960,6 +3118,30 @@ mod tests {
                 signal_type: "detonate".to_string(),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn handle_pause_instance_accepts_pending_run() {
+        use runtara_core::domain::SignalType;
+
+        let (state, persistence) = in_memory_state();
+        let instance_id = "pause-pending-1";
+        persistence
+            .register_instance(instance_id, "tenant-1")
+            .await
+            .expect("register");
+
+        let outcome = handle_pause_instance(&state, instance_id)
+            .await
+            .expect("pausing a pending instance must not error");
+        assert_eq!(outcome, PauseInstanceOutcome::Requested);
+
+        let stored = persistence
+            .get_pending_signal(instance_id)
+            .await
+            .expect("read back the signal")
+            .expect("a pause signal is pending");
+        assert_eq!(stored.signal_type, SignalType::Pause);
     }
 
     /// A custom signal payload must reach the store byte for byte.

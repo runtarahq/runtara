@@ -648,7 +648,7 @@ async fn an_executor_tells_its_server_it_is_here_until_it_stops() {
         assert_eq!((method.as_str(), from.as_str()), ("PUT", boot.as_str()));
         assert_eq!(
             registration,
-            json!({"address": null, "port": port, "max_runs": 4, "running": 0})
+            json!({"address": null, "port": port, "max_runs": 4, "running": 0, "links_workflow_stdlib": true})
         );
     }
     // It says what it holds.

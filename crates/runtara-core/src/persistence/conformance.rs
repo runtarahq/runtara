@@ -3303,6 +3303,7 @@ pub async fn run_prune_pinned_sequence<P: Persistence>(backend: &P) {
         response_schema: Some(json!({"answer": {"type": "string", "required": true}})),
         metadata: json!({"step_id": "ask"}),
         deadline: None,
+        on_timeout: Default::default(),
     };
     let (answered, abandoned) = (spec(1), spec(2));
     inputs.register_input(&root, &answered).await.unwrap();

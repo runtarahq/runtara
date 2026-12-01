@@ -21,7 +21,7 @@ pub type EnumVariantsFn = fn() -> &'static [&'static str];
 pub struct CapabilityMeta {
     /// The agent module name (e.g., "utils", "transform")
     pub module: Option<&'static str>,
-    /// Capability ID in kebab-case (e.g., "random-double")
+    /// Capability ID in kebab-case (e.g., "http-request")
     pub capability_id: &'static str,
     /// The Rust function name (e.g., "random_double")
     pub function_name: &'static str,
@@ -481,15 +481,6 @@ pub const BUILTIN_AGENT_MODULES: &[AgentModuleConfig] = &[
         id: "xml",
         name: "Xml",
         description: "XML capabilities for parsing and working with XML data",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "datetime",
-        name: "DateTime",
-        description: "Date and time capabilities for parsing, formatting, calculating, and manipulating dates",
         has_side_effects: false,
         supports_connections: false,
         integration_ids: &[],
@@ -2899,6 +2890,7 @@ mod workflow_agent_info_tests {
             example: None,
             items: None,
             enum_values: None,
+            enum_options: None,
             integration: None,
             label: None,
             placeholder: None,
@@ -3236,8 +3228,8 @@ mod tests {
         // Verify we have the expected number of built-in modules
         assert_eq!(
             BUILTIN_AGENT_MODULES.len(),
-            10,
-            "Expected 10 built-in agent modules"
+            9,
+            "Expected 9 built-in agent modules"
         );
     }
 
@@ -3250,7 +3242,10 @@ mod tests {
         assert!(ids.contains(&"csv"), "Missing csv module");
         assert!(ids.contains(&"text"), "Missing text module");
         assert!(ids.contains(&"xml"), "Missing xml module");
-        assert!(ids.contains(&"datetime"), "Missing datetime module");
+        assert!(
+            !ids.contains(&"datetime"),
+            "Retired datetime module (now `runtara.time` + `wf/now`) must not be advertised"
+        );
         assert!(ids.contains(&"http"), "Missing http module");
         assert!(ids.contains(&"compression"), "Missing compression module");
         assert!(

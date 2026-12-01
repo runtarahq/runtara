@@ -430,11 +430,18 @@ async fn the_wake_scheduler_claims_a_parked_nested_wait_and_relaunches_it() {
     assert_eq!(runner.occupancy().unwrap().held, 0);
 }
 
+/// Whether `checkpoint_id` is the result row of Agent step `step`: its key is the step's
+/// position, `[scope, step]`, whatever the step calls.
+fn is_agent_result(checkpoint_id: &str, step: &str) -> bool {
+    checkpoint_id.starts_with(r#"runtara:v2:["agent""#)
+        && checkpoint_id.ends_with(&format!(",{}]]", serde_json::json!(step)))
+}
+
 /// `call -> Split[1,2,3]{random-double} -> rest`, where `rest` is the given
 /// steps after the Split and `body_tail` runs after the item's Agent.
 fn split_graph(body_tail: Value, after_split: Value) -> Value {
     let mut body_steps = json!({
-        "each":{"id":"each","stepType":"Agent","agentId":"utils","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
+        "each":{"id":"each","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
         "item_done":{"id":"item_done","stepType":"Finish","inputMapping":{"value":{"valueType":"reference","value":"steps.each.outputs"}}}
     });
     let mut body_plan = vec![json!({"fromStep":"each","toStep":"item_done"})];
@@ -446,7 +453,7 @@ fn split_graph(body_tail: Value, after_split: Value) -> Value {
         ];
     }
     let mut steps = json!({
-        "call":{"id":"call","stepType":"Agent","agentId":"utils","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
+        "call":{"id":"call","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
         "split":{"id":"split","stepType":"Split",
             "config":{"value":{"valueType":"immediate","value":[1,2,3]}},
             "subgraph":{"name":"per item","entryPoint":"each","steps":body_steps,"executionPlan":body_plan}},
@@ -623,7 +630,7 @@ async fn split_parked_mid_iteration(h: &Harness, backend: &str) {
             .iter()
             .find(|c| {
                 c.checkpoint_id.contains(r#"["Split","split",0]"#)
-                    && c.checkpoint_id.contains("random-double")
+                    && is_agent_result(&c.checkpoint_id, "each")
             })
             .expect("the first item's result survives the park");
         let value: f64 = serde_json::from_slice(&item.state).unwrap();
@@ -671,7 +678,7 @@ async fn split_parked_mid_iteration(h: &Harness, backend: &str) {
 /// `timeout_ms` bounds the loop.
 fn while_graph(body_tail: Value, after_loop: Value, timeout_ms: Option<u64>) -> Value {
     let mut body_steps = json!({
-        "each":{"id":"each","stepType":"Agent","agentId":"utils","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
+        "each":{"id":"each","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
         "pass_done":{"id":"pass_done","stepType":"Finish","inputMapping":{"value":{"valueType":"reference","value":"steps.each.outputs"}}}
     });
     let mut body_plan = vec![json!({"fromStep":"each","toStep":"pass_done"})];
@@ -687,7 +694,7 @@ fn while_graph(body_tail: Value, after_loop: Value, timeout_ms: Option<u64>) -> 
         config["timeoutMs"] = json!(timeout_ms);
     }
     let mut steps = json!({
-        "call":{"id":"call","stepType":"Agent","agentId":"utils","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
+        "call":{"id":"call","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
         "poll":{"id":"poll","stepType":"While",
             "condition":{"type":"operation","op":"LT","arguments":[
                 {"valueType":"reference","value":"loop.index"},
@@ -849,7 +856,7 @@ async fn a_while_parked_mid_iteration_resumes_from_its_rows_then_collapses() {
                 .iter()
                 .find(|c| {
                     c.checkpoint_id.contains(r#"["While","poll",0]"#)
-                        && c.checkpoint_id.contains("random-double")
+                        && is_agent_result(&c.checkpoint_id, "each")
                 })
                 .expect("the first pass's step survives the park");
             let value: f64 = serde_json::from_slice(&pass0.state).unwrap();
@@ -892,7 +899,7 @@ async fn a_while_parked_mid_iteration_resumes_from_its_rows_then_collapses() {
 /// returning r's value.
 fn random_child(tail: Value) -> Value {
     let mut steps = json!({
-        "r":{"id":"r","stepType":"Agent","agentId":"utils","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
+        "r":{"id":"r","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","maxRetries":0,"inputMapping":{}},
         "done":{"id":"done","stepType":"Finish","inputMapping":{"value":{"valueType":"reference","value":"steps.r.outputs"}}}
     });
     let mut plan = vec![json!({"fromStep":"r","toStep":"done"})];
@@ -1197,7 +1204,7 @@ async fn an_embed_parked_in_its_child_resumes_from_the_child_rows_then_collapses
             );
             let r = rows
                 .iter()
-                .find(|c| in_child(&c.checkpoint_id) && c.checkpoint_id.contains("random-double"))
+                .find(|c| in_child(&c.checkpoint_id) && is_agent_result(&c.checkpoint_id, "r"))
                 .expect("the child's finished step survives the park");
             let value: f64 = serde_json::from_slice(&r.state).unwrap();
             assert!(first.is_none_or(|first| close(first, value)), "{backend}");
@@ -1245,7 +1252,7 @@ async fn an_embed_parked_in_its_child_resumes_from_the_child_rows_then_collapses
 /// its value only if `s1` was restored from its row.
 fn local_state_child(pause_ms: Option<u64>) -> Value {
     let mut steps = json!({
-        "r":{"id":"r","stepType":"Agent","agentId":"utils","capabilityId":"random-double","maxRetries":0,"durable":false,"inputMapping":{}},
+        "r":{"id":"r","stepType":"Agent","agentId":"testkit","capabilityId":"random-double","maxRetries":0,"durable":false,"inputMapping":{}},
         "s1":{"id":"s1","stepType":"SetState","values":{
             "a":{"valueType":"reference","value":"steps.r.outputs"},
             "stage":{"valueType":"immediate","value":"before"}}},
@@ -1589,7 +1596,7 @@ async fn an_agent_result_keeps_the_child_rows_of_an_on_wait_step_with_its_id() {
                     "x":on_wait_embed,
                     "notified":{"id":"notified","stepType":"Finish"}},
                     "executionPlan":[{"fromStep":"x","toStep":"notified"}]}},
-            "x":{"id":"x","stepType":"Agent","agentId":"utils","capabilityId":"random-double",
+            "x":{"id":"x","stepType":"Agent","agentId":"testkit","capabilityId":"random-double",
                 "maxRetries":0,"inputMapping":{}},
             "sleep":{"id":"sleep","stepType":"Delay","durationMs":{"valueType":"immediate","value":300}},
             "finish":{"id":"finish","stepType":"Finish","inputMapping":{
@@ -1610,7 +1617,7 @@ async fn an_agent_result_keeps_the_child_rows_of_an_on_wait_step_with_its_id() {
         let mut options = h.options(&artifact.wasm_path).await;
         let child_row = |rows: &[runtara_core::persistence::CheckpointRecord]| {
             rows.iter()
-                .find(|c| in_child(&c.checkpoint_id) && c.checkpoint_id.contains("random-double"))
+                .find(|c| in_child(&c.checkpoint_id) && is_agent_result(&c.checkpoint_id, "r"))
                 .map(|c| serde_json::from_slice::<f64>(&c.state).unwrap())
         };
 

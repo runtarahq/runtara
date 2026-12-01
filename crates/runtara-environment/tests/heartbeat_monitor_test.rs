@@ -263,6 +263,8 @@ impl MockPersistence {
             recovery_attempts: 0,
             recovery_marker: None,
             parent: None,
+            retried_at: None,
+            retried_from_step: None,
         };
         self.instances
             .lock()
@@ -1238,6 +1240,8 @@ async fn test_completed_instance_in_core_not_flagged() {
             recovery_attempts: 0,
             recovery_marker: None,
             parent: None,
+            retried_at: None,
+            retried_from_step: None,
         };
         persistence
             .instances

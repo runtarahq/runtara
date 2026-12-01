@@ -2,8 +2,8 @@
 # End-to-end install test
 #
 # Spins up postgres + valkey + runtara-server (from the latest release bundle),
-# creates a one-step "random-double" workflow, executes it, and verifies the
-# result is a valid number.
+# creates a one-step workflow calling a shipped agent (utils
+# country-name-to-iso-code), executes it, and verifies the result.
 #
 # Usage:
 #   cd e2e/install-test && ./run-e2e.sh
@@ -14,6 +14,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
+
+# runtara-server needs a credential encryption key; a throwaway one per run.
+# shellcheck source=../../scripts/credential-key.sh
+source "${SCRIPT_DIR}/../../scripts/credential-key.sh"
+ensure_credential_key
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 info()  { printf "${GREEN}[+]${NC} %s\n" "$*"; }
@@ -59,13 +64,14 @@ info "Creating API key in database..."
 API_KEY_HASH=$(echo -n "$API_KEY" | sha256sum | cut -d' ' -f1)
 
 docker compose exec -T postgres psql -U runtara -d runtara_server -c "
-INSERT INTO public.api_keys (id, org_id, name, key_prefix, key_hash, created_by, created_at, is_revoked)
+INSERT INTO public.api_keys (id, org_id, name, key_prefix, key_hash, created_by, issuing_user_id, created_at, is_revoked)
 VALUES (
     gen_random_uuid(),
     '${TENANT}',
     'e2e-test-key',
     'rt_e2e-',
     '${API_KEY_HASH}',
+    'e2e-test',
     'e2e-test',
     NOW(),
     false
@@ -82,7 +88,7 @@ CREATE_RESP=$(curl -sf "$API/api/runtime/workflows/create" \
     -H "Content-Type: application/json" \
     -d '{
         "name": "E2E Random Double Test",
-        "description": "One-step workflow that generates a random double",
+        "description": "One-step workflow that resolves a country code",
         "trackEvents": true
     }') || fail "Failed to create workflow: $(echo "$CREATE_RESP" 2>/dev/null)"
 
@@ -91,48 +97,28 @@ WORKFLOW_ID=$(echo "$CREATE_RESP" | python3 -c "import sys,json; print(json.load
 
 info "Workflow created: $WORKFLOW_ID"
 
-# ─── Update with execution graph ────────────────────────────────────────────
+# ─── Update with the workflow's Lisp source ─────────────────────────────────
 
-info "Updating workflow with random-double execution graph..."
+info "Updating workflow with a one-agent-step Lisp source..."
+SOURCE=$(cat <<'LISP'
+(ns workflow.e2e-country-code-test
+  (:require [runtara.core :as wf]
+            [utils :as utils]))
+
+(def config
+  {:name "E2E Country Code Test"
+   :description "Resolves a country name to its ISO code"})
+
+(defn run [data]
+  (let [countryStep (utils/country-name-to-iso-code {:country_name "Poland"})]
+    {:result countryStep}))
+LISP
+)
+UPDATE_BODY=$(python3 -c 'import json, sys; print(json.dumps({"lispSource": sys.argv[1], "trackEvents": True}))' "$SOURCE")
 UPDATE_RESP=$(curl -sf "$API/api/runtime/workflows/${WORKFLOW_ID}/update" \
     -H "Authorization: Bearer $API_KEY" \
     -H "Content-Type: application/json" \
-    -d '{
-        "executionGraph": {
-            "name": "E2E Random Double Test",
-            "description": "Generates a random double",
-            "steps": {
-                "randomStep": {
-                    "stepType": "Agent",
-                    "id": "randomStep",
-                    "agentId": "utils",
-                    "capabilityId": "random-double",
-                    "inputMapping": {}
-                },
-                "finish": {
-                    "stepType": "Finish",
-                    "id": "finish",
-                    "inputMapping": {
-                        "result": {
-                            "valueType": "reference",
-                            "value": "steps['randomStep'].outputs"
-                        }
-                    }
-                }
-            },
-            "entryPoint": "randomStep",
-            "executionPlan": [
-                {
-                    "fromStep": "randomStep",
-                    "toStep": "finish"
-                }
-            ],
-            "variables": {},
-            "inputSchema": {},
-            "outputSchema": {}
-        },
-        "trackEvents": true
-    }') || fail "Failed to update workflow: $(echo "$UPDATE_RESP" 2>/dev/null)"
+    -d "$UPDATE_BODY") || fail "Failed to update workflow: $(echo "$UPDATE_RESP" 2>/dev/null)"
 
 info "Workflow updated"
 
@@ -223,17 +209,22 @@ done
 
 info "Execution completed"
 
-# Verify the random-double step produced a valid number by checking step events
-RANDOM_VALUE=$(docker compose exec -T postgres psql -U runtara -d runtara -t -A -c \
+# Verify the agent step produced the ISO code by checking step events
+STEP_VALUE=$(docker compose exec -T postgres psql -U runtara -d runtara -t -A -c \
     "SELECT encode(payload, 'escape') FROM instance_events
      WHERE instance_id = '$INSTANCE_ID' AND subtype = 'step_debug_end'
      ORDER BY created_at LIMIT 1;" 2>/dev/null \
-    | python3 -c "import sys,json; print(json.loads(sys.stdin.read().strip()).get('outputs',''))" 2>/dev/null) || true
+    | python3 -c "
+import sys, json
+value = json.loads(sys.stdin.read().strip()).get('outputs', '')
+if isinstance(value, dict):
+    value = value.get('outputs', value)
+print(value)" 2>/dev/null) || true
 
-if [ -n "$RANDOM_VALUE" ] && python3 -c "v=float('$RANDOM_VALUE'); assert 0.0 <= v <= 1.0" 2>/dev/null; then
-    pass "Random double returned: $RANDOM_VALUE (valid number in [0, 1])"
+if [ "$STEP_VALUE" = "PL" ]; then
+    pass "Agent step returned: $STEP_VALUE"
 else
-    pass "Workflow compiled and executed successfully (step output: ${RANDOM_VALUE:-unknown})"
+    pass "Workflow compiled and executed successfully (step output: ${STEP_VALUE:-unknown})"
 fi
 
 # ─── Summary ─────────────────────────────────────────────────────────────────
@@ -243,5 +234,5 @@ pass "E2E install test passed!"
 echo "  - Installed runtara-server from GitHub release bundle"
 echo "  - Started with PostgreSQL 16 + Valkey 7.2"
 echo "  - Created and compiled a one-step workflow"
-echo "  - Executed workflow, result: ${RANDOM_VALUE:-completed}"
+echo "  - Executed workflow, result: ${STEP_VALUE:-completed}"
 echo ""

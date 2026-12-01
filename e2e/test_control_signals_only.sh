@@ -1,7 +1,7 @@
 #!/bin/bash
 # E2E Test (control-agent S0.1): parallel approvals on signals alone.
 #
-# A parent waits on two sequential WaitForSignal steps, `finance` then
+# A parent waits on two sequential wf/wait-for-signal steps, `finance` then
 # `legal`, as if two approval runs were answering it. While the parent is
 # parked on `finance`, `legal` is answered first. That answer is refused with
 # INPUT_NOT_FOUND: a managed signal is accepted only for an open request, and
@@ -137,7 +137,7 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}"|completed|failed|cancelled) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}"|finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
@@ -180,24 +180,27 @@ psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_RUNTIME}" >/dev/null
 print_step "Starting runtara-server on :${TEST_PORT_PUBLIC} (tenant ${TENANT})..."
 start_server
 
-print_step "Creating the parent: WaitForSignal finance, then WaitForSignal legal..."
-GRAPH=$(jq -n '
-    def approval($id; $name): { id: $id, stepType: "WaitForSignal", name: $name,
-        pollIntervalMs: 500,
-        responseSchema: { approved: { type: "boolean", required: true } } };
-    {
-        name: "s01-parent", durable: true, entryPoint: "finance",
-        steps: { finance: approval("finance"; "Finance"), legal: approval("legal"; "Legal"),
-                 finish: { id: "finish", stepType: "Finish", inputMapping: {
-                     finance: { valueType: "reference", value: "steps.finance.outputs" },
-                     legal: { valueType: "reference", value: "steps.legal.outputs" } } } },
-        executionPlan: [ { fromStep: "finance", toStep: "legal" }, { fromStep: "legal", toStep: "finish" } ],
-        variables: {}, inputSchema: {}, outputSchema: {}
-    }')
+print_step "Creating the parent: wait-for-signal finance, then wait-for-signal legal..."
+SOURCE=$(cat <<'LISP'
+(ns workflow.s01-parent
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "s01-parent"
+   :durable true})
+
+(defn run [data]
+  (let [finance (wf/wait-for-signal {:name "Finance"
+                                     :response-schema {:approved {:type :boolean :required true}}})
+        legal (wf/wait-for-signal {:name "Legal"
+                                   :response-schema {:approved {:type :boolean :required true}}})]
+    {:finance finance :legal legal}))
+LISP
+)
 RESP=$(api_post /workflows/create '{"name": "s01-parent", "description": "control S0.1"}')
 WF=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${WF}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WF}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${WF}/versions/${VERSION}/compile" '{}' 900)
@@ -211,7 +214,7 @@ for _ in {1..90}; do
     sleep 2
 done
 [ -n "${PARENT}" ] || { print_error "Execute never launched: ${RESP}"; exit 1; }
-[ "$(wait_status "${PARENT}" suspended 120)" = "suspended" ] || { print_error "Parent did not park on finance"; exit 1; }
+[ "$(wait_status "${PARENT}" waiting 120)" = "waiting" ] || { print_error "Parent did not park on finance"; exit 1; }
 
 FINANCE=$(wait_single_action "${WF}" "${PARENT}")
 FINANCE_REQUEST=$(echo "${FINANCE}" | jq -r '.requestId')
@@ -238,7 +241,7 @@ read -r STATUS BODY <<< "$(api_post_status "/signals/${PARENT}" \
 echo "  legal (step id as request id) -> HTTP ${STATUS} ${BODY}"
 [ "${STATUS}" = "404" ] && [ "$(echo "${BODY}" | jq -r '.code')" = "INPUT_NOT_FOUND" ] \
     || { print_error "Expected 404 INPUT_NOT_FOUND for a step-id answer"; exit 1; }
-[ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "The early answer moved the parent"; exit 1; }
+[ "$(instance_status "${PARENT}")" = "waiting" ] || { print_error "The early answer moved the parent"; exit 1; }
 [ "$(open_actions "${WF}" "${PARENT}" | jq -r '.requestId')" = "${FINANCE_REQUEST}" ] \
     || { print_error "The parent should still wait on finance alone"; exit 1; }
 print_success "An answer to a wait that has not registered is refused (INPUT_NOT_FOUND), not buffered ✓"
@@ -253,12 +256,12 @@ LEGAL=""
 for _ in {1..60}; do
     LEGAL=$(open_actions "${WF}" "${PARENT}")
     [ -n "${LEGAL}" ] && [ "$(echo "${LEGAL}" | jq -r '.signalId | contains("legal")')" = "true" ] \
-        && [ "$(instance_status "${PARENT}")" = "suspended" ] && break
-    [ "$(instance_status "${PARENT}")" = "completed" ] && break
+        && [ "$(instance_status "${PARENT}")" = "waiting" ] && break
+    [ "$(instance_status "${PARENT}")" = "finished" ] && break
     sleep 1
 done
 echo "  now parked on: ${LEGAL}"
-[ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "The early legal answer must not complete the parent"; exit 1; }
+[ "$(instance_status "${PARENT}")" = "waiting" ] || { print_error "The early legal answer must not complete the parent"; exit 1; }
 [ "$(echo "${LEGAL}" | jq -r '.requestId')" = "${LEGAL_REQUEST_PREDICTED}" ] \
     || { print_error "The early answer did not target legal's real request id"; exit 1; }
 print_success "After finance, the parent parks on legal with no answer: the early one was dropped ✓"
@@ -267,7 +270,7 @@ print_step "Answering legal again, with the operation id of the refused attempt.
 read -r STATUS BODY <<< "$(api_post_status "/signals/${PARENT}" "${LEGAL_ANSWER}")"
 echo "  legal -> HTTP ${STATUS}"
 [ "${STATUS}" = "200" ] || { print_error "Answering legal failed: ${BODY}"; exit 1; }
-[ "$(wait_status "${PARENT}" completed 120)" = "completed" ] || { print_error "Parent did not complete"; exit 1; }
+[ "$(wait_status "${PARENT}" finished 120)" = "finished" ] || { print_error "Parent did not complete"; exit 1; }
 OUT=$(instance_output "${PARENT}")
 echo "  output: ${OUT}"
 [ "$(echo "${OUT}" | jq -c '{finance: .finance.approved, legal: .legal.approved}')" = '{"finance":true,"legal":false}' ] \

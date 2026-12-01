@@ -172,7 +172,18 @@ print_step "Each tenant: a key, a compiled workflow and a connection to its own 
 RESP=$(curl -sS -X POST -H "Content-Type: application/json" -d '{"name": "e2e"}' "${API}/api-keys")
 KEY_ID=$(echo "${RESP}" | jq -r '.id // .data.id // empty')
 [ -n "${KEY_ID}" ] || { print_error "api key create failed"; exit 1; }
-GRAPH='{"name":"Answer","steps":{"finish":{"stepType":"Finish","id":"finish","inputMapping":{"answer":{"valueType":"immediate","value":42}}}},"entryPoint":"finish","executionPlan":[],"variables":{},"inputSchema":{},"outputSchema":{}}'
+SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  {:answer 42})
+LISP
+)
+UPDATE=$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')
 # Indexed by the tenant's number, as TENANTS is: plain arrays, which the bash
 # that macOS ships has.
 KEYS=() WFS=() CONNS=()
@@ -187,7 +198,7 @@ for i in $(seq 0 $((TENANTS_COUNT - 1))); do
     as() { curl -sS --max-time 900 -H "Authorization: Bearer ${KEYS[$i]}" -H "Content-Type: application/json" "$@"; }
     wf=$(as -X POST -d '{"name":"Answer","description":"many tenants e2e"}' "${API}/workflows/create" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { print_error "${tenant}: workflow create failed"; exit 1; }
-    as -X POST -d "{\"executionGraph\": ${GRAPH}}" "${API}/workflows/${wf}/update" | jq -e '.success == true' >/dev/null \
+    as -X POST -d "${UPDATE}" "${API}/workflows/${wf}/update" | jq -e '.success == true' >/dev/null \
         || { print_error "${tenant}: update failed"; exit 1; }
     version=$(as "${API}/workflows/${wf}/versions" \
         | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
@@ -232,10 +243,10 @@ tenant_load() {
         status=""
         for _ in $(seq 1 $((RUN_TIMEOUT * 4))); do
             status=$(curl -sS -H "Authorization: Bearer ${key}" "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-            case "${status}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+            case "${status}" in finished|failed|crashed|stopped) break ;; esac
             sleep 0.25
         done
-        [ "${status}" = completed ] || echo "FAIL run ${instance} ${status}" >> "${out}"
+        [ "${status}" = finished ] || echo "FAIL run ${instance} ${status}" >> "${out}"
         echo "run ${instance} $(( $(date +%s) - run_started ))" >> "${out}.durations"
         t=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' -H "Authorization: Bearer ${key}" "${API}/workflows")
         echo "list ${t}" >> "${out}"

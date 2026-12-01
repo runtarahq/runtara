@@ -23,6 +23,9 @@
 # park for 2s and wait up to 5s for a poll, turning a sub-second pause inside a
 # loop into a multi-second one plus a replay per iteration.
 #
+# A third case gives the workflow a 15s :max-lifetime and an hour-long Delay: the
+# engine must fail the parked run at its lifetime deadline, not when the timer ends.
+#
 # Usage:  ./e2e/test_durable_delay_parks_and_wakes.sh
 #
 # Prereqs: Postgres + docker (isolated Valkey) and prebuilt components in
@@ -155,24 +158,26 @@ registry_rows() {
 
 # Create + compile + deploy a single-Delay workflow, echo its id.
 make_delay_workflow() {
-    local name="$1" duration_ms="$2" resp wf_id definition version
+    local name="$1" duration_ms="$2" lifetime="${3:-}" resp wf_id src version lifetime_cfg=""
+    [ -n "${lifetime}" ] && lifetime_cfg=" :max-lifetime \"${lifetime}\""
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"single durable Delay\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
 
-    definition=$(jq -n --argjson ms "${duration_ms}" '{
-      name: "delay-park-harness",
-      durable: true,
-      entryPoint: "delay",
-      steps: {
-        delay: { stepType: "Delay", id: "delay", name: "Wait", durationMs: { valueType: "immediate", value: $ms } },
-        finish: { stepType: "Finish", id: "finish",
-                  inputMapping: { waited: { valueType: "immediate", value: true } } }
-      },
-      executionPlan: [ { fromStep: "delay", toStep: "finish" } ],
-      variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${definition}}")
+    src=$(cat <<LISP
+(ns workflow.delay-park-harness
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "delay-park-harness"
+   :durable true${lifetime_cfg}})
+
+(defn run [data]
+  (let [delay (wf/delay ${duration_ms} {:name "Wait"})]
+    {:waited true}))
+LISP
+)
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${src}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf_id}/versions/${version}/compile" '{}' 900)
@@ -248,7 +253,7 @@ REPARKED=""
 for _ in {1..30}; do
     ROW=$(instance_row "${INST_LONG}")
     ST=$(instance_status "${INST_LONG}")
-    if [ "${ST}" = "completed" ]; then
+    if [ "${ST}" = "finished" ]; then
         print_error "An early resume ran the Delay out — the deadline was not re-checked"; exit 1
     fi
     if [ "${ROW%%|*}" = "suspended" ] && [ -n "${ROW##*|}" ]; then REPARKED="${ROW}"; fi
@@ -267,8 +272,8 @@ WOKE=""
 DEADLINE=$(( $(date +%s) + LONG_DELAY_MS / 1000 + 60 ))
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     ST=$(instance_status "${INST_LONG}")
-    if [ "${ST}" = "completed" ]; then WOKE="yes"; break; fi
-    if [ "${ST}" = "failed" ] || [ "${ST}" = "cancelled" ]; then
+    if [ "${ST}" = "finished" ]; then WOKE="yes"; break; fi
+    if [ "${ST}" = "failed" ] || [ "${ST}" = "stopped" ]; then
         print_error "Instance ended ${ST} instead of completing after its wake"; exit 1
     fi
     sleep 2
@@ -294,8 +299,8 @@ while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     ROW=$(instance_row "${INST_SHORT}")
     [ "${ROW%%|*}" = "suspended" ] && SAW_SUSPENDED="yes"
     ST=$(instance_status "${INST_SHORT}")
-    if [ "${ST}" = "completed" ]; then SHORT_DONE="yes"; break; fi
-    if [ "${ST}" = "failed" ] || [ "${ST}" = "cancelled" ]; then
+    if [ "${ST}" = "finished" ]; then SHORT_DONE="yes"; break; fi
+    if [ "${ST}" = "failed" ] || [ "${ST}" = "stopped" ]; then
         print_error "Short-delay instance ended ${ST}"; exit 1
     fi
     sleep 0.5
@@ -303,6 +308,36 @@ done
 [ -n "${SHORT_DONE}" ] || { print_error "Short-delay instance never completed (status: $(instance_status "${INST_SHORT}"))"; exit 1; }
 [ -n "${SAW_SUSPENDED}" ] || { print_error "A short top-level Delay never entered durable suspension"; exit 1; }
 print_success "Parked durably and completed after its wake ✓"
+
+# ---------------------------------------------------------------------------
+# Case 3 — a run parked past its :max-lifetime fails at the deadline, not when
+# its timer ends: the engine wakes it and fails it with the lifetime error.
+# ---------------------------------------------------------------------------
+print_step "Case 3: a 1h Delay under a 15s :max-lifetime must fail at the deadline..."
+WF_LIFE=$(make_delay_workflow "delay-park-lifetime" 3600000 "15s")
+RESP=$(api_post "/workflows/${WF_LIFE}/execute" '{"inputs": {"data": {}}}')
+INST_LIFE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
+[ -n "${INST_LIFE}" ] || { print_error "Execute failed: ${RESP}"; exit 1; }
+echo "  Instance ${INST_LIFE}"
+STARTED=$(date +%s)
+LIFE_FAILED=""
+SAW_PARKED=""
+DEADLINE=$(( STARTED + 90 ))
+while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+    ROW=$(instance_row "${INST_LIFE}")
+    [ "${ROW%%|*}" = "suspended" ] && SAW_PARKED="yes"
+    ST=$(instance_status "${INST_LIFE}")
+    if [ "${ST}" = "finished" ]; then print_error "The run outlived its :max-lifetime and finished"; exit 1; fi
+    if [ "${ST}" = "failed" ]; then LIFE_FAILED="yes"; break; fi
+    sleep 1
+done
+ELAPSED=$(( $(date +%s) - STARTED ))
+[ -n "${SAW_PARKED}" ] || { print_error "The run never parked on its Delay"; exit 1; }
+[ -n "${LIFE_FAILED}" ] || { print_error "The run was not failed within 90s of a 15s lifetime (status: $(instance_status "${INST_LIFE}"))"; exit 1; }
+ERROR=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COALESCE(error, '') FROM instances WHERE instance_id = '${INST_LIFE}'")
+echo "  failed after ${ELAPSED}s: ${ERROR}"
+echo "${ERROR}" | grep -q "max-lifetime" || { print_error "The run failed, but not with the lifetime error"; exit 1; }
+print_success "Failed at its :max-lifetime while parked on an hour-long Delay ✓"
 
 echo
 print_success "Top-level Delays of every supported duration park and wake durably."

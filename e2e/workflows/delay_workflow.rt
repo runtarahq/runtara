@@ -1,0 +1,15 @@
+;; Sleeps for `input.delay_ms` with the testkit delay agent, then returns a
+;; fixed result. Used to test durable sleep recovery.
+(ns workflow.delay-workflow
+  (:require [runtara.core :as wf]
+            [testkit :as testkit]))
+
+(def config
+  {:name "Delay Workflow"
+   :description "A workflow that uses a delay to test durable sleep recovery"
+   :inputs {:input {:type :object :description "Workflow input containing delay_ms"}}})
+
+(defn run [data]
+  (let [delay (testkit/delay-in-ms {:delay_value (get-in data [:input :delay_ms])})]
+    {:result {:status "completed_after_delay"
+              :message "Workflow completed successfully after delay"}}))

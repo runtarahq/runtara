@@ -189,22 +189,24 @@ print_step "Starting runtara-server on :${TEST_PORT_PUBLIC}..."
 start_server
 echo "  Server up (PID ${SERVER_PID})"
 
-print_step "Creating sleeper workflow (Delay ${DELAY_MS}ms -> Finish)..."
+print_step "Creating sleeper workflow (wf/delay ${DELAY_MS}ms)..."
 RESP=$(api_post /workflows/create '{"name": "wakedrain", "description": "backlog drain throughput"}')
 WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF_ID}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
 
-DEFINITION=$(jq -n --argjson delay "${DELAY_MS}" '{
-  name: "wakedrain",
-  steps: {
-    nap:    { stepType: "Delay",  id: "nap", durationMs: {valueType: "immediate", value: $delay} },
-    finish: { stepType: "Finish", id: "finish", inputMapping: { done: {valueType: "immediate", value: true} } }
-  },
-  entryPoint: "nap",
-  executionPlan: [ {fromStep: "nap", toStep: "finish"} ],
-  variables: {}, inputSchema: {}, outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${DEFINITION}}")
+SOURCE=$(cat <<LISP
+(ns workflow.wakedrain
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "wakedrain"})
+
+(defn run [data]
+  (let [nap (wf/delay ${DELAY_MS})]
+    {:done true}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Workflow update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF_ID}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 

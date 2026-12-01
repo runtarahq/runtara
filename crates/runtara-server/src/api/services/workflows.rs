@@ -4,8 +4,10 @@
 //! Handles validation, orchestration, and error mapping
 
 use crate::api::dto::workflows::*;
-use crate::api::repositories::workflows::WorkflowRepository;
-use crate::api::utils::pagination::{normalize_page, normalize_page_size};
+use crate::api::repositories::workflows::{
+    LispSaveOutcome, LispSaveTarget, SourceBase, StoredLispSource, WorkflowRepository,
+};
+use crate::api::utils::pagination::normalize_page;
 use crate::api::utils::validation::is_valid_identifier;
 use crate::types::{DEFAULT_MEMORY_MB, MAX_MEMORY_MB};
 
@@ -25,6 +27,55 @@ use runtara_workflows::validation::validate_workflow;
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
+
+/// The most source a workflow may have.
+pub const MAX_LISP_SOURCE_BYTES: usize = 256 * 1024;
+
+/// Sources are stored with LF line ends; CRLF in a write becomes LF.
+pub fn normalize_lisp_source(source: &str) -> String {
+    source.replace("\r\n", "\n")
+}
+
+/// A source that passed the gate.
+pub struct ValidatedLisp {
+    pub wf: runtara_dsl::lisp::LispWorkflow,
+    pub metadata_def: Value,
+    /// Warnings as text, as the REST routes have always returned them.
+    pub warnings: Vec<String>,
+    /// The same warnings with code, position and excerpt.
+    pub warning_details: Vec<ValidationErrorDto>,
+}
+
+/// A stored version that no longer matches a writer's base.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceConflict {
+    pub version: i32,
+    pub checksum: String,
+    pub source: String,
+}
+
+/// The result of [`WorkflowService::save_lisp_source`].
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSaveResult {
+    /// The version written (with `check_only`, the latest).
+    pub version: i32,
+    /// Whether the write made a new version.
+    pub created_version: bool,
+    /// The checksum of the source as saved (or as it would be saved).
+    pub checksum: String,
+    /// Warnings, with position and excerpt.
+    pub warnings: Vec<ValidationErrorDto>,
+    /// False for `check_only`.
+    pub saved: bool,
+}
+
+struct SavedLisp {
+    version: i32,
+    created: bool,
+    checksum: String,
+}
 
 pub struct WorkflowService {
     repository: Arc<WorkflowRepository>,
@@ -116,61 +167,38 @@ pub(crate) fn validate_execution_graph_name(definition: &Value) -> Result<(), Se
     Ok(())
 }
 
-/// Validate the finite active-execution deadline before a definition is
-/// persisted. This is deliberately separate from DSL deserialization so all
-/// save/import routes reject legacy string coercions and values that the
-/// runtime would later refuse to launch.
-/// Validate a graph saved by an incremental patch (MCP graph mutations).
-///
-/// A patch may pass through states a finished workflow may not have
-/// (unreachable steps, references to steps not added yet), so only structural
-/// corruption no mutation sequence needs is rejected: an edge whose endpoint is
-/// not a step of its own graph (E014) or a step whose key and id disagree
-/// (E130). Every other finding is returned as a warning, so the caller sees it
-/// now rather than only at compile time.
-fn validate_incremental_patch(
-    graph: &runtara_workflows::ExecutionGraph,
-    catalog: &AgentCatalog,
-) -> Result<Vec<String>, ServiceError> {
-    let validation = validate_workflow(graph, catalog);
-    let (blocking, deferred): (Vec<_>, Vec<_>) = validation
-        .errors
-        .iter()
-        .enumerate()
-        .partition(|(_, error)| matches!(error.code(), "E014" | "E130"));
-    if !blocking.is_empty() {
-        let errors: Vec<ValidationErrorDto> = blocking
-            .into_iter()
-            .map(|(index, error)| {
-                ValidationErrorDto::from_runtara_error(error)
-                    .in_graph(validation.error_graph_path(index))
-            })
-            .collect();
-        let message = errors
-            .iter()
-            .map(|e| e.message.clone())
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(ServiceError::WorkflowValidationError { message, errors });
-    }
-    Ok(deferred
-        .into_iter()
-        .map(|(_, error)| error.to_string())
-        .chain(
-            validation
-                .warnings
-                .iter()
-                .map(|warning| warning.to_string()),
-        )
-        .collect())
-}
-
 pub(crate) fn validate_execution_timeout(definition: &Value) -> Result<(), ServiceError> {
     crate::config::execution_timeout_policy()
         .timeout_from_definition(definition)
         .map(|_| ())
         .map_err(|error| {
             ServiceError::ValidationError(format!("Invalid executionTimeoutSeconds: {error}"))
+        })
+}
+
+/// A Lisp source's `:execution-timeout-ms` against this server's limit, refused in the
+/// source's own terms: the option it wrote, in milliseconds, and what to use instead.
+pub(crate) fn validate_lisp_execution_timeout(
+    wf: &runtara_dsl::lisp::LispWorkflow,
+) -> Result<(), ServiceError> {
+    use runtara_environment::execution_timeout::ExecutionTimeoutError;
+    crate::config::execution_timeout_policy()
+        .timeout_from_definition(&wf.metadata_summary_json())
+        .map(|_| ())
+        .map_err(|error| {
+            let written = wf.execution_timeout_ms.map_or(0, |ms| ms.get());
+            ServiceError::ValidationError(match error {
+                ExecutionTimeoutError::ExceedsMaximum {
+                    maximum_seconds, ..
+                } => format!(
+                    "`:execution-timeout-ms` {written} is over this server's limit of {} ms. It \
+                     bounds the time a run spends working; time parked in a wait or a delay does \
+                     not count. Keep `:execution-timeout-ms` for the working time, and bound a \
+                     run that waits longer with `:max-lifetime` (e.g. \"3d\").",
+                    u64::from(maximum_seconds) * 1000
+                ),
+                other => format!("`:execution-timeout-ms` {written}: {other}"),
+            })
         })
 }
 
@@ -291,6 +319,8 @@ impl WorkflowService {
         created_by: &str,
         requested_slug: Option<String>,
         path: Option<String>,
+        space_id: Option<String>,
+        tags: Vec<String>,
     ) -> Result<WorkflowDto, ServiceError> {
         validate_memory_mb(memory_mb)?;
 
@@ -352,7 +382,15 @@ impl WorkflowService {
         // Create workflow metadata entry (name/description are now in execution graph)
         let (created_at, updated_at) = self
             .repository
-            .create(tenant_id, &workflow_id, Some(created_by), &slug, &path)
+            .create_with_placement(
+                tenant_id,
+                &workflow_id,
+                Some(created_by),
+                &slug,
+                &path,
+                space_id.as_deref(),
+                &tags,
+            )
             .await
             .map_err(map_slug_db_error)?;
 
@@ -394,6 +432,8 @@ impl WorkflowService {
                 "inputSchema": {},
                 "outputSchema": {}
             }),
+            lisp_source: None,
+            layout_sidecar: None,
             input_schema: serde_json::json!({}),
             output_schema: serde_json::json!({}),
             state_schema: serde_json::json!({}),
@@ -407,6 +447,8 @@ impl WorkflowService {
             slug: Some(slug),
             // A new workflow's graph has no steps at all, so nothing waits yet.
             supports_chat: false,
+            space_id,
+            tags,
         })
     }
 
@@ -616,9 +658,9 @@ impl WorkflowService {
             validate_path(p)?;
         }
 
-        // Normalize page/page_size
+        // Normalize page/page_size (allow 1..=200 per R2 list spec)
         let normalized_page = normalize_page(Some(page));
-        let normalized_page_size = normalize_page_size(Some(page_size));
+        let normalized_page_size = page_size.clamp(1, 200);
 
         // Call repository
         let (workflows, total) = self
@@ -682,345 +724,465 @@ impl WorkflowService {
         Ok(versions)
     }
 
-    /// Update workflow by creating a new version
-    ///
-    /// Validates workflow ID format and execution graph structure before creating new version.
-    /// Note: name/description are now stored in the execution graph, not as separate parameters.
-    /// Returns (version_number, warnings) where warnings are non-blocking validation issues.
-    pub async fn update_workflow(
+    /// The validation gate every Lisp write goes through: parse, metadata checks,
+    /// entitlements over the embed closure, closure validation in the
+    /// validation sandbox, and the connection checks. Any error refuses;
+    /// warnings come back with the parsed workflow.
+    pub async fn validate_lisp_source(
         &self,
         tenant_id: &str,
         workflow_id: &str,
-        definition: Value,
-        memory_mb: Option<u32>,
-        track_events: Option<bool>,
-    ) -> Result<(i32, Vec<String>), ServiceError> {
-        validate_memory_mb(memory_mb)?;
-        // Validate workflow ID format
+        lisp_source: &str,
+        layout_sidecar: Option<&Value>,
+    ) -> Result<ValidatedLisp, ServiceError> {
         if !is_valid_identifier(workflow_id) {
             return Err(ServiceError::ValidationError(
-                "Workflow ID must contain only alphanumeric characters, hyphens, and underscores. It cannot start or end with a hyphen or underscore.".to_string()
+                "Workflow ID must contain only alphanumeric characters, hyphens, and underscores. It cannot start or end with a hyphen or underscore.".to_string(),
             ));
         }
-
-        validate_execution_graph_name(&definition)?;
-        validate_execution_timeout(&definition)?;
-        validate_description_length(&definition)?;
-
-        // Process notes: ensure all notes have IDs (generate if missing)
-        let mut definition = definition;
-        if let Some(notes_array) = definition.get_mut("notes").and_then(|n| n.as_array_mut()) {
-            for note_value in notes_array.iter_mut() {
-                if let Some(note_obj) = note_value.as_object_mut() {
-                    // Check if id is missing or empty
-                    let needs_id = note_obj
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.is_empty())
-                        .unwrap_or(true);
-
-                    if needs_id {
-                        note_obj.insert(
-                            "id".to_string(),
-                            serde_json::Value::String(Uuid::new_v4().to_string()),
-                        );
-                    }
-                }
-            }
+        if lisp_source.len() > MAX_LISP_SOURCE_BYTES {
+            return Err(ServiceError::ValidationError(format!(
+                "Workflow source is {} bytes; the limit is {} bytes",
+                lisp_source.len(),
+                MAX_LISP_SOURCE_BYTES
+            )));
         }
 
-        // Collect warnings from all validation stages
-        let mut all_warnings: Vec<String> = Vec::new();
-
-        // Pre-validate step config requirements before serde deserialization.
-        // Step types like Filter and GroupBy have a required `config` field.
-        // If missing, serde returns a flat "missing field 'config'" error with no
-        // step context. This pre-check returns a structured WorkflowValidationError
-        // with the step ID so the frontend can display the correct step. (SYN-234)
-        if let Some(steps) = definition.get("steps").and_then(|s| s.as_object()) {
-            let config_required_types = ["Filter", "GroupBy"];
-            let mut config_errors: Vec<ValidationErrorDto> = Vec::new();
-
-            for (step_id, step_value) in steps {
-                let step_type = step_value
-                    .get("stepType")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                if config_required_types.contains(&step_type) && step_value.get("config").is_none()
-                {
-                    let step_name = step_value
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(step_type);
-                    config_errors.push(ValidationErrorDto {
-                        code: "E100".to_string(),
-                        message: format!(
-                            "Step '{}' ({}) is missing required configuration",
-                            step_name, step_type
-                        ),
-                        step_id: Some(step_id.clone()),
-                        field_name: Some("config".to_string()),
-                        related_step_ids: None,
-                        workflow_id: None,
-                        graph_path: None,
-                    });
-                }
+        let wf = runtara_dsl::lisp::parse_workflow(lisp_source).map_err(|diag| {
+            ServiceError::WorkflowValidationError {
+                message: diag.to_string(),
+                errors: vec![ValidationErrorDto::from_lisp_diagnostic(lisp_source, &diag)],
             }
+        })?;
+        let metadata_def = wf.metadata_summary_json();
+        validate_execution_graph_name(&metadata_def)?;
+        validate_lisp_execution_timeout(&wf)?;
+        validate_description_length(&metadata_def)?;
 
-            if !config_errors.is_empty() {
-                let message = config_errors
-                    .iter()
-                    .map(|e| e.message.clone())
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(ServiceError::WorkflowValidationError {
-                    message,
-                    errors: config_errors,
-                });
-            }
+        if let Some(sidecar) = layout_sidecar {
+            serde_json::from_value::<runtara_dsl::lisp::LayoutSidecar>(sidecar.clone()).map_err(
+                |e| ServiceError::ValidationError(format!("Invalid layoutSidecar: {e}")),
+            )?;
         }
 
-        // Wrap definition as Workflow (definition is the executionGraph contents)
-        // runtara_dsl::Workflow expects {"executionGraph": {...}}
-        let workflow_wrapper = serde_json::json!({
-            "executionGraph": definition
-        });
-
-        // Parse workflow definition - fail early if format is invalid
-        let workflow =
-            serde_json::from_value::<runtara_dsl::Workflow>(workflow_wrapper).map_err(|e| {
-                ServiceError::ValidationError(format!("Invalid workflow format: {}", e))
+        let child_infos =
+            crate::compiler::child_workflows::load_lisp_child_workflows_for_validation(
+                self.repository.pool(),
+                tenant_id,
+                &wf,
+            )
+            .await
+            .map_err(|e| {
+                ServiceError::DatabaseError(format!("Failed to load child workflows: {e}"))
             })?;
 
-        // Run recursive closure validation from runtara-workflows: the root
-        // graph plus every embedded (grand)child, loaded from the database.
-        // A saved workflow must always be compilable, so a dangling
-        // childWorkflowId reference is a blocking error (E124), as is any
-        // validation error inside an embedded child.
-        let child_infos = crate::compiler::child_workflows::load_child_workflows_for_validation(
-            self.repository.pool(),
-            tenant_id,
-            &definition,
-        )
-        .await
-        .map_err(|e| {
-            ServiceError::DatabaseError(format!("Failed to load child workflows: {}", e))
-        })?;
-
-        let mut structured_errors: Vec<ValidationErrorDto> = Vec::new();
-        let mut closure_children: Vec<runtara_workflows::ClosureChildGraph> = Vec::new();
+        let mut parsed_children = Vec::with_capacity(child_infos.len());
+        let mut closure_children = Vec::with_capacity(child_infos.len());
         for info in child_infos {
-            match serde_json::from_value::<runtara_workflows::ExecutionGraph>(
-                info.execution_graph,
-            ) {
-                Ok(graph) => closure_children.push(runtara_workflows::ClosureChildGraph {
-                    workflow_id: info.workflow_ref.workflow_id,
-                    version: info.workflow_ref.version,
-                    execution_graph: graph,
-                }),
-                Err(e) => structured_errors.push(ValidationErrorDto {
-                    code: "E124".to_string(),
-                    message: format!(
-                        "Child workflow '{}' (referenced by step '{}') has a definition that cannot be parsed: {}",
-                        info.workflow_ref.workflow_id, info.step_id, e
-                    ),
-                    step_id: Some(info.step_id),
-                    field_name: Some("childWorkflowId".to_string()),
-                    related_step_ids: None,
-                    workflow_id: Some(info.workflow_ref.workflow_id),
-                    graph_path: None,
-                }),
+            if let Ok(cwf) = runtara_dsl::lisp::parse_workflow(&info.lisp_source) {
+                parsed_children.push(cwf);
             }
+            closure_children.push(runtara_workflows::LispClosureChild {
+                workflow_id: info.workflow_ref.workflow_id,
+                version: info.workflow_ref.version,
+                lisp_source: info.lisp_source,
+            });
         }
 
-        // Reject any step whose agent module is not in this tenant's
-        // `enabled_agents` allowlist — across the *whole* EmbedWorkflow
-        // closure, not just the root, so a forbidden agent can't be saved
-        // via a child that only gets structural (not allowlist) validation
-        // below. Runs before the structural validator so the rejection is
-        // surfaced with AGENT_NOT_ENABLED rather than as a generic workflow
-        // validation error.
-        crate::middleware::entitlement::walk_closure_for_agents(
+        crate::middleware::entitlement::walk_lisp_closure_for_agents(
             &crate::config::entitlements_for(tenant_id),
-            &workflow.execution_graph,
-            closure_children.iter().map(|c| &c.execution_graph),
+            &wf,
+            &parsed_children,
             &crate::workflow_agents::published_agent_ids(tenant_id),
         )
         .map_err(ServiceError::EntitlementDenied)?;
 
-        // Published workflow-agents are visible to validation via the tenant
-        // catalog overlay (a parent may target `agentId: <slug>`).
         let effective_catalog =
             crate::workflow_agents::catalog_with_workflow_agents(&self.agent_catalog, tenant_id);
-        // The engine validates, where it validates. A closure it could not
-        // validate is refused, not validated here instead. Work that asks
-        // the engine nothing has none to ask, and validates in this process.
+        let lisp_input = runtara_workflows::LispClosureValidationInput {
+            root_source: lisp_source.to_string(),
+            children: closure_children.clone(),
+        };
         let report = match &self.engine {
             Some(engine) => engine
                 .validate_closure(
                     tenant_id,
                     workflow_id,
-                    workflow.execution_graph.clone(),
-                    closure_children.clone(),
+                    runtara_dsl::ExecutionGraph::default(),
+                    Vec::new(),
+                    Some(lisp_input),
                 )
                 .await
                 .unwrap_or_else(crate::validation_sandbox::refused),
-            None => crate::validation_sandbox::validate_workflow_closure(
+            None => crate::validation_sandbox::validate_lisp_workflow_closure(
                 workflow_id,
-                &workflow.execution_graph,
+                lisp_source,
                 &effective_catalog,
                 &closure_children,
             ),
         };
 
-        structured_errors.extend(report.errors_with_graph_paths().map(
-            |(origin, graph_path, error)| {
-                let dto = ValidationErrorDto::from_runtara_error(error).in_graph(graph_path);
+        let source_of = |origin: Option<(&str, i32)>| -> &str {
+            match origin {
+                None => lisp_source,
+                Some((child_id, version)) => closure_children
+                    .iter()
+                    .find(|c| c.workflow_id == child_id && c.version == version)
+                    .map(|c| c.lisp_source.as_str())
+                    .unwrap_or(""),
+            }
+        };
+        let structured_errors: Vec<ValidationErrorDto> = report
+            .errors_with_graph_paths()
+            .map(|(origin, graph_path, error)| {
+                let dto = ValidationErrorDto::from_runtara_error(error)
+                    .in_graph(graph_path)
+                    .with_excerpt(source_of(origin));
                 match origin {
                     Some((child_id, _version)) => dto.in_workflow(child_id),
                     None => dto,
                 }
-            },
-        ));
-
+            })
+            .collect();
         if !structured_errors.is_empty() {
             let message = structured_errors
                 .iter()
                 .map(|e| e.message.clone())
                 .collect::<Vec<_>>()
                 .join("; ");
-
             return Err(ServiceError::WorkflowValidationError {
                 message,
                 errors: structured_errors,
             });
         }
 
-        // Collect warnings (non-blocking), attributed to the graph they
-        // belong to.
+        let mut warnings: Vec<String> = Vec::new();
+        let mut warning_details: Vec<ValidationErrorDto> = Vec::new();
         for (origin, warning) in report.warnings() {
+            let mut dto = match warning {
+                runtara_workflows::validation::ValidationWarning::Lisp(issue) => {
+                    ValidationErrorDto::from_lisp_issue(issue).with_excerpt(source_of(origin))
+                }
+                other => ValidationErrorDto {
+                    code: other.code().to_string(),
+                    message: other.to_string(),
+                    ..Default::default()
+                },
+            };
             match origin {
                 Some((child_id, _version)) => {
-                    all_warnings.push(format!("in child workflow '{}': {}", child_id, warning));
+                    warnings.push(format!("in child workflow '{}': {}", child_id, warning));
+                    dto = dto.in_workflow(child_id);
                 }
-                None => all_warnings.push(warning.to_string()),
+                None => warnings.push(warning.to_string()),
+            }
+            warning_details.push(dto);
+        }
+
+        // Statically bound connection references against tenant connections.
+        if !crate::api::utils::connection_validation::extract_lisp_connection_ids(&wf).is_empty()
+            || wf
+                .collect_static_connections()
+                .iter()
+                .any(|u| !u.has_dynamic_connection && !u.is_ai_agent)
+        {
+            let tenant_refs = self
+                .engine()?
+                .tenant_connections(tenant_id)
+                .await
+                .map_err(|e| {
+                    ServiceError::DatabaseError(format!("Failed to validate connections: {e}"))
+                })?;
+            let issues =
+                crate::api::utils::connection_validation::validate_lisp_connections_with_candidates(
+                    &wf,
+                    &tenant_refs,
+                    &effective_catalog,
+                );
+            if !issues.is_empty() {
+                let positions = runtara_dsl::lisp::step_source_map(lisp_source, &wf);
+                let errors: Vec<ValidationErrorDto> = issues
+                    .into_iter()
+                    .map(|issue| {
+                        let span = positions.get(&issue.step_id);
+                        ValidationErrorDto {
+                            code: "E042".to_string(),
+                            message: issue.message,
+                            step_id: Some(issue.step_id),
+                            field_name: issue.field_name,
+                            line: span.map(|s| s.start_line),
+                            col: span.map(|s| s.start_col),
+                            end_line: span.map(|s| s.end_line),
+                            end_col: span.map(|s| s.end_col),
+                            ..Default::default()
+                        }
+                        .with_excerpt(lisp_source)
+                    })
+                    .collect();
+                let message = format!(
+                    "Connection validation failed: {}",
+                    errors
+                        .iter()
+                        .map(|e| e.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                );
+                return Err(ServiceError::WorkflowValidationError { message, errors });
             }
         }
-        all_warnings.extend(
-            runtara_workflows::ignored_fields::raw_definition_warnings(&definition)
-                .iter()
-                .map(ToString::to_string),
-        );
 
-        // Validate connection existence in database. Candidate suggestions are
-        // appended to "not found" errors for when the LLM picked the wrong id.
-        let conn_errors: Vec<String> =
-            tenant_connection_issues(self.engine()?, tenant_id, &workflow, &effective_catalog)
-                .await?
-                .into_iter()
-                .map(|issue| issue.message)
-                .collect();
-        if !conn_errors.is_empty() {
-            return Err(ServiceError::ValidationError(format!(
-                "Connection validation failed: {}",
-                conn_errors.join("; ")
-            )));
-        }
-
-        // Delegate to repository (name/description are now in execution graph)
-        let version = self
-            .repository
-            .update_workflow(tenant_id, workflow_id, &definition, memory_mb, track_events)
-            .await
-            .map_err(|e| {
-                ServiceError::DatabaseError(format!("Failed to update workflow: {}", e))
-            })?;
-
-        Ok((version, all_warnings))
+        Ok(ValidatedLisp {
+            wf,
+            metadata_def,
+            warnings,
+            warning_details,
+        })
     }
 
-    /// Update a version's execution graph in-place without creating a new version.
-    /// Runs the same validation as update_workflow but overwrites the existing version.
-    /// Returns warnings (non-blocking validation issues).
-    pub async fn patch_version_graph(
+    /// Update a workflow by creating a new version authored in native DSL 4.0 Lisp.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_lisp_workflow(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        lisp_source: String,
+        layout_sidecar: Option<Value>,
+        memory_mb: Option<u32>,
+        track_events: Option<bool>,
+        base: Option<SourceBase>,
+    ) -> Result<(i32, Vec<String>), ServiceError> {
+        validate_memory_mb(memory_mb)?;
+        let lisp_source = normalize_lisp_source(&lisp_source);
+        let validated = self
+            .validate_lisp_source(
+                tenant_id,
+                workflow_id,
+                &lisp_source,
+                layout_sidecar.as_ref(),
+            )
+            .await?;
+        let saved = self
+            .save_checked(
+                tenant_id,
+                workflow_id,
+                LispSaveTarget::NewVersion,
+                base.as_ref(),
+                &validated.metadata_def,
+                &lisp_source,
+                layout_sidecar.as_ref(),
+                memory_mb,
+                track_events,
+            )
+            .await?;
+        Ok((saved.version, validated.warnings))
+    }
+
+    /// Update an existing version's native Lisp source in place, through the
+    /// same gate as a new version.
+    pub async fn patch_version_lisp(
         &self,
         tenant_id: &str,
         workflow_id: &str,
         version: i32,
-        definition: Value,
+        lisp_source: String,
+        layout_sidecar: Option<Value>,
+        base: Option<SourceBase>,
     ) -> Result<Vec<String>, ServiceError> {
-        // Validate workflow ID format
-        if !is_valid_identifier(workflow_id) {
-            return Err(ServiceError::ValidationError(
-                "Workflow ID must contain only alphanumeric characters, hyphens, and underscores. It cannot start or end with a hyphen or underscore.".to_string()
-            ));
-        }
-
-        validate_execution_graph_name(&definition)?;
-        validate_execution_timeout(&definition)?;
-        validate_description_length(&definition)?;
-
-        // Process notes: ensure all notes have IDs
-        let mut definition = definition;
-        if let Some(notes_array) = definition.get_mut("notes").and_then(|n| n.as_array_mut()) {
-            for note_value in notes_array.iter_mut() {
-                if let Some(note_obj) = note_value.as_object_mut() {
-                    let needs_id = note_obj
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.is_empty())
-                        .unwrap_or(true);
-                    if needs_id {
-                        note_obj.insert(
-                            "id".to_string(),
-                            serde_json::Value::String(Uuid::new_v4().to_string()),
-                        );
-                    }
-                }
-            }
-        }
-
-        let workflow_wrapper = serde_json::json!({ "executionGraph": definition });
-        let workflow =
-            serde_json::from_value::<runtara_dsl::Workflow>(workflow_wrapper).map_err(|e| {
-                ServiceError::ValidationError(format!("Invalid workflow format: {}", e))
-            })?;
-
-        let effective_catalog =
-            crate::workflow_agents::catalog_with_workflow_agents(&self.agent_catalog, tenant_id);
-        let all_warnings =
-            validate_incremental_patch(&workflow.execution_graph, &effective_catalog)?;
-
-        // Reject any step whose agent module is disallowed even during
-        // incremental graph patches, so a forbidden agent can never be
-        // persisted into the version row.
-        crate::middleware::entitlement::walk_graph_for_agents(
-            &crate::config::entitlements_for(tenant_id),
-            &workflow.execution_graph,
-            &crate::workflow_agents::published_agent_ids(tenant_id),
+        let lisp_source = normalize_lisp_source(&lisp_source);
+        let validated = self
+            .validate_lisp_source(
+                tenant_id,
+                workflow_id,
+                &lisp_source,
+                layout_sidecar.as_ref(),
+            )
+            .await?;
+        self.save_checked(
+            tenant_id,
+            workflow_id,
+            LispSaveTarget::InPlace(version),
+            base.as_ref(),
+            &validated.metadata_def,
+            &lisp_source,
+            layout_sidecar.as_ref(),
+            None,
+            None,
         )
-        .map_err(ServiceError::EntitlementDenied)?;
-
-        // Update in-place
-        let rows = self
-            .repository
-            .update_version_graph(tenant_id, workflow_id, version, &definition)
-            .await
-            .map_err(|e| {
-                ServiceError::DatabaseError(format!("Failed to patch version graph: {}", e))
-            })?;
-
-        if rows == 0 {
-            return Err(ServiceError::NotFound(format!(
-                "Version {} not found for workflow '{}'",
-                version, workflow_id
-            )));
-        }
+        .await?;
         self.forget_compiled(tenant_id, workflow_id, version)
             .await?;
+        Ok(validated.warnings)
+    }
 
-        Ok(all_warnings)
+    /// Save source the way source editing does: a new version when the
+    /// latest is the current one, else the latest in place; checked against
+    /// `base` under the workflow's row lock. With `check_only`, runs
+    /// the gate and the base check and writes nothing.
+    pub async fn save_lisp_source(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        lisp_source: &str,
+        base: Option<SourceBase>,
+        layout_sidecar: Option<Value>,
+        check_only: bool,
+    ) -> Result<SourceSaveResult, ServiceError> {
+        let lisp_source = normalize_lisp_source(lisp_source);
+        let latest = self
+            .repository
+            .get_lisp_source(tenant_id, workflow_id, None)
+            .await
+            .map_err(|e| ServiceError::DatabaseError(format!("Failed to read source: {e}")))?;
+        if !self
+            .repository
+            .exists(tenant_id, workflow_id)
+            .await
+            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?
+        {
+            return Err(ServiceError::NotFound(format!(
+                "Workflow '{workflow_id}' not found"
+            )));
+        }
+        match (&latest, &base) {
+            // Checking alone needs no base: nothing is written.
+            (Some(_), None) if check_only => {}
+            (Some(_), None) => {
+                return Err(ServiceError::ValidationError(
+                    "base is required: pass the version and checksum read_source returned"
+                        .to_string(),
+                ));
+            }
+            (Some(stored), Some(base))
+                if base.version != stored.version || base.checksum != stored.checksum =>
+            {
+                return Err(ServiceError::SourceConflict(Box::new(SourceConflict {
+                    version: stored.version,
+                    checksum: stored.checksum.clone(),
+                    source: stored.source.clone(),
+                })));
+            }
+            _ => {}
+        }
+
+        let validated = self
+            .validate_lisp_source(
+                tenant_id,
+                workflow_id,
+                &lisp_source,
+                layout_sidecar.as_ref(),
+            )
+            .await?;
+        if check_only {
+            return Ok(SourceSaveResult {
+                version: latest.as_ref().map(|l| l.version).unwrap_or(0),
+                created_version: false,
+                checksum: crate::api::repositories::workflows::workflow_source_checksum(
+                    &validated.metadata_def,
+                    Some(&lisp_source),
+                ),
+                warnings: validated.warning_details,
+                saved: false,
+            });
+        }
+        let saved = self
+            .save_checked(
+                tenant_id,
+                workflow_id,
+                LispSaveTarget::Edit,
+                base.as_ref(),
+                &validated.metadata_def,
+                &lisp_source,
+                layout_sidecar.as_ref(),
+                None,
+                None,
+            )
+            .await?;
+        if !saved.created {
+            self.forget_compiled(tenant_id, workflow_id, saved.version)
+                .await?;
+        }
+        Ok(SourceSaveResult {
+            version: saved.version,
+            created_version: saved.created,
+            checksum: saved.checksum,
+            warnings: validated.warning_details,
+            saved: true,
+        })
+    }
+
+    /// Read a version's source (the latest when `version` is `None`).
+    pub async fn read_lisp_source(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        version: Option<i32>,
+    ) -> Result<StoredLispSource, ServiceError> {
+        self.repository
+            .get_lisp_source(tenant_id, workflow_id, version)
+            .await
+            .map_err(|e| ServiceError::DatabaseError(format!("Failed to read source: {e}")))?
+            .ok_or_else(|| {
+                ServiceError::NotFound(match version {
+                    Some(v) => format!("Version {v} of workflow '{workflow_id}' not found"),
+                    None => format!("Workflow '{workflow_id}' has no version"),
+                })
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn save_checked(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        target: LispSaveTarget,
+        base: Option<&SourceBase>,
+        metadata_def: &Value,
+        lisp_source: &str,
+        layout_sidecar: Option<&Value>,
+        memory_mb: Option<u32>,
+        track_events: Option<bool>,
+    ) -> Result<SavedLisp, ServiceError> {
+        let outcome = self
+            .repository
+            .save_lisp_checked(
+                tenant_id,
+                workflow_id,
+                target,
+                base,
+                metadata_def,
+                lisp_source,
+                layout_sidecar,
+                memory_mb,
+                track_events,
+            )
+            .await
+            .map_err(|e| ServiceError::DatabaseError(format!("Failed to save workflow: {e}")))?;
+        match outcome {
+            LispSaveOutcome::Saved {
+                version,
+                created,
+                checksum,
+            } => Ok(SavedLisp {
+                version,
+                created,
+                checksum,
+            }),
+            LispSaveOutcome::Conflict {
+                version,
+                checksum,
+                source,
+            } => Err(ServiceError::SourceConflict(Box::new(SourceConflict {
+                version,
+                checksum,
+                source,
+            }))),
+            LispSaveOutcome::NotFound => Err(ServiceError::NotFound(match target {
+                LispSaveTarget::InPlace(v) => {
+                    format!("Version {v} not found for workflow '{workflow_id}'")
+                }
+                _ => format!("Workflow '{workflow_id}' not found"),
+            })),
+        }
     }
 
     /// Toggle track-events mode for a specific workflow version.
@@ -1554,6 +1716,9 @@ fn map_slug_db_error(error: sqlx::Error) -> ServiceError {
 #[allow(dead_code)]
 pub enum ServiceError {
     ValidationError(String),
+    /// A source write's `base` is not the stored source: the version it was
+    /// checked against, as stored now.
+    SourceConflict(Box<SourceConflict>),
     /// Structured workflow validation errors with step context
     WorkflowValidationError {
         message: String,
@@ -1576,6 +1741,11 @@ impl std::fmt::Display for ServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ServiceError::ValidationError(msg) => write!(f, "Validation error: {}", msg),
+            ServiceError::SourceConflict(c) => write!(
+                f,
+                "Conflict: version {} changed since it was read (checksum {})",
+                c.version, c.checksum
+            ),
             ServiceError::WorkflowValidationError { message, .. } => {
                 write!(f, "Workflow validation failed: {}", message)
             }
@@ -1635,131 +1805,6 @@ mod tests {
     // Incremental patch validation
     // =========================================================================
 
-    fn graph_from(value: Value) -> runtara_workflows::ExecutionGraph {
-        serde_json::from_value(value).expect("valid DSL")
-    }
-
-    /// Two Splits whose subgraphs each hold an `iter_finish`.
-    fn shared_finish_graph(root_plan: Value, split_a_plan: Value) -> Value {
-        let split = |id: &str, body: &str, plan: Value| {
-            serde_json::json!({
-                "id": id,
-                "stepType": "Split",
-                "config": { "value": { "valueType": "reference", "value": "data.rows" } },
-                "subgraph": {
-                    "name": id,
-                    "entryPoint": body,
-                    "steps": {
-                        body: { "id": body, "stepType": "Log", "message": "x" },
-                        "iter_finish": { "id": "iter_finish", "stepType": "Finish" }
-                    },
-                    "executionPlan": plan
-                }
-            })
-        };
-        serde_json::json!({
-            "name": "patch",
-            "entryPoint": "a",
-            "inputSchema": { "rows": { "type": "array" } },
-            "steps": {
-                "a": split("a", "log_a", split_a_plan),
-                "b": split("b", "log_b", serde_json::json!([
-                    { "fromStep": "log_b", "toStep": "iter_finish", "label": "next" }
-                ])),
-                "finish": { "id": "finish", "stepType": "Finish" }
-            },
-            "executionPlan": root_plan
-        })
-    }
-
-    #[test]
-    fn incremental_patch_rejects_an_edge_into_another_graph() {
-        // The corrupted shape: Split a's inner edge lifted into the root plan.
-        let graph = graph_from(shared_finish_graph(
-            serde_json::json!([
-                { "fromStep": "log_a", "toStep": "iter_finish", "label": "next" },
-                { "fromStep": "a", "toStep": "b", "label": "next" },
-                { "fromStep": "b", "toStep": "finish", "label": "next" }
-            ]),
-            serde_json::json!([]),
-        ));
-
-        let err = validate_incremental_patch(&graph, &AgentCatalog::new())
-            .expect_err("dangling root edge must be rejected");
-        match err {
-            ServiceError::WorkflowValidationError { errors, .. } => {
-                assert!(!errors.is_empty());
-                assert!(errors.iter().all(|e| e.code == "E014"), "{errors:?}");
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn incremental_patch_rejection_names_the_body_of_the_bad_edge() {
-        let mut value = shared_finish_graph(
-            serde_json::json!([
-                { "fromStep": "a", "toStep": "b", "label": "next" },
-                { "fromStep": "b", "toStep": "finish", "label": "next" }
-            ]),
-            serde_json::json!([
-                { "fromStep": "log_a", "toStep": "iter_finish", "label": "next" }
-            ]),
-        );
-        value["steps"]["b"]["subgraph"]["executionPlan"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({ "fromStep": "log_b", "toStep": "missing", "label": "next" }));
-
-        let err = validate_incremental_patch(&graph_from(value), &AgentCatalog::new())
-            .expect_err("dangling edge in a body must be rejected");
-        match err {
-            ServiceError::WorkflowValidationError { errors, .. } => {
-                assert_eq!(errors.len(), 1, "{errors:?}");
-                assert_eq!(errors[0].code, "E014");
-                assert_eq!(errors[0].graph_path, Some(vec!["b".to_string()]));
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn incremental_patch_reports_intermediate_states_as_warnings() {
-        // Split a's Finish is not wired yet: unreachable, but a legitimate
-        // state while a graph is built one mutation at a time.
-        let graph = graph_from(shared_finish_graph(
-            serde_json::json!([
-                { "fromStep": "a", "toStep": "b", "label": "next" },
-                { "fromStep": "b", "toStep": "finish", "label": "next" }
-            ]),
-            serde_json::json!([]),
-        ));
-
-        let warnings = validate_incremental_patch(&graph, &AgentCatalog::new())
-            .expect("intermediate state must be accepted");
-        assert!(
-            warnings.iter().any(|w| w.contains("[E003]")),
-            "{warnings:?}"
-        );
-    }
-
-    #[test]
-    fn incremental_patch_accepts_steps_sharing_an_id_across_subgraphs() {
-        let graph = graph_from(shared_finish_graph(
-            serde_json::json!([
-                { "fromStep": "a", "toStep": "b", "label": "next" },
-                { "fromStep": "b", "toStep": "finish", "label": "next" }
-            ]),
-            serde_json::json!([
-                { "fromStep": "log_a", "toStep": "iter_finish", "label": "next" }
-            ]),
-        ));
-
-        let warnings = validate_incremental_patch(&graph, &AgentCatalog::new())
-            .expect("valid graph must be accepted");
-        assert!(!warnings.iter().any(|w| w.contains("[E0")), "{warnings:?}");
-    }
-
     // =========================================================================
     // ServiceError Display tests
     // =========================================================================
@@ -1782,6 +1827,7 @@ mod tests {
                 related_step_ids: None,
                 workflow_id: None,
                 graph_path: None,
+                ..Default::default()
             }],
         };
         assert_eq!(
@@ -1858,6 +1904,7 @@ mod tests {
                 related_step_ids: None,
                 workflow_id: None,
                 graph_path: None,
+                ..Default::default()
             },
             ValidationErrorDto {
                 code: "E042".to_string(),
@@ -1867,6 +1914,7 @@ mod tests {
                 related_step_ids: Some(vec!["step2".to_string(), "step3".to_string()]),
                 workflow_id: None,
                 graph_path: None,
+                ..Default::default()
             },
         ];
 
@@ -2000,6 +2048,32 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
+    }
+
+    fn lisp_with(config: &str) -> runtara_dsl::lisp::LispWorkflow {
+        runtara_dsl::lisp::parse_workflow(&format!(
+            "(ns workflow.t (:require [runtara.core :as wf]))\n(def config {{:name \"T\" {config}}})\n(defn run [data] 1)"
+        ))
+        .expect("parses")
+    }
+
+    #[test]
+    fn execution_timeout_validation_accepts_omitted_or_bounded_timeouts() {
+        assert!(validate_lisp_execution_timeout(&lisp_with("")).is_ok());
+        assert!(
+            validate_lisp_execution_timeout(&lisp_with(":execution-timeout-ms 300000")).is_ok()
+        );
+    }
+
+    #[test]
+    fn execution_timeout_over_the_limit_is_refused_in_the_sources_terms() {
+        let err = validate_lisp_execution_timeout(&lisp_with(":execution-timeout-ms 172800000"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`:execution-timeout-ms` 172800000"), "{err}");
+        assert!(err.contains("3600000 ms"), "{err}");
+        assert!(err.contains(":max-lifetime"), "{err}");
+        assert!(!err.contains("executionTimeoutSeconds"), "{err}");
     }
 
     // =========================================================================

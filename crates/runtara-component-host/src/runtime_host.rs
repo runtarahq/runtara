@@ -218,6 +218,18 @@ pub trait RuntimeHost: Send + Sync {
     fn workflow_api_binding(&self) -> Option<runtara_workflow_api::Binding> {
         None
     }
+    /// Optional per-launch in-memory [`crate::run_state_host::RunStateHost`]
+    /// override (used by ephemeral REPL calls so `wf/get-state` / `wf/set-state`
+    /// never touch durable persistence).
+    fn run_state_override(&self) -> Option<Arc<dyn crate::run_state_host::RunStateHost>> {
+        None
+    }
+    /// When `Some`, registers the workflow API launch as a standalone test/REPL
+    /// launch (`ApiLaunches::begin_test`) with this control policy rather than a
+    /// durable run launch.
+    fn standalone_control(&self) -> Option<crate::api_launches::StandaloneControl> {
+        None
+    }
     /// Persist the run's terminal result. The embedding calls it once, after
     /// the entry returned and cleanup finished; it is never bound for the
     /// guest. A host that does not own the instance's terminal state (a
@@ -376,6 +388,48 @@ pub trait RuntimeHost: Send + Sync {
     fn in_process_wait(&self) -> Option<Box<dyn std::any::Any + Send>> {
         None
     }
+
+    /// A dry run's answer to a WaitForInstances wait `wait_id`: settled at
+    /// once from the step's mock ([`crate::dry_run::DryRunHost`]). `request`
+    /// is the registration; `None` reads a wait registered before. Every
+    /// other run answers `None` and uses the instance wait service.
+    fn dry_run_instance_wait(
+        &self,
+        wait_id: &str,
+        request: Option<&crate::instance_wait_host::InstanceWaitRequest>,
+    ) -> Option<
+        Result<
+            crate::instance_wait_host::InstanceWaitPoll,
+            crate::instance_wait_host::InstanceWaitError,
+        >,
+    > {
+        let _ = (wait_id, request);
+        None
+    }
+
+    /// Answer one agent call of a dry run's mock agent
+    /// ([`crate::dry_run::DryRunHost`]). Every other run refuses: its
+    /// artifact has no mock agent, and a guest that asks is not a dry run.
+    async fn dry_run_answer(
+        &self,
+        request: runtara_workflow_api::dry_run::AnswerRequest,
+    ) -> Result<runtara_workflow_api::dry_run::Answer, String> {
+        let _ = request;
+        Err("this launch is not a dry run".into())
+    }
+
+    /// Whether an in-process wait of `ms` ends at once, the run's clock
+    /// moved on instead (a dry run). The default waits for real.
+    fn virtual_sleep(&self, ms: u64) -> bool {
+        let _ = ms;
+        false
+    }
+
+    /// The seed of the run's `wasi:random`, when it draws from a seeded
+    /// generator instead of the host's entropy (a dry run).
+    fn random_seed(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Milliseconds since the UNIX epoch (the default `now-ms` implementation).
@@ -407,6 +461,44 @@ mod tests {
 #[derive(Default)]
 pub struct CallWithNoRun {
     checkpoints: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    capture_events: bool,
+    events: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
+    run_state: Option<Arc<crate::run_state_host::EphemeralRunStateHost>>,
+    control: Option<crate::api_launches::StandaloneControl>,
+}
+
+impl CallWithNoRun {
+    /// Ephemeral host for an isolated REPL eval or agent capability test with
+    /// optional in-memory state (`wf/get-state` / `wf/set-state`), optional
+    /// debug event capture (`debug_start` / `debug_end`), and explicit control
+    /// policy (`Denied` or `Tenant`).
+    pub fn for_ephemeral(
+        initial_state: Option<serde_json::Map<String, serde_json::Value>>,
+        capture_events: bool,
+        control: crate::api_launches::StandaloneControl,
+    ) -> Self {
+        let run_state = Some(Arc::new(crate::run_state_host::EphemeralRunStateHost::new(
+            initial_state.unwrap_or_default(),
+        )));
+        Self {
+            checkpoints: std::sync::Mutex::default(),
+            capture_events,
+            events: std::sync::Mutex::default(),
+            run_state,
+            control: Some(control),
+        }
+    }
+
+    /// Take all custom events emitted by the guest when `capture_events` is true.
+    pub fn take_events(&self) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut *self.events.lock().expect("a call's events poisoned"))
+    }
+
+    /// Snapshot of the in-memory run state after execution, if an ephemeral state
+    /// host was attached.
+    pub fn state_snapshot(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        self.run_state.as_ref().map(|s| s.snapshot())
+    }
 }
 
 #[async_trait::async_trait]
@@ -414,11 +506,25 @@ impl RuntimeHost for CallWithNoRun {
     fn instance_id(&self) -> Result<String, String> {
         Ok(String::new())
     }
-    async fn custom_event(&self, _kind: String, _payload: Vec<u8>) -> Result<(), String> {
+    fn run_state_override(&self) -> Option<Arc<dyn crate::run_state_host::RunStateHost>> {
+        self.run_state
+            .as_ref()
+            .map(|s| Arc::clone(s) as Arc<dyn crate::run_state_host::RunStateHost>)
+    }
+    fn standalone_control(&self) -> Option<crate::api_launches::StandaloneControl> {
+        self.control
+    }
+    async fn custom_event(&self, kind: String, payload: Vec<u8>) -> Result<(), String> {
+        if self.capture_events {
+            self.events
+                .lock()
+                .expect("a call's events poisoned")
+                .push((kind, payload));
+        }
         Ok(())
     }
     fn debug_mode_enabled(&self) -> Result<bool, String> {
-        Ok(false)
+        Ok(self.capture_events)
     }
     async fn breakpoint_pause(&self) -> Result<(), String> {
         Ok(())

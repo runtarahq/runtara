@@ -2332,6 +2332,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-range-header"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2720,6 +2726,48 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jiff"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jni"
@@ -3147,6 +3195,16 @@ name = "mime"
 version = "0.3.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6877bb514081ee2a7ff5ef9de3281f14a4dd4bceac4c09388074a6b5df8a139a"
+
+[[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
 
 [[package]]
 name = "minijinja"
@@ -3885,6 +3943,15 @@ name = "portable-atomic"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
 
 [[package]]
 name = "postcard"
@@ -4875,7 +4942,6 @@ dependencies = [
  "runtara-agent-conversation",
  "runtara-agent-crypto",
  "runtara-agent-csv",
- "runtara-agent-datetime",
  "runtara-agent-ebay",
  "runtara-agent-http",
  "runtara-agent-hubspot",
@@ -4898,6 +4964,7 @@ dependencies = [
  "runtara-agent-sqs",
  "runtara-agent-stripe",
  "runtara-agent-teams",
+ "runtara-agent-testkit",
  "runtara-agent-text",
  "runtara-agent-transform",
  "runtara-agent-ups",
@@ -4981,20 +5048,6 @@ dependencies = [
  "runtara-dsl",
  "serde",
  "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-datetime"
-version = "12.0.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "runtara-agent-macro",
- "runtara-dsl",
- "serde",
- "serde_json",
- "strum",
  "wit-bindgen 0.58.0",
 ]
 
@@ -5325,6 +5378,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-agent-testkit"
+version = "12.0.0"
+dependencies = [
+ "rand 0.8.6",
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
 name = "runtara-agent-text"
 version = "12.0.0"
 dependencies = [
@@ -5382,7 +5447,6 @@ dependencies = [
 name = "runtara-agent-utils"
 version = "12.0.0"
 dependencies = [
- "rand 0.8.6",
  "runtara-agent-macro",
  "runtara-dsl",
  "serde",
@@ -5546,6 +5610,7 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "rand_core 0.10.1",
  "reqwest 0.12.28",
  "runtara-agent-compression",
  "runtara-agent-crypto",
@@ -5602,6 +5667,7 @@ dependencies = [
  "runtara-agents",
  "runtara-connections",
  "runtara-dsl",
+ "runtara-tenant-scope",
  "rustls-pki-types",
  "seal",
  "seal-broker",
@@ -5662,9 +5728,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-dry-run-mock"
+version = "12.0.0"
+dependencies = [
+ "runtara-wit",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
 name = "runtara-dsl"
 version = "12.0.0"
 dependencies = [
+ "indexmap 2.14.0",
+ "jiff",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
  "regex",
  "schemars 1.2.1",
  "serde",
@@ -5757,6 +5836,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-lisp-cli"
+version = "12.0.0"
+dependencies = [
+ "anyhow",
+ "runtara-component-host",
+ "runtara-core",
+ "runtara-dsl",
+ "runtara-workflows",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "runtara-object-model-core"
 version = "12.0.0"
 dependencies = [
@@ -5797,6 +5890,7 @@ dependencies = [
  "hyper-util",
  "landlock",
  "libc",
+ "rand_core 0.10.1",
  "runtara-workflow-api",
  "seccompiler",
  "serde",
@@ -5854,6 +5948,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "chrono-tz",
  "croner",
  "csv",
  "dashmap",
@@ -5902,6 +5997,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
  "sqlx",
  "sysinfo",
  "tempfile",
@@ -5915,6 +6011,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "urlencoding",
  "utoipa",
@@ -6777,6 +6874,12 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "simple_asn1"
@@ -7678,10 +7781,19 @@ checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "bitflags",
  "bytes",
+ "futures-core",
  "futures-util",
  "http",
  "http-body",
+ "http-body-util",
+ "http-range-header",
+ "httpdate",
+ "mime",
+ "mime_guess",
+ "percent-encoding",
  "pin-project-lite",
+ "tokio",
+ "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",

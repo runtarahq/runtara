@@ -36,6 +36,7 @@ impl Fixture {
                     deadline: None,
                     response_schema: None,
                     metadata: serde_json::json!({}),
+                    on_timeout: Default::default(),
                 },
             )
             .await

@@ -1,0 +1,17 @@
+;; Iterates over an input array, runs the body for each element as a durable step,
+;; and collects the per-item results into a vector. Input: {"items": ["a", "b", "c"]}
+(ns workflow.example-split
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Example: Split (iterate array)"
+   :description "A mapv over an effectful function is a split: each element runs as its own durable iteration, and the per-item results are collected into an array. pmap runs the items in parallel; options such as ^{:parallelism 4} go in metadata. Input: { \"items\": [\"a\", \"b\", \"c\"] }."
+   :inputs {:items {:type :array :required true}}
+   :outputs {:results {:type :array}}})
+
+(defn run [data]
+  (let [results (map-indexed (fn [idx item]
+                               (let [_ (wf/log :info (str "item " idx ": " item))]
+                                 {:value item :index idx}))
+                             (:items data))]
+    {:results results}))

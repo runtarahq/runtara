@@ -57,6 +57,11 @@ impl RunState for InMemoryPersistence {
             },
         );
         store.run_state_writes.insert(key);
+        store.run_state_write_log.push((
+            instance_id.to_owned(),
+            operation_id.to_owned(),
+            patch.clone(),
+        ));
         Ok(StateWrite::Applied)
     }
 

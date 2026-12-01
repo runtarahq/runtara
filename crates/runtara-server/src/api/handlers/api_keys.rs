@@ -115,6 +115,25 @@ pub fn parse_org_segment(key: &str) -> Option<&str> {
     Some(org)
 }
 
+fn api_key_error(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> (StatusCode, Json<Value>) {
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "code": code,
+            "message": message.into(),
+        })),
+    )
+}
+
+fn revoke_api_key_not_found() -> (StatusCode, Json<Value>) {
+    api_key_error(StatusCode::NOT_FOUND, "not_found", "API key not found")
+}
+
 /// Create a new API key for the authenticated tenant.
 /// The plaintext key is returned ONCE in the response — store it securely.
 #[utoipa::path(
@@ -139,6 +158,53 @@ pub async fn create_api_key(
     Source(source): Source,
     Json(request): Json<CreateApiKeyRequest>,
 ) -> (StatusCode, Json<Value>) {
+    // Resolve the requested scope and bound it to what the creator may actually grant.
+    //
+    // 1. An `Unrecognized` scope (a column form this build can't represent) is never acceptable
+    //    as *input* — a client asking for one is a 400, not a silently-denied key.
+    // 2. `user_management:access` is a UI-only capability (keys have no UI); it is never
+    //    grantable to a key.
+    // 3. Owner-bounded (SYN-939): a restricted scope is clamped to the creator's own current
+    //    permissions. Naming a permission the creator does not hold is a 403 that lists exactly
+    //    what exceeded — not a silent drop. The clamp only runs when the creator's role is known
+    //    (OIDC with membership resolved); when it is not, the request-time role gate remains the
+    //    backstop and the scope is stored as requested (it can still only narrow).
+    let requested = request.scope.unwrap_or_default();
+    if matches!(requested, ApiKeyScope::Unrecognized) {
+        return api_key_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+            "unrecognized api key scope",
+        );
+    }
+    if let ApiKeyScope::Restricted(set) = requested {
+        if set.contains(Permission::UserManagementAccess) {
+            return api_key_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_scope",
+                "user_management:access cannot be granted to an API key",
+            );
+        }
+        if let Some(role) = ctx.role {
+            let ceiling = permissions_for_role(role);
+            let exceeds: Vec<&str> = set.difference(ceiling).map(|p| p.as_str()).collect();
+            if !exceeds.is_empty() {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "scope_exceeds_permissions",
+                        "code": "scope_exceeds_permissions",
+                        "message": "an API key cannot grant permissions you do not hold",
+                        "exceeds": exceeds,
+                    })),
+                );
+            }
+        }
+    }
+    // `Full` persists as NULL, so an unscoped key created today is indistinguishable from one
+    // created before scopes existed — there is exactly one representation of "no narrowing".
+    let scope = requested.to_column();
+
     let snapshot = crate::config::entitlements_for(&tenant_id);
     match sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM public.api_keys WHERE org_id = $1 AND is_revoked = false",
@@ -162,12 +228,10 @@ pub async fn create_api_key(
             }
         }
         Err(e) => {
-            return (
+            return api_key_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Failed to enforce API key limit",
-                    "message": e.to_string()
-                })),
+                "internal_error",
+                format!("Failed to enforce API key limit: {e}"),
             );
         }
     }
@@ -204,53 +268,6 @@ pub async fn create_api_key(
         plaintext_key[..12].to_string()
     };
     let key_hash = sha256_hex(&plaintext_key);
-
-    // Resolve the requested scope and bound it to what the creator may actually grant.
-    //
-    // 1. An `Unrecognized` scope (a column form this build can't represent) is never acceptable
-    //    as *input* — a client asking for one is a 400, not a silently-denied key.
-    // 2. `user_management:access` is a UI-only capability (keys have no UI); it is never
-    //    grantable to a key.
-    // 3. Owner-bounded (SYN-939): a restricted scope is clamped to the creator's own current
-    //    permissions. Naming a permission the creator does not hold is a 403 that lists exactly
-    //    what exceeded — not a silent drop. The clamp only runs when the creator's role is known
-    //    (OIDC with membership resolved); when it is not, the request-time role gate remains the
-    //    backstop and the scope is stored as requested (it can still only narrow).
-    let requested = request.scope.unwrap_or_default();
-    if matches!(requested, ApiKeyScope::Unrecognized) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid scope", "message": "unrecognized api key scope"})),
-        );
-    }
-    if let ApiKeyScope::Restricted(set) = requested {
-        if set.contains(Permission::UserManagementAccess) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": "Invalid scope",
-                    "message": "user_management:access cannot be granted to an API key"
-                })),
-            );
-        }
-        if let Some(role) = ctx.role {
-            let ceiling = permissions_for_role(role);
-            let exceeds: Vec<&str> = set.difference(ceiling).map(|p| p.as_str()).collect();
-            if !exceeds.is_empty() {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(json!({
-                        "error": "Scope exceeds your permissions",
-                        "message": "an API key cannot grant permissions you do not hold",
-                        "exceeds": exceeds,
-                    })),
-                );
-            }
-        }
-    }
-    // `Full` persists as NULL, so an unscoped key created today is indistinguishable from one
-    // created before scopes existed — there is exactly one representation of "no narrowing".
-    let scope = requested.to_column();
 
     match sqlx::query_as::<_, ApiKey>(
         r#"
@@ -291,9 +308,10 @@ pub async fn create_api_key(
             };
             (StatusCode::CREATED, Json(serde_json::to_value(response).unwrap()))
         }
-        Err(e) => (
+        Err(e) => api_key_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Failed to create API key", "message": e.to_string()})),
+            "internal_error",
+            format!("Failed to create API key: {e}"),
         ),
     }
 }
@@ -332,9 +350,10 @@ pub async fn list_api_keys(
     .await
     {
         Ok(keys) => (StatusCode::OK, Json(serde_json::to_value(keys).unwrap())),
-        Err(e) => (
+        Err(e) => api_key_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Failed to list API keys", "message": e.to_string()})),
+            "internal_error",
+            format!("Failed to list API keys: {e}"),
         ),
     }
 }
@@ -384,10 +403,7 @@ pub async fn revoke_api_key(
     .await;
 
     match revoked {
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "API key not found"})),
-        ),
+        Ok(None) => revoke_api_key_not_found(),
         Ok(Some((jti, expires_at))) => {
             // Propagate the revocation to the tenant's Valkey denylist so it takes effect
             // immediately across the contract. The DB `is_revoked` flag is the authoritative
@@ -414,9 +430,10 @@ pub async fn revoke_api_key(
             );
             (StatusCode::NO_CONTENT, Json(json!(null)))
         }
-        Err(e) => (
+        Err(e) => api_key_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Failed to revoke API key", "message": e.to_string()})),
+            "internal_error",
+            format!("Failed to revoke API key: {e}"),
         ),
     }
 }
@@ -461,12 +478,10 @@ pub async fn revoke_user_keys(
     // the caller's role rather than ownership. A caller whose role has not resolved (role gate
     // dormant) cannot be confirmed as an admin, so this fails closed with a 403.
     if !may_revoke_user_keys(ctx.role) {
-        return (
+        return api_key_error(
             StatusCode::FORBIDDEN,
-            Json(json!({
-                "error": "Forbidden",
-                "message": "Only an owner or admin may revoke another user's API keys"
-            })),
+            "forbidden",
+            "Only an owner or admin may revoke another user's API keys",
         );
     }
 
@@ -481,9 +496,10 @@ pub async fn revoke_user_keys(
             .await;
             (StatusCode::OK, Json(json!({ "revoked": count })))
         }
-        Err(e) => (
+        Err(e) => api_key_error(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Failed to revoke user API keys", "message": e.to_string()})),
+            "internal_error",
+            format!("Failed to revoke user API keys: {e}"),
         ),
     }
 }
@@ -670,5 +686,144 @@ mod tests {
         assert!(org_id_embeddable("org_pDq7kM2xL9aBcDeF"));
         assert!(org_id_embeddable("local"));
         assert!(org_id_embeddable("tenant-42"));
+    }
+
+    fn test_auth_ctx(role: Option<Role>) -> AuthContext {
+        AuthContext {
+            org_id: "org-1".to_string(),
+            user_id: "user-1".to_string(),
+            auth_method: crate::auth::AuthMethod::Jwt,
+            role,
+            api_key_scope: ApiKeyScope::Full,
+            jti: None,
+            email: None,
+            name: None,
+            tenant_slug: None,
+            issuer: None,
+            conversation: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn create_api_key_rejects_invalid_and_exceeding_scopes_with_uniform_error_envelope() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(20))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let events = ProductEventSink::new(tx);
+
+        // 400 on Unrecognized scope
+        let (status, Json(body)) = create_api_key(
+            OrgId("org-1".to_string()),
+            CallerId("user-1".to_string()),
+            State(pool.clone()),
+            State(events.clone()),
+            Extension(test_auth_ctx(Some(Role::Owner))),
+            Source(crate::product_events::EventSource::Api),
+            Json(CreateApiKeyRequest {
+                name: "bad".to_string(),
+                expires_at: None,
+                scope: Some(ApiKeyScope::Unrecognized),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_scope");
+        assert_eq!(body["code"], "invalid_scope");
+        assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // 400 on UI-only user_management:access permission
+        let ui_only =
+            crate::authz::PermissionSet::from_permissions([Permission::UserManagementAccess]);
+        let (status, Json(body)) = create_api_key(
+            OrgId("org-1".to_string()),
+            CallerId("user-1".to_string()),
+            State(pool.clone()),
+            State(events.clone()),
+            Extension(test_auth_ctx(Some(Role::Owner))),
+            Source(crate::product_events::EventSource::Api),
+            Json(CreateApiKeyRequest {
+                name: "ui-only".to_string(),
+                expires_at: None,
+                scope: Some(ApiKeyScope::Restricted(ui_only)),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_scope");
+        assert_eq!(body["code"], "invalid_scope");
+        assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // 403 when scope exceeds caller role
+        let admin_perms =
+            crate::authz::PermissionSet::from_permissions([Permission::WorkflowDelete]);
+        let (status, Json(body)) = create_api_key(
+            OrgId("org-1".to_string()),
+            CallerId("user-1".to_string()),
+            State(pool),
+            State(events),
+            Extension(test_auth_ctx(Some(Role::Viewer))),
+            Source(crate::product_events::EventSource::Api),
+            Json(CreateApiKeyRequest {
+                name: "too-wide".to_string(),
+                expires_at: None,
+                scope: Some(ApiKeyScope::Restricted(admin_perms)),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "scope_exceeds_permissions");
+        assert_eq!(body["code"], "scope_exceeds_permissions");
+        assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn revoke_api_key_and_revoke_user_keys_return_uniform_error_envelopes() {
+        // 404 missing API key envelope
+        let (status, Json(body)) = revoke_api_key_not_found();
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "not_found");
+        assert_eq!(body["code"], "not_found");
+        assert_eq!(body["message"], "API key not found");
+
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(20))
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/nonexistent")
+            .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let events = ProductEventSink::new(tx);
+
+        // 500 from revoke_api_key DB failure
+        let (status, Json(body)) = revoke_api_key(
+            OrgId("org-1".to_string()),
+            CallerId("user-1".to_string()),
+            State(pool.clone()),
+            State(None),
+            State(events),
+            Extension(test_auth_ctx(Some(Role::Owner))),
+            Source(crate::product_events::EventSource::Api),
+            Path(Uuid::new_v4()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "internal_error");
+        assert_eq!(body["code"], "internal_error");
+        assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
+
+        // 403 from revoke_user_keys for Viewer
+        let (status, Json(body)) = revoke_user_keys(
+            OrgId("org-1".to_string()),
+            CallerId("user-1".to_string()),
+            State(pool),
+            State(None),
+            Extension(test_auth_ctx(Some(Role::Viewer))),
+            Path("user-2".to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "forbidden");
+        assert_eq!(body["code"], "forbidden");
+        assert!(body["message"].as_str().is_some_and(|s| !s.is_empty()));
     }
 }

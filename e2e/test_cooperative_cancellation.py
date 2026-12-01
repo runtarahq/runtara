@@ -272,23 +272,29 @@ class TestServer:
 
     def execute(self, url):
         workflow = self.api("/workflows/create", {"name": "Cooperative HTTP " + uuid.uuid4().hex, "description": "Authenticated cooperative cancellation E2E"})["id"]
-        graph = {"name": "Authenticated cancellation", "durable": True, "entryPoint": "fetch",
-                 "steps": {"fetch": {"id": "fetch", "stepType": "Agent", "agentId": "http",
-                                      "capabilityId": "http-request", "maxRetries": 3,
-                                      "inputMapping": {"url": {"valueType": "immediate", "value": url},
-                                                       "timeout_ms": {"valueType": "immediate", "value": 90000}}},
-                           "finish": {"id": "finish", "stepType": "Finish"},
-                           "recovery": {"id": "recovery", "stepType": "Finish"}},
-                 "executionPlan": [{"fromStep": "fetch", "toStep": "finish"},
-                                   {"fromStep": "fetch", "toStep": "recovery", "label": "onError"}],
-                 "variables": {}, "inputSchema": {}, "outputSchema": {}}
-        for step in ["after", "recovery"]:
-            graph["steps"][step] = {"id": step, "stepType": "Agent", "agentId": "http",
-                                     "capabilityId": "http-request", "maxRetries": 0,
-                                     "inputMapping": {"url": {"valueType": "immediate", "value": self.fixture.url + "/unexpected"}}}
-            graph["executionPlan"].append({"fromStep": step, "toStep": "finish"})
-        graph["executionPlan"][0]["toStep"] = "after"
-        self.api(f"/workflows/{workflow}/update", {"executionGraph": graph})
+        # `fetch` is the call the test cancels. Its success continues to
+        # `after` and its failure to `recovery`; both call /unexpected, so a
+        # cancellation that ran either continuation is counted.
+        unexpected = json.dumps(self.fixture.url + "/unexpected")
+        source = """(ns workflow.authenticated-cancellation
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "Authenticated cancellation"
+   :durable true})
+
+(defn run [data]
+  (let [outcome (wf/try
+                  (fn []
+                    (http/http-request {:url @FETCH@ :timeout_ms 90000}
+                                       {:id "fetch" :max-retries 3}))
+                  (fn [err] {:failed true}))]
+    (if (:failed outcome)
+      (http/http-request {:url @UNEXPECTED@} {:id "recovery" :max-retries 0})
+      (http/http-request {:url @UNEXPECTED@} {:id "after" :max-retries 0}))))
+""".replace("@FETCH@", json.dumps(url)).replace("@UNEXPECTED@", unexpected)
+        self.api(f"/workflows/{workflow}/update", {"lispSource": source})
         versions = self.api(f"/workflows/{workflow}/versions")
         version = max(v.get("version", v.get("versionNumber", 1)) for v in versions)
         self.api(f"/workflows/{workflow}/versions/{version}/compile", {})

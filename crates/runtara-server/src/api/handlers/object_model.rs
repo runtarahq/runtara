@@ -5,7 +5,7 @@
 use axum::{
     extract::{Extension, Path, Query, State},
     http::StatusCode,
-    response::Json,
+    response::{IntoResponse, Json, Response},
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -94,6 +94,8 @@ pub struct ObjectModelState {
     pub connections: Arc<runtara_connections::ConnectionsFacade>,
     /// Sink for product-analytics events (e.g. `quota.exceeded` on entitlement denial).
     pub events: ProductEventSink,
+    /// Optional Engine handle for summary/overview queries (`LocalEngine` in Engine role).
+    pub engine: Option<Arc<dyn crate::engine::Engine>>,
 }
 
 // ============================================================================
@@ -196,6 +198,19 @@ pub async fn create_schema(
     Query(params): Query<ConnectionQueryParams>,
     Json(request): Json<CreateSchemaRequest>,
 ) -> Result<(StatusCode, Json<CreateSchemaResponse>), (StatusCode, Json<Value>)> {
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(state.pool.clone()),
+    );
+    let (resolved_space, resolved_tags) = space_service
+        .validate_space_and_tags(
+            &tenant_id,
+            request.space_id.as_deref(),
+            request.tags.as_deref(),
+            true,
+        )
+        .await
+        .map_err(|e| e.into_http_response())?;
+
     let service = SchemaService::new(state.manager.clone(), state.connections.clone());
 
     // Count-before-create against `maxObjectSchemas`. The check lives in the
@@ -227,7 +242,9 @@ pub async fn create_schema(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({
                         "success": false,
-                        "error": format!("Failed to enforce object-schema limit: {}", e)
+                        "error": "internal_error",
+                        "code": "internal_error",
+                        "message": format!("Failed to enforce object-schema limit: {}", e)
                     })),
                 ));
             }
@@ -238,30 +255,29 @@ pub async fn create_schema(
         .create_schema(request, &tenant_id, params.connection_id.as_deref())
         .await
     {
-        Ok(schema_id) => Ok((
-            StatusCode::CREATED,
-            Json(CreateSchemaResponse {
-                success: true,
-                schema_id,
-                message: "Schema created successfully".to_string(),
-            }),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(schema_id) => {
+            if let Err(err) = space_service
+                .upsert_table_placement(
+                    &tenant_id,
+                    &schema_id,
+                    resolved_space.as_deref(),
+                    &resolved_tags,
+                )
+                .await
+            {
+                tracing::warn!(tenant = %tenant_id, schema_id = %schema_id, ?err, "failed to record table space placement");
+            }
+            emit_table_changed(&state, &tenant_id, &schema_id, None, &[]).await;
+            Ok((
+                StatusCode::CREATED,
+                Json(CreateSchemaResponse {
+                    success: true,
+                    schema_id,
+                    message: "Schema created successfully".to_string(),
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -284,7 +300,44 @@ pub async fn list_schemas(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(state): State<Arc<ObjectModelState>>,
     Query(params): Query<ObjectModelQueryParams>,
-) -> Result<(StatusCode, Json<ListSchemasResponse>), (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    if params.view.as_deref() == Some("summary") {
+        let space_service = crate::api::services::spaces::SpaceService::new(
+            crate::api::repositories::spaces::SpaceRepository::new(state.pool.clone()),
+        );
+        let engine = state.engine.as_deref().ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "success": false,
+                    "error": "engine_unavailable",
+                    "code": "engine_unavailable",
+                    "message": "Engine is not configured"
+                })),
+            )
+        })?;
+        let page = space_service
+            .list_table_summaries(
+                &tenant_id,
+                engine,
+                params.space_id.as_deref(),
+                params.cut.as_deref(),
+                params.deep,
+                params.q.as_deref(),
+                params.flag.as_deref(),
+                params.sort.as_deref(),
+                params.page,
+                params.size,
+            )
+            .await
+            .map_err(|e| e.into_http_response())?;
+        return Ok((
+            StatusCode::OK,
+            Json(crate::api::dto::common::ApiResponse::success(page)),
+        )
+            .into_response());
+    }
+
     let service = SchemaService::new(state.manager.clone(), state.connections.clone());
 
     match service
@@ -305,23 +358,9 @@ pub async fn list_schemas(
                 offset: params.offset,
                 limit: params.limit,
             }),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        )
+            .into_response()),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -396,24 +435,14 @@ pub async fn get_instance_by_id(
         )),
         Ok(None) => Err((
             StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": "Instance not found"})),
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Instance not found"
+            })),
         )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -483,29 +512,17 @@ pub async fn update_instance(
         )
         .await
     {
-        Ok(_) => Ok((
-            StatusCode::OK,
-            Json(UpdateInstanceResponse {
-                success: true,
-                message: "Instance updated successfully".to_string(),
-            }),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(_) => {
+            emit_table_changed(&state, &tenant_id, &schema_id, None, &[]).await;
+            Ok((
+                StatusCode::OK,
+                Json(UpdateInstanceResponse {
+                    success: true,
+                    message: "Instance updated successfully".to_string(),
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -557,29 +574,17 @@ pub async fn delete_instance(
         )
         .await
     {
-        Ok(_) => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "message": "Instance deleted successfully"
-            })),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(_) => {
+            emit_table_changed(&state, &tenant_id, &schema_id, None, &[]).await;
+            Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "message": "Instance deleted successfully"
+                })),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -647,30 +652,20 @@ pub async fn bulk_delete_instances(
         )
         .await
     {
-        Ok(deleted_count) => Ok((
-            StatusCode::OK,
-            Json(BulkDeleteResponse {
-                success: true,
-                deleted_count,
-                message: format!("{} instances deleted successfully", deleted_count),
-            }),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(deleted_count) => {
+            if deleted_count > 0 {
+                emit_table_changed(&state, &tenant_id, &schema_id, None, &[]).await;
+            }
+            Ok((
+                StatusCode::OK,
+                Json(BulkDeleteResponse {
+                    success: true,
+                    deleted_count,
+                    message: format!("{} instances deleted successfully", deleted_count),
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -728,42 +723,32 @@ pub async fn bulk_create_instances(
         )
         .await
     {
-        Ok(result) => Ok((
-            StatusCode::CREATED,
-            Json(BulkCreateResponse {
-                success: true,
-                created_count: result.created_count,
-                skipped_count: result.skipped_count,
-                errors: result
-                    .errors
-                    .into_iter()
-                    .map(|e| BulkRowError {
-                        index: e.index,
-                        reason: e.reason,
-                    })
-                    .collect(),
-                message: format!(
-                    "{} created, {} skipped",
-                    result.created_count, result.skipped_count
-                ),
-            }),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(result) => {
+            if result.created_count > 0 {
+                emit_table_changed(&state, &tenant_id, &schema_id, None, &[]).await;
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(BulkCreateResponse {
+                    success: true,
+                    created_count: result.created_count,
+                    skipped_count: result.skipped_count,
+                    errors: result
+                        .errors
+                        .into_iter()
+                        .map(|e| BulkRowError {
+                            index: e.index,
+                            reason: e.reason,
+                        })
+                        .collect(),
+                    message: format!(
+                        "{} created, {} skipped",
+                        result.created_count, result.skipped_count
+                    ),
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -846,30 +831,20 @@ pub async fn bulk_update_instances(
     };
 
     match result {
-        Ok(updated_count) => Ok((
-            StatusCode::OK,
-            Json(BulkUpdateResponse {
-                success: true,
-                updated_count,
-                message: format!("{} instances updated successfully", updated_count),
-            }),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(updated_count) => {
+            if updated_count > 0 {
+                emit_table_changed(&state, &tenant_id, &schema_id, None, &[]).await;
+            }
+            Ok((
+                StatusCode::OK,
+                Json(BulkUpdateResponse {
+                    success: true,
+                    updated_count,
+                    message: format!("{} instances updated successfully", updated_count),
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -900,28 +875,87 @@ pub async fn get_schema_by_id(
         .get_schema_by_id(&id, &tenant_id, params.connection_id.as_deref())
         .await
     {
-        Ok(schema) => Ok((
-            StatusCode::OK,
-            Json(GetSchemaResponse {
-                success: true,
-                schema,
-            }),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
+        Ok(schema) => {
+            let (summary, written_by, read_by) = if let Some(engine) = state.engine.as_deref() {
+                let space_service = crate::api::services::spaces::SpaceService::new(
+                    crate::api::repositories::spaces::SpaceRepository::new(state.pool.clone()),
+                );
+                let usage = space_service
+                    .table_detail_usage(&tenant_id, engine, &schema.id)
+                    .await
+                    .map_err(|e| e.into_http_response())?;
+                match usage {
+                    Some(ov) => (Some(ov.table), ov.written_by, ov.read_by),
+                    None => (None, Vec::new(), Vec::new()),
+                }
+            } else {
+                (None, Vec::new(), Vec::new())
+            };
+            Ok((
+                StatusCode::OK,
+                Json(GetSchemaResponse {
+                    success: true,
+                    schema,
+                    summary,
+                    written_by,
+                    read_by,
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
+    }
+}
+
+/// Get table overview (`GET /api/runtime/object-model/schemas/{id}/overview`, R4 compat).
+#[utoipa::path(
+    get,
+    path = "/api/runtime/object-model/schemas/{id}/overview",
+    params(
+        ("id" = String, Path, description = "Schema ID or name")
+    ),
+    responses(
+        (status = 200, description = "Table overview retrieved successfully", body = crate::api::dto::common::ApiResponse<crate::api::dto::spaces::TableOverviewData>),
+        (status = 404, description = "Schema not found", body = Value),
+        (status = 500, description = "Internal server error", body = Value),
+    ),
+    tag = "object-model"
+)]
+pub async fn get_schema_overview(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(state): State<Arc<ObjectModelState>>,
+    Path(id): Path<String>,
+) -> Result<
+    Json<crate::api::dto::common::ApiResponse<crate::api::dto::spaces::TableOverviewData>>,
+    (StatusCode, Json<Value>),
+> {
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(state.pool.clone()),
+    );
+    let engine = state.engine.as_deref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "success": false,
+                "error": "engine_unavailable",
+                "code": "engine_unavailable",
+                "message": "Engine is not configured"
+            })),
+        )
+    })?;
+    match space_service
+        .table_detail_usage(&tenant_id, engine, &id)
+        .await
+        .map_err(|e| e.into_http_response())?
+    {
+        Some(ov) => Ok(Json(crate::api::dto::common::ApiResponse::success(ov))),
+        None => Err((
             StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Schema not found"
+            })),
         )),
     }
 }
@@ -958,24 +992,12 @@ pub async fn get_schema_by_name(
             Json(GetSchemaResponse {
                 success: true,
                 schema,
+                summary: None,
+                written_by: Vec::new(),
+                read_by: Vec::new(),
             }),
         )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1010,29 +1032,17 @@ pub async fn update_schema(
         .update_schema(&id, &tenant_id, request, params.connection_id.as_deref())
         .await
     {
-        Ok(_) => Ok((
-            StatusCode::OK,
-            Json(UpdateSchemaResponse {
-                success: true,
-                message: "Schema updated successfully".to_string(),
-            }),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(_) => {
+            emit_table_changed(&state, &tenant_id, &id, None, &[]).await;
+            Ok((
+                StatusCode::OK,
+                Json(UpdateSchemaResponse {
+                    success: true,
+                    message: "Schema updated successfully".to_string(),
+                }),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1058,34 +1068,28 @@ pub async fn delete_schema(
     Query(params): Query<ConnectionQueryParams>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let service = SchemaService::new(state.manager.clone(), state.connections.clone());
+    let prev_placement = load_table_placement(&state.pool, &tenant_id, &id).await;
 
     match service
         .delete_schema(&id, &tenant_id, params.connection_id.as_deref())
         .await
     {
-        Ok(_) => Ok((
-            StatusCode::OK,
-            Json(json!({
-                "success": true,
-                "message": "Schema deleted successfully"
-            })),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Ok(_) => {
+            let space_service = crate::api::services::spaces::SpaceService::new(
+                crate::api::repositories::spaces::SpaceRepository::new(state.pool.clone()),
+            );
+            let _ = space_service.delete_table_placement(&tenant_id, &id).await;
+            let (prev_space_id, prev_tags) = prev_placement.unwrap_or((None, Vec::new()));
+            emit_table_deleted(&state, &tenant_id, prev_space_id.as_deref(), &prev_tags).await;
+            Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "success": true,
+                    "message": "Schema deleted successfully"
+                })),
+            ))
+        }
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1163,6 +1167,11 @@ pub async fn create_instance(
 ) -> Result<(StatusCode, Json<CreateInstanceResponse>), (StatusCode, Json<Value>)> {
     let service = InstanceService::new(state.manager.clone(), state.connections.clone());
 
+    let schema_ref = request
+        .schema_id
+        .clone()
+        .or_else(|| request.schema_name.clone());
+
     tracing::debug!(
         schema_id = ?request.schema_id,
         schema_name = ?request.schema_name,
@@ -1173,41 +1182,22 @@ pub async fn create_instance(
         .create_instance(request, &tenant_id, params.connection_id.as_deref())
         .await
     {
-        Ok(instance_id) => Ok((
-            StatusCode::CREATED,
-            Json(CreateInstanceResponse {
-                success: true,
-                instance_id,
-                message: "Instance created successfully".to_string(),
-            }),
-        )),
-        Err(ServiceError::ValidationError(msg)) => {
-            tracing::warn!("Create instance validation error: {}", msg);
-            Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({"success": false, "error": msg})),
+        Ok(instance_id) => {
+            if let Some(table_ref) = schema_ref.as_deref() {
+                emit_table_changed(&state, &tenant_id, table_ref, None, &[]).await;
+            }
+            Ok((
+                StatusCode::CREATED,
+                Json(CreateInstanceResponse {
+                    success: true,
+                    instance_id,
+                    message: "Instance created successfully".to_string(),
+                }),
             ))
         }
-        Err(ServiceError::NotFound(msg)) => {
-            tracing::warn!("Create instance not found: {}", msg);
-            Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({"success": false, "error": msg})),
-            ))
-        }
-        Err(ServiceError::DatabaseError(msg)) => {
-            tracing::error!("Create instance database error: {}", msg);
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"success": false, "error": msg})),
-            ))
-        }
-        Err(ServiceError::Conflict(msg)) => {
-            tracing::warn!("Create instance conflict: {}", msg);
-            Err((
-                StatusCode::CONFLICT,
-                Json(json!({"success": false, "error": msg})),
-            ))
+        Err(err) => {
+            tracing::warn!("Create instance error: {}", err);
+            Err(service_error_response(err))
         }
     }
 }
@@ -1257,22 +1247,7 @@ pub async fn get_instances_by_schema(
                 limit: params.limit,
             }),
         )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1321,22 +1296,7 @@ pub async fn get_instances_by_schema_name(
                 limit: params.limit,
             }),
         )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1397,22 +1357,7 @@ pub async fn filter_instances(
                 limit,
             }),
         )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1466,22 +1411,7 @@ pub async fn aggregate_instances(
                 error: None,
             }),
         )),
-        Err(ServiceError::ValidationError(msg)) => Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::DatabaseError(msg)) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::NotFound(msg)) => Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
-        )),
-        Err(ServiceError::Conflict(msg)) => Err((
-            StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
-        )),
+        Err(err) => Err(service_error_response(err)),
     }
 }
 
@@ -1630,19 +1560,179 @@ pub async fn execute_sql(
     Json(request): Json<SqlExecuteRequest>,
 ) -> Result<(StatusCode, Json<SqlExecuteResponse>), (StatusCode, Json<Value>)> {
     let service = InstanceService::new(state.manager.clone(), state.connections.clone());
+    let sql_text = request.sql.clone();
 
     match service
         .execute_sql(&tenant_id, request, params.connection_id.as_deref())
         .await
     {
-        Ok(rows_affected) => Ok((
-            StatusCode::OK,
-            Json(SqlExecuteResponse {
-                success: true,
-                rows_affected,
-            }),
-        )),
+        Ok(rows_affected) => {
+            if !is_read_only_sql(&sql_text) {
+                emit_tables_affected_by_sql(&state, &tenant_id, &sql_text, rows_affected).await;
+            }
+            Ok((
+                StatusCode::OK,
+                Json(SqlExecuteResponse {
+                    success: true,
+                    rows_affected,
+                }),
+            ))
+        }
         Err(error) => Err(raw_sql_error_response(error)),
+    }
+}
+
+pub(crate) async fn emit_table_changed(
+    state: &ObjectModelState,
+    tenant_id: &str,
+    table_ref: &str,
+    prev_space_id: Option<&str>,
+    prev_tags: &[String],
+) {
+    if let Some(engine) = &state.engine
+        && let Some(bus) = engine.live_bus()
+    {
+        crate::api::services::live_events::publish_table_changed(
+            &state.pool,
+            engine.as_ref(),
+            bus.as_ref(),
+            tenant_id,
+            table_ref,
+            prev_space_id,
+            prev_tags,
+        )
+        .await;
+    }
+}
+
+async fn emit_table_deleted(
+    state: &ObjectModelState,
+    tenant_id: &str,
+    prev_space_id: Option<&str>,
+    prev_tags: &[String],
+) {
+    if let Some(engine) = &state.engine
+        && let Some(bus) = engine.live_bus()
+    {
+        crate::api::services::live_events::publish_table_deleted(
+            &state.pool,
+            engine.as_ref(),
+            bus.as_ref(),
+            tenant_id,
+            prev_space_id,
+            prev_tags,
+        )
+        .await;
+    }
+}
+
+async fn load_table_placement(
+    pool: &PgPool,
+    tenant_id: &str,
+    schema_id: &str,
+) -> Option<(Option<String>, Vec<String>)> {
+    let row: Option<(Option<String>, Value)> = sqlx::query_as(
+        "SELECT space_id, COALESCE(tags, '[]'::jsonb) \
+         FROM object_schema_placements \
+         WHERE tenant_id = $1 AND schema_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(schema_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    row.map(|(space_id, tags_val)| {
+        let tags = serde_json::from_value(tags_val).unwrap_or_default();
+        (space_id, tags)
+    })
+}
+
+fn is_read_only_sql(sql: &str) -> bool {
+    let first = sql.split_whitespace().next().unwrap_or("");
+    matches!(
+        first.to_ascii_uppercase().as_str(),
+        "SELECT" | "WITH" | "EXPLAIN" | "SHOW" | "VALUES"
+    )
+}
+
+async fn emit_tables_affected_by_sql(
+    state: &ObjectModelState,
+    tenant_id: &str,
+    sql_text: &str,
+    rows_affected: u64,
+) {
+    let Some(engine) = &state.engine else {
+        return;
+    };
+    if engine.live_bus().is_none() {
+        return;
+    }
+    let schema_service = crate::api::services::object_model::SchemaService::new(
+        state.manager.clone(),
+        state.connections.clone(),
+    );
+    let Ok((tables, _total)) = schema_service.list_schemas(tenant_id, 0, 500, None).await else {
+        return;
+    };
+    let lower_sql = sql_text.to_ascii_lowercase();
+    let matched: Vec<String> = tables
+        .iter()
+        .filter(|t| {
+            (!t.table_name.is_empty() && lower_sql.contains(&t.table_name.to_ascii_lowercase()))
+                || (!t.name.is_empty() && lower_sql.contains(&t.name.to_ascii_lowercase()))
+        })
+        .map(|t| t.id.clone())
+        .collect();
+    if !matched.is_empty() {
+        for id in matched {
+            emit_table_changed(state, tenant_id, &id, None, &[]).await;
+        }
+    } else if rows_affected > 0 {
+        for t in tables {
+            emit_table_changed(state, tenant_id, &t.id, None, &[]).await;
+        }
+    }
+}
+
+fn service_error_response(error: ServiceError) -> (StatusCode, Json<Value>) {
+    match error {
+        ServiceError::NotFound(msg) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": msg
+            })),
+        ),
+        ServiceError::ValidationError(msg) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
+                "message": msg
+            })),
+        ),
+        ServiceError::Conflict(msg) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "conflict",
+                "code": "conflict",
+                "message": msg
+            })),
+        ),
+        ServiceError::DatabaseError(msg) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
+                "message": msg
+            })),
+        ),
     }
 }
 
@@ -1654,19 +1744,223 @@ pub(crate) fn raw_sql_error_response(error: ServiceError) -> (StatusCode, Json<V
     match error {
         ServiceError::ValidationError(msg) => (
             StatusCode::BAD_REQUEST,
-            Json(json!({"success": false, "error": msg})),
+            Json(json!({"success": false, "error": msg, "code": msg, "message": msg})),
         ),
         ServiceError::NotFound(msg) => (
             StatusCode::NOT_FOUND,
-            Json(json!({"success": false, "error": msg})),
+            Json(json!({"success": false, "error": msg, "code": msg, "message": msg})),
         ),
         ServiceError::Conflict(msg) => (
             StatusCode::CONFLICT,
-            Json(json!({"success": false, "error": msg})),
+            Json(json!({"success": false, "error": msg, "code": msg, "message": msg})),
         ),
         ServiceError::DatabaseError(msg) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"success": false, "error": msg})),
+            Json(json!({"success": false, "error": msg, "code": msg, "message": msg})),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    fn test_state() -> Arc<ObjectModelState> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgresql://localhost:1/unused")
+            .unwrap();
+        let connections = Arc::new(runtara_connections::ConnectionsFacade::new(
+            runtara_connections::ConnectionsState::from_config(
+                runtara_connections::ConnectionsConfig {
+                    sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
+                    agent_access: Arc::new(runtara_connections::EveryAgent),
+                    db_pool: pool.clone(),
+                    redis_manager: None,
+                    public_base_url: "http://localhost".to_string(),
+                    oauth_complete_url: None,
+                    http_client: reqwest::Client::new(),
+                    cipher: Arc::new(runtara_connections::crypto::noop::NoOpCipher),
+                    compatibility: Arc::new(runtara_connections::IntegrationCompatibility::new(
+                        Default::default(),
+                    )),
+                    agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
+                        Vec::new(),
+                    )),
+                    connection_events: None,
+                    oauth: Default::default(),
+                    host_hooks: None,
+                },
+            ),
+        ));
+        Arc::new(ObjectModelState {
+            manager: Arc::new(ObjectStoreManager::new()),
+            pool,
+            connections,
+            events: ProductEventSink::new(tokio::sync::mpsc::channel(4).0),
+            engine: None,
+        })
+    }
+
+    fn assert_uniform_error(status: StatusCode, body: &Value, expected_status: StatusCode) {
+        assert_eq!(status, expected_status, "unexpected status for {body}");
+        assert_eq!(body["success"], json!(false), "body={body}");
+        let error = body["error"].as_str().expect("error must be string");
+        let code = body["code"].as_str().expect("code must be string");
+        let message = body["message"].as_str().expect("message must be string");
+        assert!(!error.is_empty());
+        assert_eq!(error, code);
+        assert!(!message.is_empty());
+    }
+
+    #[test]
+    fn service_and_raw_sql_error_envelopes_include_error_code_and_message() {
+        for (err, expected_status, expected_code) in [
+            (
+                ServiceError::NotFound("Schema not found".into()),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                ServiceError::ValidationError("Bad field".into()),
+                StatusCode::BAD_REQUEST,
+                "validation_error",
+            ),
+            (
+                ServiceError::Conflict("Duplicate name".into()),
+                StatusCode::CONFLICT,
+                "conflict",
+            ),
+            (
+                ServiceError::DatabaseError("DB down".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+            ),
+        ] {
+            let (status, Json(body)) = service_error_response(err);
+            assert_uniform_error(status, &body, expected_status);
+            assert_eq!(body["code"], expected_code);
+        }
+
+        let (raw_status, Json(raw_body)) =
+            raw_sql_error_response(ServiceError::ValidationError("read-only 25006".into()));
+        assert_uniform_error(raw_status, &raw_body, StatusCode::BAD_REQUEST);
+        assert!(raw_body["error"].as_str().unwrap().contains("read-only"));
+    }
+
+    #[tokio::test]
+    async fn object_model_http_handlers_return_uniform_error_envelopes() {
+        let state = test_state();
+        let app = axum::Router::new()
+            .route(
+                "/api/runtime/object-model/schemas",
+                get(list_schemas).post(create_schema),
+            )
+            .route(
+                "/api/runtime/object-model/schemas/{id}",
+                get(get_schema_by_id)
+                    .put(update_schema)
+                    .delete(delete_schema),
+            )
+            .route(
+                "/api/runtime/object-model/instances/{schema_id}/{instance_id}",
+                get(get_instance_by_id)
+                    .put(update_instance)
+                    .delete(delete_instance),
+            )
+            .layer(axum::middleware::from_fn(
+                |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                    req.extensions_mut().insert(AuthContext::new(
+                        "t1".to_string(),
+                        "u1".to_string(),
+                        crate::auth::AuthMethod::ApiKey,
+                    ));
+                    req.extensions_mut()
+                        .insert(crate::product_events::EventSource::Api);
+                    next.run(req).await
+                },
+            ))
+            .with_state(state);
+
+        // 1. list_schemas DB failure -> 500 with error + code + message
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/runtime/object-model/schemas")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_uniform_error(status, &body, StatusCode::INTERNAL_SERVER_ERROR);
+
+        // 2. list_schemas?view=summary without engine -> 503 with error + code + message
+        let resp_summary = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/runtime/object-model/schemas?view=summary")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status_summary = resp_summary.status();
+        let body_summary: Value =
+            serde_json::from_slice(&to_bytes(resp_summary.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_uniform_error(
+            status_summary,
+            &body_summary,
+            StatusCode::SERVICE_UNAVAILABLE,
+        );
+
+        // 3. get_instance_by_id error -> 500 with error + code + message
+        let resp_inst = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/runtime/object-model/instances/s1/i1")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status_inst = resp_inst.status();
+        let body_inst: Value =
+            serde_json::from_slice(&to_bytes(resp_inst.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_uniform_error(status_inst, &body_inst, StatusCode::INTERNAL_SERVER_ERROR);
+
+        // 4. get_schema_by_id error -> 500 with error + code + message
+        let resp_schema = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/api/runtime/object-model/schemas/s1")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status_schema = resp_schema.status();
+        let body_schema: Value =
+            serde_json::from_slice(&to_bytes(resp_schema.into_body(), 64 * 1024).await.unwrap())
+                .unwrap();
+        assert_uniform_error(
+            status_schema,
+            &body_schema,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
     }
 }

@@ -292,6 +292,12 @@ pub struct InstanceInfo {
     pub suspension_reason: Option<crate::types::SuspensionReason>,
     /// Process exit code (if available).
     pub exit_code: Option<i32>,
+    /// When the most recent manual retry-from-step was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry-from-step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_from_step: Option<i32>,
 }
 
 /// Summary of an instance (used in list results).
@@ -342,6 +348,18 @@ pub struct InstanceSummary {
     /// Why a suspended instance is not running.
     #[serde(default)]
     pub suspension_reason: Option<crate::types::SuspensionReason>,
+    /// Raw termination reason from core, if recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination_reason: Option<TerminationReason>,
+    /// Pending wake reason from core, if suspended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_reason: Option<String>,
+    /// When the most recent manual retry-from-step was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry-from-step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_from_step: Option<i32>,
 }
 
 /// Result of listing instances.
@@ -374,6 +392,8 @@ pub struct StartInstanceOptions {
     pub input: Option<serde_json::Value>,
     /// Execution timeout in seconds.
     pub timeout_seconds: Option<u32>,
+    /// The workflow's `:max-lifetime` in seconds.
+    pub max_lifetime_seconds: Option<u64>,
     /// Custom environment variables (override system vars).
     pub env: std::collections::HashMap<String, String>,
 }
@@ -521,6 +541,16 @@ pub struct ListInstancesOptions {
     /// Empty means the status is left unfiltered.
     #[serde(default)]
     pub statuses: Vec<InstanceStatus>,
+    /// Filter by 7-way runtime display status (`running`, `paused`, `waiting`,
+    /// `failed`, `finished`, `stopped`, `retrying`).
+    #[serde(default)]
+    pub display_statuses: Option<Vec<String>>,
+    /// Filter to runs whose image workflow ID is in this list (`Some(vec![])` matches none).
+    #[serde(default)]
+    pub workflow_ids: Option<Vec<String>>,
+    /// Filter to an exact instance ID.
+    #[serde(default)]
+    pub exact_instance_id: Option<String>,
     /// Filter by image ID (exact UUID match).
     pub image_id: Option<String>,
     /// Filter by image name prefix (e.g., `"workflow_id:"` matches every
@@ -2085,6 +2115,8 @@ mod tests {
             termination_reason: Some(TerminationReason::Completed),
             suspension_reason: None,
             exit_code: Some(0),
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert_eq!(info.memory_peak_bytes, Some(536_870_912));
@@ -2119,6 +2151,8 @@ mod tests {
             termination_reason: None, // Running, no termination yet
             suspension_reason: None,
             exit_code: None,
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert!(info.memory_peak_bytes.is_none());
@@ -2153,6 +2187,8 @@ mod tests {
             termination_reason: Some(TerminationReason::Completed),
             suspension_reason: None,
             exit_code: Some(0),
+            retried_at: None,
+            retried_from_step: None,
         };
 
         let json_str = serde_json::to_string(&info).unwrap();
@@ -2194,6 +2230,8 @@ mod tests {
             termination_reason: Some(TerminationReason::ApplicationError),
             suspension_reason: None,
             exit_code: Some(1),
+            retried_at: None,
+            retried_from_step: None,
         };
 
         assert_eq!(info.error, Some("Connection refused".to_string()));

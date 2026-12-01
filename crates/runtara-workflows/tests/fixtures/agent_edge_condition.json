@@ -6,7 +6,7 @@
       "stepType": "Agent",
       "id": "echo",
       "name": "Echo Input",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "maxRetries": 0,
       "inputMapping": {

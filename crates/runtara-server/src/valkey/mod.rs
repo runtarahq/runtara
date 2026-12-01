@@ -5,6 +5,7 @@ pub mod compilation_progress;
 pub mod compilation_queue;
 pub mod control_events;
 pub mod events;
+pub mod live_bus;
 pub mod stream;
 
 use redis::RedisError;
@@ -106,16 +107,47 @@ pub fn open_client(redis_url: &str) -> Result<redis::Client, RedisError> {
     open_client_with_ca(redis_url, ca_path.as_deref())
 }
 
+/// Open a RESP3 `redis::Client` for `redis_url`, honoring Valkey TLS settings.
+///
+/// Used by RESP3 push consumers (such as [`live_bus::LiveEventBus`]'s
+/// `PSUBSCRIBE` subscriber) that require `ProtocolVersion::RESP3` on
+/// `MultiplexedConnection` so command errors (`NOPERM`) and disconnections
+/// surface immediately instead of hanging.
+pub fn open_resp3_client(redis_url: &str) -> Result<redis::Client, RedisError> {
+    let ca_path = std::env::var("VALKEY_TLS_CA_CERT").ok();
+    open_client_with_ca_and_protocol(
+        redis_url,
+        ca_path.as_deref(),
+        Some(redis::ProtocolVersion::RESP3),
+    )
+}
+
 /// Testable core of [`open_client`]: the CA path is a parameter instead of an
 /// ambient env read, so unit tests are hermetic.
 fn open_client_with_ca(
     redis_url: &str,
     ca_cert_path: Option<&str>,
 ) -> Result<redis::Client, RedisError> {
+    open_client_with_ca_and_protocol(redis_url, ca_cert_path, None)
+}
+
+fn open_client_with_ca_and_protocol(
+    redis_url: &str,
+    ca_cert_path: Option<&str>,
+    protocol: Option<redis::ProtocolVersion>,
+) -> Result<redis::Client, RedisError> {
     let ca_cert_path = ca_cert_path.map(str::trim).filter(|p| !p.is_empty());
-    if redis_url.starts_with("rediss://")
-        && !redis_url.ends_with("#insecure")
-        && let Some(ca_path) = ca_cert_path
+    let mut info = redis::IntoConnectionInfo::into_connection_info(redis_url)?;
+    if let Some(proto) = protocol {
+        info.redis.protocol = proto;
+    }
+    if matches!(
+        info.addr,
+        redis::ConnectionAddr::TcpTls {
+            insecure: false,
+            ..
+        }
+    ) && let Some(ca_path) = ca_cert_path
     {
         let root_cert = std::fs::read(ca_path).map_err(|e| {
             RedisError::from((
@@ -141,14 +173,14 @@ fn open_client_with_ca(
             )));
         }
         return redis::Client::build_with_tls(
-            redis_url,
+            info,
             redis::TlsCertificates {
                 client_tls: None,
                 root_cert: Some(root_cert),
             },
         );
     }
-    redis::Client::open(redis_url)
+    redis::Client::open(info)
 }
 
 /// Redact the userinfo (user:password) of a `redis://` / `rediss://` URL for
@@ -727,5 +759,35 @@ TyeyC1e+pgLTZVcvk+Bw
         .expect("insecure URL must not consult the CA");
         open_client_with_ca("redis://localhost:6390", Some("/nonexistent/ca.pem"))
             .expect("plaintext URL must not consult the CA");
+    }
+
+    #[test]
+    fn open_resp3_client_accepts_all_url_shapes_and_sets_resp3() {
+        for url in [
+            "redis://localhost:6379",
+            "rediss://localhost:6390",
+            "rediss://localhost:6390/#insecure",
+            "redis://u:p%40ss@localhost:6379",
+        ] {
+            let client = open_resp3_client(url).expect("open resp3 client");
+            assert_eq!(
+                client.get_connection_info().redis.protocol,
+                redis::ProtocolVersion::RESP3,
+                "protocol must be RESP3 for {url}"
+            );
+        }
+
+        let path = temp_pem("resp3-valid.pem", TEST_ANCHOR_PEM);
+        let tls_client = open_client_with_ca_and_protocol(
+            "rediss://localhost:6390",
+            path.to_str(),
+            Some(redis::ProtocolVersion::RESP3),
+        )
+        .expect("valid CA PEM must build RESP3 client");
+        assert_eq!(
+            tls_client.get_connection_info().redis.protocol,
+            redis::ProtocolVersion::RESP3
+        );
+        let _ = std::fs::remove_file(path);
     }
 }

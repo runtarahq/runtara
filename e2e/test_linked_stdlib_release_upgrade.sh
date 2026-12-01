@@ -130,23 +130,24 @@ instance_row_status() {
 
 # make_workflow <name> <delay ms>: create and compile a durable Delay workflow.
 make_workflow() {
-    local name="$1" duration_ms="$2" resp wf_id definition version
+    local name="$1" duration_ms="$2" resp wf_id src version
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"linked stdlib upgrade\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    definition=$(jq -n --argjson ms "${duration_ms}" '{
-      name: "linked-stdlib-upgrade",
-      durable: true,
-      entryPoint: "delay",
-      steps: {
-        delay: { stepType: "Delay", id: "delay", name: "Wait", durationMs: { valueType: "immediate", value: $ms } },
-        finish: { stepType: "Finish", id: "finish",
-                  inputMapping: { waited: { valueType: "immediate", value: true } } }
-      },
-      executionPlan: [ { fromStep: "delay", toStep: "finish" } ],
-      variables: {}, inputSchema: {}, outputSchema: {}
-    }')
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${definition}}")
+    src=$(cat <<LISP
+(ns workflow.linked-stdlib-upgrade
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "linked-stdlib-upgrade"
+   :durable true})
+
+(defn run [data]
+  (let [delay (wf/delay ${duration_ms} {:name "Wait"})]
+    {:waited true}))
+LISP
+)
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${src}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf_id}/versions/${version}/compile" '{}' 900)
@@ -160,8 +161,8 @@ wait_completed() {
     deadline=$(( $(date +%s) + seconds ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${inst}")
-        [ "${st}" = "completed" ] && return 0
-        if [ "${st}" = "failed" ] || [ "${st}" = "cancelled" ]; then
+        [ "${st}" = "finished" ] && return 0
+        if [ "${st}" = "failed" ] || [ "${st}" = "stopped" ]; then
             print_error "Instance ${inst} ended ${st}"; exit 1
         fi
         sleep 2

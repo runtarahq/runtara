@@ -104,7 +104,7 @@ pub async fn get_agent_handler(
     tag = "agents-controller",
     params(
         ("name" = String, Path, description = "Agent name (e.g., 'utils', 'transform', 'csv')"),
-        ("capability_id" = String, Path, description = "Capability ID (e.g., 'random-double', 'extract')")
+        ("capability_id" = String, Path, description = "Capability ID (e.g., 'http-request', 'extract')")
     ),
     responses(
         (status = 200, description = "Capability information", body = serde_json::Value),
@@ -175,6 +175,8 @@ pub async fn get_agent_connection_schema_handler(
     }
     let response = serde_json::json!({
         "success": false,
+        "error": "not_implemented",
+        "code": "not_implemented",
         "message": "This endpoint is not yet implemented",
         "endpoint": format!("/api/runtime/agents/{}/connection-schema", name),
         "status": 501

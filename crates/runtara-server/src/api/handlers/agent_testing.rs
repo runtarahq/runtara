@@ -34,7 +34,7 @@ use serde_json::json;
     request_body = TestAgentRequest,
     params(
         ("name" = String, Path, description = "Agent name (e.g., 'utils', 'transform', 'csv')"),
-        ("capability_id" = String, Path, description = "Capability ID (e.g., 'random-double', 'extract')"),
+        ("capability_id" = String, Path, description = "Capability ID (e.g., 'http-request', 'extract')"),
         ("engine" = Option<String>, Query, description = "Engine: auto | components | legacy (default: auto)"),
     ),
     responses(

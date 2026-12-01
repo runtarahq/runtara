@@ -27,6 +27,8 @@ pub mod component;
 #[cfg(feature = "compiler")]
 mod error;
 mod graph_order;
+#[cfg(feature = "compiler")]
+pub mod lisp_lower;
 pub mod manifest;
 #[cfg(feature = "compiler")]
 mod plan;
@@ -39,14 +41,15 @@ mod tool_schema;
 pub use compile::{
     AGENT_IMPORT_ALLOWLIST, AgentImportKind, DIRECT_WORKFLOW_ABI_SECTION,
     DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION,
-    DIRECT_WORKFLOW_MANIFEST_SECTION, DIRECT_WORKFLOW_SUPPORT_SECTION, DirectArtifactFileMetadata,
-    DirectArtifactMetadata, DirectChildWorkflowDependencyMetadata, DirectCompilationInput,
-    DirectCompilationResult, DirectComponentDependencyMetadata, DirectComponentSidecarMetadata,
-    bundled_trusted_pin, check_agent_component_imports, compile_direct_workflow,
-    compile_direct_workflow_composed, compile_direct_workflow_composed_configured,
-    compile_direct_workflow_with_abi, compose_direct_workflow,
-    compose_direct_workflow_with_extra_dirs, set_composition_validated, staged_dependency_is_stale,
-    trusted_artifact_pins,
+    DIRECT_WORKFLOW_MANIFEST_SECTION, DIRECT_WORKFLOW_SUPPORT_SECTION, DRY_RUN_MOCK_WASM,
+    DirectArtifactFileMetadata, DirectArtifactMetadata, DirectChildWorkflowDependencyMetadata,
+    DirectCompilationInput, DirectCompilationResult, DirectComponentDependencyMetadata,
+    DirectComponentSidecarMetadata, DryRunCompile, bundled_trusted_pin,
+    check_agent_component_imports, compile_direct_lisp_workflow, compile_direct_lisp_workflow_with,
+    compile_direct_workflow, compile_direct_workflow_composed,
+    compile_direct_workflow_composed_configured, compile_direct_workflow_with_abi,
+    compose_direct_workflow, compose_direct_workflow_with_extra_dirs, set_composition_validated,
+    staged_dependency_is_stale, trusted_artifact_pins,
 };
 #[cfg(feature = "compiler")]
 pub use component::{
@@ -57,6 +60,11 @@ pub use component::{
 };
 #[cfg(feature = "compiler")]
 pub use error::DirectCompileError;
+#[cfg(feature = "compiler")]
+pub use lisp_lower::{
+    DirectLispChildWorkflowInput, DirectLispCompilationInput, analyze_lisp_workflow_agent_safety,
+    analyze_lisp_workflow_features, default_lisp_variables, resolve_lisp_child_workflows,
+};
 pub use manifest::{
     DIRECT_WORKFLOW_MANIFEST_VERSION, DirectChildWorkflowGraphManifest, DirectConditionManifest,
     DirectEdgeManifest, DirectGraphManifest, DirectManifestChildWorkflowInput, DirectManifestError,

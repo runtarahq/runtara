@@ -108,7 +108,7 @@ def build(root, target, label, output):
 
 def component_inputs(target):
     directory = target / "wasm32-wasip2/release"
-    names = [f"{name}.{suffix}" for name in ("runtara_agent_utils", "runtara_workflow_stdlib") for suffix in ("wasm", "meta.json")]
+    names = [f"{name}.{suffix}" for name in ("runtara_agent_testkit", "runtara_workflow_stdlib") for suffix in ("wasm", "meta.json")]
     return {name: digest((directory / name).read_bytes()) for name in names}
 
 

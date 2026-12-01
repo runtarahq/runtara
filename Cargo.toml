@@ -11,6 +11,7 @@ members = [
     "crates/runtara-dsl",
     "crates/runtara-workflows",
     "crates/runtara-validation-wasm",
+    "crates/runtara-lisp-cli",
     "crates/runtara-agents",
     "crates/runtara-ai",
     "crates/runtara-http",
@@ -41,6 +42,10 @@ members = [
     # Guest side of the workflow API, and a probe workflow built on it
     "crates/runtara-workflow-sdk",
     "crates/runtara-workflow-api-probe",
+    # Test-only agent component (never staged into the release bundle)
+    "crates/runtara-agent-testkit",
+    # The mock agent a dry run composes in place of an agent
+    "crates/runtara-dry-run-mock",
     # The workflow compiler as a WASI command, for a VM with no filesystem
     "crates/runtara-compile-guest",
     "crates/runtara-workflow-api-run",

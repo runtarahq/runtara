@@ -69,6 +69,131 @@ pub struct ConnectionsConfig {
     /// seal, which holds every connection's secrets: a secret is sealed as
     /// its connection is saved, and used only through seal.
     pub sealed: Arc<crate::sealed::SealedCredentials>,
+
+    /// Optional host callbacks for space/tag placement validation, usage lookups,
+    /// and summary/overview projections. `None` uses [`NoOpConnectionHostHooks`].
+    pub host_hooks: Option<Arc<dyn ConnectionHostHooks>>,
+}
+
+/// Future returned by [`ConnectionHostHooks`].
+pub type HostHookFuture<'a, T> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<T, ConnectionHostError>> + Send + 'a>,
+>;
+
+/// Error returned by [`ConnectionHostHooks`].
+#[derive(Debug, Clone)]
+pub enum ConnectionHostError {
+    NotFound(String),
+    Invalid(String),
+    Internal(String),
+}
+
+/// Query parameters forwarded to [`ConnectionHostHooks::list_connection_summaries`].
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionSummaryQuery {
+    pub space_id: Option<String>,
+    pub cut: Option<String>,
+    pub deep: Option<bool>,
+    pub q: Option<String>,
+    pub flag: Option<String>,
+    pub sort: Option<String>,
+    pub page: Option<u32>,
+    pub size: Option<u32>,
+}
+
+/// Kind of connection mutation passed to [`ConnectionHostHooks::on_connection_changed`].
+#[derive(Debug, Clone)]
+pub enum ConnectionChangeKind {
+    Upserted {
+        prev_space_id: Option<String>,
+        prev_tags: Vec<String>,
+    },
+    Deleted {
+        space_id: Option<String>,
+        tags: Vec<String>,
+    },
+}
+
+/// Optional host hooks supplied by `runtara-server` (Engine) to validate
+/// connection space/tag placements and build summary/overview views without
+/// pulling server services into `runtara-connections`.
+pub trait ConnectionHostHooks: Send + Sync {
+    fn resolve_space_and_tags<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        space_id: Option<&'a str>,
+        tags: Option<&'a [String]>,
+        default_to_top: bool,
+    ) -> HostHookFuture<'a, (Option<String>, Vec<String>)>;
+
+    fn connection_used_by<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        connection_id: &'a str,
+    ) -> HostHookFuture<'a, Vec<serde_json::Value>>;
+
+    fn list_connection_summaries<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        query: ConnectionSummaryQuery,
+    ) -> HostHookFuture<'a, Option<serde_json::Value>>;
+
+    fn connection_overview<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        connection_id: &'a str,
+    ) -> HostHookFuture<'a, Option<serde_json::Value>>;
+
+    /// Notified after a connection mutation commits to PostgreSQL.
+    fn on_connection_changed<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _connection_id: &'a str,
+        _kind: ConnectionChangeKind,
+    ) -> HostHookFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Default no-op host hooks used by standalone `runtara-connections` callers/tests.
+pub struct NoOpConnectionHostHooks;
+
+impl ConnectionHostHooks for NoOpConnectionHostHooks {
+    fn resolve_space_and_tags<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        space_id: Option<&'a str>,
+        tags: Option<&'a [String]>,
+        _default_to_top: bool,
+    ) -> HostHookFuture<'a, (Option<String>, Vec<String>)> {
+        let resolved_space = space_id.map(str::to_string);
+        let resolved_tags = tags.unwrap_or(&[]).to_vec();
+        Box::pin(async move { Ok((resolved_space, resolved_tags)) })
+    }
+
+    fn connection_used_by<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _connection_id: &'a str,
+    ) -> HostHookFuture<'a, Vec<serde_json::Value>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
+    fn list_connection_summaries<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _query: ConnectionSummaryQuery,
+    ) -> HostHookFuture<'a, Option<serde_json::Value>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn connection_overview<'a>(
+        &'a self,
+        _tenant_id: &'a str,
+        _connection_id: &'a str,
+    ) -> HostHookFuture<'a, Option<serde_json::Value>> {
+        Box::pin(async move { Ok(None) })
+    }
 }
 
 /// Which agents a tenant may use (the host's entitlements).
@@ -179,6 +304,8 @@ pub struct ConnectionsState {
     pub agent_access: Arc<dyn AgentAccess>,
     /// See [`ConnectionsConfig::sealed`].
     pub sealed: Arc<crate::sealed::SealedCredentials>,
+    /// See [`ConnectionsConfig::host_hooks`].
+    pub host_hooks: Arc<dyn ConnectionHostHooks>,
 }
 
 impl ConnectionsState {
@@ -196,7 +323,16 @@ impl ConnectionsState {
             oauth: config.oauth,
             agent_access: config.agent_access,
             sealed: config.sealed,
+            host_hooks: config
+                .host_hooks
+                .unwrap_or_else(|| Arc::new(NoOpConnectionHostHooks)),
         }
+    }
+}
+
+impl axum::extract::FromRef<ConnectionsState> for Arc<dyn ConnectionHostHooks> {
+    fn from_ref(state: &ConnectionsState) -> Self {
+        state.host_hooks.clone()
     }
 }
 

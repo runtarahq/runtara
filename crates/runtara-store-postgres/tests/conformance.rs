@@ -1090,6 +1090,7 @@ async fn managed_input_wake_transaction_and_recovery() {
         response_schema: None,
         metadata: json!({}),
         deadline: None,
+        on_timeout: Default::default(),
     };
     let inputs = backend.input_requests().unwrap();
     inputs.register_input(&owner, &spec).await.unwrap();
@@ -1288,6 +1289,7 @@ async fn managed_inputs_follow_external_terminal_transactions() {
             response_schema: None,
             metadata: json!({}),
             deadline: None,
+            on_timeout: Default::default(),
         };
         let inputs = backend.input_requests().unwrap();
         let open = inputs.register_input(&owner, &spec).await.unwrap();

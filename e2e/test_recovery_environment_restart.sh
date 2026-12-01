@@ -13,8 +13,8 @@
 #                  dead-ends at status=failed "Process terminated during
 #                  Environment restart". That is the bug.)
 #
-# The workflow is a Split (sequential) over N items; each iteration does a
-# durable object_model:create-instance plus a utils:delay-in-ms to keep the
+# The workflow is a split (`mapv` over an effect, parallelism 1) over N items; each iteration does a
+# durable object-model create-if-not-exists plus a testkit:delay-in-ms to keep the
 # guest *running* (not self-suspended) so it can be killed mid-loop. Because the
 # engine is replay-from-start with checkpoints as a result cache, completed
 # create-instance steps are served from cache on relaunch -> the physical row
@@ -174,7 +174,7 @@ echo "E2E: Environment-restart recovery  (MODE=${MODE}, N=${N_ITEMS})"
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
-for f in runtara_agent_object_model.wasm runtara_agent_utils.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_workflow_stdlib.wasm; do
     [ -f "${COMPONENTS_DIR}/${f}" ] || { print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"; exit 1; }
 done
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres"; exit 1; }
@@ -217,55 +217,27 @@ WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF_ID}" ] || { print_error "Workflow create failed: ${RESP}"; exit 1; }
 echo "  Workflow ${WF_ID} ✓"
 
-print_step "Pushing workflow definition (Split -> [create-instance, delay] x N)..."
-DEFINITION=$(jq -n --arg conn "${CONN_ID}" --argjson delay "${DELAY_MS}" '{
-  name: "recovery-harness",
-  steps: {
-    split: {
-      stepType: "Split", id: "split",
-      config: { value: {valueType: "reference", value: "data.items"}, sequential: true },
-      subgraph: {
-        name: "process one item",
-        steps: {
-          createRow: {
-            stepType: "Agent", id: "createRow",
-            agentId: "object_model", capabilityId: "create-if-not-exists",
-            connectionId: $conn,
-            inputMapping: {
-              schema_name: {valueType: "immediate", value: "RecoveryItem"},
-              match_filters: {valueType: "reference", value: "item"},
-              data: {valueType: "reference", value: "item"}
-            }
-          },
-          pace: {
-            stepType: "Agent", id: "pace",
-            agentId: "utils", capabilityId: "delay-in-ms",
-            inputMapping: { delay_value: {valueType: "immediate", value: $delay} }
-          },
-          iterFinish: {
-            stepType: "Finish", id: "iterFinish",
-            inputMapping: { created: {valueType: "reference", value: "steps.createRow.outputs.instance_id"} }
-          }
-        },
-        entryPoint: "createRow",
-        executionPlan: [
-          {fromStep: "createRow", toStep: "pace"},
-          {fromStep: "pace", toStep: "iterFinish"}
-        ]
-      }
-    },
-    finish: {
-      stepType: "Finish", id: "finish",
-      inputMapping: { results: {valueType: "reference", value: "steps.split.outputs"} }
-    }
-  },
-  entryPoint: "split",
-  executionPlan: [ {fromStep: "split", toStep: "finish"} ],
-  variables: {},
-  inputSchema: { items: {type: "array", description: "items to create"} },
-  outputSchema: {}
-}')
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${DEFINITION}}")
+print_step "Pushing workflow source (split -> [create-instance, delay] x N)..."
+SOURCE=$(cat <<LISP
+(ns workflow.recovery-harness
+  (:require [runtara.core :as wf]
+            [object-model :as om]
+            [testkit :as testkit]))
+
+(def config
+  {:name "recovery-harness"
+   :inputs {:items {:type :array :description "items to create"}}})
+
+(defn run [data]
+  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [createRow (om/create-if-not-exists
+                                    {:schema_name "RecoveryItem" :match_filters item :data item}
+                                    {:connection "${CONN_ID}"})
+                        pace (testkit/delay-in-ms {:delay_value ${DELAY_MS}})]
+                    {:created (:instance_id createRow)})) (:items data))]
+    {:results split}))
+LISP
+)
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Workflow update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WF_ID}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 echo "  Definition pushed (version ${VERSION}) ✓"
@@ -290,7 +262,7 @@ for i in {1..120}; do
     C=$(row_count); C=${C:-0}
     S=$(instance_status "${INSTANCE_ID}")
     if [ "${C}" -ge "${KILL_AFTER_ROWS}" ]; then ROWS_AT_KILL=${C}; break; fi
-    case "${S}" in completed|failed) print_error "Instance reached '${S}' before kill window (rows=${C}); increase N_ITEMS/DELAY_MS"; exit 1 ;; esac
+    case "${S}" in finished|failed) print_error "Instance reached '${S}' before kill window (rows=${C}); increase N_ITEMS/DELAY_MS"; exit 1 ;; esac
     sleep 0.5
 done
 [ "${ROWS_AT_KILL}" -ge "${KILL_AFTER_ROWS}" ] || { print_error "Never reached ${KILL_AFTER_ROWS} rows"; exit 1; }
@@ -351,7 +323,7 @@ print_step "Waiting for the instance to be recovered and complete (up to ~150s).
 FINAL=""
 for i in {1..150}; do
     S=$(instance_status "${INSTANCE_ID}")
-    case "${S}" in completed) FINAL="completed"; break ;; failed) FINAL="failed"; break ;; esac
+    case "${S}" in finished) FINAL="completed"; break ;; failed) FINAL="failed"; break ;; esac
     sleep 1
 done
 

@@ -622,7 +622,6 @@ async fn every_builtin_uses_shared_callback_export_and_error_contract() -> anyho
         "compression",
         "crypto",
         "csv",
-        "datetime",
         "http",
         "hubspot",
         "mailgun",
@@ -659,34 +658,37 @@ async fn every_builtin_uses_shared_callback_export_and_error_contract() -> anyho
     Ok(())
 }
 #[tokio::test]
-async fn synchronous_capabilities_keep_results_and_datetime_input_normalization()
--> anyhow::Result<()> {
-    // The existing datetime decoder maps empty/whitespace to null. That
-    // reaches typed validation, which rejects null; it does not apply defaults.
+async fn synchronous_capabilities_keep_results_and_refuse_empty_input() -> anyhow::Result<()> {
+    // Empty or whitespace input is not JSON: the shared input decoder refuses it
+    // before typed validation, which never sees it or applies defaults.
     for input in [b"".to_vec(), b" \t\n".to_vec()] {
         let error = invoke_named_agent(
-            "datetime",
+            "utils",
             FixtureContext::public(),
-            "get-current-date",
+            "country-name-to-iso-code",
             input,
         )
         .await?
         .unwrap_err();
         assert_eq!(error.code, "INPUT_DESERIALIZATION_ERROR");
-        assert!(error.message.contains("invalid type: null"));
+        assert!(
+            error.message.contains("EOF while parsing"),
+            "{}",
+            error.message
+        );
     }
     let result = invoke_named_agent(
-        "datetime",
+        "utils",
         FixtureContext::public(),
-        "get-current-date",
-        b"{}".to_vec(),
+        "country-name-to-iso-code",
+        br#"{"country_name":"Poland"}"#.to_vec(),
     )
     .await?
     .map_err(|e| anyhow::anyhow!("{}: {}", e.code, e.message))?;
     let value: Value = serde_json::from_slice(&result)?;
-    assert!(value.as_str().is_some_and(|s| s.len() >= 10), "{value}");
+    assert_eq!(value, Value::String("PL".into()));
     let result = invoke_named_agent(
-        "utils",
+        "testkit",
         FixtureContext::public(),
         "random-double",
         b"{}".to_vec(),

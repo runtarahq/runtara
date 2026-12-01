@@ -6,7 +6,7 @@
       "stepType": "Agent",
       "id": "lookup_resource",
       "name": "Lookup Resource",
-      "agentId": "utils",
+      "agentId": "testkit",
       "capabilityId": "return-input",
       "inputMapping": {
         "value": {

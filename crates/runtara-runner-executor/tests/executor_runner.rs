@@ -264,8 +264,17 @@ impl Deployment {
 async fn a_workflow_runs_on_the_executor_and_completes() {
     let deployment = deployment().await;
     assert_eq!(deployment.runner.runner_type(), "executor");
-    // The server composes the stdlib into what it compiles for this runner.
-    assert!(!deployment.runner.links_workflow_stdlib());
+    let stdlib_configured = std::env::var_os("RUNTARA_DIRECT_WASM_COMPONENTS_DIR")
+        .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR"))
+        .map(|dir| {
+            PathBuf::from(dir)
+                .join("runtara_workflow_stdlib.wasm")
+                .exists()
+        })
+        .unwrap_or(false)
+        && !std::env::var("RUNTARA_EXECUTOR_LINK_STDLIB")
+            .is_ok_and(|v| v.eq_ignore_ascii_case("false") || v == "0");
+    assert_eq!(deployment.runner.links_workflow_stdlib(), stdlib_configured);
     deployment
         .run("inst-1", "complete", Duration::from_secs(60))
         .await;
@@ -465,6 +474,7 @@ async fn an_executor_whose_host_is_gone_is_passed_over_soon() {
                 port: 7443,
                 max_runs: 1024,
                 running: 0,
+                links_workflow_stdlib: true,
             },
         )
         .unwrap();
@@ -543,7 +553,7 @@ fn an_agent_graph() -> Value {
         "name": "Placed",
         "entryPoint": "echo",
         "steps": {
-            "echo": {"id": "echo", "stepType": "Agent", "agentId": "utils", "capabilityId": "return-input",
+            "echo": {"id": "echo", "stepType": "Agent", "agentId": "testkit", "capabilityId": "return-input",
                      "inputMapping": {"value": {"valueType": "immediate", "value": 7}}},
             "finish": {"id": "finish", "stepType": "Finish",
                        "inputMapping": {"out": {"valueType": "reference", "value": "steps.echo.outputs"}}}
@@ -720,6 +730,7 @@ impl Deployment {
             root: serde_json::from_value(graph).expect("graph"),
             catalog,
             children: vec![],
+            lisp: None,
         };
         let answered = self
             .runner
@@ -809,7 +820,7 @@ async fn a_capability_is_called_on_an_executor_with_no_run_behind_it() {
     let deployment = deployment().await;
     let temp = tempfile::tempdir().unwrap();
     let built = runtara_workflows::compile_workflow_direct(
-        compile_input(a_call_of("utils", "return-input", &["value"])),
+        compile_input(a_call_of("testkit", "return-input", &["value"])),
         compile_options(temp.path().join("call"), temp.path().join("staged")),
     )
     .expect("the call compiles");
@@ -825,6 +836,9 @@ async fn a_capability_is_called_on_an_executor_with_no_run_behind_it() {
         acts_for_tenant: false,
         memory_bytes: 256 * 1024 * 1024,
         timeout: Duration::from_secs(60),
+        initial_state: None,
+        track_events: false,
+        dry_run: None,
     };
     let tested = deployment
         .runner
@@ -834,7 +848,7 @@ async fn a_capability_is_called_on_an_executor_with_no_run_behind_it() {
         .await
         .expect("a runner over executors places tests")
         .expect("the test was run");
-    let TestedElsewhere::Completed(output) = tested else {
+    let TestedElsewhere::Completed { output, .. } = tested else {
         panic!("the call failed: {tested:?}");
     };
     let output: Value = serde_json::from_slice(&output).unwrap();
@@ -847,5 +861,289 @@ async fn a_capability_is_called_on_an_executor_with_no_run_behind_it() {
             .await
             .map(|instances| instances.is_empty())
             .unwrap_or(true)
+    );
+}
+
+/// An ephemeral `DirectStdlibMode::Linked` Lisp REPL workflow compiles with
+/// only the small workflow-logic component, is placed on a real executor via
+/// `test_elsewhere`, fetches `runtara_workflow_stdlib.wasm` over `STDLIB_PATH`,
+/// links it on descriptor 5 inside `runtara-run`, and returns output + state
+/// + trace events with zero persisted instance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
+    use runtara_dsl::lisp::{ReplSessionContext, unwrap_repl_output, wrap_repl_input};
+    use runtara_environment::runner::{TestElsewhere, TestedElsewhere};
+    use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
+    use runtara_workflows::direct_wasm::DirectStdlibMode;
+
+    let stdlib_path = components_dir().join("runtara_workflow_stdlib.wasm");
+    let stdlib_bytes = std::fs::read(&stdlib_path).unwrap_or_else(|_| {
+        panic!(
+            "missing {}: scripts/build-agent-components.sh builds it",
+            stdlib_path.display()
+        )
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let server_tls = dir.path().join("server-tls");
+    let executor_tls = dir.path().join("executor-tls");
+    runtara_executor::pki::init(&server_tls, &executor_tls, None, false).unwrap();
+
+    let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let prepared = runtara_runner_executor::prepare_with_stdlib(
+        runtara_runner_executor::Config {
+            tls_dir: server_tls,
+            run_channel_listen: run_channel,
+            run_channel_endpoint: format!("https://{run_channel}"),
+            runner_limit: 4,
+        },
+        Some(stdlib_bytes),
+    )
+    .await
+    .unwrap();
+
+    let persistence: Arc<dyn Persistence> = Arc::new(InMemoryPersistence::new());
+    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
+    let workflow = artifacts.put(&probe()).await.unwrap();
+    let runner = (prepared.factory)(RunnerParts {
+        persistence: persistence.clone(),
+        event_observer: None,
+        services: HostServices::default(),
+        artifacts: artifacts.clone(),
+    })
+    .unwrap();
+
+    let mut deployment = Deployment {
+        runner,
+        persistence,
+        workflow,
+        artifacts,
+        registry: prepared.executors,
+        executors: Vec::new(),
+        executor_tls,
+        run_channel,
+        dir,
+    };
+    deployment.add_executor(4).await;
+    assert!(
+        deployment.runner.links_workflow_stdlib(),
+        "executor deployment with stdlib loaded should advertise linked stdlib"
+    );
+
+    let ctx = ReplSessionContext {
+        data: json!({"x": 1}),
+        ..Default::default()
+    };
+    let wrapped = wrap_repl_input(
+        "(do (wf/set-state {:count 41}) (let [st (wf/get-state)] {:sum (+ (:x data) (:count st))}))",
+        &ctx,
+    )
+    .expect("wrap REPL snippet");
+
+    let catalog =
+        runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components_dir()).expect("catalog");
+    let temp = tempfile::tempdir().unwrap();
+    let built = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            tenant_id: "tenant-x".into(),
+            workflow_id: "__repl__".into(),
+            version: 1,
+            lisp_source: wrapped.lisp_source.clone(),
+            track_events: true,
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(catalog)),
+            agent_slug: None,
+            dry_run: None,
+        },
+        runtara_workflows::DirectWorkflowCompileOptions {
+            output_dir: temp.path().join("linked-repl"),
+            components_dir: components_dir(),
+            extra_component_dirs: vec![],
+            source_checksum: None,
+            stdlib: Some(DirectStdlibMode::Linked),
+        },
+    )
+    .expect("compile linked REPL workflow");
+
+    let artifact_bytes = std::fs::read(&built.binary_path).unwrap();
+    assert!(
+        runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&artifact_bytes)
+            .expect("inspect pinned stdlib")
+            .is_some(),
+        "compiled REPL artifact should pin a linked stdlib digest"
+    );
+    let artifact = deployment.artifacts.put(&artifact_bytes).await.unwrap();
+
+    let tested = deployment
+        .runner
+        .test_elsewhere(TestElsewhere {
+            tenant_id: "tenant-x".into(),
+            artifact,
+            input: serde_json::to_vec(&json!({
+                "data": wrapped.input_data,
+                "variables": {},
+            }))
+            .unwrap(),
+            acts_for_tenant: false,
+            memory_bytes: 128 * 1024 * 1024,
+            timeout: Duration::from_secs(60),
+            initial_state: None,
+            track_events: true,
+            dry_run: None,
+        })
+        .await
+        .expect("runner supports test_elsewhere")
+        .expect("linked REPL eval succeeded on executor");
+
+    let TestedElsewhere::Completed {
+        output,
+        state,
+        events: _,
+        dry_run_trace: _,
+    } = tested
+    else {
+        panic!("expected Completed, got {tested:?}");
+    };
+    let raw_output: Value = serde_json::from_slice(&output).expect("JSON output");
+    let host_state = state.map(|m| m.into_iter().collect());
+    let outcome = unwrap_repl_output(raw_output, &wrapped, host_state).expect("unwrap REPL output");
+    assert_eq!(outcome.value, json!({"sum": 42}));
+    assert_eq!(
+        outcome.state.as_ref().and_then(|s| s.get("count")),
+        Some(&json!(41))
+    );
+    assert!(
+        deployment
+            .persistence
+            .list_instances(Some("tenant-x"), None, 10, 0)
+            .await
+            .map(|instances| instances.is_empty())
+            .unwrap_or(true),
+        "ephemeral REPL eval must not persist any instance"
+    );
+}
+
+// ---- A dry run placed on an executor ----
+
+/// A dry run on the executor runner: its mock agent's calls are answered by
+/// the server's dry-run host over the run's workflow API (the mocks never
+/// reach `runtara-run`), its delay ends at once by placing it again on a
+/// moved clock, and the same clock and seed give the same run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
+    use runtara_environment::runner::{DryRunSetup, TestElsewhere, TestedElsewhere, UnmockedMode};
+    use runtara_workflows::compile_request::{
+        DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
+    };
+    use runtara_workflows::direct_wasm::DirectStdlibMode;
+
+    let deployment = deployment().await;
+    let catalog =
+        runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components_dir()).expect("catalog");
+    let temp = tempfile::tempdir().unwrap();
+    let built = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            tenant_id: "tenant-x".into(),
+            workflow_id: "dry".into(),
+            version: 1,
+            lisp_source: r#"(ns dry.executor
+  (:require [runtara.core :as wf]
+            [crypto :as crypto]))
+
+(defn run [data]
+  (let [digest (crypto/hash {:data (:text data) :algorithm "sha256"})
+        t (wf/now)
+        _ (wf/delay 3600000 {:id "pause"})
+        later (wf/now)
+        id (wf/random-uuid)]
+    {:hash (:hash digest) :t t :later later :id id}))"#
+                .into(),
+            track_events: false,
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(catalog)),
+            agent_slug: None,
+            dry_run: Some(DryRunCompile::default()),
+        },
+        runtara_workflows::DirectWorkflowCompileOptions {
+            output_dir: temp.path().join("dry"),
+            components_dir: components_dir(),
+            extra_component_dirs: vec![],
+            source_checksum: None,
+            stdlib: Some(DirectStdlibMode::Fused),
+        },
+    )
+    .expect("the dry-run build compiles");
+    let artifact = deployment
+        .artifacts
+        .put(&std::fs::read(&built.binary_path).unwrap())
+        .await
+        .unwrap();
+
+    let dry_run = || async {
+        let tested = deployment
+            .runner
+            .test_elsewhere(TestElsewhere {
+                tenant_id: "tenant-x".into(),
+                artifact: artifact.clone(),
+                input: serde_json::to_vec(&json!({"data": {"text": "abc"}, "variables": {}}))
+                    .unwrap(),
+                acts_for_tenant: false,
+                memory_bytes: 256 * 1024 * 1024,
+                timeout: Duration::from_secs(60),
+                initial_state: None,
+                track_events: false,
+                dry_run: Some(DryRunSetup {
+                    mocks: json!({"digest": {"hash": "mocked", "algorithm": "sha256"}})
+                        .as_object()
+                        .cloned()
+                        .unwrap(),
+                    clock_ms: 1_700_000_000_000,
+                    seed: 9,
+                    unmocked: UnmockedMode::Error,
+                    capabilities: Default::default(),
+                    child_workflows: Default::default(),
+                }),
+            })
+            .await
+            .expect("a runner over executors places dry runs")
+            .expect("the dry run was run");
+        match tested {
+            TestedElsewhere::Completed {
+                output,
+                dry_run_trace,
+                ..
+            } => (
+                serde_json::from_slice::<Value>(&output).unwrap(),
+                dry_run_trace,
+            ),
+            TestedElsewhere::Failed { code, message, .. } => {
+                panic!("the dry run failed: {code}: {message}")
+            }
+        }
+    };
+    let (output, trace) = dry_run().await;
+    assert_eq!(output["hash"], "mocked", "{output}");
+    assert_eq!(output["t"], 1_700_000_000_000_u64);
+    assert!(output["later"].as_u64().unwrap() >= 1_700_000_000_000 + 3_600_000);
+    assert!(
+        trace
+            .iter()
+            .any(|entry| entry.key == "digest" && entry.mocked == "value"),
+        "{trace:?}"
+    );
+    assert!(trace.iter().any(|entry| entry.kind == "delay"), "{trace:?}");
+    let (again, _) = dry_run().await;
+    assert_eq!(again, output, "the same clock and seed give the same run");
+    assert!(
+        deployment
+            .persistence
+            .list_instances(Some("tenant-x"), None, 10, 0)
+            .await
+            .map(|instances| instances.is_empty())
+            .unwrap_or(true),
+        "a dry run persists no instance"
     );
 }

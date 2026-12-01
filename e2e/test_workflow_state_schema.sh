@@ -1,14 +1,14 @@
 #!/bin/bash
 # E2E Test: a workflow's stateSchema declaration on an isolated live server.
 #
-#   1. A workflow saved with a stateSchema (labels, a currency number, an
-#      enum and a datetime) returns it unchanged from the workflow GET and
-#      the version-schemas endpoint.
-#   2. The MCP set_state_schema tool replaces it and get_state_schema reads
-#      it back; apply_graph_mutations accepts a set_state_schema operation.
+#   1. A workflow whose Lisp source declares a :state schema (labels, a
+#      currency number, an enum and a datetime) returns it from the workflow
+#      GET and the version-schemas endpoint.
+#   2. A Lisp source saved with MCP write_source declares a :state schema
+#      that read_source and the version schemas return.
 #   3. The workflow still compiles: stateSchema is a declaration only.
-#   4. A state field with `required: true` draws the W081 warning from the
-#      save and from graph validation.
+#   4. A state field with `:required true` draws the W081 warning from the
+#      save and from validation.
 #
 # Usage:  ./e2e/test_workflow_state_schema.sh
 #
@@ -228,17 +228,32 @@ expect_owner_state_schema() {
     expect_true "${json}" "[${path}[] | has(\"required\") and .required == true] | any | not" "${where}: no required state field"
 }
 
-GRAPH=$(jq -n --argjson state "${STATE_SCHEMA}" '{
-    name: "state-schema-e2e",
-    description: "stateSchema e2e",
-    entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish",
-                       inputMapping: { ok: { valueType: "immediate", value: true } } } },
-    executionPlan: [],
-    inputSchema: { order: { type: "string", required: true } },
-    outputSchema: { ok: { type: "boolean" } },
-    stateSchema: $state
-}')
+# The same state schema, as the workflow's Lisp source declares it.
+state_source() {
+    local stage_extra="$1"
+    cat <<LISP
+(ns workflow.state-schema-e2e
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "state-schema-e2e"
+   :description "stateSchema e2e"
+   :durable true
+   :inputs {:order {:type :string :required true}}
+   :outputs {:ok {:type :boolean}}
+   :state {:order {:type :string :label "Order"}
+           :customer {:type :string :label "Customer"}
+           :amount {:type :number :label "Amount" :format "currency"}
+           :stage {:type :string :label "Stage"${stage_extra}
+                   :enum ["received" "credit_check" "approval" "fulfilment" "delivered"]}
+           :dueAt {:type :string :format "datetime" :label "Due"}}})
+
+(defn run [data]
+  {:ok true})
+LISP
+}
+SOURCE=$(state_source "")
+BAD_SOURCE=$(state_source " :required true")
 
 # ---------------------------------------------------------------------------
 # 1. Save and read back over HTTP.
@@ -247,7 +262,7 @@ print_step "1. Create and save a workflow declaring stateSchema..."
 RESP=$(api_post /workflows/create '{"name": "state-schema-e2e", "description": "stateSchema e2e"}')
 WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WF_ID}" ] || fail "Workflow create failed: ${RESP}"
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 expect_true "${RESP}" '.success == true' "Update with stateSchema failed"
 expect_true "${RESP}" '[.warnings[]? | select(contains("[W081]"))] | length == 0' "The clean state schema drew W081"
 VERSION=$(echo "${RESP}" | jq -r '.version // empty')
@@ -264,33 +279,39 @@ expect_true "${SCHEMAS}" '.inputSchema.order.required == true and .outputSchema.
 print_success "stateSchema round-trips through the workflow GET and version schemas"
 
 # ---------------------------------------------------------------------------
-# 2. MCP get/set_state_schema and the batch operation.
+# 2. MCP: a Lisp source declares a :state schema; read_source and the version
+#    schemas agree with it.
 # ---------------------------------------------------------------------------
-print_step "2. MCP get_state_schema / set_state_schema / apply_graph_mutations..."
+print_step "2. MCP write_source / read_source with a :state schema..."
 mcp_init
-GOT=$(mcp_tool get_state_schema "$(jq -nc --arg wf "${WF_ID}" '{workflow_id: $wf}')")
-expect_true "${GOT}" '.count == 5' "get_state_schema count"
-expect_owner_state_schema "${GOT}" '.stateSchema' "MCP get_state_schema"
+LISP_SOURCE='(ns workflow.state-schema-e2e
+  (:require [runtara.core :as wf]))
 
-NEW_STATE=$(echo "${STATE_SCHEMA}" | jq -c '. + {priority: {type: "integer", label: "Priority"}}')
-SET=$(mcp_tool set_state_schema "$(jq -nc --arg wf "${WF_ID}" --argjson fields "${NEW_STATE}" '{workflow_id: $wf, fields: $fields}')")
-expect_true "${SET}" '.success == true and .count == 6' "set_state_schema result"
-GOT=$(mcp_tool get_state_schema "$(jq -nc --arg wf "${WF_ID}" '{workflow_id: $wf}')")
-expect_true "${GOT}" '.count == 6 and .stateSchema.priority.label == "Priority" and .stateSchema.amount.format == "currency"' "get_state_schema after set"
+(def config
+  {:name "state schema e2e"
+   :durable true
+   :inputs {:order {:type :string :required true}}
+   :outputs {:ok {:type :boolean}}
+   :state {:stage {:type :string :label "Stage"}
+           :amount {:type :number :format "currency"}
+           :order {:type :string}
+           :dueAt {:type :string :format "date-time"}}})
 
-BATCH_STATE=$(echo "${STATE_SCHEMA}" | jq -c 'del(.customer)')
-BATCH=$(mcp_tool apply_graph_mutations "$(jq -nc --arg wf "${WF_ID}" --argjson fields "${BATCH_STATE}" \
-    '{workflow_id: $wf, operations: [{op: "set_state_schema", fields: $fields}]}')")
-expect_true "${BATCH}" '.success == true and .operationCount == 1' "apply_graph_mutations set_state_schema"
-GOT=$(mcp_tool get_state_schema "$(jq -nc --arg wf "${WF_ID}" '{workflow_id: $wf}')")
-expect_true "${GOT}" '.count == 4 and (.stateSchema | has("customer") | not) and .stateSchema.stage.label == "Stage"' "get_state_schema after batch"
-
-LATEST=$(api_get "/workflows/${WF_ID}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max')
+(defn run [data]
+  (let [saved (wf/set-state {:stage "received" :order (:order data)})]
+    {:ok true}))
+'
+READ=$(mcp_tool read_source "$(jq -nc --arg wf "${WF_ID}" '{workflow_id: $wf}')")
+BASE=$(echo "${READ}" | jq -c '{version: .version, checksum: .checksum}')
+WRITE=$(mcp_tool write_source "$(jq -nc --arg wf "${WF_ID}" --arg src "${LISP_SOURCE}" --argjson base "${BASE}" \
+    '{workflow_id: $wf, source: $src, base: $base}')")
+expect_true "${WRITE}" '.success == true' "write_source with a :state schema"
+LATEST=$(echo "${WRITE}" | jq -r '.version')
+READ=$(mcp_tool read_source "$(jq -nc --arg wf "${WF_ID}" '{workflow_id: $wf}')")
+expect_true "${READ}" "(.version | tostring) == \"${LATEST}\" and (.text | contains(\":stage {:type :string\"))" "read_source returns the written source"
 SCHEMAS=$(api_get "/workflows/${WF_ID}/versions/${LATEST}/schemas")
-expect_true "${SCHEMAS}" '(.stateSchema | keys | sort) == ["amount","dueAt","order","stage"]' "version schemas after MCP edits"
-SUMMARY=$(mcp_tool summarize_workflow "$(jq -nc --arg wf "${WF_ID}" '{workflow_id: $wf}')")
-expect_true "${SUMMARY}" '.counts.stateFields == 4' "summarize_workflow stateFields"
-print_success "MCP reads and replaces stateSchema (latest version ${LATEST})"
+expect_true "${SCHEMAS}" '(.stateSchema | keys | sort) == ["amount","dueAt","order","stage"]' "version schemas after write_source"
+print_success "MCP writes and reads a :state schema in source (latest version ${LATEST})"
 
 # ---------------------------------------------------------------------------
 # 3. Compilation is unaffected.
@@ -304,13 +325,12 @@ print_success "The workflow compiles with a stateSchema"
 # 4. W081 for a required state field.
 # ---------------------------------------------------------------------------
 print_step "4. W081 for a state field with required: true..."
-BAD_GRAPH=$(echo "${GRAPH}" | jq -c '.stateSchema.stage.required = true')
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${BAD_GRAPH}}")
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${BAD_SOURCE}" '{lispSource: $src}')")
 expect_true "${RESP}" '.success == true' "Update with a required state field failed (W081 is a warning)"
 expect_true "${RESP}" '[.warnings[]? | select(contains("[W081]") and contains("'"'"'stage'"'"'") and contains("required"))] | length == 1' "Save did not warn W081"
 echo "  $(echo "${RESP}" | jq -r '.warnings[] | select(contains("[W081]"))')"
 
-RESP=$(api_post /workflows/graph/validate "${BAD_GRAPH}")
+RESP=$(api_post /workflows/graph/validate "$(jq -nc --arg src "${BAD_SOURCE}" '{lispSource: $src}')")
 expect_true "${RESP}" '.valid == true' "Graph validation rejected a W081-only graph"
 expect_true "${RESP}" '[.warnings[]? | select(contains("[W081]"))] | length == 1' "Graph validation did not warn W081"
 print_success "W081 surfaces on save and in graph validation"

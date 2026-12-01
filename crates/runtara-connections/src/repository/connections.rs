@@ -49,6 +49,10 @@ fn parse_rate_limit_config(value: Option<serde_json::Value>) -> Option<RateLimit
     value.and_then(|v| serde_json::from_value(v).ok())
 }
 
+fn parse_tags(value: serde_json::Value) -> Vec<String> {
+    serde_json::from_value(value).unwrap_or_default()
+}
+
 pub struct ConnectionRepository {
     pool: PgPool,
     cipher: Arc<dyn CredentialCipher>,
@@ -200,11 +204,13 @@ impl ConnectionRepository {
             .await?;
         }
 
+        let tags_json = serde_json::to_value(request.tags.as_deref().unwrap_or(&[]))
+            .unwrap_or_else(|_| serde_json::json!([]));
         sqlx::query(
             r#"
             INSERT INTO connection_data_entity
-            (id, tenant_id, title, connection_subtype, connection_parameters, integration_id, valid_until, status, rate_limit_config, is_default_file_storage, credential_format)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            (id, tenant_id, title, connection_subtype, connection_parameters, integration_id, valid_until, status, rate_limit_config, is_default_file_storage, credential_format, space_id, tags)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             "#,
         )
         .bind(connection_id)
@@ -218,6 +224,8 @@ impl ConnectionRepository {
         .bind(rate_limit_json.as_ref())
         .bind(request.is_default_file_storage.unwrap_or(false))
         .bind(credential_format(request.connection_parameters.as_ref()))
+        .bind(request.space_id.as_deref())
+        .bind(tags_json)
         .execute(&mut *tx)
         .await?;
 
@@ -241,6 +249,18 @@ impl ConnectionRepository {
         Ok(())
     }
 
+    /// Check whether a connection title already exists for `tenant_id`.
+    pub async fn title_exists(&self, tenant_id: &str, title: &str) -> Result<bool, sqlx::Error> {
+        let exists: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM connection_data_entity WHERE tenant_id = $1 AND title = $2 LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(title)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(exists.is_some())
+    }
+
     /// List all connections for a tenant with optional filters
     /// SECURITY: Explicitly excludes connection_parameters from SELECT
     pub async fn list(
@@ -249,13 +269,29 @@ impl ConnectionRepository {
         integration_id: Option<&str>,
         status: Option<&str>,
     ) -> Result<Vec<ConnectionDto>, sqlx::Error> {
+        type Row = (
+            String,
+            String,
+            chrono::DateTime<chrono::Utc>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            chrono::DateTime<chrono::Utc>,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            Option<serde_json::Value>,
+            bool,
+            Option<String>,
+            serde_json::Value,
+        );
+
         // Build query with optional filters
         // SECURITY: Explicitly exclude connection_parameters from SELECT
         let mut query = String::from(
             r#"
             SELECT id, tenant_id, created_at, valid_until, updated_at, title,
                    connection_subtype, integration_id, status, rate_limit_config,
-                   is_default_file_storage
+                   is_default_file_storage, space_id, tags
             FROM connection_data_entity
             WHERE tenant_id = $1
             "#,
@@ -280,90 +316,30 @@ impl ConnectionRepository {
         // Execute query
         let rows = if let Some(int_id) = integration_id {
             if let Some(status_val) = status {
-                sqlx::query_as::<
-                    _,
-                    (
-                        String,
-                        String,
-                        chrono::DateTime<chrono::Utc>,
-                        Option<chrono::DateTime<chrono::Utc>>,
-                        chrono::DateTime<chrono::Utc>,
-                        String,
-                        Option<String>,
-                        Option<String>,
-                        String,
-                        Option<serde_json::Value>,
-                        bool,
-                    ),
-                >(&query)
+                sqlx::query_as::<_, Row>(&query)
+                    .bind(tenant_id)
+                    .bind(int_id)
+                    .bind(status_val)
+                    .fetch_all(&self.pool)
+                    .await?
+            } else {
+                sqlx::query_as::<_, Row>(&query)
+                    .bind(tenant_id)
+                    .bind(int_id)
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        } else if let Some(status_val) = status {
+            sqlx::query_as::<_, Row>(&query)
                 .bind(tenant_id)
-                .bind(int_id)
                 .bind(status_val)
                 .fetch_all(&self.pool)
                 .await?
-            } else {
-                sqlx::query_as::<
-                    _,
-                    (
-                        String,
-                        String,
-                        chrono::DateTime<chrono::Utc>,
-                        Option<chrono::DateTime<chrono::Utc>>,
-                        chrono::DateTime<chrono::Utc>,
-                        String,
-                        Option<String>,
-                        Option<String>,
-                        String,
-                        Option<serde_json::Value>,
-                        bool,
-                    ),
-                >(&query)
+        } else {
+            sqlx::query_as::<_, Row>(&query)
                 .bind(tenant_id)
-                .bind(int_id)
                 .fetch_all(&self.pool)
                 .await?
-            }
-        } else if let Some(status_val) = status {
-            sqlx::query_as::<
-                _,
-                (
-                    String,
-                    String,
-                    chrono::DateTime<chrono::Utc>,
-                    Option<chrono::DateTime<chrono::Utc>>,
-                    chrono::DateTime<chrono::Utc>,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    String,
-                    Option<serde_json::Value>,
-                    bool,
-                ),
-            >(&query)
-            .bind(tenant_id)
-            .bind(status_val)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as::<
-                _,
-                (
-                    String,
-                    String,
-                    chrono::DateTime<chrono::Utc>,
-                    Option<chrono::DateTime<chrono::Utc>>,
-                    chrono::DateTime<chrono::Utc>,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                    String,
-                    Option<serde_json::Value>,
-                    bool,
-                ),
-            >(&query)
-            .bind(tenant_id)
-            .fetch_all(&self.pool)
-            .await?
         };
 
         let mut connections: Vec<ConnectionDto> = rows
@@ -381,6 +357,8 @@ impl ConnectionRepository {
                     status,
                     rate_limit_config,
                     is_default_file_storage,
+                    space_id,
+                    tags,
                 )| {
                     ConnectionDto {
                         id,
@@ -401,6 +379,9 @@ impl ConnectionRepository {
                         default_for: Vec::new(),
                         edit_projection: None,
                         grant_state: None,
+                        space_id,
+                        tags: parse_tags(tags),
+                        used_by: None,
                     }
                 },
             )
@@ -432,12 +413,14 @@ impl ConnectionRepository {
                 String,
                 Option<serde_json::Value>,
                 bool,
+                Option<String>,
+                serde_json::Value,
             ),
         >(
             r#"
             SELECT id, tenant_id, created_at, valid_until, updated_at, title,
                    connection_subtype, integration_id, status, rate_limit_config,
-                   is_default_file_storage
+                   is_default_file_storage, space_id, tags
             FROM connection_data_entity
             WHERE id = $1 AND tenant_id = $2
             "#,
@@ -460,6 +443,8 @@ impl ConnectionRepository {
                 status,
                 rate_limit_config,
                 is_default_file_storage,
+                space_id,
+                tags,
             )| {
                 ConnectionDto {
                     id,
@@ -480,6 +465,9 @@ impl ConnectionRepository {
                     default_for: Vec::new(),
                     edit_projection: None,
                     grant_state: None,
+                    space_id,
+                    tags: parse_tags(tags),
+                    used_by: None,
                 }
             },
         );
@@ -531,6 +519,14 @@ impl ConnectionRepository {
             updates.push(format!("is_default_file_storage = ${}", param_idx));
             param_idx += 1;
         }
+        if request.space_id.is_some() {
+            updates.push(format!("space_id = ${}", param_idx));
+            param_idx += 1;
+        }
+        if request.tags.is_some() {
+            updates.push(format!("tags = ${}", param_idx));
+            param_idx += 1;
+        }
 
         let version_parameter = param_idx;
         let version_clause = format!(" AND updated_at = ${version_parameter}");
@@ -577,6 +573,13 @@ impl ConnectionRepository {
         }
         if let Some(is_default) = request.is_default_file_storage {
             query = query.bind(is_default);
+        }
+        if let Some(ref space_id) = request.space_id {
+            query = query.bind(space_id);
+        }
+        if let Some(ref tags) = request.tags {
+            let tags_json = serde_json::to_value(tags).unwrap_or_else(|_| serde_json::json!([]));
+            query = query.bind(tags_json);
         }
         let parsed = chrono::DateTime::parse_from_rfc3339(expected_updated_at)
             .map_err(|error| sqlx::Error::Encode(error.into()))?
@@ -686,6 +689,8 @@ impl ConnectionRepository {
             String,
             Option<serde_json::Value>,
             bool,
+            Option<String>,
+            serde_json::Value,
         );
 
         // SECURITY: Explicitly exclude connection_parameters from SELECT
@@ -693,7 +698,7 @@ impl ConnectionRepository {
             r#"
             SELECT id, tenant_id, created_at, valid_until, updated_at, title,
                    connection_subtype, integration_id, status, rate_limit_config,
-                   is_default_file_storage
+                   is_default_file_storage, space_id, tags
             FROM connection_data_entity
             WHERE tenant_id = $1 AND integration_id = ANY($2)
             "#,
@@ -736,6 +741,8 @@ impl ConnectionRepository {
                     status,
                     rate_limit_config,
                     is_default_file_storage,
+                    space_id,
+                    tags,
                 )| {
                     ConnectionDto {
                         id,
@@ -756,6 +763,9 @@ impl ConnectionRepository {
                         default_for: Vec::new(),
                         edit_projection: None,
                         grant_state: None,
+                        space_id,
+                        tags: parse_tags(tags),
+                        used_by: None,
                     }
                 },
             )

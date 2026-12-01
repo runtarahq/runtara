@@ -240,8 +240,7 @@ mod probe {
                     )
                 }
                 Some("operation") => {
-                    let key =
-                        r#"runtara:v2:["agent","probe",[],[],["probe-agent","wait","step-1"]]"#;
+                    let key = r#"runtara:v2:["agent","probe",[],[],[[],"step-1"]]"#;
                     let (id, first) = runtara_workflow_sdk::enter_operation(key, 1, true)
                         .await
                         .map_err(|_| ())?;
@@ -284,8 +283,7 @@ mod probe {
                     let code = |error: runtara_workflow_sdk::Error| {
                         error.code().map(|code| code.as_str().to_string())
                     };
-                    let key =
-                        r#"runtara:v2:["agent","probe",[],[],["probe-agent","start","step-1"]]"#;
+                    let key = r#"runtara:v2:["agent","probe",[],[],[[],"step-1"]]"#;
                     let (op, _) = runtara_workflow_sdk::enter_operation(key, 1, false)
                         .await
                         .map_err(|_| ())?;
@@ -370,7 +368,7 @@ mod probe {
                 Some("wait") => {
                     // Wait for `data.children`; park until they finish, then
                     // complete with the settled read.
-                    let key = r#"runtara:v2:["wait-instances","probe",[],[],["wait-1"]]"#;
+                    let key = r#"runtara:v2:["wait-instances","probe",[],[],[[],"wait-1"]]"#;
                     let children: Vec<String> = data
                         .get("children")
                         .and_then(|children| serde_json::from_value(children.clone()).ok())
@@ -419,8 +417,8 @@ mod probe {
                     )
                 }
                 Some("state") => {
-                    let set_key = r#"runtara:v2:["state","probe",[],[],["set-1"]]"#;
-                    let read_key = r#"runtara:v2:["state-read","probe",[],[],["get-1"]]"#;
+                    let set_key = r#"runtara:v2:["state","probe",[],[],[[],"set-1"]]"#;
+                    let read_key = r#"runtara:v2:["state-read","probe",[],[],[[],"get-1"]]"#;
                     let mut patch = serde_json::Map::new();
                     patch.insert("stage".into(), json!("probed"));
                     runtara_workflow_sdk::set_state(set_key, &patch)

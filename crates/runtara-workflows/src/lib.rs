@@ -106,6 +106,13 @@ pub mod paths;
 /// Validation for editable workflow schema field rows.
 pub mod schema_fields_validation;
 
+/// Standalone Lisp workflow compilation against hierarchical agent directories.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_compile;
+
 /// Server-less child-workflow resolution for standalone compilation
 /// (the `runtara-compile` CLI).
 #[cfg(all(
@@ -146,7 +153,8 @@ pub use schema_fields_validation::{
 };
 pub use validation::{
     ChildValidationReport, ClosureChildGraph, ClosureValidationReport, ClosureValidationRequest,
-    MissingInputField, ValidationError, ValidationResult, validate_workflow,
+    LispClosureChild, LispClosureValidationInput, LispIssue, MissingInputField, ValidationError,
+    ValidationResult, validate_closure_request, validate_lisp_workflow_closure, validate_workflow,
     validate_workflow_closure, validate_workflow_with_children,
 };
 pub use workflow_features::{

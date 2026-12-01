@@ -141,7 +141,7 @@ PY
     for _ in {1..90}; do
         resp=$(curl -sS "${API}/workflows/instances/${instance}")
         RUN_STATUS=$(echo "${resp}" | jq -r '.data.status // .status // empty')
-        case "${RUN_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+        case "${RUN_STATUS}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     RUN_ERR=$(echo "${resp}" | jq -r '.data.error // .error // empty')
@@ -299,36 +299,25 @@ RESP=$(api_post /workflows/create '{"name":"qbo-named-endpoint-e2e","description
 WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -z "${WF_ID}" ] && { print_error "Workflow create failed: ${RESP}"; exit 1; }
 
-GRAPH=$(python3 - "${CONN_ID}" <<'PY'
-import json, sys
-conn = sys.argv[1]
-print(json.dumps({
-  "name": "qbo-named-endpoint-e2e",
-  "steps": {
-    "call": {
-      "stepType": "Agent", "id": "call", "agentId": "http", "capabilityId": "http-request",
-      "connectionId": conn,
-      "inputMapping": {
-        "url": {"valueType": "reference", "value": "data.url"},
-        "method": {"valueType": "immediate", "value": "GET"},
-        "connection_endpoint": {"valueType": "reference", "value": "data.endpoint"},
-      },
-    },
-    "finish": {"stepType": "Finish", "id": "finish",
-      "inputMapping": {"result": {"valueType": "reference", "value": "steps.call.outputs"}}},
-  },
-  "entryPoint": "call",
-  "executionPlan": [{"fromStep": "call", "toStep": "finish"}],
-  "variables": {},
-  "inputSchema": {
-    "url": {"type": "string", "required": True},
-    "endpoint": {"type": "string", "required": False},
-  },
-  "outputSchema": {},
-}))
-PY
+SOURCE=$(cat <<LISP
+(ns workflow.qbo-named-endpoint-e2e
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "qbo-named-endpoint-e2e"
+   :inputs {:url {:type :string :required true}
+            :endpoint {:type :string :required false}}})
+
+(defn run [data]
+  (let [call (http/http-request {:url (:url data)
+                                 :method "GET"
+                                 :connection_endpoint (:endpoint data)}
+                                {:connection "${CONN_ID}"})]
+    {:result call}))
+LISP
 )
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 if [ "$(echo "${RESP}" | jq -r '.success // false')" != "true" ]; then
     print_error "Update/validate failed — an http step must accept a quickbooks_online connection: ${RESP}"
     exit 1
@@ -373,7 +362,7 @@ assert_err_contains "PATH_OUTSIDE_BASE" \
 #-------------------------------------------------------------------------
 print_step "Case 3: undeclared selector → refused, with no fall-through..."
 run_case "https://qb.api.intuit.com/graphql" "graphqll"
-if [ "${RUN_STATUS}" = "completed" ]; then
+if [ "${RUN_STATUS}" = "finished" ]; then
     print_error "An undeclared endpoint name must not produce a successful run"
     exit 1
 fi

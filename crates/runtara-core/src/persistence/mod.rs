@@ -91,6 +91,85 @@ pub struct InstanceRecord {
     /// author's parent-close policy and the admission time. `None` for a
     /// top-level run.
     pub parent: Option<ParentLink>,
+    /// Timestamp of the most recent manual retry-from-step, if any.
+    pub retried_at: Option<DateTime<Utc>>,
+    /// 1-based step number requested on the most recent manual retry, if any.
+    pub retried_from_step: Option<i32>,
+}
+
+/// Archived execution attempt of one step, recorded before a manual
+/// retry-from-step truncates that step's prior `instance_events`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct StepAttemptRecord {
+    /// Instance ID owning the step attempt.
+    pub instance_id: String,
+    /// Root step identifier (`stepId`).
+    pub step_id: String,
+    /// Execution scope identifier, if scoped.
+    pub scope_id: Option<String>,
+    /// Parent scope identifier, if nested.
+    pub parent_scope_id: Option<String>,
+    /// Human-readable step name recorded on the debug event.
+    pub step_name: Option<String>,
+    /// Step kind / type string.
+    pub step_type: String,
+    /// 1-based attempt number for this step within the instance history.
+    pub attempt: i32,
+    /// Recorded status string (`finished`, `failed`, `running`, `waiting`, ...).
+    pub status: String,
+    /// UTC timestamp when the attempt started.
+    pub started_at: DateTime<Utc>,
+    /// UTC timestamp when the attempt completed or failed, if terminal.
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Measured execution duration in milliseconds, if terminal.
+    pub duration_ms: Option<i64>,
+    /// Time waited before the attempt resumed, if recorded.
+    pub waited_ms_before: Option<i64>,
+    /// Whether this attempt belonged to a manual retry.
+    pub manual: bool,
+    /// Error summary recorded when the attempt failed, if any.
+    pub error: Option<String>,
+}
+
+/// Scope-qualified step target for [`RetryTruncationPlan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryStepTarget {
+    /// Step ID (`"dup"`, `"split_1"`, ...).
+    pub step_id: String,
+    /// Enclosing `(step_type, step_id)` chain from outermost `Split`/`While` to
+    /// innermost for subgraph steps; empty for root steps.
+    pub loop_path: Vec<(String, String)>,
+}
+
+/// Truncation specification for [`Persistence::prepare_retry_from_step`].
+#[derive(Debug, Clone)]
+pub struct RetryTruncationPlan {
+    /// 1-based step number from which the run will re-execute.
+    pub from_step: i32,
+    /// Root step IDs at or after `from_step` whose checkpoints, debug events,
+    /// waits, and input requests must be archived and cleared (legacy fallback
+    /// when `target_step_scopes` is empty).
+    pub target_step_ids: Vec<String>,
+    /// Scope-qualified targets at or after `from_step`. When non-empty,
+    /// truncation disambiguates duplicate `step_id`s across root and
+    /// `Split`/`While` subgraphs by `(step_id, loop_path)`.
+    pub target_step_scopes: Vec<RetryStepTarget>,
+    /// Precomputed 64-char hex `operation_id`s for `SetState` steps in
+    /// `target_step_ids` whose `instance_state_writes` must be cleared.
+    pub state_operation_ids: Vec<String>,
+    /// Timestamp recorded on `instances.retried_at`.
+    pub retried_at: DateTime<Utc>,
+}
+
+/// Outcome returned by [`Persistence::prepare_retry_from_step`].
+#[derive(Debug, Clone)]
+pub struct RetryPrepareOutcome {
+    /// Most recent remaining checkpoint ID (for steps `< from_step`), if any.
+    pub checkpoint_id: Option<String>,
+    /// Timestamp recorded on `instances.retried_at`.
+    pub retried_at: DateTime<Utc>,
+    /// Number of prior step attempts archived into `instance_step_attempts`.
+    pub archived_attempts: usize,
 }
 
 /// Parent-close policies a child may carry, in the order the editor offers
@@ -1889,5 +1968,32 @@ pub trait Persistence: Send + Sync {
     ) -> Result<u64, CoreError> {
         // Default: no-op (no retention supported)
         Ok(0)
+    }
+
+    /// Atomically prepare a failed instance for manual retry from `plan.from_step`:
+    /// archive prior step records for `plan.target_step_ids` into
+    /// `instance_step_attempts`, truncate checkpoints/events/state writes/waits
+    /// belonging to `plan.target_step_ids`, and reset the instance to
+    /// `Suspended` with `WakeReason::ManualResume` and retry tracking columns.
+    async fn prepare_retry_from_step(
+        &self,
+        _tenant_id: &str,
+        instance_id: &str,
+        _plan: &RetryTruncationPlan,
+        _vocabulary: &EventVocabulary,
+    ) -> Result<RetryPrepareOutcome, CoreError> {
+        Err(CoreError::PersistenceError {
+            operation: "prepare_retry_from_step".into(),
+            details: format!("retry_from_step is not supported by this backend ({instance_id})"),
+        })
+    }
+
+    /// List archived step attempts recorded across retries for `instance_id`.
+    async fn list_step_attempts(
+        &self,
+        _tenant_id: &str,
+        _instance_id: &str,
+    ) -> Result<Vec<StepAttemptRecord>, CoreError> {
+        Ok(Vec::new())
     }
 }

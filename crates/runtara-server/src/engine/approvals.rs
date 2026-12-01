@@ -139,7 +139,7 @@ impl Approvals {
         version: i32,
     ) -> Result<Option<Source>, Failed> {
         let row = sqlx::query(
-            "SELECT definition, track_events FROM workflow_definitions \
+            "SELECT definition, lisp_source, track_events FROM workflow_definitions \
              WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL",
         )
         .bind(tenant_id)
@@ -148,11 +148,16 @@ impl Approvals {
         .fetch_optional(&self.server)
         .await
         .map_err(failed)?;
-        Ok(row.map(|row| Source {
-            checksum: crate::api::repositories::workflows::workflow_definition_checksum(
-                &row.get::<serde_json::Value, _>("definition"),
-            ),
-            track_events: row.get("track_events"),
+        Ok(row.map(|row| {
+            let definition: serde_json::Value = row.get("definition");
+            let lisp_source: Option<String> = row.get("lisp_source");
+            Source {
+                checksum: crate::api::repositories::workflows::workflow_source_checksum(
+                    &definition,
+                    lisp_source.as_deref(),
+                ),
+                track_events: row.get("track_events"),
+            }
         }))
     }
 

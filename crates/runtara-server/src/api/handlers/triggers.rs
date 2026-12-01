@@ -6,18 +6,209 @@ use axum::{
     Extension,
     extract::{Path, State},
     http::StatusCode,
-    response::Json,
+    response::{IntoResponse, Json, Response},
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::api::dto::common::ApiResponse;
 use crate::api::dto::triggers::*;
+use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::repositories::triggers::TriggerRepository;
+use crate::api::repositories::workflows::WorkflowRepository;
+use crate::api::services::spaces::SpaceService;
 use crate::api::services::triggers::{ServiceError, TriggerService};
+use crate::api::services::workflows::WorkflowService;
 use crate::auth::AuthContext;
+use crate::engine::Engine;
 use crate::middleware::tenant_auth::Source;
 use crate::product_events::{EventType, ProductEvent, ProductEventSink};
+
+fn normalize_app_key(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase().replace(['-', ' '], "_")
+}
+
+fn app_matches_connection_dto(app_name: &str, conn: &runtara_connections::ConnectionDto) -> bool {
+    let key = normalize_app_key(app_name);
+    if key.is_empty() {
+        return false;
+    }
+    if let Some(int_id) = conn.integration_id.as_deref() {
+        let int_key = normalize_app_key(int_id);
+        if int_key == key
+            || int_key.starts_with(&format!("{key}_"))
+            || key.starts_with(&format!("{int_key}_"))
+        {
+            return true;
+        }
+    }
+    normalize_app_key(&conn.title) == key
+}
+
+fn resolve_app_integration_id(app_name: &str) -> String {
+    let key = normalize_app_key(app_name);
+    for meta in runtara_agents::registry::get_all_connection_types() {
+        let id_key = normalize_app_key(meta.integration_id);
+        let disp_key = normalize_app_key(meta.display_name);
+        if id_key == key || disp_key == key || id_key.starts_with(&format!("{key}_")) {
+            return meta.integration_id.to_string();
+        }
+    }
+    key
+}
+
+fn default_pending_name(source: &str, app: Option<&str>) -> String {
+    match source {
+        "request" => "HTTP request start".to_string(),
+        "schedule" => "Scheduled start".to_string(),
+        "email" => "Email start".to_string(),
+        "app" => app
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|a| format!("{a} event"))
+            .unwrap_or_else(|| "App event".to_string()),
+        _ => "Start trigger".to_string(),
+    }
+}
+
+pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart {
+    let source = t
+        .start_source
+        .clone()
+        .unwrap_or_else(|| match t.trigger_type {
+            TriggerType::Http => "request".to_string(),
+            TriggerType::Cron => "schedule".to_string(),
+            TriggerType::Email => "email".to_string(),
+            TriggerType::Application => "app".to_string(),
+        });
+    let status = match t.sample_status.as_deref() {
+        None | Some("waiting") => "listening".to_string(),
+        Some(other) => other.to_string(),
+    };
+    let name = t
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_pending_name(&source, t.app.as_deref()));
+
+    let (heading, value, value_action, waiting_line, secondary_action) = match source.as_str() {
+        "request" => (
+            "Send a request to this URL".to_string(),
+            format!("/api/runtime/events/http/{}/run", t.id),
+            Some("copy".to_string()),
+            if status == "received" {
+                "Sample request received".to_string()
+            } else {
+                "Waiting for a request to arrive…".to_string()
+            },
+            if status == "received" {
+                None
+            } else {
+                Some("Send sample".to_string())
+            },
+        ),
+        "schedule" => (
+            "Runs on a schedule".to_string(),
+            "Every day at 09:00 UTC".to_string(),
+            Some("edit".to_string()),
+            if status == "received" {
+                "Sample schedule payload ready".to_string()
+            } else {
+                "Send a sample event to preview what runs".to_string()
+            },
+            if status == "received" {
+                None
+            } else {
+                Some("Send sample".to_string())
+            },
+        ),
+        "email" => (
+            "Send an email to this address".to_string(),
+            format!("start+{}@inbound.runtara.local", &t.id[..8.min(t.id.len())]),
+            Some("copy".to_string()),
+            if status == "received" {
+                "Sample email received".to_string()
+            } else {
+                "Waiting for an email to arrive…".to_string()
+            },
+            if status == "received" {
+                None
+            } else {
+                Some("Send sample".to_string())
+            },
+        ),
+        _ => {
+            let app_label = t.app.as_deref().unwrap_or("App");
+            (
+                format!("Listen for events from {app_label}"),
+                app_label.to_string(),
+                Some("connect".to_string()),
+                if status == "received" {
+                    format!("Sample event from {app_label} received")
+                } else {
+                    format!("Waiting for an event from {app_label}…")
+                },
+                if status == "received" {
+                    None
+                } else {
+                    Some("Send sample".to_string())
+                },
+            )
+        }
+    };
+
+    PendingStart {
+        id: t.id.clone(),
+        space_id: t.space_id.clone().unwrap_or_default(),
+        tags: t.tags.clone(),
+        source,
+        name,
+        app: t.app.clone(),
+        status,
+        payload: t.sample_payload.clone(),
+        received_via: t.received_via.clone(),
+        heading,
+        value,
+        value_action,
+        waiting_line,
+        secondary_action,
+        created_at: t.created_at,
+        updated_at: t.updated_at,
+    }
+}
+
+async fn ensure_app_stub_connection(
+    connections: &runtara_connections::ConnectionsFacade,
+    tenant_id: &str,
+    app_name: &str,
+    space_id: Option<String>,
+    tags: Vec<String>,
+) {
+    let existing = connections
+        .list_connections(tenant_id, None, None)
+        .await
+        .unwrap_or_default();
+    let integration_id = resolve_app_integration_id(app_name);
+    if existing.iter().any(|c| {
+        let same_space = match space_id.as_deref() {
+            Some(sid) => c.space_id.as_deref() == Some(sid),
+            None => true,
+        };
+        same_space
+            && (c.integration_id.as_deref() == Some(integration_id.as_str())
+                || app_matches_connection_dto(app_name, c))
+    }) {
+        return;
+    }
+    if let Err(err) = connections
+        .create_pending_confirmation_stub(tenant_id, &integration_id, app_name, space_id, tags)
+        .await
+    {
+        tracing::warn!(tenant = %tenant_id, app = %app_name, ?err, "failed to create pending confirmation stub connection");
+    }
+}
 
 /// Create a new invocation trigger
 #[utoipa::path(
@@ -38,54 +229,207 @@ pub async fn create_invocation_trigger(
     crate::middleware::tenant_auth::CallerId(user_id): crate::middleware::tenant_auth::CallerId,
     State(pool): State<PgPool>,
     State(connections): State<Arc<runtara_connections::ConnectionsFacade>>,
+    State(engine): State<Arc<dyn Engine>>,
     State(events): State<ProductEventSink>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
-    Json(request): Json<CreateInvocationTriggerRequest>,
+    Json(raw_body): Json<Value>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let repository = Arc::new(TriggerRepository::new(pool.clone()));
-    let service = TriggerService::new(repository);
+    if raw_body.get("workflow_id").is_some() {
+        let request: CreateInvocationTriggerRequest =
+            serde_json::from_value(raw_body).map_err(|err| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({
+                        "success": false,
+                        "error": "invalid_request",
+                        "code": "invalid_request",
+                        "message": format!("Invalid trigger request: {err}"),
+                        "data": Value::Null
+                    })),
+                )
+            })?;
+        let repository = Arc::new(TriggerRepository::new(pool.clone()));
+        let service = TriggerService::new(repository);
 
-    match service
-        .create_trigger(request, Some(&tenant_id), &user_id)
-        .await
-    {
-        Ok(trigger) => {
-            events.emit(
-                ProductEvent::from_auth(EventType::TriggerCreated, &ctx)
-                    .resource(trigger.id.as_str(), "trigger")
-                    .properties(json!({"trigger_type": &trigger.trigger_type}))
-                    .source(source),
-            );
-            keep_webhook_checks_current(&pool, &connections, &tenant_id).await;
+        return match service
+            .create_trigger(request, Some(&tenant_id), &user_id)
+            .await
+        {
+            Ok(trigger) => {
+                events.emit(
+                    ProductEvent::from_auth(EventType::TriggerCreated, &ctx)
+                        .resource(trigger.id.as_str(), "trigger")
+                        .properties(json!({"trigger_type": &trigger.trigger_type}))
+                        .source(source),
+                );
+                keep_webhook_checks_current(&pool, &connections, &tenant_id).await;
+                if let (Some(wf_id), Some(bus)) =
+                    (trigger.workflow_id.as_deref(), engine.live_bus())
+                {
+                    crate::api::services::live_events::publish_workflow_changed(
+                        &pool,
+                        engine.as_ref(),
+                        bus.as_ref(),
+                        &tenant_id,
+                        wf_id,
+                        None,
+                        &[],
+                        &[],
+                    )
+                    .await;
+                }
 
-            let trigger_response = trigger;
-
-            let response =
-                ApiResponse::success_with_message("Trigger created successfully", trigger_response);
-            Ok((
-                StatusCode::CREATED,
-                Json(serde_json::to_value(response).unwrap()),
-            ))
-        }
-        Err(ServiceError::ValidationError(msg)) => {
-            let error_response = json!({
-                "success": false,
-                "message": msg,
-                "data": Value::Null
-            });
-            Err((StatusCode::BAD_REQUEST, Json(error_response)))
-        }
-        Err(e) => {
-            eprintln!("Failed to create trigger: {:?}", e);
-            let error_response = json!({
-                "success": false,
-                "message": format!("Failed to create trigger: {}", e),
-                "data": Value::Null
-            });
-            Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)))
-        }
+                let response =
+                    ApiResponse::success_with_message("Trigger created successfully", trigger);
+                Ok((
+                    StatusCode::CREATED,
+                    Json(serde_json::to_value(response).unwrap()),
+                ))
+            }
+            Err(ServiceError::ValidationError(msg)) => {
+                let error_response = json!({
+                    "success": false,
+                    "error": "validation_error",
+                    "code": "validation_error",
+                    "message": msg,
+                    "data": Value::Null
+                });
+                Err((StatusCode::BAD_REQUEST, Json(error_response)))
+            }
+            Err(e) => {
+                eprintln!("Failed to create trigger: {:?}", e);
+                let error_response = json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": format!("Failed to create trigger: {}", e),
+                    "data": Value::Null
+                });
+                Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)))
+            }
+        };
     }
+
+    let issue: IssueStartRequest = serde_json::from_value(raw_body).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "invalid_request",
+                "code": "invalid_request",
+                "message": format!("Invalid start trigger request: {err}"),
+                "data": Value::Null
+            })),
+        )
+    })?;
+
+    let (trigger_type, default_cfg) = match issue.source.as_str() {
+        "request" => (TriggerType::Http, None),
+        "schedule" => (
+            TriggerType::Cron,
+            Some(json!({ "expression": "0 9 * * *", "timezone": "UTC" })),
+        ),
+        "email" => (TriggerType::Email, None),
+        "app" => (TriggerType::Application, None),
+        other => {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "success": false,
+                    "error": "invalid_source",
+                    "code": "invalid_source",
+                    "message": format!("Unknown trigger source '{other}'"),
+                    "data": Value::Null
+                })),
+            ));
+        }
+    };
+
+    let resolved_app = if issue.source == "app" {
+        Some(
+            issue
+                .app
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Stripe")
+                .to_string(),
+        )
+    } else {
+        issue
+            .app
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
+    let (resolved_space, resolved_tags) = space_service
+        .validate_space_and_tags(
+            &tenant_id,
+            issue.space_id.as_deref(),
+            issue.tags.as_deref(),
+            true,
+        )
+        .await
+        .map_err(|err| err.into_http_response())?;
+    let space_id = resolved_space.unwrap_or_default();
+
+    let repository = TriggerRepository::new(pool.clone());
+    let trigger = repository
+        .create_pending(
+            &tenant_id,
+            Some(&user_id),
+            &trigger_type,
+            default_cfg.as_ref(),
+            &space_id,
+            &resolved_tags,
+            issue.name.as_deref(),
+            resolved_app.as_deref(),
+            &issue.source,
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": format!("Failed to create trigger: {e}"),
+                    "data": Value::Null
+                })),
+            )
+        })?;
+
+    if issue.source == "app"
+        && let Some(app_name) = resolved_app.as_deref()
+    {
+        ensure_app_stub_connection(
+            &connections,
+            &tenant_id,
+            app_name,
+            Some(space_id.clone()),
+            resolved_tags.clone(),
+        )
+        .await;
+    }
+
+    events.emit(
+        ProductEvent::from_auth(EventType::TriggerCreated, &ctx)
+            .resource(trigger.id.as_str(), "trigger")
+            .properties(json!({"trigger_type": &trigger.trigger_type, "source": &issue.source}))
+            .source(source),
+    );
+
+    let pending = pending_start_from_trigger(&trigger);
+    let response = ApiResponse::success_with_message("Trigger created successfully", pending);
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(response).unwrap()),
+    ))
 }
 
 /// List all invocation triggers
@@ -118,6 +462,8 @@ pub async fn list_invocation_triggers(
             eprintln!("Failed to list triggers: {:?}", e);
             let error_response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to list triggers: {}", e),
                 "data": Value::Null
             });
@@ -151,16 +497,19 @@ pub async fn get_invocation_trigger(
 
     match service.get_trigger(&id, Some(&tenant_id)).await {
         Ok(Some(trigger)) => {
-            let trigger_response = trigger;
-            let response = ApiResponse::success(trigger_response);
-            Ok((
-                StatusCode::OK,
-                Json(serde_json::to_value(response).unwrap()),
-            ))
+            let response = if trigger.workflow_id.is_none() {
+                serde_json::to_value(ApiResponse::success(pending_start_from_trigger(&trigger)))
+                    .unwrap()
+            } else {
+                serde_json::to_value(ApiResponse::success(trigger)).unwrap()
+            };
+            Ok((StatusCode::OK, Json(response)))
         }
         Ok(None) => {
             let error_response = json!({
                 "success": false,
+                "error": "not_found",
+                "code": "not_found",
                 "message": "Trigger not found",
                 "data": Value::Null
             });
@@ -170,6 +519,8 @@ pub async fn get_invocation_trigger(
             eprintln!("Failed to get trigger: {:?}", e);
             let error_response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to get trigger: {}", e),
                 "data": Value::Null
             });
@@ -195,11 +546,13 @@ pub async fn get_invocation_trigger(
     ),
     tag = "Invocation Triggers"
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_invocation_trigger(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
     State(connections): State<Arc<runtara_connections::ConnectionsFacade>>,
+    State(engine): State<Arc<dyn Engine>>,
     Path(id): Path<String>,
     Json(request): Json<UpdateInvocationTriggerRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
@@ -223,18 +576,39 @@ pub async fn update_invocation_trigger(
     match service.update_trigger(&id, request, Some(&tenant_id)).await {
         Ok(Some(trigger)) => {
             keep_webhook_checks_current(&pool, &connections, &tenant_id).await;
-            let trigger_response = trigger;
-
-            let response =
-                ApiResponse::success_with_message("Trigger updated successfully", trigger_response);
-            Ok((
-                StatusCode::OK,
-                Json(serde_json::to_value(response).unwrap()),
-            ))
+            if let (Some(wf_id), Some(bus)) = (trigger.workflow_id.as_deref(), engine.live_bus()) {
+                crate::api::services::live_events::publish_workflow_changed(
+                    &pool,
+                    engine.as_ref(),
+                    bus.as_ref(),
+                    &tenant_id,
+                    wf_id,
+                    None,
+                    &[],
+                    &[],
+                )
+                .await;
+            }
+            let response = if trigger.workflow_id.is_none() {
+                serde_json::to_value(ApiResponse::success_with_message(
+                    "Trigger updated successfully",
+                    pending_start_from_trigger(&trigger),
+                ))
+                .unwrap()
+            } else {
+                serde_json::to_value(ApiResponse::success_with_message(
+                    "Trigger updated successfully",
+                    trigger,
+                ))
+                .unwrap()
+            };
+            Ok((StatusCode::OK, Json(response)))
         }
         Ok(None) => {
             let error_response = json!({
                 "success": false,
+                "error": "not_found",
+                "code": "not_found",
                 "message": "Trigger not found",
                 "data": Value::Null
             });
@@ -243,6 +617,8 @@ pub async fn update_invocation_trigger(
         Err(ServiceError::ValidationError(msg)) => {
             let error_response = json!({
                 "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
                 "message": msg,
                 "data": Value::Null
             });
@@ -252,6 +628,8 @@ pub async fn update_invocation_trigger(
             eprintln!("Failed to update trigger: {:?}", e);
             let error_response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to update trigger: {}", e),
                 "data": Value::Null
             });
@@ -268,19 +646,21 @@ pub async fn update_invocation_trigger(
         ("id" = String, Path, description = "Invocation trigger ID")
     ),
     responses(
-        (status = 200, description = "Trigger deleted successfully"),
+        (status = 204, description = "Trigger deleted successfully"),
         (status = 401, description = "Unauthorized"),
         (status = 404, description = "Invocation trigger not found"),
         (status = 500, description = "Internal server error")
     ),
     tag = "Invocation Triggers"
 )]
+#[allow(clippy::too_many_arguments)]
 pub async fn delete_invocation_trigger(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
     State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
     Path(id): Path<String>,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     let repository = Arc::new(TriggerRepository::new(pool.clone()));
 
     // Own-scoped authorization: a Member may delete only triggers they created.
@@ -296,20 +676,36 @@ pub async fn delete_invocation_trigger(
         return Err((StatusCode::FORBIDDEN, Json(denial.json_body())));
     }
 
+    let attached_wf_id = repository
+        .get_by_id(&id, Some(&tenant_id))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|t| t.workflow_id);
     let service = TriggerService::new(repository);
 
     match service.delete_trigger(&id, Some(&tenant_id)).await {
         Ok(true) => {
-            let response = json!({
-                "success": true,
-                "message": "Trigger deleted successfully",
-                "data": Value::Null
-            });
-            Ok((StatusCode::OK, Json(response)))
+            if let (Some(wf_id), Some(bus)) = (attached_wf_id.as_deref(), engine.live_bus()) {
+                crate::api::services::live_events::publish_workflow_changed(
+                    &pool,
+                    engine.as_ref(),
+                    bus.as_ref(),
+                    &tenant_id,
+                    wf_id,
+                    None,
+                    &[],
+                    &[],
+                )
+                .await;
+            }
+            Ok(StatusCode::NO_CONTENT.into_response())
         }
         Ok(false) => {
             let error_response = json!({
                 "success": false,
+                "error": "not_found",
+                "code": "not_found",
                 "message": "Trigger not found",
                 "data": Value::Null
             });
@@ -319,12 +715,400 @@ pub async fn delete_invocation_trigger(
             eprintln!("Failed to delete trigger: {:?}", e);
             let error_response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to delete trigger: {}", e),
                 "data": Value::Null
             });
             Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)))
         }
     }
+}
+
+/// Send a synthetic sample event for a pending trigger (`POST /api/runtime/triggers/{id}/sample`).
+#[utoipa::path(
+    post,
+    path = "/api/runtime/triggers/{id}/sample",
+    params(
+        ("id" = String, Path, description = "Invocation trigger ID")
+    ),
+    responses(
+        (status = 202, description = "Sample event recorded", body = ApiResponse<PendingStart>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Invocation trigger not found"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Invocation Triggers"
+)]
+pub async fn sample_invocation_trigger(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let repository = TriggerRepository::new(pool);
+    let Some(existing) = repository
+        .get_by_id(&id, Some(&tenant_id))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": e.to_string(),
+                })),
+            )
+        })?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Trigger not found"
+            })),
+        ));
+    };
+
+    let source = existing
+        .start_source
+        .as_deref()
+        .unwrap_or(match existing.trigger_type {
+            TriggerType::Http => "request",
+            TriggerType::Cron => "schedule",
+            TriggerType::Email => "email",
+            TriggerType::Application => "app",
+        });
+    let payload = match source {
+        "schedule" => json!({
+            "scheduledAt": chrono::Utc::now().to_rfc3339(),
+            "cron": "0 9 * * *",
+            "timezone": "UTC",
+        }),
+        "email" => json!({
+            "from": "customer@example.com",
+            "to": format!("start+{}@inbound.runtara.local", &existing.id[..8.min(existing.id.len())]),
+            "subject": "Sample inbound message",
+            "text": "Sample email body",
+        }),
+        "app" => {
+            let app_name = existing.app.as_deref().unwrap_or("App");
+            json!({
+                "app": app_name,
+                "event": "sample.event",
+                "data": {
+                    "id": format!("evt_{}", &existing.id[..8.min(existing.id.len())]),
+                    "createdAt": chrono::Utc::now().to_rfc3339(),
+                }
+            })
+        }
+        _ => json!({
+            "method": "POST",
+            "path": "/run",
+            "headers": {
+                "content-type": "application/json"
+            },
+            "body": {
+                "event": "sample.request",
+                "id": format!("req_{}", &existing.id[..8.min(existing.id.len())]),
+            }
+        }),
+    };
+
+    let updated = repository
+        .record_sample(&id, &tenant_id, &payload, "sample")
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": e.to_string(),
+                })),
+            )
+        })?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "success": false,
+                    "error": "not_found",
+                    "code": "not_found",
+                    "message": "Trigger not found"
+                })),
+            )
+        })?;
+
+    let pending = pending_start_from_trigger(&updated);
+    if let Some(bus) = engine.live_bus() {
+        crate::api::services::live_events::publish_start_received(
+            bus.as_ref(),
+            &tenant_id,
+            pending.clone(),
+        )
+        .await;
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::to_value(ApiResponse::success(pending)).unwrap()),
+    ))
+}
+
+/// Create a workflow from a received start trigger (`POST /api/runtime/triggers/{id}/workflow`).
+#[utoipa::path(
+    post,
+    path = "/api/runtime/triggers/{id}/workflow",
+    params(
+        ("id" = String, Path, description = "Invocation trigger ID")
+    ),
+    request_body = CreateWorkflowFromTriggerRequest,
+    responses(
+        (status = 201, description = "Workflow created from trigger", body = ApiResponse<WorkflowFromTriggerResponse>),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Invocation trigger not found"),
+        (status = 409, description = "Trigger has not received an event yet or is already attached"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Invocation Triggers"
+)]
+#[allow(clippy::too_many_arguments)]
+pub async fn create_workflow_from_trigger(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    crate::middleware::tenant_auth::CallerId(user_id): crate::middleware::tenant_auth::CallerId,
+    State(pool): State<PgPool>,
+    State(connections): State<Arc<runtara_connections::ConnectionsFacade>>,
+    State(engine): State<Arc<dyn Engine>>,
+    State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    State(events): State<ProductEventSink>,
+    Extension(ctx): Extension<AuthContext>,
+    Source(source): Source,
+    Path(id): Path<String>,
+    Json(req): Json<CreateWorkflowFromTriggerRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let trigger_repo = TriggerRepository::new(pool.clone());
+    let Some(trigger) = trigger_repo
+        .get_by_id(&id, Some(&tenant_id))
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": e.to_string(),
+                })),
+            )
+        })?
+    else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "Trigger not found"
+            })),
+        ));
+    };
+
+    if trigger.sample_status.as_deref() != Some("received") {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "not_received",
+                "code": "not_received",
+                "message": "Trigger has not received a sample or event yet"
+            })),
+        ));
+    }
+    if trigger.workflow_id.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "already_attached",
+                "code": "already_attached",
+                "message": "Trigger is already attached to a workflow"
+            })),
+        ));
+    }
+
+    let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
+    let (resolved_space, resolved_tags) = space_service
+        .validate_space_and_tags(
+            &tenant_id,
+            trigger.space_id.as_deref(),
+            Some(&trigger.tags),
+            true,
+        )
+        .await
+        .map_err(|err| err.into_http_response())?;
+
+    let wf_name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            trigger
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| match trigger.app.as_deref() {
+            Some(app) if !app.trim().is_empty() => format!("{app} workflow"),
+            _ => "Untitled workflow".to_string(),
+        });
+
+    let wf_repo = Arc::new(WorkflowRepository::new(pool.clone()));
+    let wf_service = WorkflowService::new(wf_repo, engine.clone(), agent_catalog);
+    let workflow_dto = wf_service
+        .create_workflow(
+            &tenant_id,
+            wf_name,
+            String::new(),
+            None,
+            None,
+            &user_id,
+            None,
+            None,
+            resolved_space.clone(),
+            resolved_tags.clone(),
+        )
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "success": false,
+                    "error": "workflow_create_failed",
+                    "code": "workflow_create_failed",
+                    "message": err.to_string(),
+                })),
+            )
+        })?;
+
+    let sample_run_id = uuid::Uuid::new_v4().to_string();
+    let sample_run_at = chrono::Utc::now().to_rfc3339();
+    trigger_repo
+        .attach_workflow(
+            &id,
+            &tenant_id,
+            &workflow_dto.id,
+            &sample_run_id,
+            &sample_run_at,
+            trigger.sample_payload.as_ref(),
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": e.to_string(),
+                })),
+            )
+        })?;
+
+    if trigger.start_source.as_deref() == Some("app")
+        && let Some(app_name) = trigger.app.as_deref()
+    {
+        ensure_app_stub_connection(
+            &connections,
+            &tenant_id,
+            app_name,
+            resolved_space.clone(),
+            resolved_tags.clone(),
+        )
+        .await;
+    }
+
+    events.emit(
+        ProductEvent::from_auth(EventType::WorkflowCreated, &ctx)
+            .resource(workflow_dto.id.as_str(), "workflow")
+            .source(source),
+    );
+    events.emit(
+        ProductEvent::from_auth(EventType::WorkflowVersionRegistered, &ctx)
+            .resource(workflow_dto.id.as_str(), "workflow")
+            .properties(json!({ "version": workflow_dto.last_version_number }))
+            .source(source),
+    );
+
+    let workflow_summary = match space_service
+        .get_workflow_summary(&tenant_id, engine.as_ref(), &workflow_dto.id)
+        .await
+    {
+        Ok(Some(summary)) => summary,
+        _ => crate::api::dto::spaces::WorkflowSummary {
+            id: workflow_dto.id.clone(),
+            name: workflow_dto.name.clone(),
+            space_id: resolved_space.unwrap_or_default(),
+            space_path: String::new(),
+            tags: resolved_tags,
+            shares: Vec::new(),
+            owner: None,
+            start: None,
+            step_count: 0,
+            needs_connection: None,
+            samples_received: 1,
+            last_run: None,
+            latest_failed_run_id: None,
+            status: crate::api::dto::spaces::StatusLabel {
+                tone: crate::api::dto::spaces::Tone::Muted,
+                text: "No steps yet".to_string(),
+            },
+            needs_attention: false,
+            runs_today: 0,
+            updated: chrono::Utc::now(),
+        },
+    };
+
+    let editor_url = format!("/workflows/{}", workflow_dto.id);
+    let _open = req.open;
+    if let Some(bus) = engine.live_bus() {
+        crate::api::services::live_events::publish_workflow_changed(
+            &pool,
+            engine.as_ref(),
+            bus.as_ref(),
+            &tenant_id,
+            &workflow_dto.id,
+            None,
+            &[],
+            &[],
+        )
+        .await;
+        crate::api::services::live_events::publish_sample_run_started(
+            &pool,
+            engine.as_ref(),
+            bus.as_ref(),
+            &tenant_id,
+            &workflow_summary,
+            &sample_run_id,
+        )
+        .await;
+    }
+    let resp = WorkflowFromTriggerResponse {
+        workflow: workflow_summary,
+        run_id: sample_run_id,
+        editor_url,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(ApiResponse::success(resp)).unwrap()),
+    ))
 }
 /// Writes what checking the tenant's triggers' webhooks needs, now that one
 /// was saved: so a trigger bound to a connection is checked by whatever
@@ -342,5 +1126,114 @@ async fn keep_webhook_checks_current(
     .await
     {
         tracing::warn!(tenant_id, %error, "What checks a trigger's webhook was not written");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_trigger(
+        trigger_type: TriggerType,
+        start_source: Option<&str>,
+        app: Option<&str>,
+        sample_status: Option<&str>,
+        received_via: Option<&str>,
+    ) -> InvocationTrigger {
+        let now = chrono::Utc::now();
+        InvocationTrigger {
+            id: "trig_test_01".to_string(),
+            workflow_id: None,
+            tenant_id: Some("acme".to_string()),
+            trigger_type,
+            active: true,
+            configuration: Some(json!({})),
+            last_run: None,
+            created_at: now,
+            updated_at: now,
+            remote_tenant_id: None,
+            single_instance: false,
+            space_id: Some("top".to_string()),
+            tags: vec![],
+            name: None,
+            app: app.map(str::to_owned),
+            start_source: start_source.map(str::to_owned),
+            sample_status: sample_status.map(str::to_owned),
+            sample_payload: sample_status.map(|_| json!({"ok": true})),
+            received_via: received_via.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn pending_start_shapes_request_schedule_email_and_app_variants() {
+        let req_pending = pending_start_from_trigger(&sample_trigger(
+            TriggerType::Http,
+            Some("request"),
+            None,
+            Some("listening"),
+            None,
+        ));
+        assert_eq!(req_pending.status, "listening");
+        assert_eq!(req_pending.value_action.as_deref(), Some("copy"));
+        assert!(
+            req_pending
+                .value
+                .contains("/api/runtime/events/http/trig_test_01/run")
+        );
+        assert!(req_pending.secondary_action.is_some());
+
+        // Legacy "waiting" or None must normalize to "listening".
+        let legacy_waiting = pending_start_from_trigger(&sample_trigger(
+            TriggerType::Http,
+            Some("request"),
+            None,
+            Some("waiting"),
+            None,
+        ));
+        assert_eq!(legacy_waiting.status, "listening");
+
+        let unset_status = pending_start_from_trigger(&sample_trigger(
+            TriggerType::Http,
+            Some("request"),
+            None,
+            None,
+            None,
+        ));
+        assert_eq!(unset_status.status, "listening");
+
+        let sched = pending_start_from_trigger(&sample_trigger(
+            TriggerType::Cron,
+            Some("schedule"),
+            None,
+            Some("received"),
+            Some("sample"),
+        ));
+        assert_eq!(sched.status, "received");
+        assert_eq!(sched.received_via.as_deref(), Some("sample"));
+        assert_eq!(sched.value_action.as_deref(), Some("edit"));
+        assert!(sched.payload.is_some());
+
+        let email = pending_start_from_trigger(&sample_trigger(
+            TriggerType::Email,
+            Some("email"),
+            None,
+            Some("listening"),
+            None,
+        ));
+        assert_eq!(email.status, "listening");
+        assert_eq!(email.value_action.as_deref(), Some("copy"));
+        assert!(email.value.contains("@inbound.runtara.local"));
+
+        let app = pending_start_from_trigger(&sample_trigger(
+            TriggerType::Application,
+            Some("app"),
+            Some("stripe"),
+            Some("listening"),
+            None,
+        ));
+        assert_eq!(app.status, "listening");
+        assert!(app.heading.contains("Stripe") || app.heading.contains("stripe"));
+        assert_eq!(app.value, "stripe");
+        assert_eq!(app.value_action.as_deref(), Some("connect"));
     }
 }

@@ -1,0 +1,19 @@
+;; Makes an outbound HTTP GET with the HTTP agent and returns the response
+;; status. Input: {}
+(ns workflow.example-api-call
+  (:require [runtara.core :as wf]
+            [http :as http]))
+
+(def config
+  {:name "Example: Public API call"
+   :description "Makes an outbound HTTP GET with the HTTP agent and returns the response status. Demonstrates an agent call to an external endpoint. Input: {}."
+   :outputs {:status {:type :integer}
+             :success {:type :boolean}}})
+
+(defn run [data]
+  (let [fetch (http/http-request {:method "GET"
+                                  :url "https://example.com"
+                                  :response_type "text"}
+                                 {:name "Fetch a URL"})]
+    {:status (:status_code fetch)
+     :success (:success fetch)}))

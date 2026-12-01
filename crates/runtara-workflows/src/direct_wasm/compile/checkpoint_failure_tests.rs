@@ -131,7 +131,7 @@ fn branch_graph() -> Value {
     let agent = graph["steps"]["fetch"].clone();
     graph["steps"].as_object_mut().unwrap().remove("fetch");
     graph["entryPoint"] = "seed".into();
-    graph["steps"]["seed"] = json!({"id":"seed","stepType":"Agent","agentId":"utils",
+    graph["steps"]["seed"] = json!({"id":"seed","stepType":"Agent","agentId":"testkit",
         "capabilityId":"return-input","durable":false,"maxRetries":0,"inputMapping":{"value":{"valueType":"immediate","value":true}}});
     for id in ["a", "b"] {
         graph["steps"][id] = agent.clone();

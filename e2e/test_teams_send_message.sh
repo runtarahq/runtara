@@ -286,37 +286,27 @@ RESP=$(api_post /workflows/create '{"name":"teams-send-e2e","description":"teams
 WF_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -z "${WF_ID}" ] && { print_error "Workflow create failed: ${RESP}"; exit 1; }
 
-GRAPH=$(python3 - "${CONN_ID}" <<'PY'
-import json, sys
-conn = sys.argv[1]
-print(json.dumps({
-  "name": "teams-send-e2e",
-  "steps": {
-    "send": {
-      "stepType": "Agent", "id": "send", "agentId": "teams", "capabilityId": "send-message",
-      "connectionId": conn,
-      "inputMapping": {
-        "target": {"valueType": "reference", "value": "data.target"},
-        "conversation_id": {"valueType": "reference", "value": "data.conversationId"},
-        "text": {"valueType": "reference", "value": "data.text"},
-      },
-    },
-    "finish": {"stepType": "Finish", "id": "finish",
-      "inputMapping": {"result": {"valueType": "reference", "value": "steps.send.outputs"}}},
-  },
-  "entryPoint": "send",
-  "executionPlan": [{"fromStep": "send", "toStep": "finish"}],
-  "variables": {},
-  "inputSchema": {
-    "target": {"type": "string", "required": True},
-    "conversationId": {"type": "string", "required": True},
-    "text": {"type": "string", "required": True},
-  },
-  "outputSchema": {},
-}))
-PY
+# The connection id is a UUID, so it goes into the source as it is.
+SOURCE=$(cat <<LISP
+(ns workflow.teams-send-e2e
+  (:require [runtara.core :as wf]
+            [teams :as teams]))
+
+(def config
+  {:name "teams-send-e2e"
+   :inputs {:target {:type :string :required true}
+            :conversationId {:type :string :required true}
+            :text {:type :string :required true}}})
+
+(defn run [data]
+  (let [send (teams/send-message {:target (:target data)
+                                  :conversation_id (:conversationId data)
+                                  :text (:text data)}
+                                 {:connection "${CONN_ID}"})]
+    {:result send}))
+LISP
 )
-RESP=$(api_post "/workflows/${WF_ID}/update" "{\"executionGraph\": ${GRAPH}}")
+RESP=$(api_post "/workflows/${WF_ID}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 if [ "$(echo "${RESP}" | jq -r '.success // false')" != "true" ]; then
     print_error "Update/validate failed: ${RESP}"; exit 1
 fi
@@ -346,7 +336,7 @@ PY
     for _ in {1..90}; do
         RUN_RESP=$(curl -sS "${API}/workflows/instances/${instance}")
         RUN_STATUS=$(echo "${RUN_RESP}" | jq -r '.data.status // .status // empty')
-        case "${RUN_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+        case "${RUN_STATUS}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
 }
@@ -356,7 +346,7 @@ print_step "Case 1: valid ref → send-message reaches the Bot Connector..."
 : > "${MOCK_RECORD}"
 REF_VALID=$(mint_ref "${CONN_ID}" "${MOCK_BASE}" "${CONV_ID}")
 run_workflow "${REF_VALID}" "${CONV_ID}"
-if [ "${RUN_STATUS}" != "completed" ]; then
+if [ "${RUN_STATUS}" != "finished" ]; then
     print_error "Expected completed, got '${RUN_STATUS}'"
     echo "${RUN_RESP}" | jq -r '.data.error // .error // empty'
     tail -60 "${TEST_LOG}"; exit 1
@@ -392,7 +382,7 @@ print_step "Case 2: ref bound to a different connection → proxy fail-closes...
 : > "${MOCK_RECORD}"
 REF_FOREIGN=$(mint_ref "some-other-connection" "${MOCK_BASE}" "${CONV_ID}")
 run_workflow "${REF_FOREIGN}" "${CONV_ID}"
-if [ "${RUN_STATUS}" = "completed" ]; then
+if [ "${RUN_STATUS}" = "finished" ]; then
     print_error "Foreign-connection ref must NOT succeed"; exit 1
 fi
 if [ -s "${MOCK_RECORD}" ]; then
@@ -405,7 +395,7 @@ print_step "Case 3: ref conversation id ≠ request path → proxy fail-closes..
 : > "${MOCK_RECORD}"
 REF_OTHERCONV=$(mint_ref "${CONN_ID}" "${MOCK_BASE}" "19:DIFFERENT@thread.tacv2")
 run_workflow "${REF_OTHERCONV}" "${CONV_ID}"
-if [ "${RUN_STATUS}" = "completed" ]; then
+if [ "${RUN_STATUS}" = "finished" ]; then
     print_error "Conversation-id mismatch must NOT succeed"; exit 1
 fi
 if [ -s "${MOCK_RECORD}" ]; then

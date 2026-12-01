@@ -23,10 +23,13 @@ pub fn execution_error_response(err: &ExecutionError) -> (StatusCode, Json<Value
     if let ExecutionError::EntitlementDenied(denial) = err {
         return (err.http_status(), Json(denial.json_body()));
     }
+    let code = err.code();
     (
         err.http_status(),
         Json(json!({
             "success": false,
+            "error": code,
+            "code": code,
             "message": format!("{}", err),
             "data": Value::Null,
         })),
@@ -48,8 +51,11 @@ pub fn execution_error_response_with(
     let mut body = if let ExecutionError::EntitlementDenied(denial) = err {
         denial.json_body()
     } else {
+        let code = err.code();
         json!({
             "success": false,
+            "error": code,
+            "code": code,
             "message": format!("{}", err),
             "data": Value::Null,
         })
@@ -99,6 +105,8 @@ mod tests {
             let (status, Json(body)) = execution_error_response(err);
             assert_eq!(status, *expected_status, "status mismatch for {:?}", err);
             assert_eq!(body["success"], false);
+            assert_eq!(body["error"], err.code());
+            assert_eq!(body["code"], err.code());
             assert_eq!(body["data"], Value::Null);
             assert_eq!(body["message"], format!("{}", err));
         }
@@ -112,6 +120,8 @@ mod tests {
 
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["success"], false);
+        assert_eq!(body["error"], "not_found");
+        assert_eq!(body["code"], "not_found");
         assert_eq!(body["instanceId"], "abc-123");
         assert_eq!(body["message"], "Not found: no instance");
     }

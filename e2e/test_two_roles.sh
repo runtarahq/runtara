@@ -353,8 +353,8 @@ all_complete() {
     for instance in "$@"; do
         for _ in $(seq 1 "$((seconds * 2))"); do
             status="$(instance_status "${instance}")"
-            [ "${status}" = "completed" ] && continue 2
-            [ "${status}" = "failed" ] || [ "${status}" = "cancelled" ] \
+            [ "${status}" = "finished" ] && continue 2
+            [ "${status}" = "failed" ] || [ "${status}" = "stopped" ] \
                 && { print_error "instance ${instance} ended ${status}"; exit 1; }
             sleep 0.5
         done
@@ -521,8 +521,8 @@ print_step "3. A workflow is made, compiled and run through the API..."
 RESP=$(api_post /workflows/create '{"name":"two roles e2e","description":"conditional"}')
 WORKFLOW=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WORKFLOW}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-GRAPH=$(cat "${PROJECT_ROOT}/examples/workflows/01-conditional.json")
-RESP=$(api_post "/workflows/${WORKFLOW}/update" "{\"executionGraph\": ${GRAPH}}")
+SOURCE=$(cat "${PROJECT_ROOT}/examples/workflows/01-conditional.rt")
+RESP=$(api_post "/workflows/${WORKFLOW}/update" "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 VERSION=$(curl -sS "${API}/workflows/${WORKFLOW}/versions" \
     | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
@@ -542,24 +542,21 @@ FIRST=$(execute); all_complete 120 "${FIRST}"
     || { print_error "a run's steps are not read through the API"; exit 1; }
 # Run and waited for: the answer is held until the run is over. The request
 # itself is the run's input, so this is a workflow that asks for none.
-ANSWER_GRAPH='{
-  "name": "Answer",
-  "steps": {
-    "finish": {
-      "stepType": "Finish", "id": "finish",
-      "inputMapping": { "answer": { "valueType": "immediate", "value": 42 } }
-    }
-  },
-  "entryPoint": "finish",
-  "executionPlan": [],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
+ANSWER_SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  {:answer 42})
+LISP
+)
 RESP=$(api_post /workflows/create '{"name":"two roles e2e answer","description":"answers 42"}')
 ANSWER=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${ANSWER}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${ANSWER}/update" "{\"executionGraph\": ${ANSWER_GRAPH}}")
+RESP=$(api_post "/workflows/${ANSWER}/update" "$(jq -nc --arg src "${ANSWER_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 ANSWER_VERSION=$(curl -sS "${API}/workflows/${ANSWER}/versions" \
     | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
@@ -624,9 +621,22 @@ kill "${STREAM_PID}" 2>/dev/null || true; wait "${STREAM_PID}" 2>/dev/null || tr
 # A run on an executor reads its conversation from the host: the call goes
 # back over the run channel to the engine, which finds the conversation from
 # the run and not from anything the run says.
-HISTORIAN_GRAPH='{"name":"Historian","entryPoint":"history","steps":{"history":{"id":"history","stepType":"Agent","agentId":"conversation","capabilityId":"history","maxRetries":0,"inputMapping":{}},"tell":{"id":"tell","stepType":"Agent","agentId":"conversation","capabilityId":"reply","maxRetries":0,"inputMapping":{"text":{"valueType":"immediate","value":"remembered"},"data":{"valueType":"reference","value":"steps.history.outputs.said"}}},"finish":{"id":"finish","stepType":"Finish","inputMapping":{}}},"executionPlan":[{"fromStep":"history","toStep":"tell"},{"fromStep":"tell","toStep":"finish"}],"variables":{},"inputSchema":{},"outputSchema":{}}'
+HISTORIAN_SOURCE=$(cat <<'LISP'
+(ns workflow.historian
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "Historian"})
+
+(defn run [data]
+  (let [history (conversation/history {} {:max-retries 0})
+        tell (conversation/reply {:text "remembered" :data (:said history)} {:max-retries 0})]
+    {}))
+LISP
+)
 HISTORIAN=$(api_post /workflows/create '{"name":"Historian","description":"two roles e2e"}' | jq -r '.data.id // empty')
-api_post "/workflows/${HISTORIAN}/update" "{\"executionGraph\": ${HISTORIAN_GRAPH}}" >/dev/null
+api_post "/workflows/${HISTORIAN}/update" "$(jq -nc --arg src "${HISTORIAN_SOURCE}" '{lispSource: $src}')" >/dev/null
 HISTORIAN_VERSION=$(curl -sS "${API}/workflows/${HISTORIAN}/versions" \
     | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${HISTORIAN}/versions/${HISTORIAN_VERSION}/compile" '{}' 900)
@@ -643,14 +653,25 @@ SAID=$(echo "${RESP}" | jq -c '[.data.turn.events[] | select(.kind == "reply")][
 # Saving a workflow validates it, on an executor too: the API asks the
 # engine, which places the validator. What the validator finds is what the
 # save is refused for.
-BROKEN_GRAPH=$(echo "${ANSWER_GRAPH}" | jq '.steps.call = {"stepType": "Agent", "id": "call",
-    "agentId": "an-agent-that-is-not-there", "capabilityId": "run", "inputMapping": {}}
-    | .entryPoint = "call" | .executionPlan = [{"fromStep": "call", "toStep": "finish"}]')
-RESP=$(api_post "/workflows/${ANSWER}/update" "{\"executionGraph\": ${BROKEN_GRAPH}}")
+BROKEN_SOURCE=$(cat <<'LISP'
+(ns workflow.answer
+  (:require [runtara.core :as wf]
+            [an-agent-that-is-not-there :as missing]))
+
+(def config
+  {:name "Answer"})
+
+(defn run [data]
+  (let [call (missing/run {})]
+    {:answer 42}))
+LISP
+)
+BROKEN=$(jq -nc --arg src "${BROKEN_SOURCE}" '{lispSource: $src}')
+RESP=$(api_post "/workflows/${ANSWER}/update" "${BROKEN}")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "false" ] \
     && echo "${RESP}" | grep -q "an-agent-that-is-not-there" \
     || { print_error "a workflow that does not validate was saved, or refused for something else: ${RESP}"; exit 1; }
-RESP=$(curl -sS --max-time 60 -X POST -H 'Content-Type: application/json' -d "${BROKEN_GRAPH}" \
+RESP=$(curl -sS --max-time 60 -X POST -H 'Content-Type: application/json' -d "${BROKEN}" \
     "${API}/workflows/graph/validate")
 echo "${RESP}" | grep -q "an-agent-that-is-not-there" \
     || { print_error "the validate route did not say what the validator found: ${RESP}"; exit 1; }
@@ -658,38 +679,47 @@ echo "${RESP}" | grep -q "an-agent-that-is-not-there" \
 # A workflow published as an agent is compiled on an executor too, and a
 # workflow that calls it is compiled with it: the compiler asks the engine
 # for the tenant's published agent as it asks for any component.
-CHILD_GRAPH='{
-  "name": "Shout Echo Child", "durable": false,
-  "steps": { "finish": { "stepType": "Finish", "id": "finish", "inputMapping": {
-      "echoed": { "valueType": "reference", "value": "data.text" },
-      "marker": { "valueType": "immediate", "value": "from-child" } } } },
-  "entryPoint": "finish", "executionPlan": [], "variables": {},
-  "inputSchema": { "text": { "type": "string", "required": true } }, "outputSchema": {}
-}'
+CHILD_SOURCE=$(cat <<'LISP'
+(ns workflow.shout-echo
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Shout Echo Child"
+   :durable false
+   :inputs {:text {:type :string :required true}}})
+
+(defn run [data]
+  {:echoed (:text data)
+   :marker "from-child"})
+LISP
+)
 RESP=$(api_post /workflows/create '{"name":"Shout Echo Child","description":"published as an agent","slug":"shout-echo"}')
 CHILD=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${CHILD}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${CHILD}/update" "{\"executionGraph\": ${CHILD_GRAPH}}")
+RESP=$(api_post "/workflows/${CHILD}/update" "$(jq -nc --arg src "${CHILD_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 RESP=$(curl -sS --max-time 900 -X POST -H 'Content-Type: application/json' "${API}/workflows/${CHILD}/publish-agent")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] && [ "$(echo "${RESP}" | jq -r '.data.agentId')" = "shout-echo" ] \
     || { print_error "a workflow was not published as an agent through an executor: ${RESP}"; exit 1; }
-PARENT_GRAPH='{
-  "name": "Parent Of Shout Echo",
-  "steps": {
-    "call": { "stepType": "Agent", "id": "call", "agentId": "shout-echo", "capabilityId": "run",
-              "inputMapping": { "text": { "valueType": "reference", "value": "data.msg" } } },
-    "finish": { "stepType": "Finish", "id": "finish", "inputMapping": {
-        "childEcho": { "valueType": "reference", "value": "steps.call.outputs.echoed" },
-        "childMarker": { "valueType": "reference", "value": "steps.call.outputs.marker" } } }
-  },
-  "entryPoint": "call", "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {}, "inputSchema": { "msg": { "type": "string", "required": true } }, "outputSchema": {}
-}'
+PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.parent-of-shout-echo
+  (:require [runtara.core :as wf]
+            [shout-echo :as shout-echo]))
+
+(def config
+  {:name "Parent Of Shout Echo"
+   :inputs {:msg {:type :string :required true}}})
+
+(defn run [data]
+  (let [call (shout-echo/run {:text (:msg data)})]
+    {:childEcho (:echoed call)
+     :childMarker (:marker call)}))
+LISP
+)
 RESP=$(api_post /workflows/create '{"name":"Parent Of Shout Echo","description":"calls a published agent"}')
 PARENT=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${PARENT}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${PARENT}/update" "{\"executionGraph\": ${PARENT_GRAPH}}")
+RESP=$(api_post "/workflows/${PARENT}/update" "$(jq -nc --arg src "${PARENT_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 PARENT_VERSION=$(curl -sS "${API}/workflows/${PARENT}/versions" \
     | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
@@ -706,12 +736,12 @@ echo "${RESP}" | jq -e '[.. | objects | select(.childEcho? == "hello-live" and .
 # A test of one capability runs an agent's code with input its caller wrote.
 # With executors it is run on one, as a guest with no run behind it.
 RESP=$(curl -sS --max-time 180 -X POST -H 'Content-Type: application/json' \
-    -d '{"input": {"value": {"seven": 7}}}' "${API}/agents/utils/capabilities/return-input/test")
+    -d '{"input": {"value": {"seven": 7}}}' "${API}/agents/testkit/capabilities/return-input/test")
 echo "${RESP}" | jq -e '.success == true and .output == {"seven": 7} and .engine == "executor"' >/dev/null \
     || { print_error "a capability was not tested on an executor: ${RESP}"; exit 1; }
 RUNS_BEFORE=$(runs_known)
 RESP=$(curl -sS --max-time 180 -X POST -H 'Content-Type: application/json' \
-    -d '{"input": {"value": 1}}' "${API}/agents/utils/capabilities/return-input/test")
+    -d '{"input": {"value": 1}}' "${API}/agents/testkit/capabilities/return-input/test")
 [ "$(runs_known)" = "${RUNS_BEFORE}" ] \
     || { print_error "a test of a capability left a run behind it"; exit 1; }
 # The agents the API describes are the ones the engine runs.
@@ -763,16 +793,24 @@ MODEL=$(echo "${RESP}" | jq -r '.connection_id // .connectionId // empty')
 RESP=$(api_post /workflows/create '{"name":"Streamed Answer","description":"an AI Agent step that streams"}')
 STORY=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${STORY}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-RESP=$(api_post "/workflows/${STORY}/update" "{\"executionGraph\": $(jq -nc --arg conn "${MODEL}" '{
-    name: "Streamed Answer", entryPoint: "answer",
-    steps: {
-        answer: { id: "answer", name: "Answer", stepType: "AiAgent", connectionId: $conn, config: {
-            systemPrompt: { valueType: "immediate", value: "Tell a story." },
-            userPrompt: { valueType: "reference", value: "data.message" } } },
-        finish: { id: "finish", stepType: "Finish", inputMapping: {
-            response: { valueType: "reference", value: "steps.answer.outputs.response" } } } },
-    executionPlan: [ { fromStep: "answer", toStep: "finish", label: "next" } ],
-    variables: {}, inputSchema: { message: { type: "string" } }, outputSchema: {} }')}")
+STORY_SOURCE=$(cat <<LISP
+(ns workflow.streamed-answer
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Streamed Answer"
+   :inputs {:message {:type :string}}})
+
+(defn run [data]
+  (let [answer (wf/ai-agent {:id "answer"
+                             :name "Answer"
+                             :connection "${MODEL}"
+                             :system "Tell a story."
+                             :user (:message data)})]
+    {:response (:response answer)}))
+LISP
+)
+RESP=$(api_post "/workflows/${STORY}/update" "$(jq -nc --arg src "${STORY_SOURCE}" '{lispSource: $src}')")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
 STORY_VERSION=$(curl -sS "${API}/workflows/${STORY}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
 RESP=$(api_post "/workflows/${STORY}/versions/${STORY_VERSION}/compile" '{}' 900)

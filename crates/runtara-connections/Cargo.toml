@@ -80,6 +80,7 @@ opentelemetry = { version = "0.32", features = ["metrics"] }
 # Connection type metadata
 runtara-dsl = { path = "../runtara-dsl" }
 runtara-agents = { path = "../runtara-agents", default-features = false }
+runtara-tenant-scope = { path = "../runtara-tenant-scope" }
 
 # OpenAPI (optional)
 utoipa = { version = "5", optional = true }

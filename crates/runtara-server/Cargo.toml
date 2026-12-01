@@ -38,6 +38,11 @@ valkey-integration-tests = []
 valkey-tls-integration-tests = ["valkey-integration-tests"]
 
 [[test]]
+name = "lisp_source_gate"
+path = "tests/lisp_source_gate.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
 name = "audit_events"
 path = "tests/audit_events.rs"
 required-features = ["db-integration-tests"]
@@ -70,6 +75,11 @@ required-features = ["db-integration-tests"]
 [[test]]
 name = "workflow_trigger_cleanup"
 path = "tests/workflow_trigger_cleanup.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "workspace_spaces_onboarding"
+path = "tests/workspace_spaces_onboarding.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
@@ -239,7 +249,7 @@ sqlx = { version = "0.8.6", features = [
 # HTTP/API
 axum = { version = "0.8", features = ["multipart"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["cors", "trace", "sensitive-headers"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "sensitive-headers", "fs"] }
 http-body-util = "0.1"
 bytes = "1"
 utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
@@ -256,6 +266,8 @@ serde_json = { workspace = true }
 
 # Utilities
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 regex = "1.11"
 num_cpus = "1.16"
@@ -291,6 +303,8 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 hex = "0.4"
 rand = "0.8"
+# Unified diffs of workflow sources (MIT/Apache-2.0).
+similar = "2"
 url = "2"
 urlencoding = "2"
 

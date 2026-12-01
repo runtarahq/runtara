@@ -163,6 +163,40 @@ pub fn validate_workflow_closure(
     validated.unwrap_or_else(refused)
 }
 
+/// Validates the Lisp closure of `root_source`, as
+/// [`runtara_workflows::validate_lisp_workflow_closure`] does: in the sandbox
+/// when one is configured.
+pub fn validate_lisp_workflow_closure(
+    root_workflow_id: &str,
+    root_source: &str,
+    catalog: &AgentCatalog,
+    children: &[runtara_workflows::LispClosureChild],
+) -> ClosureValidationReport {
+    let Some(sandbox) = sandbox() else {
+        return runtara_workflows::validate_lisp_workflow_closure(
+            root_workflow_id,
+            root_source,
+            catalog,
+            children,
+        );
+    };
+    let req = ClosureValidationRequest {
+        root_workflow_id: root_workflow_id.to_owned(),
+        root: ExecutionGraph::default(),
+        catalog: catalog.clone(),
+        children: Vec::new(),
+        lisp: Some(runtara_workflows::LispClosureValidationInput {
+            root_source: root_source.to_owned(),
+            children: children.to_vec(),
+        }),
+    };
+    let validated = match sandbox {
+        Ok(sandbox) => in_sandbox_request(sandbox, &req),
+        Err(error) => Err(format!("the validator is not available: {error}")),
+    };
+    validated.unwrap_or_else(refused)
+}
+
 fn in_sandbox(
     sandbox: &'static Sandbox,
     root_workflow_id: &str,
@@ -170,13 +204,21 @@ fn in_sandbox(
     catalog: &AgentCatalog,
     children: &[ClosureChildGraph],
 ) -> Result<ClosureValidationReport, String> {
-    let request = serde_json::to_vec(&ClosureValidationRequest {
+    let req = ClosureValidationRequest {
         root_workflow_id: root_workflow_id.to_owned(),
         root: root.clone(),
         catalog: catalog.clone(),
         children: children.to_vec(),
-    })
-    .map_err(|error| error.to_string())?;
+        lisp: None,
+    };
+    in_sandbox_request(sandbox, &req)
+}
+
+fn in_sandbox_request(
+    sandbox: &'static Sandbox,
+    req: &ClosureValidationRequest,
+) -> Result<ClosureValidationReport, String> {
+    let request = serde_json::to_vec(req).map_err(|error| error.to_string())?;
     let run = || {
         let _turn = Turn::take();
         // A thread of its own: WASI's synchronous calls run their own

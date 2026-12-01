@@ -29,12 +29,13 @@ use super::abi::{
 use super::core_imports::{
     DirectCoreFunctionIndices, DirectCoreImportIndices, agent_import_for, import_core_function,
 };
+#[cfg(test)]
+use super::direct_run_plan;
 use super::dispatcher::emit_run_plan_mapping;
 use super::mapping::emit_build_source;
 use super::{
     DIRECT_EMPTY_STEPS_CONTEXT, DirectCompileError, DirectCoreStaticData, DirectDataSegment,
     DirectRunPlan, DirectWorkflowManifest, WASM_PAGE_SIZE, direct_core_variables_json,
-    direct_run_plan,
 };
 
 #[derive(Debug, Clone)]
@@ -67,13 +68,37 @@ impl DirectCoreConfig {
             .map(|config| config.with_abi(crate::direct_wasm::component::WorkflowRole::default()))
     }
 
+    #[cfg(test)]
     pub(super) fn new_with_workflow_id(
         manifest: &DirectWorkflowManifest,
         manifest_json: &[u8],
         track_events: bool,
         workflow_id: &str,
     ) -> Result<Self, DirectCompileError> {
-        Self::new_inner(manifest, manifest_json, track_events, Some(workflow_id))
+        let run_plan = direct_run_plan(manifest)?;
+        Self::new_inner_with_plan(
+            manifest,
+            manifest_json,
+            run_plan,
+            track_events,
+            Some(workflow_id),
+        )
+    }
+
+    pub(super) fn new_with_run_plan(
+        manifest: &DirectWorkflowManifest,
+        manifest_json: &[u8],
+        run_plan: DirectRunPlan,
+        track_events: bool,
+        workflow_id: &str,
+    ) -> Result<Self, DirectCompileError> {
+        Self::new_inner_with_plan(
+            manifest,
+            manifest_json,
+            run_plan,
+            track_events,
+            Some(workflow_id),
+        )
     }
 
     /// Override the export shape.
@@ -88,15 +113,26 @@ impl DirectCoreConfig {
         self
     }
 
+    #[cfg(test)]
     fn new_inner(
         manifest: &DirectWorkflowManifest,
         manifest_json: &[u8],
         track_events: bool,
         workflow_id: Option<&str>,
     ) -> Result<Self, DirectCompileError> {
+        let run_plan = direct_run_plan(manifest)?;
+        Self::new_inner_with_plan(manifest, manifest_json, run_plan, track_events, workflow_id)
+    }
+
+    fn new_inner_with_plan(
+        manifest: &DirectWorkflowManifest,
+        manifest_json: &[u8],
+        run_plan: DirectRunPlan,
+        track_events: bool,
+        workflow_id: Option<&str>,
+    ) -> Result<Self, DirectCompileError> {
         let variables_json =
             direct_core_variables_json(&manifest.graph.variables, workflow_id, manifest.version)?;
-        let run_plan = direct_run_plan(manifest)?;
         let static_data = DirectCoreStaticData::new_with_child_workflows(
             &manifest.graph,
             &manifest.child_workflows,

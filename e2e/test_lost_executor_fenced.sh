@@ -9,8 +9,9 @@
 #      result is checkpointed) starts on launch 1.
 #   2. LOSE — 2.5 s in, launch 1 is reported lost. Recovery suspends the run,
 #      which revokes its root lease, and relaunches it (launch 2, next epoch).
-#   3. FENCE — launch 1's guest finishes its delay and writes its checkpoint:
-#      the store refuses it (superseded) and the guest is stopped.
+#   3. FENCE — launch 1's guest is stopped: its lease check finds the run is
+#      no longer its own, or, failing that, its next checkpoint write is
+#      refused (superseded).
 #   4. ONCE — launch 2 replays the checkpointed steps and completes; the run
 #      has one outcome, from launch 2.
 #
@@ -88,14 +89,14 @@ api_post() {
         ${2:+-d "$2"} "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" src="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"lost executor e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(jq -nc --arg src "${src}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -179,19 +180,26 @@ echo "  Server up (PID ${SERVER_PID})"
 
 #-------------------------------------------------------------------------
 print_step "1. Run six 1 s steps; launch 1 is lost 2.5 s in..."
-DELAY='{ "stepType": "Agent", "agentId": "utils", "capabilityId": "delay-in-ms", "maxRetries": 0,
-  "inputMapping": { "delay_value": { "valueType": "immediate", "value": 1000 } } }'
-GRAPH=$(jq -n --argjson d "${DELAY}" '{
-  name: "Six Delays", durable: true,
-  steps: ({finish: {stepType: "Finish", id: "finish",
-             inputMapping: {last: {valueType: "reference", value: "steps.d6.outputs"}}}}
-          + ([range(1;7)] | map({key: "d\(.)", value: ($d + {id: "d\(.)"})}) | from_entries)),
-  entryPoint: "d1",
-  executionPlan: (([range(1;6)] | map({fromStep: "d\(.)", toStep: "d\(. + 1)"}))
-                  + [{fromStep: "d6", toStep: "finish"}]),
-  variables: {}, inputSchema: {}, outputSchema: {}
-}')
-WF_ID=$(create_and_compile "Six Delays" "${GRAPH}")
+SOURCE=$(cat <<'LISP'
+(ns workflow.six-delays
+  (:require [runtara.core :as wf]
+            [testkit :as testkit]))
+
+(def config
+  {:name "Six Delays"
+   :durable true})
+
+(defn run [data]
+  (let [d1 (testkit/delay-in-ms {:delay_value 1000} {:max-retries 0})
+        d2 (testkit/delay-in-ms {:delay_value 1000} {:max-retries 0})
+        d3 (testkit/delay-in-ms {:delay_value 1000} {:max-retries 0})
+        d4 (testkit/delay-in-ms {:delay_value 1000} {:max-retries 0})
+        d5 (testkit/delay-in-ms {:delay_value 1000} {:max-retries 0})
+        d6 (testkit/delay-in-ms {:delay_value 1000} {:max-retries 0})]
+    {:last d6}))
+LISP
+)
+WF_ID=$(create_and_compile "Six Delays" "${SOURCE}")
 RESP=$(api_post "/workflows/${WF_ID}/execute" '{"inputs": {"data": {}}}')
 INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${INSTANCE}" ] || { print_error "execute failed: ${RESP}"; exit 1; }
@@ -200,7 +208,7 @@ STARTED=$(date +%s)
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${INSTANCE}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|crashed|stopped|cancelled) break ;; esac
+    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 ELAPSED=$(( $(date +%s) - STARTED ))
@@ -219,13 +227,16 @@ echo "  launch 1 lost, handed to recovery, relaunched (${LAUNCHES} launches) ✓
 
 #-------------------------------------------------------------------------
 print_step "3. Launch 1's next write was fenced..."
-grep -q "Execution superseded; stopping the guest" "${TEST_LOG}" \
-    || { print_error "the lost executor's write was not refused"; tail -60 "${TEST_LOG}"; exit 1; }
+# Launch 1 is fenced either when its next durable write is refused, or
+# earlier, when its lease check finds the run is no longer its own (both set
+# the runtime host's `superseded` and stop the guest; runtime_host.rs).
+grep -qE "Execution superseded; stopping the guest|Execution no longer holds the run" "${TEST_LOG}" \
+    || { print_error "the lost executor was not fenced"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "  its checkpoint was refused (superseded) and its guest stopped ✓"
 
 #-------------------------------------------------------------------------
 print_step "4. The run finished once..."
-[ "${STATUS}" = "completed" ] \
+[ "${STATUS}" = "finished" ] \
     || { print_error "the run ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "${RESP}" | jq -e '.data.outputs.last == 1000' >/dev/null \
     || { print_error "unexpected outputs: $(echo "${RESP}" | jq -c '.data.outputs')"; exit 1; }

@@ -28,7 +28,7 @@ pub(super) fn random_chain(count: usize, durable: bool) -> Value {
         let id = format!("r{i}");
         steps.insert(
             id.clone(),
-            json!({"stepType":"Agent","id":id,"agentId":"utils",
+            json!({"stepType":"Agent","id":id,"agentId":"testkit",
             "capabilityId":"random-double","inputMapping":{},"maxRetries":0}),
         );
         outputs.insert(id.clone(), reference(&format!("steps.{id}.outputs")));
@@ -193,7 +193,7 @@ async fn run(
 fn workflow_performance_baseline() {
     assert!(!cfg!(debug_assertions), "benchmark requires --release");
     let components = shared_components_dir();
-    let dependency_hashes: Vec<_> = ["runtara_agent_utils.wasm", "runtara_workflow_stdlib.wasm"]
+    let dependency_hashes: Vec<_> = ["runtara_agent_testkit.wasm", "runtara_workflow_stdlib.wasm"]
         .into_iter()
         .map(|name| {
             let bytes = fs::read(components.join(name)).unwrap();

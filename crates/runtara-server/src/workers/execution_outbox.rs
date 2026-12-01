@@ -421,6 +421,7 @@ pub struct ExecutionOutbox {
     policy: ExecutionOutboxPolicy,
     /// Signalled after each new request commits; see [`process_relay_wake`].
     relay_wake: Arc<Notify>,
+    live_bus: Option<Arc<crate::valkey::live_bus::LiveEventBus>>,
 }
 
 impl ExecutionOutbox {
@@ -433,7 +434,13 @@ impl ExecutionOutbox {
             pool,
             policy,
             relay_wake: process_relay_wake(),
+            live_bus: None,
         }
+    }
+
+    pub fn with_live_bus(mut self, bus: Arc<crate::valkey::live_bus::LiveEventBus>) -> Self {
+        self.live_bus = Some(bus);
+        self
     }
 
     /// This outbox with its own relay wake-up instead of the process's, so
@@ -479,6 +486,37 @@ impl ExecutionOutbox {
         .bind(instance_id)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// Batch-fetch normalized `startedBy` labels from `execution_requests.trigger_event`
+    /// for a set of instance IDs.
+    pub async fn request_sources_for_instances(
+        &self,
+        tenant_id: &str,
+        instance_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>, ExecutionOutboxError> {
+        if instance_ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let rows: Vec<(String, Value, Option<String>)> = sqlx::query_as(
+            "SELECT instance_id, trigger_event, parent_instance_id \
+             FROM execution_requests \
+             WHERE tenant_id = $1 AND instance_id = ANY($2)",
+        )
+        .bind(tenant_id)
+        .bind(instance_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(iid, trigger_event, parent_id)| {
+                let started_by = crate::workers::runtara_dto::started_by_from_trigger_event(
+                    &trigger_event,
+                    parent_id.as_deref(),
+                );
+                (iid, started_by)
+            })
+            .collect())
     }
 
     pub async fn find_by_idempotency(
@@ -1756,26 +1794,71 @@ impl ExecutionOutbox {
         .fetch_all(&mut *tx)
         .await?;
 
+        struct ExpiredRunEvent {
+            tenant_id: String,
+            instance_id: String,
+            workflow_id: String,
+            reason: String,
+            run_label: Option<String>,
+            created_at: DateTime<Utc>,
+        }
+
+        type ExpiredRequestRow = (String, String, String, Option<String>, DateTime<Utc>);
+
+        let mut expired_events: Vec<ExpiredRunEvent> = Vec::new();
         let mut released_tenants: Vec<String> = Vec::new();
         for (request_id, reason) in &request_ids {
             let reason = reason
                 .as_deref()
                 .unwrap_or("execution_outbox_deadline_exceeded");
-            sqlx::query(&format!(
+            let updated_req: Option<ExpiredRequestRow> = sqlx::query_as(&format!(
                 "UPDATE execution_requests \
-                     SET state = 'expired', terminal_reason = $2, {}, updated_at = NOW() \
-                     WHERE request_id = $1 AND state IN ('queued', 'delivered', 'launching')",
+                         SET state = 'expired', terminal_reason = $2, {}, updated_at = NOW() \
+                         WHERE request_id = $1 AND state IN ('queued', 'delivered', 'launching') \
+                         RETURNING tenant_id, instance_id, workflow_id, run_label, created_at",
                 child_outcome_set("$2")
             ))
             .bind(request_id)
             .bind(reason)
-            .execute(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await?;
+            if let Some((tenant_id, instance_id, workflow_id, run_label, created_at)) = updated_req
+            {
+                expired_events.push(ExpiredRunEvent {
+                    tenant_id,
+                    instance_id,
+                    workflow_id,
+                    reason: reason.to_string(),
+                    run_label,
+                    created_at,
+                });
+            }
             released_tenants.extend(release_admission_in_tx(&mut tx, *request_id, reason).await?);
         }
 
         tx.commit().await?;
         release_valkey_admission(released_tenants).await;
+        if let Some(bus) = &self.live_bus {
+            for ev in expired_events {
+                let pool = self.pool.clone();
+                let bus = bus.clone();
+                let tenant_for_scope = ev.tenant_id.clone();
+                scoped(tenant_for_scope, async move {
+                    crate::api::services::live_events::publish_outbox_run_expired(
+                        &pool,
+                        bus.as_ref(),
+                        &ev.tenant_id,
+                        &ev.instance_id,
+                        &ev.workflow_id,
+                        &ev.reason,
+                        ev.run_label,
+                        ev.created_at,
+                    )
+                    .await;
+                })
+                .await;
+            }
+        }
         Ok(request_ids.len())
     }
 
@@ -2090,6 +2173,7 @@ pub struct ExecutionAdmissionReconciler {
     outbox: ExecutionOutbox,
     runtime_client: Arc<RuntimeClient>,
     config: ExecutionAdmissionReconcilerConfig,
+    live_bus: Option<Arc<crate::valkey::live_bus::LiveEventBus>>,
 }
 
 /// Environment-to-server bridge for the durable launch lifecycle.
@@ -2098,14 +2182,33 @@ pub struct ExecutionAdmissionReconciler {
 /// cancelled, or expired launch transition. The server database remains a
 /// separate transactional boundary, so failures are surfaced to Environment's
 /// observer holder and retried by [`ExecutionAdmissionReconciler`].
+type ObserverLiveState = (
+    std::sync::Weak<dyn crate::engine::Engine>,
+    Arc<crate::valkey::live_bus::LiveEventBus>,
+    Arc<RuntimeClient>,
+);
+
 #[derive(Clone)]
 pub struct ExecutionAdmissionLifecycleObserver {
     outbox: ExecutionOutbox,
+    live: Arc<std::sync::OnceLock<ObserverLiveState>>,
 }
 
 impl ExecutionAdmissionLifecycleObserver {
     pub fn new(outbox: ExecutionOutbox) -> Self {
-        Self { outbox }
+        Self {
+            outbox,
+            live: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
+
+    pub fn install_live(
+        &self,
+        engine: std::sync::Weak<dyn crate::engine::Engine>,
+        bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+        runtime_client: Arc<RuntimeClient>,
+    ) {
+        let _ = self.live.set((engine, bus, runtime_client));
     }
 }
 
@@ -2119,7 +2222,7 @@ impl runtara_environment::launch_dispatcher::LaunchLifecycleObserver
         instance_id: &str,
         reason: &str,
     ) -> Result<(), String> {
-        match self
+        let result = match self
             .outbox
             .release_admission_for_instance(tenant_id, instance_id, reason)
             .await
@@ -2146,7 +2249,45 @@ impl runtara_environment::launch_dispatcher::LaunchLifecycleObserver
                 Ok(())
             }
             Err(error) => Err(error.to_string()),
+        };
+
+        if result.is_ok()
+            && let Some((engine_weak, bus, runtime_client)) = self.live.get()
+        {
+            let pool = self.outbox.pool.clone();
+            let tenant = tenant_id.to_string();
+            let instance = instance_id.to_string();
+            let reason_owned = reason.to_string();
+            let engine_arc = engine_weak.upgrade();
+            let bus = bus.clone();
+            let client = runtime_client.clone();
+            tokio::spawn(async move {
+                runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async move {
+                    crate::api::services::live_events::publish_run_lifecycle(
+                        &pool,
+                        Some(&client),
+                        engine_arc.as_deref(),
+                        &bus,
+                        &tenant,
+                        &instance,
+                        false,
+                    )
+                    .await;
+                    if matches!(reason_owned.as_str(), "cancelled" | "failed" | "expired") {
+                        crate::api::services::live_events::publish_waiting_count(
+                            &pool,
+                            Some(&client),
+                            &bus,
+                            &tenant,
+                        )
+                        .await;
+                    }
+                })
+                .await;
+            });
         }
+
+        result
     }
 }
 
@@ -2168,7 +2309,13 @@ impl ExecutionAdmissionReconciler {
             outbox,
             runtime_client,
             config,
+            live_bus: None,
         }
+    }
+
+    pub fn with_live_bus(mut self, bus: Arc<crate::valkey::live_bus::LiveEventBus>) -> Self {
+        self.live_bus = Some(bus);
+        self
     }
 
     /// Inspect only unreleased, stream-delivered or Environment-accepted
@@ -2215,6 +2362,26 @@ impl ExecutionAdmissionReconciler {
                                 reason,
                                 "Reconciled durable execution admission reservation"
                             );
+                            if let Some(bus) = &self.live_bus {
+                                let pool = self.outbox.pool.clone();
+                                let runtime_client = self.runtime_client.clone();
+                                let bus = bus.clone();
+                                let tenant_id = reservation.tenant_id.clone();
+                                let instance_id = reservation.instance_id.clone();
+                                scoped(tenant_id.clone(), async move {
+                                    crate::api::services::live_events::publish_run_lifecycle(
+                                        &pool,
+                                        Some(&runtime_client),
+                                        None,
+                                        bus.as_ref(),
+                                        &tenant_id,
+                                        &instance_id,
+                                        false,
+                                    )
+                                    .await;
+                                })
+                                .await;
+                            }
                         }
                         Ok(false) => {
                             // The normal observer won the race. Its release is

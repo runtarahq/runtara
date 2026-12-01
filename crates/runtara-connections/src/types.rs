@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 /// exists to give OpenAPI consumers a documented shape.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "utoipa", schema(as = ConnectionErrorResponse))]
 pub struct ErrorResponse {
     pub success: bool,
     pub error: String,
+    #[serde(default)]
+    pub code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -429,6 +432,17 @@ pub struct ConnectionDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "grantState")]
     pub grant_state: Option<ConnectionGrantState>,
+    /// Home space id for organizing connections in the console.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "spaceId")]
+    pub space_id: Option<String>,
+    /// Space tag ids assigned to this connection.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Workflows using this connection (populated on `GET /connections/{id}`).
+    #[serde(default, rename = "usedBy", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "utoipa", schema(value_type = Option<Vec<Object>>))]
+    pub used_by: Option<Vec<serde_json::Value>>,
     // NOTE: connection_parameters is intentionally NOT included for security
 }
 
@@ -514,6 +528,12 @@ pub struct CreateConnectionRequest {
     #[serde(rename = "sealedSecrets")]
     #[cfg_attr(feature = "utoipa", schema(value_type = Option<Object>))]
     pub sealed_secrets: Option<serde_json::Value>,
+    /// Optional home space id for organizing connections in the console.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "spaceId")]
+    pub space_id: Option<String>,
+    /// Optional space tag ids in secondary dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// Explicit descriptor-aware connection parameter operations.
@@ -564,6 +584,12 @@ pub struct UpdateConnectionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "utoipa", schema(value_type = Option<Object>))]
     pub sealed_secrets: Option<serde_json::Value>,
+    /// Optional home space id for organizing connections in the console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    /// Optional space tag ids in secondary dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
 }
 
 /// What to seal a request's secrets under, before it is saved.
@@ -630,7 +656,7 @@ pub struct DeleteConnectionResponse {
 // Query Parameters
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::IntoParams))]
 #[serde(rename_all = "camelCase")]
 pub struct ListConnectionsQuery {
@@ -645,6 +671,31 @@ pub struct ListConnectionsQuery {
     /// Only used when includeRateLimitStats is true
     #[serde(default = "default_interval")]
     pub interval: String,
+    /// Optional view mode (`summary` returns a paginated `Page<ConnectionSummary>` envelope)
+    pub view: Option<String>,
+    /// Optional space filter for summary views
+    pub space_id: Option<String>,
+    /// Optional tag cut filter for summary views
+    pub cut: Option<String>,
+    /// Include descendant spaces when `spaceId` is set
+    pub deep: Option<bool>,
+    /// Optional substring search on connection title/type
+    pub q: Option<String>,
+    /// Optional flag filter (`attention`)
+    pub flag: Option<String>,
+    /// Optional sort (`health` | `name`)
+    pub sort: Option<String>,
+    /// 0-based page index (for `view=summary`)
+    pub page: Option<u32>,
+    /// Page size (clamped 1..=200 for `view=summary`)
+    pub size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::IntoParams))]
+#[serde(rename_all = "camelCase")]
+pub struct GetConnectionQuery {
+    pub include: Option<String>,
 }
 
 fn default_interval() -> String {
@@ -1087,4 +1138,48 @@ pub struct RuntimeConnectionQuery {
     pub workflow_id: Option<String>,
     /// Instance ID of the execution
     pub instance_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_and_update_requests_accept_space_id_and_tags_while_rejecting_unknown_fields() {
+        let create: CreateConnectionRequest = serde_json::from_value(serde_json::json!({
+            "title": "Stripe Prod",
+            "integrationId": "http_bearer",
+            "spaceId": "sp_finance",
+            "tags": ["sp_eu", "sp_prod"]
+        }))
+        .expect("create request with spaceId and tags should parse");
+        assert_eq!(create.space_id.as_deref(), Some("sp_finance"));
+        assert_eq!(
+            create.tags,
+            Some(vec!["sp_eu".to_string(), "sp_prod".to_string()])
+        );
+        assert!(
+            serde_json::from_value::<CreateConnectionRequest>(serde_json::json!({
+                "title": "Stripe Prod",
+                "unexpected": true
+            }))
+            .is_err()
+        );
+
+        let update: UpdateConnectionRequest = serde_json::from_value(serde_json::json!({
+            "version": "v1",
+            "spaceId": "sp_ops",
+            "tags": ["sp_us"]
+        }))
+        .expect("update request with spaceId and tags should parse");
+        assert_eq!(update.space_id.as_deref(), Some("sp_ops"));
+        assert_eq!(update.tags, Some(vec!["sp_us".to_string()]));
+        assert!(
+            serde_json::from_value::<UpdateConnectionRequest>(serde_json::json!({
+                "version": "v1",
+                "unexpected": true
+            }))
+            .is_err()
+        );
+    }
 }

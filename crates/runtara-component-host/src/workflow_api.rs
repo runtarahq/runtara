@@ -104,6 +104,14 @@ impl WorkflowApiHooks {
     pub(crate) fn denied() -> Self {
         Self::for_run(None, None)
     }
+
+    /// Where a host import of the run sends a workflow API request of its
+    /// own (a dry run's mock answers): the transport and the run's current
+    /// binding, which the request must carry as an extension.
+    pub(crate) fn route(&self) -> Option<(Arc<dyn WorkflowApiTransport>, Binding)> {
+        let (transport, source) = self.route.as_ref()?;
+        Some((Arc::clone(transport), source()?))
+    }
 }
 
 /// Whether `uri` addresses the workflow API origin exactly: `http`, the

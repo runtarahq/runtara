@@ -33,10 +33,12 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"api_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"api_role";
 GRANT USAGE ON SCHEMA public TO :"api_role";
 
--- Its own records: definitions, saved views, API keys, and the audit trail
--- it adds to.
+-- Its own records: definitions, saved views, API keys, workspaces/spaces,
+-- onboarding, people, and the audit trail it adds to.
 GRANT SELECT, INSERT, UPDATE, DELETE
-    ON workflows, workflow_definitions, operations_views, api_keys
+    ON workflows, workflow_definitions, operations_views, api_keys,
+       workspaces, dimensions, spaces, workspace_members,
+       workspace_invitations, onboarding_setup, space_grouping_dismissals
     TO :"api_role";
 GRANT SELECT, INSERT ON audit_events TO :"api_role";
 
@@ -56,6 +58,6 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"api_role";
 -- execution_admission_reservations, execution_admission_tenants,
 -- connection_data_entity, connection_defaults, oauth_state,
 -- rate_limit_events, platform_oauth_app, seal_wrapped_key, object_schema,
--- report_definitions, metadata, conversations, conversation_messages,
--- conversation_events. Nothing is granted in the runtime database,
--- which the API is given no address of.
+-- object_schema_placements, report_definitions, metadata, conversations,
+-- conversation_messages, conversation_events. Nothing is granted in the
+-- runtime database, which the API is given no address of.

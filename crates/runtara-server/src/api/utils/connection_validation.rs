@@ -58,6 +58,72 @@ fn extract_from_graph(graph: &runtara_dsl::ExecutionGraph, connection_ids: &mut 
     }
 }
 
+/// Extract all statically bound connection IDs referenced in a Lisp DSL 4.0 workflow.
+pub fn extract_lisp_connection_ids(workflow: &runtara_dsl::lisp::LispWorkflow) -> HashSet<String> {
+    workflow
+        .collect_static_connections()
+        .into_iter()
+        .filter_map(|u| u.connection_id)
+        .collect()
+}
+
+/// Validate statically bound connection IDs in a Lisp DSL 4.0 workflow against
+/// the tenant's existing connections, appending candidate suggestions on mismatch.
+pub fn validate_lisp_connections_with_candidates(
+    workflow: &runtara_dsl::lisp::LispWorkflow,
+    tenant_connections: &[ConnectionRef],
+    catalog: &AgentCatalog,
+) -> Vec<ValidationIssue> {
+    let existing: HashSet<&str> = tenant_connections.iter().map(|c| c.id.as_str()).collect();
+    let mut issues = Vec::new();
+    for u in workflow.collect_static_connections() {
+        if let Some(conn_id) = u.connection_id.as_deref() {
+            if !existing.contains(conn_id) {
+                let integration_ids = catalog.integration_ids_for(&u.agent_id);
+                let candidates: Vec<String> = tenant_connections
+                    .iter()
+                    .filter(|c| {
+                        integration_ids.is_empty()
+                            || c.integration_id.as_deref().is_some_and(|id| {
+                                integration_ids.iter().any(|allowed| allowed == id)
+                            })
+                    })
+                    .map(|c| format!("'{}' ({})", c.id, c.title))
+                    .collect();
+                let hint = if candidates.is_empty() {
+                    String::new()
+                } else {
+                    format!(". Available connections: {}", candidates.join(", "))
+                };
+                issues.push(
+                    ValidationIssue::error(
+                        IssueCategory::MissingConnection,
+                        &u.step_id,
+                        format!(
+                            "Connection '{}' not found for agent '{}'{}",
+                            conn_id, u.agent_id, hint
+                        ),
+                    )
+                    .with_field("connection_id"),
+                );
+            }
+        } else if !u.has_dynamic_connection
+            && !u.is_ai_agent
+            && agent_requires_connection(catalog, &u.agent_id)
+        {
+            issues.push(
+                ValidationIssue::error(
+                    IssueCategory::MissingConnection,
+                    &u.step_id,
+                    format!("Agent '{}' requires a connection (:connection)", u.agent_id),
+                )
+                .with_field("connection_id"),
+            );
+        }
+    }
+    issues
+}
+
 /// Validate connection references against a set of existing connection IDs.
 ///
 /// Returns validation issues for any connection_id that is not in the
@@ -451,7 +517,7 @@ mod tests {
                     "step3": {
                         "stepType": "Agent",
                         "id": "step3",
-                        "agentId": "utils",
+                        "agentId": "testkit",
                         "capabilityId": "random-double"
                     }
                 },
@@ -907,5 +973,45 @@ mod tests {
         assert!(msg.contains("conn-bedrock"), "{msg}");
         assert!(msg.contains("conn-openai"), "{msg}");
         assert!(!msg.contains("conn-db"), "{msg}");
+    }
+
+    #[test]
+    fn lisp_connection_validation_checks_static_ids_and_allows_dynamic_refs() {
+        let src = r#"(ns demo.conn-check
+  (:require [runtara.core :as wf]
+            [stripe :as stripe]))
+
+(def config
+  {:name "Conn Check"
+   :inputs {:dynConn {:type :connection :integration "stripe"}}})
+
+(defn run [data]
+  (let [a (stripe/charge {:amount 10} {:id "static-bad" :connection "missing-conn"})
+        b (stripe/charge {:amount 20} {:id "dynamic-ok" :connection (:dynConn data)})]
+    {:a a :b b}))"#;
+
+        let wf = runtara_dsl::lisp::parse_workflow(src).unwrap();
+        let tenant = vec![ConnectionRef {
+            id: "conn-stripe-1".to_string(),
+            integration_id: Some("stripe".to_string()),
+            title: "Prod Stripe".to_string(),
+        }];
+        let issues = validate_lisp_connections_with_candidates(&wf, &tenant, &AgentCatalog::new());
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].step_id, "static-bad");
+        assert!(issues[0].message.contains("missing-conn"));
+        assert!(issues[0].message.contains("conn-stripe-1"));
+
+        // Verify workflow_source_checksum distinguishes Lisp source edits & JSON vs Lisp
+        let meta = wf.metadata_summary_json();
+        let c_json = crate::api::repositories::workflows::workflow_source_checksum(&meta, None);
+        let c_lisp1 =
+            crate::api::repositories::workflows::workflow_source_checksum(&meta, Some(src));
+        let c_lisp2 = crate::api::repositories::workflows::workflow_source_checksum(
+            &meta,
+            Some(&src.replace("10", "11")),
+        );
+        assert_ne!(c_json, c_lisp1);
+        assert_ne!(c_lisp1, c_lisp2);
     }
 }

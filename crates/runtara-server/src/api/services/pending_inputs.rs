@@ -116,10 +116,12 @@ mod tests {
                 response_schema: Some(json!({"approved": {"type": "boolean"}})),
                 metadata,
                 deadline: None,
+                on_timeout: Default::default(),
             },
             created_at: Utc::now(),
             state: InputState::Open,
             wake_pending: false,
+            reminded_at: None,
         }
     }
 

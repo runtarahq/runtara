@@ -202,7 +202,7 @@ fn validate_create_connection_parameters(
     params: Option<&serde_json::Value>,
 ) -> Result<(), ServiceError> {
     let meta = runtara_agents::registry::find_connection_type(integration_id).ok_or_else(|| {
-        ServiceError::ValidationError(format!("Unknown connection type '{integration_id}'"))
+        ServiceError::UnknownType(format!("Unknown connection type '{integration_id}'"))
     })?;
     let supplied = match params {
         None => serde_json::Map::new(),
@@ -233,14 +233,20 @@ fn validate_create_connection_parameters(
     let analysis =
         runtara_dsl::form::analyze_form(&definition, &serde_json::Value::Object(supplied));
     if !analysis.valid {
-        return Err(ServiceError::ValidationError(
-            analysis
-                .issues
-                .into_iter()
-                .map(|issue| format!("{}: {}", issue.path, issue.message))
-                .collect::<Vec<_>>()
-                .join("; "),
-        ));
+        let is_missing = analysis
+            .issues
+            .iter()
+            .any(|issue| issue.message.to_ascii_lowercase().contains("required"));
+        let msg = analysis
+            .issues
+            .into_iter()
+            .map(|issue| format!("{}: {}", issue.path, issue.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if is_missing {
+            return Err(ServiceError::MissingField(msg));
+        }
+        return Err(ServiceError::ValidationError(msg));
     }
     validate_connection_parameters(integration_id, params)
 }
@@ -449,7 +455,7 @@ fn validate_url_field(
     let trimmed = raw.map(str::trim).filter(|s| !s.is_empty());
     let Some(value) = trimmed else {
         if is_required {
-            return Err(ServiceError::ValidationError(format!(
+            return Err(ServiceError::MissingField(format!(
                 "{field_display} is required and must be a non-empty https URL \
                  (e.g. https://api.example.com)"
             )));
@@ -530,6 +536,7 @@ pub struct ConnectionService {
     tenantless_oauth_callback: bool,
     oauth_apps: Option<Arc<dyn crate::oauth_apps::OAuthApps>>,
     sealed: Arc<crate::sealed::SealedCredentials>,
+    host_hooks: Arc<dyn crate::config::ConnectionHostHooks>,
 }
 
 /// A parameter that is no secret field, as an edit shows it. A map may still
@@ -615,9 +622,9 @@ fn refuse_readable_secrets(
         .into_iter()
         .next()
     {
-        Some(field) => Err(sealing_error(crate::sealed::SealingError::MustBeSealed {
-            field,
-        })),
+        Some(field) => Err(ServiceError::SecretNotSealed(
+            crate::sealed::SealingError::MustBeSealed { field }.to_string(),
+        )),
         None => Ok(()),
     }
 }
@@ -824,7 +831,16 @@ impl ConnectionService {
             tenantless_oauth_callback: false,
             oauth_apps: None,
             sealed,
+            host_hooks: Arc::new(crate::config::NoOpConnectionHostHooks),
         }
+    }
+
+    pub fn with_host_hooks(
+        mut self,
+        host_hooks: Arc<dyn crate::config::ConnectionHostHooks>,
+    ) -> Self {
+        self.host_hooks = host_hooks;
+        self
     }
 
     /// Run as `oauth` configures OAuth: the redirect URI new connections get,
@@ -895,6 +911,7 @@ impl ConnectionService {
             tenantless_oauth_callback: false,
             oauth_apps: None,
             sealed,
+            host_hooks: Arc::new(crate::config::NoOpConnectionHostHooks),
         }
     }
 
@@ -947,7 +964,18 @@ impl ConnectionService {
             integration_id,
             initial_status,
             default_for,
-        } = self.prepare_create(request, tenant_id)?;
+        } = self.prepare_create(request, tenant_id).await?;
+
+        if self
+            .repository
+            .title_exists(tenant_id, &request.title)
+            .await
+            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?
+        {
+            return Err(ServiceError::DuplicateTitle(
+                "Connection with this title already exists".to_string(),
+            ));
+        }
 
         // Secrets sealed where they were entered are sealed for a connection:
         // the one the offer named. Without any, the id is made here.
@@ -1018,7 +1046,9 @@ impl ConnectionService {
                 let error = e.to_string();
                 // Check for unique constraint violation on title
                 if error.contains("uc_connection_data_entity_title") {
-                    ServiceError::Conflict("Connection with this title already exists".to_string())
+                    ServiceError::DuplicateTitle(
+                        "Connection with this title already exists".to_string(),
+                    )
                 } else if error.contains("duplicate key") {
                     // An id another tenant's connection has.
                     ServiceError::Conflict("A connection with this id already exists".to_string())
@@ -1026,6 +1056,21 @@ impl ConnectionService {
                     ServiceError::DatabaseError(error)
                 }
             })?;
+
+        if let Err(err) = self
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                &connection_id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id: None,
+                    prev_tags: Vec::new(),
+                },
+            )
+            .await
+        {
+            tracing::warn!(connection_id, tenant_id, error = ?err, "on_connection_changed hook failed after create");
+        }
 
         Ok(connection_id)
     }
@@ -1042,7 +1087,17 @@ impl ConnectionService {
             mut request,
             integration_id,
             ..
-        } = self.prepare_create(request, tenant_id)?;
+        } = self.prepare_create(request, tenant_id).await?;
+        if self
+            .repository
+            .title_exists(tenant_id, request.title.trim())
+            .await
+            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?
+        {
+            return Err(ServiceError::DuplicateTitle(
+                "Connection with this title already exists".to_string(),
+            ));
+        }
         let connection_id = match request.connection_id.take() {
             Some(id) => offered_id(&id)?,
             None => Uuid::new_v4().to_string(),
@@ -1171,24 +1226,23 @@ impl ConnectionService {
     /// Checks a request to create a connection, and settles everything about
     /// it but its id and its secrets. An offer and the save it is for both
     /// start here, so that they derive the same from the same request.
-    fn prepare_create(
+    async fn prepare_create(
         &self,
         mut request: CreateConnectionRequest,
         tenant_id: &str,
     ) -> Result<PreparedCreate, ServiceError> {
-        // Validation: title should not be empty
-        if request.title.trim().is_empty() {
-            return Err(ServiceError::ValidationError(
+        let trimmed_title = request.title.trim();
+        if trimmed_title.is_empty() {
+            return Err(ServiceError::InvalidTitle(
                 "Connection title cannot be empty".to_string(),
             ));
         }
-
-        // Validation: title length
-        if request.title.len() > 255 {
-            return Err(ServiceError::ValidationError(
-                "Connection title cannot exceed 255 characters".to_string(),
+        if trimmed_title.chars().count() > 60 {
+            return Err(ServiceError::InvalidTitle(
+                "Connection title cannot exceed 60 characters".to_string(),
             ));
         }
+        request.title = trimmed_title.to_string();
 
         // Validation: integration_id is required
         if request.integration_id.is_none()
@@ -1198,10 +1252,23 @@ impl ConnectionService {
                 .map(|s| s.trim().is_empty())
                 .unwrap_or(true)
         {
-            return Err(ServiceError::ValidationError(
-                "integration_id (connection type) is required".to_string(),
+            return Err(ServiceError::MissingField(
+                "integrationId (connection type) is required".to_string(),
             ));
         }
+
+        let (resolved_space, resolved_tags) = self
+            .host_hooks
+            .resolve_space_and_tags(
+                tenant_id,
+                request.space_id.as_deref(),
+                request.tags.as_deref(),
+                true,
+            )
+            .await
+            .map_err(host_hook_error)?;
+        request.space_id = resolved_space;
+        request.tags = Some(resolved_tags);
 
         // Validation: valid_until should be a valid RFC3339 datetime if provided
         if let Some(ref valid_until) = request.valid_until
@@ -1410,6 +1477,8 @@ impl ConnectionService {
             effective_status,
             default_for,
             authorization_change_requires_reconnect,
+            prev_space_id,
+            prev_tags,
         } = self.prepare_update(id, tenant_id, request).await?;
 
         // seal makes the stored value of each secret entered now. One left
@@ -1455,7 +1524,9 @@ impl ConnectionService {
             .map_err(|e| {
                 // Check for unique constraint violation on title
                 if e.to_string().contains("uc_connection_data_entity_title") {
-                    ServiceError::Conflict("Connection with this title already exists".to_string())
+                    ServiceError::DuplicateTitle(
+                        "Connection with this title already exists".to_string(),
+                    )
                 } else {
                     ServiceError::DatabaseError(e.to_string())
                 }
@@ -1491,7 +1562,22 @@ impl ConnectionService {
         }
 
         // Fetch and return updated connection
-        self.get_connection(id, tenant_id).await
+        let updated = self.get_connection(id, tenant_id).await?;
+        if let Err(err) = self
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                id,
+                crate::config::ConnectionChangeKind::Upserted {
+                    prev_space_id,
+                    prev_tags,
+                },
+            )
+            .await
+        {
+            tracing::warn!(connection_id = id, tenant_id, error = ?err, "on_connection_changed hook failed after update");
+        }
+        Ok(updated)
     }
 
     /// Checks a request to update a connection and merges it with what the
@@ -1502,20 +1588,22 @@ impl ConnectionService {
         &self,
         id: &str,
         tenant_id: &str,
-        request: UpdateConnectionRequest,
+        mut request: UpdateConnectionRequest,
     ) -> Result<PreparedUpdate, ServiceError> {
-        // Validation: if title is provided, it should not be empty
-        if let Some(ref title) = request.title {
-            if title.trim().is_empty() {
-                return Err(ServiceError::ValidationError(
+        // Validation: if title is provided, it should be 1..=60 characters
+        if let Some(ref mut title) = request.title {
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                return Err(ServiceError::InvalidTitle(
                     "Connection title cannot be empty".to_string(),
                 ));
             }
-            if title.len() > 255 {
-                return Err(ServiceError::ValidationError(
-                    "Connection title cannot exceed 255 characters".to_string(),
+            if trimmed.chars().count() > 60 {
+                return Err(ServiceError::InvalidTitle(
+                    "Connection title cannot exceed 60 characters".to_string(),
                 ));
             }
+            *title = trimmed.to_string();
         }
 
         // Validation: valid_until should be a valid RFC3339 datetime if provided
@@ -1545,13 +1633,34 @@ impl ConnectionService {
                     .to_string(),
             ));
         }
+        let prev_space_id = current_connection.space_id.clone();
+        let prev_tags = current_connection.tags.clone();
+
+        let mut request = request;
+        if request.space_id.is_some() || request.tags.is_some() {
+            let (resolved_space, resolved_tags) = self
+                .host_hooks
+                .resolve_space_and_tags(
+                    tenant_id,
+                    request.space_id.as_deref(),
+                    request.tags.as_deref(),
+                    false,
+                )
+                .await
+                .map_err(host_hook_error)?;
+            if request.space_id.is_some() {
+                request.space_id = resolved_space;
+            }
+            if request.tags.is_some() {
+                request.tags = Some(resolved_tags);
+            }
+        }
 
         let integration_id = current_connection
             .integration_id
             .clone()
             .unwrap_or_default();
 
-        let mut request = request;
         let expected_version = request.version.clone();
         if let Some(ref default_for) = default_for {
             request.is_default_file_storage = Some(
@@ -1767,11 +1876,21 @@ impl ConnectionService {
             effective_status,
             default_for,
             authorization_change_requires_reconnect,
+            prev_space_id,
+            prev_tags,
         })
     }
 
     /// Delete a connection
     pub async fn delete_connection(&self, id: &str, tenant_id: &str) -> Result<(), ServiceError> {
+        let prev_placement = self
+            .repository
+            .get_by_id(id, tenant_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|c| (c.space_id, c.tags));
+
         // Best-effort: revoke the provider-side token before dropping the row so a
         // deleted connection's grant is invalidated upstream, not just forgotten.
         self.try_revoke_oauth(id, tenant_id).await;
@@ -1790,6 +1909,19 @@ impl ConnectionService {
         // Evicting only after the guarded delete succeeds keeps a failed delete from
         // discarding credentials for a connection that is still live.
         crate::auth::provider_auth::evict_connection_token_caches(id);
+
+        let (space_id, tags) = prev_placement.unwrap_or((None, Vec::new()));
+        if let Err(err) = self
+            .host_hooks
+            .on_connection_changed(
+                tenant_id,
+                id,
+                crate::config::ConnectionChangeKind::Deleted { space_id, tags },
+            )
+            .await
+        {
+            tracing::warn!(connection_id = id, tenant_id, error = ?err, "on_connection_changed hook failed after delete");
+        }
 
         Ok(())
     }
@@ -1940,10 +2072,23 @@ impl ConnectionService {
     }
 }
 
+fn host_hook_error(error: crate::config::ConnectionHostError) -> ServiceError {
+    match error {
+        crate::config::ConnectionHostError::NotFound(msg) => ServiceError::NotFound(msg),
+        crate::config::ConnectionHostError::Invalid(msg) => ServiceError::ValidationError(msg),
+        crate::config::ConnectionHostError::Internal(msg) => ServiceError::DatabaseError(msg),
+    }
+}
+
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum ServiceError {
     ValidationError(String),
+    InvalidTitle(String),
+    UnknownType(String),
+    MissingField(String),
+    SecretNotSealed(String),
+    DuplicateTitle(String),
     NotFound(String),
     Conflict(String),
     /// The offer a request's secrets were sealed under no longer stands. The
@@ -1972,6 +2117,8 @@ struct PreparedUpdate {
     effective_status: Option<ConnectionStatus>,
     default_for: Option<Vec<String>>,
     authorization_change_requires_reconnect: bool,
+    prev_space_id: Option<String>,
+    prev_tags: Vec<String>,
 }
 
 #[cfg(test)]
@@ -1989,7 +2136,10 @@ mod tests {
     // ── base-URL validation (F1 creation side) ───────────────────────────────
 
     fn is_validation_err(r: Result<(), ServiceError>) -> bool {
-        matches!(r, Err(ServiceError::ValidationError(_)))
+        matches!(
+            r,
+            Err(ServiceError::ValidationError(_) | ServiceError::MissingField(_))
+        )
     }
 
     #[test]
@@ -2059,11 +2209,11 @@ mod tests {
                     "scopes": "scope"
                 }))
             ),
-            Err(ServiceError::ValidationError(_))
+            Err(ServiceError::ValidationError(_) | ServiceError::MissingField(_))
         ));
         assert!(matches!(
             validate_create_connection_parameters("not_registered", Some(&json!({}))),
-            Err(ServiceError::ValidationError(_))
+            Err(ServiceError::UnknownType(_))
         ));
     }
 
@@ -2126,7 +2276,7 @@ mod tests {
         let error = validate_create_connection_parameters("sftp", Some(&json!({})))
             .expect_err("removed connection type must reject creation");
         assert!(
-            matches!(error, ServiceError::ValidationError(message) if message.contains("Unknown connection type"))
+            matches!(error, ServiceError::UnknownType(message) if message.contains("Unknown connection type"))
         );
         let projection =
             build_edit_projection("sftp", Some(&json!({"password": "legacy"})), "v1".into());
@@ -2733,5 +2883,64 @@ mod tests {
         assert!(!is_allowed_teams_authority("http://attacker.example"));
         assert!(!is_allowed_teams_authority("not a url"));
         assert!(!is_allowed_teams_authority(""));
+    }
+
+    #[tokio::test]
+    async fn prepare_create_trims_title_and_enforces_trimmed_bounds() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://user:pass@127.0.0.1:5432/nonexistent")
+            .unwrap();
+        let repo = std::sync::Arc::new(crate::repository::connections::ConnectionRepository::new(
+            pool,
+            std::sync::Arc::new(crate::crypto::noop::NoOpCipher),
+        ));
+        let compat = std::sync::Arc::new(
+            crate::integration_compatibility::IntegrationCompatibility::new(HashMap::new()),
+        );
+        let seal_client = crate::sealed::mode::SealMode::Unix {
+            sockets: vec![std::path::PathBuf::from("/tmp/seal-unused-test.sock")],
+        }
+        .client()
+        .unwrap()
+        .unwrap();
+        let sealed = std::sync::Arc::new(crate::sealed::SealedCredentials::remote(
+            seal_client,
+            crate::sealed::Allowances::default(),
+        ));
+        let svc = super::ConnectionService::new(repo, compat, sealed);
+
+        let req = crate::types::CreateConnectionRequest {
+            title: "  Orders Stripe  ".to_string(),
+            connection_subtype: None,
+            connection_parameters: Some(json!({ "secret_key": { "$entered": true } })),
+            integration_id: Some("stripe_api_key".to_string()),
+            rate_limit_config: None,
+            valid_until: None,
+            is_default_file_storage: None,
+            default_for: None,
+            connection_id: None,
+            sealed_secrets: None,
+            space_id: None,
+            tags: None,
+        };
+        let prepared = svc.prepare_create(req, "acme").await.unwrap();
+        assert_eq!(prepared.request.title, "Orders Stripe");
+
+        let req_60 = crate::types::CreateConnectionRequest {
+            title: format!("  {}  ", "a".repeat(60)),
+            connection_subtype: None,
+            connection_parameters: Some(json!({ "secret_key": { "$entered": true } })),
+            integration_id: Some("stripe_api_key".to_string()),
+            rate_limit_config: None,
+            valid_until: None,
+            is_default_file_storage: None,
+            default_for: None,
+            connection_id: None,
+            sealed_secrets: None,
+            space_id: None,
+            tags: None,
+        };
+        let prepared_60 = svc.prepare_create(req_60, "acme").await.unwrap();
+        assert_eq!(prepared_60.request.title.len(), 60);
     }
 }

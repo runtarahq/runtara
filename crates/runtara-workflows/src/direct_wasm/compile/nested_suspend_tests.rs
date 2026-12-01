@@ -481,7 +481,7 @@ async fn a_cancel_reaching_an_already_parked_child_stops_it_resuming() -> anyhow
 /// One graph with breakpoints on two different step kinds.
 fn breakpointed_graph() -> Value {
     json!({"durable":false,"entryPoint":"work","steps":{
-        "work":{"id":"work","stepType":"Agent","agentId":"utils","capabilityId":"random-double",
+        "work":{"id":"work","stepType":"Agent","agentId":"testkit","capabilityId":"random-double",
             "maxRetries":0,"breakpoint":true,"inputMapping":{}},
         "finish":{"id":"finish","stepType":"Finish","breakpoint":true,"inputMapping":{
             "value":{"valueType":"reference","value":"steps.work.outputs"}}}},
@@ -595,7 +595,7 @@ async fn a_published_agent_carries_no_breakpoint() -> anyhow::Result<()> {
 fn a_breakpoint_is_not_a_publication_hazard() {
     let graph: runtara_dsl::ExecutionGraph =
         serde_json::from_value(json!({"durable":false,"entryPoint":"work","steps":{
-        "work":{"id":"work","stepType":"Agent","agentId":"utils","capabilityId":"random-double",
+        "work":{"id":"work","stepType":"Agent","agentId":"testkit","capabilityId":"random-double",
             "maxRetries":0,"breakpoint":true,"inputMapping":{}},
         "finish":{"id":"finish","stepType":"Finish","inputMapping":{}}},
         "executionPlan":[{"fromStep":"work","toStep":"finish"}]}))

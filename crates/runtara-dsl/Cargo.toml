@@ -21,13 +21,27 @@ utoipa = ["dep:utoipa"]
 # meta.json sidecars). Off in the WASM validator, which loads agents
 # from a JSON payload instead.
 fs = []
+# Compatibility alias (DSL 4.0 Lisp is now unconditionally compiled).
+lisp-poc = []
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { workspace = true }
 regex = "1"
+# Values for the pure evaluator: insertion-ordered maps and sets, and
+# exact big integers. Both are pure Rust and build for wasm32.
+indexmap = "2"
+num-bigint = "0.4"
+num-traits = "0.2"
+num-integer = "0.1"
+# `runtara.time`: bundled tz database only, never the host's zoneinfo, so every
+# runtime (REPL, browser validator, compiled workflows) agrees.
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 schemars = { version = "1", optional = true }
 utoipa = { version = "5.3", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[[example]]
+name = "lisp_check"

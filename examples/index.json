@@ -1,10 +1,10 @@
 {
   "description": "Runtara example workflows, seeded into a fresh instance by seed.py.",
   "workflows": [
-    "01-conditional.json",
-    "02-error-handling.json",
-    "03-split.json",
-    "04-while.json",
-    "05-api-call.json"
+    "01-conditional.rt",
+    "02-error-handling.rt",
+    "03-split.rt",
+    "04-while.rt",
+    "05-api-call.rt"
   ]
 }

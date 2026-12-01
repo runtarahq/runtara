@@ -40,6 +40,14 @@ pub(super) enum DirectRunPlan {
         mapping_id: u32,
         breakpoint: bool,
     },
+    /// Evaluate a manifest mapping (e.g. a `PureExprIr` branch result) and
+    /// record it under `steps.<step_id>`, then continue into `next_plan`.
+    BindExpr {
+        step_id: String,
+        mapping_id: u32,
+        breakpoint: bool,
+        next_plan: Box<DirectRunPlan>,
+    },
     Filter {
         step_id: String,
         filter_id: u32,
@@ -160,6 +168,18 @@ pub(super) enum DirectRunPlan {
         /// dispatches here instead of failing the workflow.
         error_plan: Option<DirectErrorRoutePlan>,
     },
+    /// `wf/now` / `wf/rand*`: record a value that differs between
+    /// evaluations (the persistence clock's epoch ms, or 128 random bits as
+    /// a 32-hex-digit string) once, checkpointed wherever the run can replay,
+    /// and store it as the step's outputs.
+    Journal {
+        step_id: String,
+        /// Random bits (`true`) or the clock.
+        random: bool,
+        checkpoint: bool,
+        breakpoint: bool,
+        next_plan: Box<DirectRunPlan>,
+    },
     /// Read the run's state; checkpointed wherever the run can replay.
     GetState {
         step_id: String,
@@ -238,6 +258,8 @@ pub(super) enum DirectRunPlan {
         step_id: String,
         error_id: u32,
         breakpoint: bool,
+        /// Where the error goes inside a `wf/try`: its handler, as for a failed agent.
+        error_plan: Option<DirectErrorRoutePlan>,
     },
     Conditional {
         step_id: String,
@@ -375,6 +397,10 @@ pub(super) struct DirectEdgeConditionPlan {
 pub(super) struct DirectErrorRoutePlan {
     pub(super) branches: Vec<DirectEdgeConditionPlan>,
     pub(super) default_plan: Option<Box<DirectRunPlan>>,
+    /// Whether the route already runs what follows the step it catches for (a `let`-bound
+    /// `wf/try`'s handler runs the rest of the `let`). One that does not ends in `Join`, and
+    /// what follows is appended to it as to the step's own success path.
+    pub(super) complete: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1324,6 +1350,7 @@ fn step_run_plan_inner(
             step_id: step_id.to_string(),
             error_id: error_id(graph, step_id)?,
             breakpoint: step_breakpoint_enabled(graph, step),
+            error_plan: None,
         }),
         "Conditional" => {
             let condition_id = graph
@@ -2017,6 +2044,9 @@ fn chain_step_ids(plan: &DirectRunPlan, out: &mut Vec<String>) {
             | DirectRunPlan::SwitchValue {
                 step_id, next_plan, ..
             }
+            | DirectRunPlan::BindExpr {
+                step_id, next_plan, ..
+            }
             | DirectRunPlan::GroupBy {
                 step_id, next_plan, ..
             } => {
@@ -2103,6 +2133,9 @@ fn chain_step_ids(plan: &DirectRunPlan, out: &mut Vec<String>) {
                 step_id, next_plan, ..
             }
             | DirectRunPlan::Delay {
+                step_id, next_plan, ..
+            }
+            | DirectRunPlan::Journal {
                 step_id, next_plan, ..
             }
             | DirectRunPlan::WaitForInstances {
@@ -2256,11 +2289,14 @@ pub(super) fn plan_contains_operation_scoped(plan: &DirectRunPlan) -> bool {
             error_plan,
             ..
         } => plan_contains_operation_scoped(next_plan) || error_route(error_plan),
-        P::Finish { .. } | P::Error { .. } | P::Join | P::ImplicitFinish => false,
+        P::Error { error_plan, .. } => error_route(error_plan),
+        P::Finish { .. } | P::Join | P::ImplicitFinish => false,
         P::Filter { next_plan, .. }
         | P::SwitchValue { next_plan, .. }
+        | P::BindExpr { next_plan, .. }
         | P::GroupBy { next_plan, .. }
-        | P::Log { next_plan, .. } => plan_contains_operation_scoped(next_plan),
+        | P::Log { next_plan, .. }
+        | P::Journal { next_plan, .. } => plan_contains_operation_scoped(next_plan),
         P::Delay { next_plan, .. } => plan_contains_operation_scoped(next_plan),
         // Its wait is keyed by the step's own identity.
         P::WaitForInstances { .. } => true,
@@ -2355,6 +2391,7 @@ pub(super) fn node_has_breakpoint(node: &DirectRunPlan) -> bool {
     use DirectRunPlan as P;
     match node {
         P::Finish { breakpoint, .. }
+        | P::BindExpr { breakpoint, .. }
         | P::Filter { breakpoint, .. }
         | P::SwitchValue { breakpoint, .. }
         | P::SwitchRoute { breakpoint, .. }
@@ -2368,6 +2405,7 @@ pub(super) fn node_has_breakpoint(node: &DirectRunPlan) -> bool {
         | P::SetState { breakpoint, .. }
         | P::GetState { breakpoint, .. }
         | P::Log { breakpoint, .. }
+        | P::Journal { breakpoint, .. }
         | P::Agent { breakpoint, .. }
         | P::AiAgent { breakpoint, .. }
         | P::AiAgentLoop { breakpoint, .. }
@@ -2389,7 +2427,8 @@ pub(super) fn plan_contains_suspension(plan: &DirectRunPlan) -> bool {
     let err = error_route_suspends;
     match plan {
         P::WaitForSignal { .. } | P::WaitForInstances { .. } | P::Delay { .. } => true,
-        P::Finish { .. } | P::Error { .. } | P::Join | P::ImplicitFinish => false,
+        P::Error { error_plan, .. } => err(error_plan),
+        P::Finish { .. } | P::Join | P::ImplicitFinish => false,
         P::Agent {
             next_plan,
             error_plan,
@@ -2425,8 +2464,10 @@ pub(super) fn plan_contains_suspension(plan: &DirectRunPlan) -> bool {
         }
         P::Filter { next_plan, .. }
         | P::SwitchValue { next_plan, .. }
+        | P::BindExpr { next_plan, .. }
         | P::GroupBy { next_plan, .. }
-        | P::Log { next_plan, .. } => plan_contains_suspension(next_plan),
+        | P::Log { next_plan, .. }
+        | P::Journal { next_plan, .. } => plan_contains_suspension(next_plan),
         P::Conditional {
             true_plan,
             false_plan,
@@ -2602,6 +2643,7 @@ fn is_linear_chain_branch(plan: &DirectRunPlan) -> bool {
             DirectRunPlan::Log { next_plan, .. }
             | DirectRunPlan::Filter { next_plan, .. }
             | DirectRunPlan::SwitchValue { next_plan, .. }
+            | DirectRunPlan::BindExpr { next_plan, .. }
             | DirectRunPlan::GroupBy { next_plan, .. } => {
                 if matches!(**next_plan, DirectRunPlan::Join) {
                     return true;
@@ -2685,7 +2727,7 @@ fn is_linear_chain_branch(plan: &DirectRunPlan) -> bool {
                 }
                 next_plan
             }
-            DirectRunPlan::Delay { next_plan, .. } => {
+            DirectRunPlan::Delay { next_plan, .. } | DirectRunPlan::Journal { next_plan, .. } => {
                 if matches!(**next_plan, DirectRunPlan::Join) {
                     return true;
                 }
@@ -2787,6 +2829,7 @@ fn on_error_plan(
     Ok(Some(DirectErrorRoutePlan {
         branches,
         default_plan,
+        complete: true,
     }))
 }
 
@@ -3471,10 +3514,16 @@ mod tests {
             | DirectRunPlan::SwitchValue {
                 step_id, next_plan, ..
             }
+            | DirectRunPlan::BindExpr {
+                step_id, next_plan, ..
+            }
             | DirectRunPlan::GroupBy {
                 step_id, next_plan, ..
             }
             | DirectRunPlan::Delay {
+                step_id, next_plan, ..
+            }
+            | DirectRunPlan::Journal {
                 step_id, next_plan, ..
             }
             | DirectRunPlan::Log {
@@ -3687,7 +3736,7 @@ mod tests {
         serde_json::json!({
             "id": id,
             "stepType": "Agent",
-            "agentId": "utils",
+            "agentId": "testkit",
             "capabilityId": "get-current-iso-datetime",
             "inputMapping": {}
         })
@@ -4134,7 +4183,7 @@ mod tests {
         steps.insert(
             "b".to_string(),
             serde_json::json!({
-                "id": "b", "stepType": "Agent", "agentId": "utils",
+                "id": "b", "stepType": "Agent", "agentId": "testkit",
                 "capabilityId": "get-current-iso-datetime", "inputMapping": {},
                 "breakpoint": true
             }),

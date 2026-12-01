@@ -116,6 +116,7 @@ impl Fixture {
                 )),
                 connection_events: None,
                 oauth: Default::default(),
+                host_hooks: None,
             },
         )));
         // The tenant's object model database, as an operator sets one: a
@@ -139,6 +140,7 @@ impl Fixture {
             pool: pool.clone(),
             connections,
             events: ProductEventSink::new(tokio::sync::mpsc::channel(8).0),
+            engine: None,
         });
         Self {
             tenant,

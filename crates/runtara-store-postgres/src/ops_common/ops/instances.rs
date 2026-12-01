@@ -132,7 +132,8 @@ macro_rules! impl_instance_ops {
                             attempt, max_attempts, \
                             created_at, started_at, finished_at, output, run_label, error, sleep_until, wake_reason, \
                             recovery_attempts, recovery_marker, \
-                            parent_instance_id, parent_close_policy, admitted_at \
+                            parent_instance_id, parent_close_policy, admitted_at, \
+                            retried_at, retried_from_step \
                      FROM instances \
                      WHERE instance_id = {p1}"
                 );
@@ -161,7 +162,8 @@ macro_rules! impl_instance_ops {
                             attempt, max_attempts, \
                             created_at, started_at, finished_at, input, output, run_label, error, sleep_until, wake_reason, \
                             recovery_attempts, recovery_marker, \
-                            parent_instance_id, parent_close_policy, admitted_at \
+                            parent_instance_id, parent_close_policy, admitted_at, \
+                            retried_at, retried_from_step \
                      FROM instances \
                      WHERE instance_id = {p1}"
                 );

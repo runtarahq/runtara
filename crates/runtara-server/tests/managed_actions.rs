@@ -147,6 +147,7 @@ async fn managed_actions_page_requests_and_replay_receipts_after_completion() {
                         response_schema: Some(json!({"answer":{"type":"boolean","required":true}})),
                         metadata: json!({"step_name":"Approve","correlation":{"order":"order-1"}}),
                         deadline: None,
+                        on_timeout: Default::default(),
                     },
                 )
                 .await
@@ -198,6 +199,7 @@ async fn managed_actions_page_requests_and_replay_receipts_after_completion() {
                 response_schema: None,
                 metadata: json!({}),
                 deadline: None,
+                on_timeout: Default::default(),
             },
         )
         .await
@@ -328,6 +330,7 @@ async fn managed_actions_page_requests_and_replay_receipts_after_completion() {
                 request_id: action.request_id.clone(),
                 operation_id: operation.into(),
                 payload,
+                note: None,
             })),
         )
     };
@@ -372,6 +375,7 @@ async fn managed_actions_page_requests_and_replay_receipts_after_completion() {
                 request_id: action.request_id.clone(),
                 operation_id: operation.into(),
                 payload,
+                note: None,
             })),
         )
     };

@@ -35,6 +35,105 @@ pub trait CompileExecutor: Send + Sync {
         extra_component_dirs: &[std::path::PathBuf],
         stdlib: DirectStdlibMode,
     ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent>;
+
+    /// Compiles a native Lisp DSL 4.0 workflow (zero DSL 3.9 `ExecutionGraph`).
+    fn compile_lisp(
+        &self,
+        input: runtara_workflows::compile_request::LispCompilationInput,
+        options: DirectWorkflowCompileOptions,
+    ) -> std::io::Result<NativeCompilationResult> {
+        runtara_workflows::compile_request::compile_lisp_workflow_direct(input, options)
+    }
+
+    /// Compiles a native Lisp DSL 4.0 workflow to publish as a workflow-agent.
+    fn compile_lisp_published_agent(
+        &self,
+        input: runtara_workflows::compile_request::LispCompilationInput,
+        output_dir: &std::path::Path,
+        components_dir: &std::path::Path,
+        extra_component_dirs: &[std::path::PathBuf],
+        source_checksum: Option<String>,
+        stdlib: DirectStdlibMode,
+    ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
+        compile_lisp_published_agent_in_process(
+            input,
+            output_dir,
+            components_dir,
+            extra_component_dirs,
+            source_checksum,
+            stdlib,
+        )
+    }
+}
+
+pub(crate) fn compile_lisp_published_agent_in_process(
+    input: runtara_workflows::compile_request::LispCompilationInput,
+    output_dir: &std::path::Path,
+    components_dir: &std::path::Path,
+    extra_component_dirs: &[std::path::PathBuf],
+    source_checksum: Option<String>,
+    stdlib: DirectStdlibMode,
+) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
+    let root_wf = runtara_dsl::lisp::parse_workflow(&input.lisp_source).map_err(|d| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Lisp parse error: {d}"),
+        )
+    })?;
+    let mut parsed_children = Vec::with_capacity(input.child_workflows.len());
+    for child in &input.child_workflows {
+        let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "child workflow '{}' Lisp parse error: {d}",
+                    child.workflow_id
+                ),
+            )
+        })?;
+        parsed_children.push(
+            runtara_workflows::direct_wasm::DirectLispChildWorkflowInput {
+                step_id: Some(child.step_id.clone()),
+                workflow_id: child.workflow_id.clone(),
+                version_requested: child.version_requested.clone(),
+                version_resolved: child.version_resolved,
+                workflow: cwf,
+            },
+        );
+    }
+    let direct_input = runtara_workflows::direct_wasm::DirectLispCompilationInput {
+        workflow_id: input.workflow_id,
+        version: input.version,
+        source_checksum,
+        workflow: root_wf,
+        child_workflows: parsed_children,
+        agent_id_map: std::collections::HashMap::new(),
+        output_dir: output_dir.to_path_buf(),
+        track_events: false,
+        agent_catalog: input.agent_catalog,
+        agent_slug: input.agent_slug,
+    };
+    stdlib
+        .scope(|| {
+            let mut result = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
+                direct_input,
+                runtara_workflows::direct_wasm::WorkflowRole::PublishedAgent,
+                true,
+            )?;
+            runtara_workflows::direct_wasm::compose_direct_workflow_with_extra_dirs(
+                &mut result,
+                components_dir,
+                extra_component_dirs,
+            )?;
+            Ok::<_, runtara_workflows::direct_wasm::DirectCompileError>(
+                runtara_workflows::compile_request::PublishedAgent {
+                    wasm_path: result.wasm_path,
+                    wasm_size: result.wasm_size,
+                    artifact_metadata: result.artifact_metadata,
+                },
+            )
+        })
+        .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
 /// What a compiler outside this process's trust is shown: the files a
@@ -163,6 +262,87 @@ impl<C: Compiler> CompileExecutor for Untrusted<C> {
             }
         }
     }
+
+    fn compile_lisp(
+        &self,
+        input: runtara_workflows::compile_request::LispCompilationInput,
+        options: DirectWorkflowCompileOptions,
+    ) -> std::io::Result<NativeCompilationResult> {
+        use runtara_workflows::compile_request::{self, GuestOutcome};
+        let (request, by_digest) = compile_request::request_lisp(&input, &options)?;
+        let (outcome, made) = self.0.compile(
+            &input.tenant_id,
+            &request,
+            &Shown {
+                components_dir: &options.components_dir,
+                extra_component_dirs: &options.extra_component_dirs,
+                by_digest,
+            },
+        )?;
+        match outcome {
+            GuestOutcome::Compiled {
+                outcome,
+                workflow_wasm,
+            } => compile_request::apply(
+                *outcome,
+                &made_as_named(&workflow_wasm, made)?,
+                &input.workflow_id,
+                input.version,
+                &options,
+            ),
+            GuestOutcome::Failed(failure) => Err(compile_request::apply_failure(failure, &options)),
+        }
+    }
+
+    fn compile_lisp_published_agent(
+        &self,
+        input: runtara_workflows::compile_request::LispCompilationInput,
+        output_dir: &std::path::Path,
+        components_dir: &std::path::Path,
+        extra_component_dirs: &[std::path::PathBuf],
+        source_checksum: Option<String>,
+        stdlib: DirectStdlibMode,
+    ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
+        use runtara_workflows::compile_request::{self, GuestOutcome};
+        let (request, by_digest) = compile_request::request_lisp_published_agent(
+            &input,
+            components_dir,
+            extra_component_dirs,
+            source_checksum.clone(),
+            stdlib,
+        )?;
+        let (outcome, made) = self.0.compile(
+            &input.tenant_id,
+            &request,
+            &Shown {
+                components_dir,
+                extra_component_dirs,
+                by_digest,
+            },
+        )?;
+        match outcome {
+            GuestOutcome::Compiled {
+                outcome,
+                workflow_wasm,
+            } => compile_request::apply_published_agent(
+                *outcome,
+                &made_as_named(&workflow_wasm, made)?,
+                &input.workflow_id,
+                input.version,
+                output_dir,
+            ),
+            GuestOutcome::Failed(failure) => {
+                let options = DirectWorkflowCompileOptions {
+                    output_dir: output_dir.to_path_buf(),
+                    components_dir: components_dir.to_path_buf(),
+                    extra_component_dirs: extra_component_dirs.to_vec(),
+                    source_checksum,
+                    stdlib: Some(stdlib),
+                };
+                Err(compile_request::apply_failure(failure, &options))
+            }
+        }
+    }
 }
 
 static EXECUTOR: OnceLock<Arc<dyn CompileExecutor>> = OnceLock::new();
@@ -211,6 +391,17 @@ pub(crate) fn compile(
     options: DirectWorkflowCompileOptions,
 ) -> std::io::Result<NativeCompilationResult> {
     compile_with(EXECUTOR.get().map(Arc::as_ref), input, options)
+}
+
+/// Compiles a native Lisp workflow where this process compiles (sandboxed or in-process).
+pub(crate) fn compile_lisp(
+    input: runtara_workflows::compile_request::LispCompilationInput,
+    options: DirectWorkflowCompileOptions,
+) -> std::io::Result<NativeCompilationResult> {
+    match EXECUTOR.get().map(Arc::as_ref) {
+        Some(executor) => executor.compile_lisp(input, options),
+        None => runtara_workflows::compile_request::compile_lisp_workflow_direct(input, options),
+    }
 }
 
 fn compile_with(

@@ -3,6 +3,11 @@ use sqlx::PgPool;
 
 use crate::api::dto::triggers::*;
 
+const TRIGGER_SELECT: &str = "id, tenant_id, workflow_id, trigger_type, active, configuration, \
+    created_at, last_run, updated_at, remote_tenant_id, single_instance, \
+    space_id, COALESCE(tags, '[]'::jsonb) AS tags, name, app, start_source, \
+    sample_status, sample_payload, received_via";
+
 /// Repository for invocation trigger data access
 pub struct TriggerRepository {
     pool: PgPool,
@@ -32,27 +37,124 @@ impl TriggerRepository {
         tenant_id: Option<&str>,
         created_by: Option<&str>,
     ) -> Result<InvocationTrigger, sqlx::Error> {
-        let trigger = sqlx::query_as::<_, InvocationTrigger>(
+        let query = format!(
             r#"
             INSERT INTO public.invocation_trigger
                 (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            RETURNING id, tenant_id, workflow_id, trigger_type, active, configuration,
-                      created_at, last_run, updated_at, remote_tenant_id, single_instance
+            RETURNING {TRIGGER_SELECT}
             "#,
-        )
-        .bind(tenant_id)
-        .bind(&request.workflow_id)
-        .bind(&request.trigger_type)
-        .bind(request.active)
-        .bind(&request.configuration)
-        .bind(&request.remote_tenant_id)
-        .bind(request.single_instance)
-        .bind(created_by)
-        .fetch_one(&self.pool)
-        .await?;
+        );
+        let trigger = sqlx::query_as::<_, InvocationTrigger>(&query)
+            .bind(tenant_id)
+            .bind(&request.workflow_id)
+            .bind(&request.trigger_type)
+            .bind(request.active)
+            .bind(&request.configuration)
+            .bind(&request.remote_tenant_id)
+            .bind(request.single_instance)
+            .bind(created_by)
+            .fetch_one(&self.pool)
+            .await?;
 
         Ok(trigger)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_pending(
+        &self,
+        tenant_id: &str,
+        created_by: Option<&str>,
+        trigger_type: &TriggerType,
+        configuration: Option<&serde_json::Value>,
+        space_id: &str,
+        tags: &[String],
+        name: Option<&str>,
+        app: Option<&str>,
+        start_source: &str,
+    ) -> Result<InvocationTrigger, sqlx::Error> {
+        let tags_json = serde_json::to_value(tags).unwrap_or_else(|_| serde_json::json!([]));
+        let query = format!(
+            r#"
+            INSERT INTO public.invocation_trigger
+                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by,
+                 space_id, tags, name, app, start_source, sample_status)
+            VALUES ($1, NULL, $2, true, $3, NULL, false, $4, $5, $6, $7, $8, $9, 'listening')
+            RETURNING {TRIGGER_SELECT}
+            "#,
+        );
+        sqlx::query_as::<_, InvocationTrigger>(&query)
+            .bind(tenant_id)
+            .bind(trigger_type)
+            .bind(configuration)
+            .bind(created_by)
+            .bind(space_id)
+            .bind(tags_json)
+            .bind(name)
+            .bind(app)
+            .bind(start_source)
+            .fetch_one(&self.pool)
+            .await
+    }
+
+    pub async fn record_sample(
+        &self,
+        id: &str,
+        tenant_id: &str,
+        payload: &serde_json::Value,
+        received_via: &str,
+    ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
+        let query = format!(
+            r#"
+            UPDATE public.invocation_trigger
+            SET sample_status = 'received',
+                sample_payload = $3,
+                received_via = $4,
+                updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            RETURNING {TRIGGER_SELECT}
+            "#,
+        );
+        sqlx::query_as::<_, InvocationTrigger>(&query)
+            .bind(id)
+            .bind(tenant_id)
+            .bind(payload)
+            .bind(received_via)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    pub async fn attach_workflow(
+        &self,
+        id: &str,
+        tenant_id: &str,
+        workflow_id: &str,
+        sample_run_id: &str,
+        sample_run_at: &str,
+        sample_payload: Option<&serde_json::Value>,
+    ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
+        let patch = serde_json::json!({
+            "sample_run_id": sample_run_id,
+            "sample_run_at": sample_run_at,
+            "sample_payload": sample_payload,
+        });
+        let query = format!(
+            r#"
+            UPDATE public.invocation_trigger
+            SET workflow_id = $3,
+                configuration = COALESCE(configuration, '{{}}'::jsonb) || $4,
+                updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2
+            RETURNING {TRIGGER_SELECT}
+            "#,
+        );
+        sqlx::query_as::<_, InvocationTrigger>(&query)
+            .bind(id)
+            .bind(tenant_id)
+            .bind(workflow_id)
+            .bind(patch)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// The `created_by` (owner) of a trigger, for `Own`-scoped authorization. `None` when the
@@ -72,29 +174,29 @@ impl TriggerRepository {
         tenant_id: Option<&str>,
     ) -> Result<Vec<InvocationTrigger>, sqlx::Error> {
         let triggers = if let Some(tid) = tenant_id {
-            sqlx::query_as::<_, InvocationTrigger>(
+            let query = format!(
                 r#"
-                SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
-                       created_at, last_run, updated_at, remote_tenant_id, single_instance
+                SELECT {TRIGGER_SELECT}
                 FROM public.invocation_trigger
                 WHERE tenant_id = $1
                 ORDER BY created_at DESC
                 "#,
-            )
-            .bind(tid)
-            .fetch_all(&self.pool)
-            .await?
+            );
+            sqlx::query_as::<_, InvocationTrigger>(&query)
+                .bind(tid)
+                .fetch_all(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, InvocationTrigger>(
+            let query = format!(
                 r#"
-                SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
-                       created_at, last_run, updated_at, remote_tenant_id, single_instance
+                SELECT {TRIGGER_SELECT}
                 FROM public.invocation_trigger
                 ORDER BY created_at DESC
                 "#,
-            )
-            .fetch_all(&self.pool)
-            .await?
+            );
+            sqlx::query_as::<_, InvocationTrigger>(&query)
+                .fetch_all(&self.pool)
+                .await?
         };
 
         Ok(triggers)
@@ -107,30 +209,30 @@ impl TriggerRepository {
         tenant_id: Option<&str>,
     ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
         let trigger = if let Some(tid) = tenant_id {
-            sqlx::query_as::<_, InvocationTrigger>(
+            let query = format!(
                 r#"
-                SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
-                       created_at, last_run, updated_at, remote_tenant_id, single_instance
+                SELECT {TRIGGER_SELECT}
                 FROM public.invocation_trigger
                 WHERE id = $1 AND tenant_id = $2
                 "#,
-            )
-            .bind(id)
-            .bind(tid)
-            .fetch_optional(&self.pool)
-            .await?
+            );
+            sqlx::query_as::<_, InvocationTrigger>(&query)
+                .bind(id)
+                .bind(tid)
+                .fetch_optional(&self.pool)
+                .await?
         } else {
-            sqlx::query_as::<_, InvocationTrigger>(
+            let query = format!(
                 r#"
-                SELECT id, tenant_id, workflow_id, trigger_type, active, configuration,
-                       created_at, last_run, updated_at, remote_tenant_id, single_instance
+                SELECT {TRIGGER_SELECT}
                 FROM public.invocation_trigger
                 WHERE id = $1
                 "#,
-            )
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
+            );
+            sqlx::query_as::<_, InvocationTrigger>(&query)
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?
         };
 
         Ok(trigger)
@@ -138,61 +240,56 @@ impl TriggerRepository {
 
     /// Update an invocation trigger by ID with optional tenant filtering.
     ///
-    /// The configuration is replaced, except for the keys only webhook
-    /// registration writes (requests cannot set them):
-    /// - a stored `webhook_secret` is kept: it is never sent to clients, so
-    ///   their configuration cannot carry it;
-    /// - a stored `platform` is kept while the configuration names the same
-    ///   connection. A trigger moved to another connection gets the platform
-    ///   of that one when it is registered there.
-    ///
-    /// Doing this in the statement itself means an update never drops a key
-    /// that a concurrent registration has just stored.
+    /// Preserves `webhook_secret` and `platform` keys managed by webhook registration.
     pub async fn update(
         &self,
         id: &str,
         request: &UpdateInvocationTriggerRequest,
         tenant_id: Option<&str>,
     ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
-        sqlx::query_as::<_, InvocationTrigger>(
+        let query = format!(
             r#"
             UPDATE public.invocation_trigger
-            SET workflow_id = $2,
-                trigger_type = $3,
-                active = $4,
+            SET workflow_id = COALESCE($2, workflow_id),
+                trigger_type = COALESCE($3, trigger_type),
+                active = COALESCE($4, active),
                 configuration = CASE
+                    WHEN $5::jsonb IS NULL THEN configuration
                     WHEN jsonb_typeof($5) = 'object' AND jsonb_typeof(configuration) = 'object'
                         THEN $5
                             || CASE
                                 WHEN configuration ? 'platform'
                                     AND configuration->'connection_id' IS NOT DISTINCT FROM $5->'connection_id'
                                     THEN jsonb_build_object('platform', configuration->'platform')
-                                ELSE '{}'::jsonb
+                                ELSE '{{}}'::jsonb
                             END
                             || CASE
                                 WHEN configuration ? 'webhook_secret'
                                     THEN jsonb_build_object('webhook_secret', configuration->'webhook_secret')
-                                ELSE '{}'::jsonb
+                                ELSE '{{}}'::jsonb
                             END
                     ELSE $5
                 END,
-                remote_tenant_id = $6,
-                single_instance = $7
+                remote_tenant_id = COALESCE($6, remote_tenant_id),
+                single_instance = COALESCE($7, single_instance),
+                name = COALESCE($9, name),
+                updated_at = NOW()
             WHERE id = $1 AND ($8::text IS NULL OR tenant_id = $8)
-            RETURNING id, tenant_id, workflow_id, trigger_type, active, configuration,
-                      created_at, last_run, updated_at, remote_tenant_id, single_instance
+            RETURNING {TRIGGER_SELECT}
             "#,
-        )
-        .bind(id)
-        .bind(&request.workflow_id)
-        .bind(&request.trigger_type)
-        .bind(request.active)
-        .bind(&request.configuration)
-        .bind(&request.remote_tenant_id)
-        .bind(request.single_instance)
-        .bind(tenant_id)
-        .fetch_optional(&self.pool)
-        .await
+        );
+        sqlx::query_as::<_, InvocationTrigger>(&query)
+            .bind(id)
+            .bind(&request.workflow_id)
+            .bind(&request.trigger_type)
+            .bind(request.active)
+            .bind(&request.configuration)
+            .bind(&request.remote_tenant_id)
+            .bind(request.single_instance)
+            .bind(tenant_id)
+            .bind(&request.name)
+            .fetch_optional(&self.pool)
+            .await
     }
 
     /// Delete an invocation trigger by ID with optional tenant filtering
@@ -297,6 +394,7 @@ impl TriggerRepository {
             SET active = false, updated_at = NOW()
             WHERE t.active = true
               AND t.tenant_id = $1
+              AND t.workflow_id IS NOT NULL
               AND NOT EXISTS (
                   SELECT 1 FROM workflows w
                   WHERE w.workflow_id = t.workflow_id
@@ -304,7 +402,9 @@ impl TriggerRepository {
                     AND w.tenant_id = t.tenant_id
               )
             RETURNING t.id, t.tenant_id, t.workflow_id, t.trigger_type, t.active, t.configuration,
-                      t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance
+                      t.created_at, t.last_run, t.updated_at, t.remote_tenant_id, t.single_instance,
+                      t.space_id, COALESCE(t.tags, '[]'::jsonb) AS tags, t.name, t.app,
+                      t.start_source, t.sample_status, t.sample_payload, t.received_via
             "#,
         )
         .bind(tenant_id)

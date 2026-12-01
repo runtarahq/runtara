@@ -7,8 +7,7 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::api::repositories::workflows::{
-    CompilationSuccessRecord, RegisteredImageRecord, WorkflowRepository,
-    workflow_definition_checksum,
+    CompilationSuccessRecord, RegisteredImageRecord, WorkflowRepository, workflow_source_checksum,
 };
 use crate::compiler::child_workflows::load_child_workflows;
 use crate::runtime_client::RuntimeClient;
@@ -452,6 +451,7 @@ struct WorkflowImageRegistration<'a> {
 #[derive(Debug, Clone)]
 pub(crate) struct CompilationSource {
     pub(crate) definition: serde_json::Value,
+    pub(crate) lisp_source: Option<String>,
     pub(crate) source_checksum: String,
     pub(crate) track_events: bool,
     /// The version's memory, in MiB.
@@ -536,6 +536,51 @@ async fn only_as_the_engine_compiled(
         Err(error) => {
             warn!(%error, "What was approved to run could not be read; compiling again");
             None
+        }
+    }
+}
+
+fn compile_lisp_workflow_direct_only(
+    input: runtara_workflows::compile_request::LispCompilationInput,
+    source_checksum: String,
+    components_dir: Option<PathBuf>,
+    extra_component_dirs: Vec<PathBuf>,
+    stdlib: runtara_workflows::direct_wasm::DirectStdlibMode,
+) -> std::io::Result<NativeCompilationResult> {
+    let Some(components_dir) = components_dir else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "direct WASM compilation requires a configured component directory (RUNTARA_AGENT_COMPONENTS_DIR / RUNTARA_DIRECT_WASM_COMPONENTS_DIR)",
+        ));
+    };
+    let direct_start = Instant::now();
+    let options = DirectWorkflowCompileOptions {
+        output_dir: direct_output_dir(&input.tenant_id),
+        components_dir,
+        extra_component_dirs,
+        source_checksum: Some(source_checksum),
+        stdlib: Some(stdlib),
+    };
+    match crate::compile_executor::compile_lisp(input.clone(), options) {
+        Ok(result) => {
+            record_direct_compilation_outcome("success", "none", direct_start.elapsed());
+            info!(
+                workflow_id = %input.workflow_id,
+                version = input.version,
+                binary_size = result.binary_size,
+                "Direct WASM Lisp workflow compilation succeeded"
+            );
+            Ok(result)
+        }
+        Err(err) => {
+            record_direct_compilation_outcome("failed", "direct-error", direct_start.elapsed());
+            warn!(
+                workflow_id = %input.workflow_id,
+                version = input.version,
+                error = %err,
+                "Direct WASM Lisp workflow compilation failed"
+            );
+            Err(err)
         }
     }
 }
@@ -802,15 +847,54 @@ pub async fn check_compile_agent_allowlist(
     workflow_id: &str,
     version: i32,
 ) -> Result<AllowedClosure, CompileAgentGateError> {
-    let definition = WorkflowRepository::new(pool.clone())
-        .get_definition(tenant_id, workflow_id, version)
+    let row = WorkflowRepository::new(pool.clone())
+        .get_definition_with_lisp(tenant_id, workflow_id, version)
         .await
         .map_err(|e| {
             CompileAgentGateError::Unchecked(format!("Failed to load workflow definition: {}", e))
         })?;
-    let Some(definition) = definition else {
+    let Some((definition, lisp_source)) = row else {
         return Ok(AllowedClosure::default());
     };
+    if let Some(src) = lisp_source {
+        let root_wf = runtara_dsl::lisp::parse_workflow(&src)
+            .map_err(|d| CompileAgentGateError::Invalid(format!("Lisp parse error: {d}")))?;
+        let lisp_children = crate::compiler::child_workflows::load_lisp_child_workflows(
+            pool,
+            tenant_id,
+            workflow_id,
+            version,
+            &root_wf,
+        )
+        .await
+        .map_err(|e| {
+            let message = format!("Failed to load child workflows: {e}");
+            if e.starts_with("Database error") {
+                CompileAgentGateError::Unchecked(message)
+            } else {
+                CompileAgentGateError::Invalid(message)
+            }
+        })?;
+        let parsed_children: Vec<runtara_dsl::lisp::LispWorkflow> = lisp_children
+            .iter()
+            .map(|c| {
+                runtara_dsl::lisp::parse_workflow(&c.lisp_source).map_err(|d| {
+                    CompileAgentGateError::Invalid(format!(
+                        "Failed to parse child workflow '{}': {d}",
+                        c.workflow_ref.workflow_id
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::middleware::entitlement::walk_lisp_closure_for_agents(
+            &crate::config::entitlements_for(tenant_id),
+            &root_wf,
+            &parsed_children,
+            &crate::workflow_agents::published_agent_ids(tenant_id),
+        )
+        .map_err(CompileAgentGateError::Denied)?;
+        return Ok(AllowedClosure::default());
+    }
     let children = load_child_workflows(pool, tenant_id, workflow_id, version, &definition).await;
     let checked_children = children.as_ref().ok().cloned().unwrap_or_default();
     compile_agent_allowlist_decision(
@@ -1030,9 +1114,9 @@ impl CompilationService {
         workflow_id: &str,
         version: i32,
     ) -> Result<CompilationSource, ServiceError> {
-        let (definition, memory_mb, track_events) = self
+        let (definition, lisp_source, memory_mb, track_events) = self
             .repository
-            .get_definition_with_memory(tenant_id, workflow_id, version)
+            .get_definition_with_lisp_and_memory(tenant_id, workflow_id, version)
             .await
             .map_err(|e| ServiceError::DatabaseError(format!("Failed to fetch definition: {e}")))?
             .ok_or_else(|| {
@@ -1042,8 +1126,9 @@ impl CompilationService {
             })?;
 
         Ok(CompilationSource {
-            source_checksum: workflow_definition_checksum(&definition),
+            source_checksum: workflow_source_checksum(&definition, lisp_source.as_deref()),
             definition,
+            lisp_source,
             track_events,
             memory_mb,
         })
@@ -1114,6 +1199,7 @@ impl CompilationService {
 
         let CompilationSource {
             definition,
+            lisp_source,
             source_checksum,
             track_events,
             memory_mb,
@@ -1122,44 +1208,7 @@ impl CompilationService {
 
         let version_u32 = version as u32;
 
-        // 1. Parse execution graph
-        let step_start = std::time::Instant::now();
-        debug!("compile: step 1 - parsing execution graph");
-        let execution_graph = parse_execution_graph(&definition).map_err(|e| {
-            ServiceError::CompilationError(format!("Failed to parse execution graph: {}", e))
-        })?;
-        debug!(
-            duration_ms = step_start.elapsed().as_millis(),
-            "compile: step 1 completed - execution graph parsed"
-        );
-
-        // A workflow with no steps cannot compile, and the downstream planner
-        // would report it as a missing entry step rather than as the authoring
-        // mistake it is. Fail with the validation error users are meant to see.
-        if execution_graph.steps.is_empty() {
-            return Err(ServiceError::WorkflowAuthoringError(
-                ValidationError::EmptyWorkflow.to_string(),
-            ));
-        }
-
-        // 2. Load child workflows from database
-        let step_start = std::time::Instant::now();
-        debug!("compile: step 3 - loading child workflows from database");
-        let child_workflows = self
-            .load_child_workflows_as_input(tenant_id, workflow_id, version, &definition)
-            .await?;
-        debug!(
-            duration_ms = step_start.elapsed().as_millis(),
-            child_count = child_workflows.len(),
-            "compile: step 3 completed - child workflows loaded"
-        );
-
-        // Set up the sync→async progress bridge. The inner compile pipeline
-        // runs in `spawn_blocking` and can't `.await` Redis writes directly,
-        // so it fires events through a channel that a tokio task drains and
-        // forwards to the reporter. When the reporter is `None` (e.g. CLI
-        // path), we skip the channel entirely and pass `None` as the
-        // callback — zero overhead.
+        // Set up the sync→async progress bridge.
         let (progress_callback, drain_handle, outer_tx) = match progress_reporter.clone() {
             Some(reporter) => {
                 let (tx, mut rx) = mpsc::unbounded_channel::<(String, String)>();
@@ -1172,8 +1221,6 @@ impl CompilationService {
                 });
                 let tx_cb = tx.clone();
                 let cb: ProgressCallback = Arc::new(move |stage: &str, msg: &str| {
-                    // Drop on closed channel is fine — the drain task may
-                    // have exited if the compile already finished.
                     let _ = tx_cb.send((stage.to_string(), msg.to_string()));
                 });
                 (Some(cb), Some(drain), Some(tx))
@@ -1181,33 +1228,113 @@ impl CompilationService {
             None => (None, None, None),
         };
 
-        // The agents the graph and its children call, as this process reads
-        // them: what a compile elsewhere says it composed is held to this.
-        let agents_called = agents_a_closure_calls(
-            &execution_graph,
-            child_workflows.iter().map(|child| &child.execution_graph),
-        );
-        // The catalog the compile is given: the runtime's, from the component
-        // dispatcher, so the compiled view of agents matches what the runtime
-        // can invoke, merged with the tenant's PUBLISHED workflow-agents so a
-        // parent can target them.
         let agent_catalog = self
             .agent_catalog
             .as_ref()
             .map(|base| crate::workflow_agents::catalog_with_workflow_agents(base, tenant_id));
-        let agents_called = agents_a_build_composes(agents_called, agent_catalog.as_deref());
 
-        // 4. Build compilation input
-        let compilation_input = CompilationInput {
-            tenant_id: tenant_id.to_string(),
-            workflow_id: workflow_id.to_string(),
-            version: version_u32,
-            execution_graph,
-            track_events,
-            child_workflows,
-            agent_catalog,
-            agent_slug: None,
-            progress_callback,
+        enum PreparedCompile {
+            Lisp(runtara_workflows::compile_request::LispCompilationInput),
+            Json(Box<CompilationInput>),
+        }
+
+        let (prepared_compile, agents_called) = if let Some(src) = lisp_source {
+            // Lisp compilation does not consume `progress_callback`; drop it here so
+            // `drop(outer_tx)` after `spawn_blocking` closes the channel cleanly.
+            drop(progress_callback);
+            let root_wf = runtara_dsl::lisp::parse_workflow(&src).map_err(|d| {
+                ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
+            })?;
+            let loaded_children = crate::compiler::child_workflows::load_lisp_child_workflows(
+                self.repository.pool(),
+                tenant_id,
+                workflow_id,
+                version,
+                &root_wf,
+            )
+            .await
+            .map_err(|e| {
+                ServiceError::CompilationError(format!("Failed to load child workflows: {e}"))
+            })?;
+            let mut called = root_wf.collect_agent_ids();
+            let mut req_children = Vec::with_capacity(loaded_children.len());
+            for child in loaded_children {
+                if let Ok(cwf) = runtara_dsl::lisp::parse_workflow(&child.lisp_source) {
+                    called.extend(cwf.collect_agent_ids());
+                }
+                req_children.push(runtara_workflows::compile_request::RequestLispChild {
+                    step_id: child.step_id,
+                    workflow_id: child.workflow_ref.workflow_id,
+                    version_requested: child.version_requested,
+                    version_resolved: child.workflow_ref.version,
+                    lisp_source: child.lisp_source,
+                });
+            }
+            let agents_called = agents_a_build_composes(called, agent_catalog.as_deref());
+            (
+                PreparedCompile::Lisp(runtara_workflows::compile_request::LispCompilationInput {
+                    tenant_id: tenant_id.to_string(),
+                    workflow_id: workflow_id.to_string(),
+                    version: version_u32,
+                    lisp_source: src,
+                    track_events,
+                    child_workflows: req_children,
+                    agent_catalog,
+                    agent_slug: None,
+                    dry_run: None,
+                }),
+                agents_called,
+            )
+        } else {
+            // 1. Parse execution graph
+            let step_start = std::time::Instant::now();
+            debug!("compile: step 1 - parsing execution graph");
+            let execution_graph = parse_execution_graph(&definition).map_err(|e| {
+                ServiceError::CompilationError(format!("Failed to parse execution graph: {}", e))
+            })?;
+            debug!(
+                duration_ms = step_start.elapsed().as_millis(),
+                "compile: step 1 completed - execution graph parsed"
+            );
+
+            if execution_graph.steps.is_empty() {
+                return Err(ServiceError::WorkflowAuthoringError(
+                    ValidationError::EmptyWorkflow.to_string(),
+                ));
+            }
+
+            // 2. Load child workflows from database
+            let step_start = std::time::Instant::now();
+            debug!("compile: step 3 - loading child workflows from database");
+            let child_workflows = self
+                .load_child_workflows_as_input(tenant_id, workflow_id, version, &definition)
+                .await?;
+            debug!(
+                duration_ms = step_start.elapsed().as_millis(),
+                child_count = child_workflows.len(),
+                "compile: step 3 completed - child workflows loaded"
+            );
+
+            let agents_called = agents_a_closure_calls(
+                &execution_graph,
+                child_workflows.iter().map(|child| &child.execution_graph),
+            );
+            let agents_called = agents_a_build_composes(agents_called, agent_catalog.as_deref());
+
+            (
+                PreparedCompile::Json(Box::new(CompilationInput {
+                    tenant_id: tenant_id.to_string(),
+                    workflow_id: workflow_id.to_string(),
+                    version: version_u32,
+                    execution_graph,
+                    track_events,
+                    child_workflows,
+                    agent_catalog,
+                    agent_slug: None,
+                    progress_callback,
+                })),
+                agents_called,
+            )
         };
         let desired_compiler_mode = WorkflowCompilerMode::DirectWasm;
 
@@ -1350,14 +1477,21 @@ impl CompilationService {
             extra_component_dirs.push(tenant_staging);
         }
         let components_dir = direct_compilation.components_dir.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            compile_workflow_direct_only(
-                compilation_input,
+        let result = tokio::task::spawn_blocking(move || match prepared_compile {
+            PreparedCompile::Lisp(lisp_input) => compile_lisp_workflow_direct_only(
+                lisp_input,
                 compile_source_checksum,
                 direct_compilation.components_dir,
                 extra_component_dirs,
                 direct_compilation.stdlib,
-            )
+            ),
+            PreparedCompile::Json(compilation_input) => compile_workflow_direct_only(
+                *compilation_input,
+                compile_source_checksum,
+                direct_compilation.components_dir,
+                extra_component_dirs,
+                direct_compilation.stdlib,
+            ),
         })
         .await
         .map_err(|e| ServiceError::CompilationError(format!("Compilation task panicked: {}", e)))?
@@ -1827,10 +1961,10 @@ impl CompilationService {
         version: i32,
         slug: String,
     ) -> Result<serde_json::Value, ServiceError> {
-        // 1. Load the definition + graph + children (same assembly as compile).
-        let (definition, _track_events) = self
+        // 1. Load the definition + optional Lisp source (same assembly as compile).
+        let (definition, lisp_source, _memory_mb, _track_events) = self
             .repository
-            .get_definition_with_track_events(tenant_id, workflow_id, version)
+            .get_definition_with_lisp_and_memory(tenant_id, workflow_id, version)
             .await
             .map_err(|e| ServiceError::DatabaseError(format!("Failed to fetch definition: {e}")))?
             .ok_or_else(|| {
@@ -1838,104 +1972,227 @@ impl CompilationService {
                     "Workflow '{workflow_id}' version {version} not found"
                 ))
             })?;
-        let source_checksum = workflow_definition_checksum(&definition);
-        let execution_graph = parse_execution_graph(&definition).map_err(|e| {
-            ServiceError::CompilationError(format!("Failed to parse execution graph: {e}"))
-        })?;
-        let child_workflows = self
-            .load_child_workflows_as_input(tenant_id, workflow_id, version, &definition)
-            .await?;
-
+        let source_checksum = workflow_source_checksum(&definition, lisp_source.as_deref());
         let agent_catalog = self
             .agent_catalog
             .as_ref()
             .map(|base| crate::workflow_agents::catalog_with_workflow_agents(base, tenant_id));
-        // This process's own proof of whether the agent parks: a compiler
-        // elsewhere reports one too, which is not taken on its word.
-        let safety = require_publishable_workflow_agent(
-            &execution_graph,
-            &child_workflows,
-            agent_catalog.as_deref(),
-        )?;
 
-        let name = execution_graph.name.clone().unwrap_or_else(|| slug.clone());
-        let description = execution_graph.description.clone().unwrap_or_default();
-        let info = runtara_dsl::agent_meta::workflow_agent_info(
-            &slug,
-            &name,
-            &description,
-            &execution_graph.input_schema,
-            &execution_graph.output_schema,
-        );
-
-        // 2. Compile with the PublishedAgent ABI + compose. Same catalog
-        //    overlay as a normal compile so a workflow-agent may itself invoke
-        //    previously-published workflow-agents.
         let Some(components_dir) = self.direct_compilation.components_dir.clone() else {
             return Err(ServiceError::CompilationError(
                 "direct WASM compilation requires a configured component directory".to_string(),
             ));
-        };
-        let direct_input = runtara_workflows::direct_wasm::DirectCompilationInput {
-            workflow_id: workflow_id.to_string(),
-            version: version as u32,
-            source_checksum: Some(source_checksum),
-            execution_graph,
-            child_workflows,
-            output_dir: direct_output_dir(tenant_id).join("agent-publish"),
-            track_events: false,
-            agent_catalog,
-            agent_slug: Some(slug.clone()),
         };
         let mut extra_dirs = self.direct_compilation.extra_component_dirs.clone();
         let tenant_staging = crate::workflow_agents::staging_dir(tenant_id);
         if tenant_staging.is_dir() {
             extra_dirs.push(tenant_staging);
         }
-        let permit = compilation_semaphore().acquire().await.map_err(|e| {
-            ServiceError::CompilationError(format!("Compilation queue closed: {e}"))
-        })?;
-        let publishing_tenant = tenant_id.to_string();
         let stdlib = self.direct_compilation.stdlib;
-        let result = tokio::task::spawn_blocking(move || {
-            // Where this process compiles: elsewhere, with an executor set.
-            if let Some(executor) = crate::compile_executor::executor() {
-                return executor
-                    .compile_published_agent(
-                        &publishing_tenant,
-                        direct_input,
-                        &components_dir,
-                        &extra_dirs,
-                        stdlib,
-                    )
-                    .map_err(|error| error.to_string());
+
+        let (safety, info, result) = if let Some(src) = lisp_source {
+            let root_wf = runtara_dsl::lisp::parse_workflow(&src).map_err(|d| {
+                ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
+            })?;
+            let loaded_children = crate::compiler::child_workflows::load_lisp_child_workflows(
+                self.repository.pool(),
+                tenant_id,
+                workflow_id,
+                version,
+                &root_wf,
+            )
+            .await
+            .map_err(|e| {
+                ServiceError::CompilationError(format!("Failed to load child workflows: {e}"))
+            })?;
+            let mut parsed_children = Vec::with_capacity(loaded_children.len());
+            let mut req_children = Vec::with_capacity(loaded_children.len());
+            for child in loaded_children {
+                let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+                    ServiceError::CompilationError(format!(
+                        "Failed to parse child workflow '{}': {d}",
+                        child.workflow_ref.workflow_id
+                    ))
+                })?;
+                parsed_children.push(
+                    runtara_workflows::direct_wasm::DirectLispChildWorkflowInput {
+                        step_id: Some(child.step_id.clone()),
+                        workflow_id: child.workflow_ref.workflow_id.clone(),
+                        version_requested: child.version_requested.clone(),
+                        version_resolved: child.workflow_ref.version,
+                        workflow: cwf,
+                    },
+                );
+                req_children.push(runtara_workflows::compile_request::RequestLispChild {
+                    step_id: child.step_id,
+                    workflow_id: child.workflow_ref.workflow_id,
+                    version_requested: child.version_requested,
+                    version_resolved: child.workflow_ref.version,
+                    lisp_source: child.lisp_source,
+                });
             }
-            stdlib.scope(|| {
-                let mut result = runtara_workflows::direct_wasm::compile_direct_workflow_with_abi(
-                    direct_input,
-                    runtara_workflows::direct_wasm::WorkflowRole::PublishedAgent,
-                    // Omit the runtime where the graph allows; the compiler keeps
-                    // it for anything that parks or runs under the caller's instance.
-                    true,
+            let safety = runtara_workflows::direct_wasm::analyze_lisp_workflow_agent_safety(
+                &root_wf,
+                &parsed_children,
+                &std::collections::HashMap::new(),
+                agent_catalog.as_deref(),
+            );
+            if let Some(violation) = safety.violations.first() {
+                return Err(ServiceError::WorkflowAuthoringError(format!(
+                    "workflow cannot be published as an agent at {} ({}/{}): {}; run it as a top-level workflow or remove that path",
+                    violation.path, violation.step_type, violation.feature, violation.reason,
+                )));
+            }
+            let name = if root_wf.name.is_empty() {
+                slug.clone()
+            } else {
+                root_wf.name.clone()
+            };
+            let description = root_wf.description.clone().unwrap_or_default();
+            let input_schema: std::collections::HashMap<String, runtara_dsl::SchemaField> =
+                serde_json::from_value(
+                    root_wf
+                        .metadata_summary_json()
+                        .get("inputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
                 )
-                .map_err(|error| error.to_string())?;
-                runtara_workflows::direct_wasm::compose_direct_workflow_with_extra_dirs(
-                    &mut result,
+                .unwrap_or_default();
+            let output_schema: std::collections::HashMap<String, runtara_dsl::SchemaField> =
+                serde_json::from_value(
+                    root_wf
+                        .metadata_summary_json()
+                        .get("outputSchema")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                )
+                .unwrap_or_default();
+            let info = runtara_dsl::agent_meta::workflow_agent_info(
+                &slug,
+                &name,
+                &description,
+                &input_schema,
+                &output_schema,
+            );
+            let lisp_input = runtara_workflows::compile_request::LispCompilationInput {
+                tenant_id: tenant_id.to_string(),
+                workflow_id: workflow_id.to_string(),
+                version: version as u32,
+                lisp_source: src,
+                track_events: false,
+                child_workflows: req_children,
+                agent_catalog,
+                agent_slug: Some(slug.clone()),
+                dry_run: None,
+            };
+            let output_dir = direct_output_dir(tenant_id).join("agent-publish");
+            let permit = compilation_semaphore().acquire().await.map_err(|e| {
+                ServiceError::CompilationError(format!("Compilation queue closed: {e}"))
+            })?;
+            let result = tokio::task::spawn_blocking(move || {
+                if let Some(executor) = crate::compile_executor::executor() {
+                    return executor
+                        .compile_lisp_published_agent(
+                            lisp_input,
+                            &output_dir,
+                            &components_dir,
+                            &extra_dirs,
+                            Some(source_checksum),
+                            stdlib,
+                        )
+                        .map_err(|error| error.to_string());
+                }
+                crate::compile_executor::compile_lisp_published_agent_in_process(
+                    lisp_input,
+                    &output_dir,
                     &components_dir,
                     &extra_dirs,
+                    Some(source_checksum),
+                    stdlib,
                 )
-                .map_err(|error| error.to_string())?;
-                Ok::<_, String>(runtara_workflows::compile_request::PublishedAgent {
-                    wasm_path: result.wasm_path,
-                    wasm_size: result.wasm_size,
-                    artifact_metadata: result.artifact_metadata,
+                .map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|e| ServiceError::CompilationError(format!("Publish task panicked: {e}")))?
+            .map_err(|e| ServiceError::CompilationError(format!("Agent publish failed: {e}")))?;
+            drop(permit);
+            (safety, info, result)
+        } else {
+            let execution_graph = parse_execution_graph(&definition).map_err(|e| {
+                ServiceError::CompilationError(format!("Failed to parse execution graph: {e}"))
+            })?;
+            let child_workflows = self
+                .load_child_workflows_as_input(tenant_id, workflow_id, version, &definition)
+                .await?;
+            let safety = require_publishable_workflow_agent(
+                &execution_graph,
+                &child_workflows,
+                agent_catalog.as_deref(),
+            )?;
+
+            let name = execution_graph.name.clone().unwrap_or_else(|| slug.clone());
+            let description = execution_graph.description.clone().unwrap_or_default();
+            let info = runtara_dsl::agent_meta::workflow_agent_info(
+                &slug,
+                &name,
+                &description,
+                &execution_graph.input_schema,
+                &execution_graph.output_schema,
+            );
+            let direct_input = runtara_workflows::direct_wasm::DirectCompilationInput {
+                workflow_id: workflow_id.to_string(),
+                version: version as u32,
+                source_checksum: Some(source_checksum),
+                execution_graph,
+                child_workflows,
+                output_dir: direct_output_dir(tenant_id).join("agent-publish"),
+                track_events: false,
+                agent_catalog,
+                agent_slug: Some(slug.clone()),
+            };
+            let permit = compilation_semaphore().acquire().await.map_err(|e| {
+                ServiceError::CompilationError(format!("Compilation queue closed: {e}"))
+            })?;
+            let publishing_tenant = tenant_id.to_string();
+            let result = tokio::task::spawn_blocking(move || {
+                if let Some(executor) = crate::compile_executor::executor() {
+                    return executor
+                        .compile_published_agent(
+                            &publishing_tenant,
+                            direct_input,
+                            &components_dir,
+                            &extra_dirs,
+                            stdlib,
+                        )
+                        .map_err(|error| error.to_string());
+                }
+                stdlib.scope(|| {
+                    let mut result =
+                        runtara_workflows::direct_wasm::compile_direct_workflow_with_abi(
+                            direct_input,
+                            runtara_workflows::direct_wasm::WorkflowRole::PublishedAgent,
+                            true,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    runtara_workflows::direct_wasm::compose_direct_workflow_with_extra_dirs(
+                        &mut result,
+                        &components_dir,
+                        &extra_dirs,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    Ok::<_, String>(runtara_workflows::compile_request::PublishedAgent {
+                        wasm_path: result.wasm_path,
+                        wasm_size: result.wasm_size,
+                        artifact_metadata: result.artifact_metadata,
+                    })
                 })
             })
-        })
-        .await
-        .map_err(|e| ServiceError::CompilationError(format!("Publish task panicked: {e}")))?
-        .map_err(|e| ServiceError::CompilationError(format!("Agent publish failed: {e}")))?;
-        drop(permit);
+            .await
+            .map_err(|e| ServiceError::CompilationError(format!("Publish task panicked: {e}")))?
+            .map_err(|e| ServiceError::CompilationError(format!("Agent publish failed: {e}")))?;
+            drop(permit);
+            (safety, info, result)
+        };
 
         // A caller runs a workflow-agent that may park as a child run of its
         // own: it needs the version it runs, and that version's root image.

@@ -120,6 +120,8 @@ pub async fn get_step_events(
         Err(_) => {
             let error_response = json!({
                 "success": false,
+                "error": "invalid_request",
+                "code": "invalid_request",
                 "message": "Invalid instance ID format",
                 "data": Value::Null
             });
@@ -130,6 +132,8 @@ pub async fn get_step_events(
     if !engine.available() {
         let error_response = json!({
             "success": false,
+            "error": "service_unavailable",
+            "code": "service_unavailable",
             "message": "Runtime client not configured - step events are not available",
             "data": Value::Null
         });
@@ -238,6 +242,8 @@ pub async fn get_step_events(
             if error_message.contains("not found") {
                 let error_response = json!({
                     "success": false,
+                    "error": "not_found",
+                    "code": "not_found",
                     "message": format!("Instance not found: {}", instance_id),
                     "data": Value::Null
                 });
@@ -246,6 +252,8 @@ pub async fn get_step_events(
 
             let error_response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to retrieve step events: {}", error_message),
                 "data": Value::Null
             });
@@ -333,6 +341,8 @@ pub async fn get_scope_ancestors(
         Err(_) => {
             let error_response = json!({
                 "success": false,
+                "error": "invalid_request",
+                "code": "invalid_request",
                 "message": "Invalid instance ID format",
                 "data": Value::Null
             });
@@ -343,6 +353,8 @@ pub async fn get_scope_ancestors(
     if !engine.available() {
         let error_response = json!({
             "success": false,
+            "error": "service_unavailable",
+            "code": "service_unavailable",
             "message": "Runtime client not configured - scope ancestors are not available",
             "data": Value::Null
         });
@@ -388,6 +400,8 @@ pub async fn get_scope_ancestors(
             if error_message.contains("not found") {
                 let error_response = json!({
                     "success": false,
+                    "error": "not_found",
+                    "code": "not_found",
                     "message": format!("Instance or scope not found: {}/{}", instance_id, scope_id),
                     "data": Value::Null
                 });
@@ -396,6 +410,8 @@ pub async fn get_scope_ancestors(
 
             let error_response = json!({
                 "success": false,
+                "error": "internal_error",
+                "code": "internal_error",
                 "message": format!("Failed to retrieve scope ancestors: {}", error_message),
                 "data": Value::Null
             });
@@ -517,9 +533,8 @@ pub async fn list_workflow_instance_open_actions(
         .authorize_execution(&workflow_id, &instance_id, &tenant_id)
         .await
     {
-        return (
-            error.http_status(),
-            Json(json!({"success":false,"message":error.to_string(),"data":null})),
+        return workflow_runtime_error_response(
+            crate::api::services::workflow_runtime::map_execution_error(error),
         );
     }
 
@@ -591,6 +606,9 @@ pub async fn submit_workflow_action(
             runtara_core::persistence::inputs::InputError::InvalidRequest,
         ));
     }
+    if let Err(err) = crate::api::services::workflow_runtime::validate_note(body.note.as_deref()) {
+        return workflow_runtime_error_response(err);
+    }
 
     match engine
         .submit_workflow_action(
@@ -600,6 +618,7 @@ pub async fn submit_workflow_action(
             &body.request_id,
             &body.operation_id,
             &body.payload,
+            body.note.as_deref(),
         )
         .await
     {
@@ -624,7 +643,7 @@ pub(crate) fn workflow_runtime_error_response(
     let (status, code, message) = error.public_error();
     (
         status,
-        Json(json!({"success":false,"code":code,"message":message,"data":null})),
+        Json(json!({"success":false,"error":code,"code":code,"message":message,"data":null})),
     )
 }
 
@@ -670,6 +689,9 @@ pub async fn submit_signal(
     if !engine.available() {
         return workflow_runtime_error_response(WorkflowRuntimeError::RuntimeUnavailable);
     }
+    if let Err(err) = crate::api::services::workflow_runtime::validate_note(body.note.as_deref()) {
+        return workflow_runtime_error_response(err);
+    }
     match engine
         .submit_authenticated_input(
             &auth,
@@ -677,6 +699,7 @@ pub async fn submit_signal(
             &body.request_id,
             &body.operation_id,
             &body.payload,
+            body.note.as_deref(),
         )
         .await
     {
@@ -685,5 +708,97 @@ pub async fn submit_signal(
             Json(json!({"success":true,"message":"Response accepted","data":receipt})),
         ),
         Err(error) => workflow_runtime_error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, http::Request, routing::get};
+    use tower::ServiceExt;
+
+    fn test_app(engine: Arc<dyn Engine>) -> Router {
+        Router::new()
+            .route(
+                "/api/runtime/workflows/{workflowId}/instances/{instanceId}/step-events",
+                get(get_step_events),
+            )
+            .route(
+                "/api/runtime/workflows/{workflowId}/instances/{instanceId}/scopes/{scopeId}/ancestors",
+                get(get_scope_ancestors),
+            )
+            .route(
+                "/api/runtime/workflows/{workflowId}/instances/{instanceId}/actions",
+                get(list_workflow_instance_open_actions),
+            )
+            .with_state(engine)
+            .layer(axum::middleware::from_fn(
+                |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+                    req.extensions_mut().insert(crate::auth::AuthContext {
+                        org_id: "tenant-1".to_string(),
+                        user_id: "user-1".to_string(),
+                        auth_method: crate::auth::AuthMethod::Unauthenticated,
+                        role: None,
+                        api_key_scope: crate::authz::ApiKeyScope::Full,
+                        jti: None,
+                        email: None,
+                        name: None,
+                        tenant_slug: None,
+                        issuer: None,
+                        conversation: None,
+                    });
+                    next.run(req).await
+                },
+            ))
+    }
+
+    #[tokio::test]
+    async fn error_responses_include_error_code_and_message() {
+        let app = test_app(crate::engine::without_runtime());
+        for (uri, expected_status, expected_code) in [
+            (
+                "/api/runtime/workflows/wf-1/instances/not-a-uuid/step-events",
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                "/api/runtime/workflows/wf-1/instances/00000000-0000-0000-0000-000000000001/step-events",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+            ),
+            (
+                "/api/runtime/workflows/wf-1/instances/not-a-uuid/scopes/sc-1/ancestors",
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            ),
+            (
+                "/api/runtime/workflows/wf-1/instances/00000000-0000-0000-0000-000000000001/scopes/sc-1/ancestors",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+            ),
+            (
+                "/api/runtime/workflows/wf-1/instances/00000000-0000-0000-0000-000000000001/actions",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "INPUT_UNAVAILABLE",
+            ),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), expected_status, "uri={uri}");
+            let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["success"], false, "uri={uri}: {body}");
+            assert_eq!(body["error"], expected_code, "uri={uri}: {body}");
+            assert_eq!(body["code"], expected_code, "uri={uri}: {body}");
+            assert!(
+                body["message"].as_str().is_some_and(|s| !s.is_empty()),
+                "uri={uri}: {body}"
+            );
+        }
     }
 }

@@ -5,13 +5,14 @@
 #
 #   1. SLUG — created workflows get an auto-derived slug (WIT-safe capability
 #      id); an explicit duplicate slug 409s; the dedicated slug endpoint edits
-#      it (identity-level, never the graph path).
+#      it (identity-level, never a source save).
 #   2. PUBLISH — POST /workflows/{id}/publish-agent compiles the child with the
 #      AgentCapabilities ABI under its slug and stages
 #      runtara_agent_<slug>.wasm + synthesized .meta.json into the tenant's
 #      workflow-agent dir.
-#   3. PARENT INVOKE — a parent workflow's ordinary Agent step targets
-#      `agentId: <slug>, capabilityId: "run"`; save-time validation sees the
+#   3. PARENT INVOKE — a parent workflow requires the published child as an
+#      agent namespace (`[<slug> :as alias]`) and calls `(alias/run {...})`;
+#      save-time validation sees the
 #      published child through the catalog overlay, composition finds its
 #      .wasm through the extra search dir, and execution returns the child's
 #      output through standard agent-output shaping.
@@ -99,14 +100,19 @@ api_put() {
         -d "$2" "${API}$1"
 }
 
-# Create a workflow, save its graph, compile it; echoes the workflow id.
+# The update body that saves a workflow's Lisp source.
+lisp_body() {
+    jq -nc --arg src "$1" '{lispSource: $src}'
+}
+
+# Create a workflow, save its Lisp source, compile it; echoes the workflow id.
 create_and_compile() {
-    local name="$1" graph="$2"
+    local name="$1" source="$2"
     local resp wf_id version
     resp=$(api_post /workflows/create "{\"name\":\"${name}\",\"description\":\"parity e2e\"}")
     wf_id=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf_id}" ] || { print_error "create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf_id}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf_id}/update" "$(lisp_body "${source}")")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] \
         || { print_error "update/validate failed for ${name}: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf_id}/versions" \
@@ -128,10 +134,10 @@ execute_and_assert() {
     for _ in {1..90}; do
         resp=$(curl -sS "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // .status // empty')
-        case "${status}" in completed|failed|crashed|stopped) break ;; esac
+        case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
-    if [ "${status}" != "completed" ]; then
+    if [ "${status}" != "finished" ]; then
         print_error "${label}: instance ended '${status}': $(echo "${resp}" | jq -c '.data.error // empty')"
         tail -40 "${TEST_LOG}"
         exit 1
@@ -244,26 +250,20 @@ echo "  slug edited to '${CHILD_SLUG}' ✓"
 
 #-------------------------------------------------------------------------
 print_step "2. Publish the child workflow as an agent..."
-CHILD_GRAPH='{
-  "name": "Shout Echo Child",
-  "durable": false,
-  "steps": {
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": {
-        "echoed": { "valueType": "reference", "value": "data.text" },
-        "marker": { "valueType": "immediate", "value": "from-child" }
-      }
-    }
-  },
-  "entryPoint": "finish",
-  "executionPlan": [],
-  "variables": {},
-  "inputSchema": { "text": { "type": "string", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${CHILD_ID}/update" "{\"executionGraph\": ${CHILD_GRAPH}}")
+CHILD_SOURCE=$(cat <<'LISP'
+(ns workflow.shout-echo-child
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Shout Echo Child"
+   :durable false
+   :inputs {:text {:type :string :required true}}})
+
+(defn run [data]
+  {:echoed (:text data) :marker "from-child"})
+LISP
+)
+RESP=$(api_post "/workflows/${CHILD_ID}/update" "$(lisp_body "${CHILD_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "child update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${CHILD_ID}/publish-agent" "" 900)
@@ -281,32 +281,21 @@ echo "  published as agentId=${AGENT_ID}, capabilityId=${CAP_ID}; meta synthesiz
 
 #-------------------------------------------------------------------------
 print_step "3. Parent workflow invokes the published agent..."
-PARENT_GRAPH='{
-  "name": "Parent Of Shout Echo",
-  "steps": {
-    "call": {
-      "stepType": "Agent",
-      "id": "call",
-      "agentId": "shout-echo",
-      "capabilityId": "run",
-      "inputMapping": { "text": { "valueType": "reference", "value": "data.msg" } }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": {
-        "childEcho": { "valueType": "reference", "value": "steps.call.outputs.echoed" },
-        "childMarker": { "valueType": "reference", "value": "steps.call.outputs.marker" }
-      }
-    }
-  },
-  "entryPoint": "call",
-  "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": { "msg": { "type": "string", "required": true } },
-  "outputSchema": {}
-}'
-PARENT_ID=$(create_and_compile "Parent Of Shout Echo" "${PARENT_GRAPH}")
+PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.parent-of-shout-echo
+  (:require [runtara.core :as wf]
+            [shout-echo :as shout-echo]))
+
+(def config
+  {:name "Parent Of Shout Echo"
+   :inputs {:msg {:type :string :required true}}})
+
+(defn run [data]
+  (let [call (shout-echo/run {:text (:msg data)})]
+    {:childEcho (:echoed call) :childMarker (:marker call)}))
+LISP
+)
+PARENT_ID=$(create_and_compile "Parent Of Shout Echo" "${PARENT_SOURCE}")
 execute_and_assert "${PARENT_ID}" '{"data":{"msg":"hello-live"}}' \
     '{"childEcho":"hello-live","childMarker":"from-child"}' "parent→child"
 
@@ -319,27 +308,20 @@ print_step "4. A sleeping workflow publishes as a parking agent and completes th
 RESP=$(api_post /workflows/create '{"name":"Durable Delay Echo","description":"parity e2e","slug":"durable-delay-echo"}')
 DURABLE_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${DURABLE_ID}" ] || { print_error "durable child create failed: ${RESP}"; exit 1; }
-DURABLE_GRAPH='{
-  "name": "Durable Delay Echo",
-  "steps": {
-    "delay": {
-      "stepType": "Delay",
-      "id": "delay",
-      "durationMs": { "valueType": "immediate", "value": 50 }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": { "echo": { "valueType": "reference", "value": "data.value" } }
-    }
-  },
-  "entryPoint": "delay",
-  "executionPlan": [ { "fromStep": "delay", "toStep": "finish" } ],
-  "variables": {},
-  "inputSchema": { "value": { "type": "string", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${DURABLE_ID}/update" "{\"executionGraph\": ${DURABLE_GRAPH}}")
+DURABLE_SOURCE=$(cat <<'LISP'
+(ns workflow.durable-delay-echo
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Durable Delay Echo"
+   :inputs {:value {:type :string :required true}}})
+
+(defn run [data]
+  (let [delay (wf/delay 50)]
+    {:echo (:value data)}))
+LISP
+)
+RESP=$(api_post "/workflows/${DURABLE_ID}/update" "$(lisp_body "${DURABLE_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "durable child update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${DURABLE_ID}/publish-agent" "" 900)
@@ -352,21 +334,21 @@ jq -e '[.capabilities[].tags[]] == ["workflow-agent"] and ([.capabilities[].susp
     || { print_error "a workflow-agent sidecar carries only its tag: $(cat "${META}")"; exit 1; }
 echo "  sleeping workflow published as a workflow-agent ✓"
 
-SLEEP_PARENT_GRAPH='{
-  "name": "Parent Of Delay Echo",
-  "steps": {
-    "call": { "stepType": "Agent", "id": "call", "agentId": "durable-delay-echo", "capabilityId": "run",
-      "inputMapping": { "value": { "valueType": "reference", "value": "data.msg" } } },
-    "finish": { "stepType": "Finish", "id": "finish",
-      "inputMapping": { "childEcho": { "valueType": "reference", "value": "steps.call.outputs.echo" } } }
-  },
-  "entryPoint": "call",
-  "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": { "msg": { "type": "string", "required": true } },
-  "outputSchema": {}
-}'
-SLEEP_PARENT_ID=$(create_and_compile "Parent Of Delay Echo" "${SLEEP_PARENT_GRAPH}")
+SLEEP_PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.parent-of-delay-echo
+  (:require [runtara.core :as wf]
+            [durable-delay-echo :as delay-echo]))
+
+(def config
+  {:name "Parent Of Delay Echo"
+   :inputs {:msg {:type :string :required true}}})
+
+(defn run [data]
+  (let [call (delay-echo/run {:value (:msg data)})]
+    {:childEcho (:echo call)}))
+LISP
+)
+SLEEP_PARENT_ID=$(create_and_compile "Parent Of Delay Echo" "${SLEEP_PARENT_SOURCE}")
 execute_and_assert "${SLEEP_PARENT_ID}" '{"data":{"msg":"slept-through"}}' \
     '{"childEcho":"slept-through"}' "parent→parking sleep agent"
 
@@ -378,27 +360,19 @@ print_step "5. A waiting workflow publishes as a parking agent and resumes on it
 RESP=$(api_post /workflows/create '{"name":"Waiting Approval","description":"parity e2e","slug":"waiting-approval"}')
 WAITING_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${WAITING_ID}" ] || { print_error "waiting workflow create failed: ${RESP}"; exit 1; }
-WAITING_GRAPH='{
-  "name": "Waiting Approval",
-  "steps": {
-    "approve": {
-      "stepType": "WaitForSignal",
-      "id": "approve",
-      "pollIntervalMs": 500
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": { "decision": { "valueType": "reference", "value": "steps.approve.outputs.decision" } }
-    }
-  },
-  "entryPoint": "approve",
-  "executionPlan": [ { "fromStep": "approve", "toStep": "finish" } ],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${WAITING_ID}/update" "{\"executionGraph\": ${WAITING_GRAPH}}")
+WAITING_SOURCE=$(cat <<'LISP'
+(ns workflow.waiting-approval
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Waiting Approval"})
+
+(defn run [data]
+  (let [approve (wf/wait-for-signal)]
+    {:decision (:decision approve)}))
+LISP
+)
+RESP=$(api_post "/workflows/${WAITING_ID}/update" "$(lisp_body "${WAITING_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "waiting workflow update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${WAITING_ID}/publish-agent" "" 900)
@@ -406,21 +380,20 @@ RESP=$(api_post "/workflows/${WAITING_ID}/publish-agent" "" 900)
     || { print_error "a waiting workflow must publish as a parking agent: ${RESP}"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  waiting workflow published ✓"
 
-WAIT_PARENT_GRAPH='{
-  "name": "Parent Of Waiting Approval",
-  "steps": {
-    "call": { "stepType": "Agent", "id": "call", "agentId": "waiting-approval", "capabilityId": "run",
-      "inputMapping": {} },
-    "finish": { "stepType": "Finish", "id": "finish",
-      "inputMapping": { "decision": { "valueType": "reference", "value": "steps.call.outputs.decision" } } }
-  },
-  "entryPoint": "call",
-  "executionPlan": [{ "fromStep": "call", "toStep": "finish" }],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-WAIT_PARENT_ID=$(create_and_compile "Parent Of Waiting Approval" "${WAIT_PARENT_GRAPH}")
+WAIT_PARENT_SOURCE=$(cat <<'LISP'
+(ns workflow.parent-of-waiting-approval
+  (:require [runtara.core :as wf]
+            [waiting-approval :as approval]))
+
+(def config
+  {:name "Parent Of Waiting Approval"})
+
+(defn run [data]
+  (let [call (approval/run {})]
+    {:decision (:decision call)}))
+LISP
+)
+WAIT_PARENT_ID=$(create_and_compile "Parent Of Waiting Approval" "${WAIT_PARENT_SOURCE}")
 RESP=$(api_post "/workflows/${WAIT_PARENT_ID}/execute" '{"inputs": {"data":{}}}')
 WAIT_INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${WAIT_INSTANCE}" ] || { print_error "waiting parent execute failed: ${RESP}"; exit 1; }
@@ -430,10 +403,10 @@ PARKED=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${WAIT_INSTANCE}")
     PARKED=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARKED}" in suspended|paused) break ;; completed|failed|crashed|stopped) break ;; esac
+    case "${PARKED}" in waiting|suspended|paused) break ;; finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
-[ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "paused" ] \
+[ "${PARKED}" = "waiting" ] || [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "paused" ] \
     || { print_error "a waiting agent must park its caller, instance is '${PARKED}'"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  caller parked while the nested agent waits (${PARKED}) ✓"
 
@@ -471,10 +444,10 @@ STATUS=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${WAIT_INSTANCE}")
     STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
-[ "${STATUS}" = "completed" ] \
+[ "${STATUS}" = "finished" ] \
     || { print_error "a signalled nested wait must complete, instance is '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -40 "${TEST_LOG}"; exit 1; }
 DECISION=$(echo "${RESP}" | jq -r '.data.outputs.decision // empty')
 [ "${DECISION}" = "approved-nested" ] \
@@ -489,67 +462,37 @@ print_step "6. Embedded waits: second wait on the same step id stays discoverabl
 RESP=$(api_post /workflows/create '{"name":"Embed Wait Child","description":"parity e2e"}')
 EMB_CHILD_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${EMB_CHILD_ID}" ] || { print_error "embed child create failed: ${RESP}"; exit 1; }
-EMB_CHILD_GRAPH='{
-  "name": "Embed Wait Child",
-  "steps": {
-    "approve": {
-      "stepType": "WaitForSignal",
-      "id": "approve",
-      "pollIntervalMs": 500,
-      "timeoutMs": { "valueType": "immediate", "value": 120000 }
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": { "decision": { "valueType": "reference", "value": "steps.approve.outputs.decision" } }
-    }
-  },
-  "entryPoint": "approve",
-  "executionPlan": [ { "fromStep": "approve", "toStep": "finish" } ],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${EMB_CHILD_ID}/update" "{\"executionGraph\": ${EMB_CHILD_GRAPH}}")
+EMB_CHILD_SOURCE=$(cat <<'LISP'
+(ns workflow.embed-wait-child
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Embed Wait Child"})
+
+(defn run [data]
+  (let [approve (wf/wait-for-signal {:timeout-ms 120000})]
+    {:decision (:decision approve)}))
+LISP
+)
+RESP=$(api_post "/workflows/${EMB_CHILD_ID}/update" "$(lisp_body "${EMB_CHILD_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "embed child update failed: ${RESP}"; exit 1; }
 
-EMB_PARENT_GRAPH='{
-  "name": "Embed Wait Parent",
-  "steps": {
-    "embed1": {
-      "stepType": "EmbedWorkflow",
-      "id": "embed1",
-      "childWorkflowId": "'"${EMB_CHILD_ID}"'",
-      "childVersion": "latest",
-      "inputMapping": {}
-    },
-    "embed2": {
-      "stepType": "EmbedWorkflow",
-      "id": "embed2",
-      "childWorkflowId": "'"${EMB_CHILD_ID}"'",
-      "childVersion": "latest",
-      "inputMapping": {}
-    },
-    "finish": {
-      "stepType": "Finish",
-      "id": "finish",
-      "inputMapping": {
-        "first": { "valueType": "reference", "value": "steps.embed1.outputs.decision" },
-        "second": { "valueType": "reference", "value": "steps.embed2.outputs.decision" }
-      }
-    }
-  },
-  "entryPoint": "embed1",
-  "executionPlan": [
-    { "fromStep": "embed1", "toStep": "embed2" },
-    { "fromStep": "embed2", "toStep": "finish" }
-  ],
-  "variables": {},
-  "inputSchema": {},
-  "outputSchema": {}
-}'
-EMB_PARENT_ID=$(create_and_compile "Embed Wait Parent" "${EMB_PARENT_GRAPH}")
+EMB_PARENT_SOURCE=$(cat <<LISP
+(ns workflow.embed-wait-parent
+  (:require [runtara.core :as wf]
+            [workflow.${EMB_CHILD_ID} :as child]))
+
+(def config
+  {:name "Embed Wait Parent"})
+
+(defn run [data]
+  (let [embed1 (child/run {} {:version :latest})
+        embed2 (child/run {} {:version :latest})]
+    {:first (:decision embed1) :second (:decision embed2)}))
+LISP
+)
+EMB_PARENT_ID=$(create_and_compile "Embed Wait Parent" "${EMB_PARENT_SOURCE}")
 RESP=$(api_post "/workflows/${EMB_PARENT_ID}/execute" '{"inputs":{"data":{}}}')
 EMB_INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${EMB_INSTANCE}" ] || { print_error "embed parent execute failed: ${RESP}"; exit 1; }
@@ -596,10 +539,10 @@ EMB_STATUS=""
 for _ in {1..45}; do
     RESP=$(curl -sS "${API}/workflows/instances/${EMB_INSTANCE}")
     EMB_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${EMB_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${EMB_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
-[ "${EMB_STATUS}" = "completed" ] \
+[ "${EMB_STATUS}" = "finished" ] \
     || { print_error "embed parent ended '${EMB_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -40 "${TEST_LOG}"; exit 1; }
 OUT=$(echo "${RESP}" | jq -cS '.data.outputs')
 [ "${OUT}" = '{"first":"first-ok","second":"second-ok"}' ] \
@@ -629,8 +572,8 @@ for _ in {1..45}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PAUSE_INSTANCE}")
     PAUSE_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
     case "${PAUSE_STATUS}" in
-        paused|suspended) break ;;
-        failed|crashed|stopped|completed)
+        paused|waiting|suspended) break ;;
+        failed|crashed|stopped|finished)
             print_error "pause mid-embedded-wait must suspend, instance ended '${PAUSE_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
             tail -40 "${TEST_LOG}"
             exit 1 ;;
@@ -638,7 +581,7 @@ for _ in {1..45}; do
     sleep 2
 done
 case "${PAUSE_STATUS}" in
-    paused|suspended) echo "  instance ${PAUSE_STATUS} while embedded child waited ✓" ;;
+    paused|waiting|suspended) echo "  instance ${PAUSE_STATUS} while embedded child waited ✓" ;;
     *) print_error "instance never paused (last status '${PAUSE_STATUS}')"; tail -40 "${TEST_LOG}"; exit 1 ;;
 esac
 
@@ -666,10 +609,10 @@ PAUSE_STATUS=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PAUSE_INSTANCE}")
     PAUSE_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${PAUSE_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${PAUSE_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
-[ "${PAUSE_STATUS}" = "completed" ] || {
+[ "${PAUSE_STATUS}" = "finished" ] || {
     print_error "resumed instance ended '${PAUSE_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
     tail -40 "${TEST_LOG}"
     exit 1
@@ -686,43 +629,43 @@ print_step "8. A workflow-agent starts a run as its caller; the caller cancels i
 # A workflow-agent runs inside its caller's instance, so the run its control
 # start admits is the caller's child: the caller may cancel it, and control
 # reports the caller as its parent.
-SLEEPER_GRAPH='{
-  "name": "Long Sleeper",
-  "durable": true,
-  "steps": {
-    "nap": { "stepType": "Delay", "id": "nap",
-      "durationMs": { "valueType": "immediate", "value": 600000 } },
-    "finish": { "stepType": "Finish", "id": "finish" }
-  },
-  "entryPoint": "nap",
-  "executionPlan": [ { "fromStep": "nap", "toStep": "finish" } ],
-  "variables": {}, "inputSchema": {}, "outputSchema": {}
-}'
-SLEEPER_ID=$(create_and_compile "Long Sleeper" "${SLEEPER_GRAPH}")
+SLEEPER_SOURCE=$(cat <<'LISP'
+(ns workflow.long-sleeper
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Long Sleeper"
+   :durable true})
+
+(defn run [data]
+  (let [nap (wf/delay 600000)]
+    {}))
+LISP
+)
+SLEEPER_ID=$(create_and_compile "Long Sleeper" "${SLEEPER_SOURCE}")
 RESP=$(api_post /workflows/create '{"name":"Run Starter","description":"parity e2e","slug":"run-starter"}')
 STARTER_ID=$(echo "${RESP}" | jq -r '.data.id // empty')
 [ -n "${STARTER_ID}" ] || { print_error "starter create failed: ${RESP}"; exit 1; }
-STARTER_GRAPH='{
-  "name": "Run Starter",
-  "durable": true,
-  "steps": {
-    "start": { "stepType": "Agent", "id": "start", "agentId": "control", "capabilityId": "start",
-      "maxRetries": 0,
-      "inputMapping": {
-        "workflowId": { "valueType": "reference", "value": "data.child" },
-        "runLabel": { "valueType": "immediate", "value": "from-agent" },
-        "parentClosePolicy": { "valueType": "immediate", "value": "leave_running" },
-        "inputs": { "valueType": "immediate", "value": { "data": {}, "variables": {} } } } },
-    "finish": { "stepType": "Finish", "id": "finish",
-      "inputMapping": { "instanceId": { "valueType": "reference", "value": "steps.start.outputs.instanceId" } } }
-  },
-  "entryPoint": "start",
-  "executionPlan": [ { "fromStep": "start", "toStep": "finish" } ],
-  "variables": {},
-  "inputSchema": { "child": { "type": "string", "required": true } },
-  "outputSchema": {}
-}'
-RESP=$(api_post "/workflows/${STARTER_ID}/update" "{\"executionGraph\": ${STARTER_GRAPH}}")
+STARTER_SOURCE=$(cat <<'LISP'
+(ns workflow.run-starter
+  (:require [runtara.core :as wf]
+            [control :as control]))
+
+(def config
+  {:name "Run Starter"
+   :durable true
+   :inputs {:child {:type :string :required true}}})
+
+(defn run [data]
+  (let [start (control/start {:workflowId (:child data)
+                              :runLabel "from-agent"
+                              :parentClosePolicy "leave_running"
+                              :inputs {:data {} :variables {}}}
+                             {:max-retries 0})]
+    {:instanceId (:instanceId start)}))
+LISP
+)
+RESP=$(api_post "/workflows/${STARTER_ID}/update" "$(lisp_body "${STARTER_SOURCE}")")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
     || { print_error "starter update failed: ${RESP}"; exit 1; }
 RESP=$(api_post "/workflows/${STARTER_ID}/publish-agent" "" 900)
@@ -730,35 +673,28 @@ RESP=$(api_post "/workflows/${STARTER_ID}/publish-agent" "" 900)
     || { print_error "a workflow calling control must publish: ${RESP}"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  control-calling workflow published ✓"
 
-OWNER_GRAPH='{
-  "name": "Owner Of Started Run",
-  "durable": true,
-  "steps": {
-    "call": { "stepType": "Agent", "id": "call", "agentId": "run-starter", "capabilityId": "run",
-      "inputMapping": { "child": { "valueType": "reference", "value": "data.child" } } },
-    "stop": { "stepType": "Agent", "id": "stop", "agentId": "control", "capabilityId": "cancel",
-      "maxRetries": 0,
-      "inputMapping": {
-        "instanceId": { "valueType": "reference", "value": "steps.call.outputs.instanceId" },
-        "graceMs": { "valueType": "immediate", "value": 0 } } },
-    "look": { "stepType": "Agent", "id": "look", "agentId": "control", "capabilityId": "get",
-      "maxRetries": 0,
-      "inputMapping": { "instanceId": { "valueType": "reference", "value": "steps.call.outputs.instanceId" } } },
-    "finish": { "stepType": "Finish", "id": "finish",
-      "inputMapping": {
-        "started": { "valueType": "reference", "value": "steps.call.outputs.instanceId" },
-        "outcome": { "valueType": "reference", "value": "steps.stop.outputs.outcome" },
-        "parent": { "valueType": "reference", "value": "steps.look.outputs.instance.parentInstanceId" },
-        "status": { "valueType": "reference", "value": "steps.look.outputs.instance.status" } } }
-  },
-  "entryPoint": "call",
-  "executionPlan": [ { "fromStep": "call", "toStep": "stop" }, { "fromStep": "stop", "toStep": "look" },
-    { "fromStep": "look", "toStep": "finish" } ],
-  "variables": {},
-  "inputSchema": { "child": { "type": "string", "required": true } },
-  "outputSchema": {}
-}'
-OWNER_ID=$(create_and_compile "Owner Of Started Run" "${OWNER_GRAPH}")
+OWNER_SOURCE=$(cat <<'LISP'
+(ns workflow.owner-of-started-run
+  (:require [runtara.core :as wf]
+            [control :as control]
+            [run-starter :as starter]))
+
+(def config
+  {:name "Owner Of Started Run"
+   :durable true
+   :inputs {:child {:type :string :required true}}})
+
+(defn run [data]
+  (let [call (starter/run {:child (:child data)})
+        stop (control/cancel {:instanceId (:instanceId call) :graceMs 0} {:max-retries 0})
+        look (control/get {:instanceId (:instanceId call)} {:max-retries 0})]
+    {:started (:instanceId call)
+     :outcome (:outcome stop)
+     :parent (get-in look [:instance :parentInstanceId])
+     :status (get-in look [:instance :status])}))
+LISP
+)
+OWNER_ID=$(create_and_compile "Owner Of Started Run" "${OWNER_SOURCE}")
 RESP=$(api_post "/workflows/${OWNER_ID}/execute" "{\"inputs\": {\"data\": {\"child\": \"${SLEEPER_ID}\"}}}")
 OWNER_INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${OWNER_INSTANCE}" ] || { print_error "owner execute failed: ${RESP}"; exit 1; }
@@ -766,10 +702,10 @@ OWNER_STATUS=""
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${OWNER_INSTANCE}")
     OWNER_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${OWNER_STATUS}" in completed|failed|crashed|stopped) break ;; esac
+    case "${OWNER_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
-[ "${OWNER_STATUS}" = "completed" ] || {
+[ "${OWNER_STATUS}" = "finished" ] || {
     print_error "owner ended '${OWNER_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
     tail -40 "${TEST_LOG}"
     exit 1
@@ -790,12 +726,14 @@ STARTED_STATUS=$(echo "${OUT}" | jq -r '.status')
 if [ "${STARTED_STATUS}" != "cancelled" ] && [ "$(echo "${OUT}" | jq -r '.outcome')" = "requested" ]; then
     for _ in {1..60}; do
         STARTED_STATUS=$(curl -sS "${API}/workflows/instances/${STARTED}" | jq -r '.data.status // empty')
-        case "${STARTED_STATUS}" in cancelled|completed|failed|crashed|stopped) break ;; esac
+        case "${STARTED_STATUS}" in cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
 fi
-[ "${STARTED_STATUS}" = "cancelled" ] \
-    || { print_error "the started run must be cancelled by its caller: ${OUT} (now ${STARTED_STATUS})"; exit 1; }
+case "${STARTED_STATUS}" in
+    cancelled|stopped) ;;
+    *) print_error "the started run must be cancelled by its caller: ${OUT} (now ${STARTED_STATUS})"; exit 1 ;;
+esac
 echo "  run started by the workflow-agent belongs to the caller and was cancelled by it ✓"
 
 print_success "workflow<>agent parity: slug + synchronous publish + parent invoke + parking agents (sleep + wait) + embedded signal discovery + pause/resume + control as the caller, all green"

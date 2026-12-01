@@ -137,18 +137,20 @@ start_server() {
     print_error "Server did not become healthy."; exit 1
 }
 
-# Create, save and compile a workflow from a graph; echo its id.
+# Create, save and compile the workflow $2 from the Lisp source on stdin;
+# set the variable $1 to its id.
 workflow() {
-    local name="$1" graph="$2" resp wf version
+    local var="$1" name="$2" source resp wf version
+    source=$(cat)
     resp=$(api_post /workflows/create "{\"name\": \"${name}\", \"description\": \"conversations e2e\"}")
     wf=$(echo "${resp}" | jq -r '.data.id // empty')
     [ -n "${wf}" ] || { print_error "Workflow create failed: ${resp}"; exit 1; }
-    resp=$(api_post "/workflows/${wf}/update" "{\"executionGraph\": ${graph}}")
+    resp=$(api_post "/workflows/${wf}/update" "$(jq -nc --arg src "${source}" '{lispSource: $src}')")
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Update of ${name} failed: ${resp}"; exit 1; }
     version=$(curl -sS "${API}/workflows/${wf}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
     resp=$(api_post "/workflows/${wf}/versions/${version}/compile" '{}' 900)
     [ "$(echo "${resp}" | jq -r '.success // false')" = "true" ] || { print_error "Compile of ${name} failed: ${resp}"; exit 1; }
-    echo "${wf}"
+    printf -v "${var}" '%s' "${wf}"
 }
 
 # The conversation $2 of workflow $1.
@@ -194,123 +196,158 @@ start_server
 
 print_step "Creating the workflows..."
 # Answers with what it returns, and says nothing before.
-ECHO=$(workflow conv-echo "$(jq -n '{
-    name: "conv-echo", entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-        response: { valueType: "reference", value: "data.message" } } } },
-    executionPlan: [], variables: {}, inputSchema: { message: { type: "string" } }, outputSchema: {} }')")
+workflow ECHO conv-echo <<'LISP'
+(ns workflow.conv-echo
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "conv-echo"
+   :inputs {:message {:type :string}}})
+
+(defn run [data]
+  {:response (:message data)})
+LISP
 # Replies from its middle, waits to be told something, and replies with it.
-say() {
-    jq -n --arg id "$1" --argjson text "$2" '{
-        id: $id, stepType: "Agent", agentId: "conversation", capabilityId: "reply",
-        maxRetries: 0, inputMapping: { text: $text } }'
-}
-TALKER=$(workflow conv-talker "$(jq -n \
-    --argjson first "$(say first '{"valueType": "immediate", "value": "Working on it."}' | jq '.inputMapping += {
-        replyId: {valueType: "immediate", value: "working"},
-        format: {valueType: "immediate", value: "plain"},
-        data: {valueType: "immediate", value: {stage: 1}} }')" \
-    --argjson second "$(say second '{"valueType": "reference", "value": "steps.wait.outputs.message"}')" '{
-    name: "conv-talker", durable: true, entryPoint: "first",
-    steps: { first: $first,
-             wait: { id: "wait", stepType: "WaitForSignal", name: "What next?", pollIntervalMs: 500,
-                     responseSchema: { message: { type: "string", required: true } } },
-             second: $second,
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 response: { valueType: "immediate", value: "not said: the run replied itself" } } } },
-    executionPlan: [ { fromStep: "first", toStep: "wait" }, { fromStep: "wait", toStep: "second" },
-                     { fromStep: "second", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {} }')")
+workflow TALKER conv-talker <<'LISP'
+(ns workflow.conv-talker
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "conv-talker"
+   :durable true})
+
+(defn run [data]
+  (let [first (conversation/reply {:text "Working on it."
+                                   :replyId "working"
+                                   :format "plain"
+                                   :data {:stage 1}}
+                                  {:max-retries 0})
+        wait (wf/wait-for-signal {:name "What next?"
+                                  :response-schema {:message {:type :string :required true}}})
+        second (conversation/reply {:text (:message wait)} {:max-retries 0})]
+    {:response "not said: the run replied itself"}))
+LISP
 # Busy for a while, then answers.
-SLOW=$(workflow conv-slow "$(jq -n '{
-    name: "conv-slow", durable: true, entryPoint: "hold",
-    steps: { hold: { id: "hold", stepType: "Delay", durationMs: { valueType: "immediate", value: 6000 } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 response: { valueType: "reference", value: "data.message" } } } },
-    executionPlan: [ { fromStep: "hold", toStep: "finish" } ],
-    variables: {}, inputSchema: { message: { type: "string" } }, outputSchema: {} }')")
+workflow SLOW conv-slow <<'LISP'
+(ns workflow.conv-slow
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "conv-slow"
+   :durable true
+   :inputs {:message {:type :string}}})
+
+(defn run [data]
+  (let [hold (wf/delay 6000)]
+    {:response (:message data)}))
+LISP
 # Says three things, a while apart.
-pause() { jq -n --arg id "$1" '{ id: $id, stepType: "Delay", durationMs: { valueType: "immediate", value: 1200 } }'; }
-PACED=$(workflow conv-paced "$(jq -n \
-    --argjson one "$(say one '{"valueType": "immediate", "value": "one"}')" \
-    --argjson two "$(say two '{"valueType": "immediate", "value": "two"}')" \
-    --argjson three "$(say three '{"valueType": "immediate", "value": "three"}')" \
-    --argjson p1 "$(pause p1)" --argjson p2 "$(pause p2)" '{
-    name: "conv-paced", durable: true, entryPoint: "one",
-    steps: { one: $one, p1: $p1, two: $two, p2: $p2, three: $three,
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 response: { valueType: "immediate", value: "not said" } } } },
-    executionPlan: [ { fromStep: "one", toStep: "p1" }, { fromStep: "p1", toStep: "two" },
-                     { fromStep: "two", toStep: "p2" }, { fromStep: "p2", toStep: "three" },
-                     { fromStep: "three", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {} }')")
+workflow PACED conv-paced <<'LISP'
+(ns workflow.conv-paced
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "conv-paced"
+   :durable true})
+
+(defn run [data]
+  (let [one (conversation/reply {:text "one"} {:max-retries 0})
+        p1 (wf/delay 1200)
+        two (conversation/reply {:text "two"} {:max-retries 0})
+        p2 (wf/delay 1200)
+        three (conversation/reply {:text "three"} {:max-retries 0})]
+    {:response "not said"}))
+LISP
 # Writes a reply in pieces, a moment apart, then says it whole.
-piece() {
-    jq -n --arg id "$1" --arg text "$2" '{
-        id: $id, stepType: "Agent", agentId: "conversation", capabilityId: "reply", maxRetries: 0,
-        inputMapping: { text: { valueType: "immediate", value: $text },
-                        replyId: { valueType: "immediate", value: "story" },
-                        partial: { valueType: "immediate", value: true } } }'
-}
-short() { jq -n --arg id "$1" '{ id: $id, stepType: "Delay", durationMs: { valueType: "immediate", value: 700 } }'; }
-WRITER=$(workflow conv-writer "$(jq -n \
-    --argjson a "$(piece a "Once")" --argjson b "$(piece b " upon")" --argjson c "$(piece c " a time")" \
-    --argjson w1 "$(short w1)" --argjson w2 "$(short w2)" \
-    --argjson whole "$(say whole '{"valueType": "immediate", "value": "Once upon a time."}' | jq '.inputMapping.replyId = {valueType: "immediate", value: "story"}')" '{
-    name: "conv-writer", durable: true, entryPoint: "a",
-    steps: { a: $a, w1: $w1, b: $b, w2: $w2, c: $c, whole: $whole,
-             finish: { id: "finish", stepType: "Finish", inputMapping: {} } },
-    executionPlan: [ { fromStep: "a", toStep: "w1" }, { fromStep: "w1", toStep: "b" }, { fromStep: "b", toStep: "w2" },
-                     { fromStep: "w2", toStep: "c" }, { fromStep: "c", toStep: "whole" }, { fromStep: "whole", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {} }')")
+workflow WRITER conv-writer <<'LISP'
+(ns workflow.conv-writer
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "conv-writer"
+   :durable true})
+
+(defn run [data]
+  (let [a (conversation/reply {:text "Once" :replyId "story" :partial true} {:max-retries 0})
+        w1 (wf/delay 700)
+        b (conversation/reply {:text " upon" :replyId "story" :partial true} {:max-retries 0})
+        w2 (wf/delay 700)
+        c (conversation/reply {:text " a time" :replyId "story" :partial true} {:max-retries 0})
+        whole (conversation/reply {:text "Once upon a time." :replyId "story"} {:max-retries 0})]
+    {}))
+LISP
 # Reads what was said in its conversation and hands it back as data.
-HISTORIAN=$(workflow conv-historian "$(jq -n '{
-    name: "conv-historian", entryPoint: "history",
-    steps: { history: { id: "history", stepType: "Agent", agentId: "conversation", capabilityId: "history",
-                        maxRetries: 0, inputMapping: { limit: { valueType: "immediate", value: 10 } } },
-             tell: { id: "tell", stepType: "Agent", agentId: "conversation", capabilityId: "reply",
-                     maxRetries: 0, inputMapping: {
-                         text: { valueType: "immediate", value: "remembered" },
-                         data: { valueType: "reference", value: "steps.history.outputs.said" } } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {} } },
-    executionPlan: [ { fromStep: "history", toStep: "tell" }, { fromStep: "tell", toStep: "finish" } ],
-    variables: {}, inputSchema: {}, outputSchema: {} }')")
+workflow HISTORIAN conv-historian <<'LISP'
+(ns workflow.conv-historian
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "conv-historian"})
+
+(defn run [data]
+  (let [history (conversation/history {:limit 10} {:max-retries 0})
+        tell (conversation/reply {:text "remembered" :data (:said history)} {:max-retries 0})]
+    {}))
+LISP
 # An adapter's outbound half, as it would be: started with each reply, and
 # told what the inbound half kept about the chat.
-OUTBOUND=$(workflow conv-outbound "$(jq -n '{
-    name: "conv-outbound", entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-        outbound: { valueType: "immediate", value: true },
-        kind: { valueType: "reference", value: "data.event.kind" },
-        text: { valueType: "reference", value: "data.event.body.text" },
-        chat: { valueType: "reference", value: "data.conversation.metadata.chat" },
-        seq: { valueType: "reference", value: "data.event.seq" } } } },
-    executionPlan: [], variables: {}, inputSchema: { event: { type: "object" }, conversation: { type: "object" } }, outputSchema: {} }')")
+workflow OUTBOUND conv-outbound <<'LISP'
+(ns workflow.conv-outbound
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "conv-outbound"
+   :inputs {:event {:type :object}
+            :conversation {:type :object}}})
+
+(defn run [data]
+  {:outbound true
+   :kind (get-in data [:event :kind])
+   :text (get-in data [:event :body :text])
+   :chat (get-in data [:conversation :metadata :chat])
+   :seq (get-in data [:event :seq])})
+LISP
 # An adapter's inbound half: a platform's webhook, handed to the workflow
 # that answers it, in the conversation the platform's chat is.
-INBOUND=$(workflow conv-inbound "$(jq -n --arg target "${HISTORIAN}" --arg out "${OUTBOUND}" '{
-    name: "conv-inbound", entryPoint: "send",
-    steps: { send: { id: "send", stepType: "Agent", agentId: "conversation", capabilityId: "send",
-                     maxRetries: 0, inputMapping: {
-                         workflowId: { valueType: "immediate", value: $target },
-                         key: { valueType: "reference", value: "data.body.key" },
-                         messageId: { valueType: "reference", value: "data.body.update" },
-                         text: { valueType: "reference", value: "data.body.text" },
-                         replyWorkflowId: { valueType: "immediate", value: $out },
-                         metadata: { valueType: "reference", value: "data.body.meta" } } },
-             finish: { id: "finish", stepType: "Finish", inputMapping: {
-                 state: { valueType: "reference", value: "steps.send.outputs.state" },
-                 duplicate: { valueType: "reference", value: "steps.send.outputs.duplicate" } } } },
-    executionPlan: [ { fromStep: "send", toStep: "finish" } ],
-    variables: {}, inputSchema: { body: { type: "object" } }, outputSchema: {} }')")
+workflow INBOUND conv-inbound <<LISP
+(ns workflow.conv-inbound
+  (:require [runtara.core :as wf]
+            [conversation :as conversation]))
+
+(def config
+  {:name "conv-inbound"
+   :inputs {:body {:type :object}}})
+
+(defn run [data]
+  (let [send (conversation/send {:workflowId "${HISTORIAN}"
+                                 :key (get-in data [:body :key])
+                                 :messageId (get-in data [:body :update])
+                                 :text (get-in data [:body :text])
+                                 :replyWorkflowId "${OUTBOUND}"
+                                 :metadata (get-in data [:body :meta])}
+                                {:max-retries 0})]
+    {:state (:state send)
+     :duplicate (:duplicate send)}))
+LISP
 # What an integration's outbound half would be: started with each reply.
-ROUTE=$(workflow conv-route "$(jq -n '{
-    name: "conv-route", entryPoint: "finish",
-    steps: { finish: { id: "finish", stepType: "Finish", inputMapping: {
-        kind: { valueType: "reference", value: "data.event.kind" },
-        text: { valueType: "reference", value: "data.event.body.text" },
-        key: { valueType: "reference", value: "data.conversation.key" } } } },
-    executionPlan: [], variables: {}, inputSchema: { event: { type: "object" }, conversation: { type: "object" } }, outputSchema: {} }')")
+workflow ROUTE conv-route <<'LISP'
+(ns workflow.conv-route
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "conv-route"
+   :inputs {:event {:type :object}
+            :conversation {:type :object}}})
+
+(defn run [data]
+  {:kind (get-in data [:event :kind])
+   :text (get-in data [:event :body :text])
+   :key (get-in data [:conversation :key])})
+LISP
 echo "  echo=${ECHO} talker=${TALKER} slow=${SLOW} route=${ROUTE}"
 
 # ---------------------------------------------------------------------------

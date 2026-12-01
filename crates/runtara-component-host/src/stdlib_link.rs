@@ -108,6 +108,7 @@ stdlib_functions! {
     "value-store-retain-scoped" (u64, Vec<u8>, Vec<u8>, u64) => Result<(), String>;
     "build-source" (u64, Vec<u8>, Vec<u8>, Vec<u8>) => Result<Vec<u8>, String>;
     "apply-mapping" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
+    "bind-mapping" (u64, u32, Vec<u8>) => Result<Vec<u8>, String>;
     "eval-condition" (u64, u32, Vec<u8>) => Result<bool, String>;
     "conditional-output" (u64, u32, Vec<u8>, bool) => Result<Vec<u8>, String>;
     "process-switch" (u64, u32, Vec<u8>) => Result<String, String>;
@@ -297,6 +298,33 @@ pub fn imports_linked_stdlib(component: &Component) -> bool {
         .any(|(name, _)| name == LINK_INTERFACE)
 }
 
+/// Inspect raw WASM component bytes without compiling and return the pinned
+/// workflow stdlib SHA-256 if the component imports `runtara:workflow-stdlib-link/json`.
+pub fn pinned_stdlib_from_bytes(wasm: &[u8]) -> Result<Option<String>> {
+    let mut depth = 0usize;
+    let mut imports_link = false;
+    let mut pin = None;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            wasmparser::Payload::ModuleSection { .. }
+            | wasmparser::Payload::ComponentSection { .. } => depth += 1,
+            wasmparser::Payload::End(_) => depth = depth.saturating_sub(1),
+            wasmparser::Payload::ComponentImportSection(reader) if depth == 0 => {
+                for import in reader {
+                    let name = import?.name.0;
+                    if name == LINK_INTERFACE {
+                        imports_link = true;
+                    } else if let Some(sha256) = runtara_wit::stdlib_link::pinned_sha256(name) {
+                        pin = Some(sha256.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(if imports_link { pin } else { None })
+}
+
 /// Instantiate the stdlib in `store` and collect its functions.
 pub(crate) async fn instantiate(
     pre: &InstancePre<WorkflowState>,
@@ -348,6 +376,10 @@ pub fn components_dir_stdlib(sha256: &str) -> Result<std::path::PathBuf> {
         .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR"))
         .map(std::path::PathBuf::from)
         .context("a linked workflow needs the workflow stdlib, and none is configured")?;
+    stdlib_in_dir(&dir, sha256)
+}
+
+fn stdlib_in_dir(dir: &std::path::Path, sha256: &str) -> Result<std::path::PathBuf> {
     let path = dir.join("runtara_workflow_stdlib.wasm");
     let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
     let found = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&bytes));
@@ -357,6 +389,29 @@ pub fn components_dir_stdlib(sha256: &str) -> Result<std::path::PathBuf> {
         path.display()
     );
     Ok(path)
+}
+
+struct DirStdlibSource(std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl WorkflowStdlibSource for DirStdlibSource {
+    async fn load(&self, engine: &Arc<wasmtime::Engine>, sha256: &str) -> Result<Component> {
+        let path = stdlib_in_dir(&self.0, sha256)?;
+        let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+        let engine = Arc::clone(engine);
+        tokio::task::spawn_blocking(move || {
+            Component::new(&engine, &bytes)
+                .map_err(|error| anyhow::anyhow!("compile the workflow stdlib: {error:#}"))
+        })
+        .await
+        .context("workflow stdlib compile task panicked")?
+    }
+}
+
+/// Serve linked workflows the stdlib in `dir` (`dir/runtara_workflow_stdlib.wasm`),
+/// verifying its SHA-256 matches the pinned digest on each load.
+pub fn from_dir(dir: std::path::PathBuf) -> Arc<dyn WorkflowStdlibSource> {
+    Arc::new(DirStdlibSource(dir))
 }
 
 /// Shared ownership for the executor's compiled stdlib.

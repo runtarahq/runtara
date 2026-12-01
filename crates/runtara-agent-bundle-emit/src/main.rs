@@ -34,7 +34,6 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("conversation", runtara_agent_conversation::agent_info()),
         ("crypto", runtara_agent_crypto::agent_info()),
         ("csv", runtara_agent_csv::agent_info()),
-        ("datetime", runtara_agent_datetime::agent_info()),
         ("ebay", runtara_agent_ebay::agent_info()),
         ("http", runtara_agent_http::agent_info()),
         ("hubspot", runtara_agent_hubspot::agent_info()),
@@ -61,6 +60,8 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("transform", runtara_agent_transform::agent_info()),
         ("ups", runtara_agent_ups::agent_info()),
         ("utils", runtara_agent_utils::agent_info()),
+        // Test-only (never staged); see crates/runtara-agent-testkit.
+        ("testkit", runtara_agent_testkit::agent_info()),
         ("woocommerce", runtara_agent_woocommerce::agent_info()),
         ("xero", runtara_agent_xero::agent_info()),
         ("xlsx", runtara_agent_xlsx::agent_info()),

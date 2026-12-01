@@ -88,7 +88,7 @@ fn audit_03_v2_format_is_unambiguous_and_separates_tool_fields() {
         registry()
             .wait_signal_id("wait", "instance", &bytes)
             .unwrap(),
-        "runtara:v2:[\"wait\",\"wf\",[],[[\"While\",\"a/::[]\\\"λ\",0]],[\"instance\",\"wait\"]]"
+        "runtara:v2:[\"wait\",\"wf\",[],[[\"While\",\"a/::[]\\\"λ\",0]],[[],\"wait\",\"instance\"]]"
     );
     // These pairs used to collapse to ai.tool.x.tool.y.0.
     let a = registry()
