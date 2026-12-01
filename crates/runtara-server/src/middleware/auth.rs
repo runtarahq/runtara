@@ -193,10 +193,15 @@ pub(crate) async fn verify(
         .await
         .map_err(|e| e.into_http_response())?;
 
-    if enforce_membership_here {
+    // A request that names its tenant is served only while that tenant is
+    // ready, a caller who is not a member yet (accepting an invitation)
+    // included: a tenant that is not served gains nobody.
+    if enforce_membership_here || presented.requested_tenant.is_some() {
         enforce_tenant_status(auth_state, &auth_context.org_id).await?;
-        // Resolve per-tenant membership + token revocation from Valkey,
-        // attaching the caller's role. Fails the request closed.
+    }
+    if enforce_membership_here {
+        // Attach the caller's role from the tenant's members. Fails the
+        // request closed.
         enforce_membership(auth_state, &mut auth_context).await?;
     }
     Ok(auth_context)
