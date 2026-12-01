@@ -1489,7 +1489,6 @@ mod tests {
                         jti: None,
                         email: None,
                         name: None,
-                        tenant_slug: None,
                         issuer: None,
                         conversation: None,
                     });

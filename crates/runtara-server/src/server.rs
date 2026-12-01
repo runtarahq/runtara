@@ -1006,7 +1006,6 @@ async fn me_handler(
 
     Json(serde_json::json!({
         "org_id": auth.org_id,
-        "tenant_slug": auth.tenant_slug,
         "user_id": auth.user_id,
         "email": auth.email,
         "name": auth.name,

@@ -21,20 +21,12 @@ pub struct JwtConfig {
     pub jwks_uri: String,
     pub issuer: String,
     pub audience: Option<String>,
-    /// When true, a JWT without a `jti` claim is rejected. Off during rollout before the
-    /// Auth0 Action emits `jti`, flipped on once every token carries it. Driven by
-    /// `RUNTARA_AUTH_REQUIRE_JTI`. See `docs/security/user-management-contracts.md`.
-    pub require_jti: bool,
     /// When true, a JWT that *omits* the `aud` claim is rejected (in addition to the
     /// default present-but-must-match behavior). Only set on the MCP provider when the
     /// strict flag `RUNTARA_MCP_REQUIRE_AUDIENCE` is on — which already guarantees
     /// `audience` is `Some`. Off (default) everywhere else, including the whole API path,
     /// so a missing `aud` keeps today's lax pass-through. See SYN-522.
     pub require_audience_present: bool,
-    /// When true (the default), a JWT without an `org_id` claim is rejected. Off only
-    /// when membership is required (`RUNTARA_AUTH_MEMBERSHIP_POLICY=required`): then the
-    /// request names its tenant and the caller's membership there is what authorizes it.
-    pub require_org_id: bool,
 }
 
 /// Authentication context inserted into request extensions after successful auth.
@@ -43,10 +35,9 @@ pub struct AuthContext {
     pub org_id: String,
     pub user_id: String,
     pub auth_method: AuthMethod,
-    /// Caller's role in this tenant. `None` outside SaaS enforcement — non-JWT modes,
-    /// trusted internal calls, and the rollout transition before the Valkey membership
-    /// lookup populates it. JWTs never carry the role; it is read from the
-    /// per-tenant Valkey `member:{sub}` entry.
+    /// Caller's role in this tenant, from the tenant's members ([`crate::members`]); set by
+    /// the provider in the modes without an identity provider. `None` only for trusted
+    /// in-process calls. A token never carries the role.
     pub role: Option<Role>,
     /// How much of `role` this credential may actually exercise. [`ApiKeyScope::Full`] for JWTs
     /// and for every unscoped API key — the scope narrows an API key's inherited role and can
@@ -60,8 +51,6 @@ pub struct AuthContext {
     /// Identity claims passed through from the JWT, for logging and the `/me` response.
     pub email: Option<String>,
     pub name: Option<String>,
-    /// Human-readable tenant identifier. Logging and `/me` only — `org_id` is the tenant key.
-    pub tenant_slug: Option<String>,
     /// The JWT's issuer. With the subject it is the caller's identity; one deployment
     /// trusts one issuer, so membership is keyed by the subject alone.
     #[serde(default)]
@@ -113,8 +102,8 @@ impl ConversationGrant {
 }
 
 impl AuthContext {
-    /// Construct an `AuthContext` with no enriched identity (no role, jti, email, name, or
-    /// tenant_slug). Used by non-JWT auth paths and trusted internal callers; the JWT path
+    /// Construct an `AuthContext` with no enriched identity (no role, jti, email or
+    /// name). Used by non-JWT auth paths and trusted internal callers; the JWT path
     /// builds the struct directly so it can thread the token claims.
     pub fn new(org_id: String, user_id: String, auth_method: AuthMethod) -> Self {
         Self {
@@ -126,7 +115,6 @@ impl AuthContext {
             jti: None,
             email: None,
             name: None,
-            tenant_slug: None,
             issuer: None,
             conversation: None,
         }
