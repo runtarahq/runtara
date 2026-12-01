@@ -139,7 +139,7 @@ fn freshbooks_descriptor_rotates_and_keeps_requests_under_the_account() {
         account.access,
         runtara_dsl::form::FieldAccessMode::Read
     ));
-    for (account, valid) in [
+    for (candidate, valid) in [
         ("zDmNq", true),
         ("e6Wmk", true),
         ("", false),
@@ -148,9 +148,9 @@ fn freshbooks_descriptor_rotates_and_keeps_requests_under_the_account() {
         ("zDm%2F", false),
     ] {
         assert_eq!(
-            connection_types::freshbooks_account_id(&json!({ "account_id": account })).is_some(),
+            connection_types::freshbooks_account_id(&json!({ "account_id": candidate })).is_some(),
             valid,
-            "{account}"
+            "{candidate}"
         );
     }
 }
