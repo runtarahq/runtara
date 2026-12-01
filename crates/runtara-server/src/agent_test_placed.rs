@@ -62,40 +62,39 @@ pub enum Tested {
     Failed(String),
 }
 
-/// The workflow of one step that is a call of `agent`'s `capability`: each
-/// field of the call's input is taken from the run's input, so the workflow
-/// is the same for every call that names the same fields.
+/// A string as Runtara Lisp writes one.
+fn quoted(text: &str) -> String {
+    serde_json::Value::String(text.to_owned()).to_string()
+}
+
+/// The workflow of one step that is a call of `agent`'s `capability`, as
+/// Runtara Lisp source: each field of the call's input is taken from the
+/// run's input, so the workflow is the same for every call that names the
+/// same fields. The call is made once: a test is not retried.
 pub(crate) fn a_call(
     agent: &str,
     capability: &str,
     fields: impl IntoIterator<Item = String>,
     connection_id: Option<&str>,
-) -> Value {
-    let mapping: serde_json::Map<String, Value> = fields
+) -> String {
+    let inputs: String = fields
         .into_iter()
         .map(|field| {
-            let from = json!({"valueType": "reference", "value": format!("data.{field}")});
-            (field, from)
+            let field = quoted(&field);
+            format!("{field} (get data {field}) ")
         })
         .collect();
-    let mut call = json!({
-        "id": "call", "stepType": "Agent", "agentId": agent, "capabilityId": capability,
-        "maxRetries": 0, "inputMapping": mapping,
-    });
-    if let Some(connection_id) = connection_id {
-        call["connectionId"] = json!(connection_id);
-    }
-    json!({
-        "name": "A test of a capability",
-        "entryPoint": "call",
-        "steps": {
-            "call": call,
-            "finish": {"id": "finish", "stepType": "Finish", "inputMapping": {
-                "output": {"valueType": "reference", "value": "steps.call.outputs"}}}
-        },
-        "executionPlan": [{"fromStep": "call", "toStep": "finish"}],
-        "variables": {}, "inputSchema": {}, "outputSchema": {}
-    })
+    let connection = connection_id
+        .map(|id| format!(" :connection {}", quoted(id)))
+        .unwrap_or_default();
+    format!(
+        "(ns agent.test (:require [{agent} :as agent]))\n\
+         (def config {{:name \"A test of a capability\"}})\n\
+         (defn run [data]\n  \
+         (let [call (agent/{capability} {{{}}} {{:id \"call\" :max-retries 0{connection}}})]\n    \
+         {{:output call}}))\n",
+        inputs.trim_end()
+    )
 }
 
 /// Runs one call of `agent`'s `capability` for `tenant` on an executor.
@@ -117,14 +116,12 @@ pub async fn test(
         Value::Object(fields) => fields,
         _ => return Err("a capability's input is an object of its fields".to_owned()),
     };
-    let graph = a_call(
+    let lisp_source = a_call(
         agent,
         capability,
         input.keys().cloned(),
         connection_id.as_deref(),
     );
-    let execution_graph =
-        serde_json::from_value(graph).map_err(|error| format!("the call: {error}"))?;
 
     // Compiled where workflows are compiled: on an executor, by the placed
     // compiler. What comes back is checked as any compile's is.
@@ -134,16 +131,16 @@ pub async fn test(
         "runtara-agent-test-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    let compile_input = runtara_workflows::CompilationInput {
+    let compile_input = runtara_workflows::compile_request::LispCompilationInput {
         tenant_id: tenant.to_owned(),
         workflow_id: "agent-test".to_owned(),
         version: 1,
-        execution_graph,
+        lisp_source,
         track_events: false,
         child_workflows: Vec::new(),
         agent_catalog: Some(catalog),
-        progress_callback: None,
         agent_slug: None,
+        dry_run: None,
     };
     let options = runtara_workflows::DirectWorkflowCompileOptions {
         output_dir: output_dir.clone(),
@@ -157,7 +154,7 @@ pub async fn test(
         stdlib: Some(crate::compile_executor::workflow_stdlib()),
     };
     let built = tokio::task::spawn_blocking(move || {
-        crate::compile_executor::compile(compile_input, options)
+        crate::compile_executor::compile_lisp(compile_input, options)
     })
     .await
     .map_err(|error| format!("compiling the call: {error}"));
@@ -212,42 +209,42 @@ mod tests {
 
     #[test]
     fn a_call_is_a_workflow_of_one_step_that_takes_its_fields_from_the_runs_input() {
-        let graph = a_call(
-            "utils",
-            "return-input",
-            ["value".to_owned(), "other".to_owned()],
+        let source = a_call(
+            "crypto",
+            "hash",
+            ["value".to_owned(), "other field".to_owned()],
             None,
         );
-        assert_eq!(graph["steps"]["call"]["agentId"], "utils");
-        assert_eq!(graph["steps"]["call"]["capabilityId"], "return-input");
-        assert_eq!(
-            graph["steps"]["call"]["inputMapping"]["value"],
-            json!({"valueType": "reference", "value": "data.value"})
+        assert!(source.contains("[crypto :as agent]"), "{source}");
+        assert!(
+            source.contains(
+                r#"(agent/hash {"value" (get data "value") "other field" (get data "other field")} {:id "call" :max-retries 0})"#
+            ),
+            "{source}"
         );
-        assert_eq!(
-            graph["steps"]["call"]["inputMapping"]["other"]["value"],
-            "data.other"
-        );
-        assert!(graph["steps"]["call"].get("connectionId").is_none());
         // The same fields make the same workflow, whatever their values.
         assert_eq!(
-            graph,
+            source,
             a_call(
-                "utils",
-                "return-input",
-                ["value".to_owned(), "other".to_owned()],
+                "crypto",
+                "hash",
+                ["value".to_owned(), "other field".to_owned()],
                 None
             )
         );
-        // It parses as a workflow.
-        let _: runtara_dsl::ExecutionGraph = serde_json::from_value(graph).unwrap();
+        // It parses as a workflow whose one step is the call.
+        let workflow = runtara_dsl::lisp::parse_workflow(&source).unwrap();
+        assert_eq!(
+            workflow.collect_agent_ids().into_iter().collect::<Vec<_>>(),
+            ["crypto"]
+        );
     }
 
     #[test]
     fn a_call_with_a_connection_names_it_on_its_step() {
-        let graph = a_call("http", "request", ["url".to_owned()], Some("conn-1"));
-        assert_eq!(graph["steps"]["call"]["connectionId"], "conn-1");
-        let _: runtara_dsl::ExecutionGraph = serde_json::from_value(graph).unwrap();
+        let source = a_call("http", "request", ["url".to_owned()], Some("conn-1"));
+        assert!(source.contains(r#":connection "conn-1""#), "{source}");
+        runtara_dsl::lisp::parse_workflow(&source).unwrap();
     }
 
     #[tokio::test]
