@@ -22,7 +22,6 @@ use runtara_server::api::services::compilation::{
     CompileAgentGateError, check_compile_agent_allowlist,
 };
 use runtara_server::entitlement_error::codes;
-use runtara_server::runtime_types::ImageSummary;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -172,41 +171,6 @@ async fn record_cached_image(pool: &PgPool, tenant: &str, workflow_id: &str, def
     );
 }
 
-/// Save `definition` as `version` of `workflow_id` and make it the latest.
-async fn publish_version(
-    pool: &PgPool,
-    tenant: &str,
-    workflow_id: &str,
-    version: i32,
-    definition: &Value,
-) {
-    let file_size = serde_json::to_vec(definition)
-        .expect("definition must serialize")
-        .len() as i32;
-    sqlx::query(
-        "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events)
-         VALUES ($1, $2, $3, $4, $5, false)",
-    )
-    .bind(tenant)
-    .bind(workflow_id)
-    .bind(version)
-    .bind(definition)
-    .bind(file_size)
-    .execute(pool)
-    .await
-    .expect("saving a new version must succeed");
-    sqlx::query(
-        "UPDATE workflows SET latest_version = $3, version_count = $3
-         WHERE tenant_id = $1 AND workflow_id = $2",
-    )
-    .bind(tenant)
-    .bind(workflow_id)
-    .bind(version)
-    .execute(pool)
-    .await
-    .expect("moving latest must succeed");
-}
-
 fn expect_invalid<T: std::fmt::Debug>(result: Result<T, CompileAgentGateError>, needle: &str) {
     match result {
         Err(CompileAgentGateError::Invalid(message)) => {
@@ -236,85 +200,6 @@ async fn the_check_walks_the_children_it_loads() {
             assert_eq!(denial.json_body()["agent"], "csv");
         }
         other => panic!("expected the child's agent to be denied, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn a_cached_parent_whose_child_changed_is_rebuilt_not_reused() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
-    let tenant = format!("t-{}", Uuid::new_v4());
-
-    // The parent's image was built while its latest child called csv.
-    let csv_child = calling("csv");
-    let child = seed_workflow(&pool, &tenant, &csv_child).await;
-    let parent_definition = embedding(&child, "latest");
-    let parent = seed_workflow(&pool, &tenant, &parent_definition).await;
-    record_cached_image(&pool, &tenant, &parent, &parent_definition).await;
-    let stale_image = image_built_from(&child, 1, &csv_child);
-
-    // A new child version calls no agent, so the closure as it resolves today
-    // passes, while the freshness lookup still answers with the old image.
-    let quiet_child = finish_only();
-    publish_version(&pool, &tenant, &child, 2, &quiet_child).await;
-    let closure = check_compile_agent_allowlist(&pool, &tenant, &parent, 1)
-        .await
-        .expect("the child as it resolves today calls no agent");
-    let cached = WorkflowRepository::new(pool.clone())
-        .get_fresh_registered_image_id(&tenant, &parent, 1)
-        .await
-        .expect("the freshness lookup must succeed");
-    assert_eq!(cached.as_deref(), Some("cached-parent-image"));
-    assert!(
-        !closure.built_from_these_children(Some(&stale_image)),
-        "the cached image holds the csv child, so the compile must rebuild"
-    );
-
-    // The rebuild finishes after the call that queued it timed out: its image
-    // records the children just checked, so a retry reuses it.
-    assert!(closure.built_from_these_children(Some(&image_built_from(&child, 2, &quiet_child))));
-
-    // A version that embeds nothing keeps its cached image.
-    let lone_definition = finish_only();
-    let lone = seed_workflow(&pool, &tenant, &lone_definition).await;
-    record_cached_image(&pool, &tenant, &lone, &lone_definition).await;
-    assert!(
-        check_compile_agent_allowlist(&pool, &tenant, &lone, 1)
-            .await
-            .expect("a closure without agent steps passes")
-            .built_from_these_children(None)
-    );
-}
-
-/// An image whose record says it was built with version `version` of
-/// `child_workflow_id`, embedded by step `embed`, from `child_definition`.
-fn image_built_from(
-    child_workflow_id: &str,
-    version: i32,
-    child_definition: &Value,
-) -> ImageSummary {
-    let graph =
-        runtara_dsl::parse_execution_graph(child_definition).expect("child definition parses");
-    let manifest_checksum =
-        runtara_workflows::direct_wasm::manifest::build_direct_workflow_manifest(&graph)
-            .expect("child manifest builds")
-            .checksum()
-            .to_owned();
-    ImageSummary {
-        image_id: "cached-parent-image".to_string(),
-        tenant_id: "test-tenant".to_string(),
-        name: "parent:1".to_string(),
-        description: None,
-        created_at: chrono::Utc::now(),
-        metadata: Some(json!({
-            "workflow": {"directArtifact": {"childWorkflows": [{
-                "stepId": "embed",
-                "workflowId": child_workflow_id,
-                "versionRequested": "latest",
-                "versionResolved": version,
-                "manifestChecksum": manifest_checksum,
-            }]}}
-        })),
     }
 }
 

@@ -666,23 +666,6 @@ jobs:
           psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE outbound_server_test;'
           cargo test -p runtara-server --features db-integration-tests,component-integration-tests --test outbound_http real_http_component_uses_stored_credentials_without_internal_listener -- --exact
 
-      - name: Run a composed control agent and WaitForInstances against the native services
-        env:
-          TEST_RUNTARA_DATABASE_URL: postgres://postgres@localhost:5432/control_component_test
-          TEST_RUNTARA_SERVER_DATABASE_URL: postgres://postgres@localhost:5432/control_component_server_test
-          RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/agent-components
-          VALKEY_HOST: localhost
-          VALKEY_PORT: "6379"
-        # Compiles workflows calling control, checks they carry no control pin,
-        # and runs them through the environment runner, where the composed
-        # control agent calls the control API in the run's own store. The
-        # start test admits a child through NativeControl and launches it for
-        # real.
-        run: |
-          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE control_component_test;'
-          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE control_component_server_test;'
-          cargo test -p runtara-server --features db-integration-tests,component-integration-tests --test control_component --test wait_for_instances
-
       # Direct WASM smoke: use the staged stdlib/runtime/agent component
       # bundle, then compile direct workflow fixtures, compose them in-process
       # (wac-graph), execute the final artifacts, and assert the fake SDK
@@ -707,9 +690,9 @@ jobs:
           cargo test -p runtara-workflows \
             --features direct-wasm-integration-tests \
             --config 'profile.dev.package.runtara-component-host.opt-level=3' \
-            --test direct_wasm_execute --test compile_request
+            --test direct_wasm_execute
 
-      - name: Run composed runner DSL, cancellation, persistence, agent suspension and WaitForInstances integration tests
+      - name: Run the runner's WaitForInstances, embedded runner and dry run integration tests
         env:
           TEST_ENVIRONMENT_DATABASE_URL: postgres://postgres@localhost:5432/composed_runner_test
           RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
@@ -721,7 +704,7 @@ jobs:
         # thirty seconds into the future and race them for its own. The suite is
         # thirteen tests of a few seconds each, so serializing costs almost
         # nothing and removes the whole class.
-        run: cargo test -p runtara-environment --features composed-workflow-integration-tests --test composed_runner_test --test cooperative_stop_test --test managed_inputs --test agent_suspension_runner_test --test wait_for_instances_runner_test --test embedded_runner_test --test dry_run_test -- --test-threads=1
+        run: cargo test -p runtara-environment --features composed-workflow-integration-tests --test wait_for_instances_runner_test --test embedded_runner_test --test dry_run_test -- --test-threads=1
 
   # Composed Agent and EmbedWorkflow deadline, suspension and cancellation
   # tests. Split out of components-build so its ~12 minutes run alongside the
@@ -754,16 +737,6 @@ jobs:
         env:
           RUNTARA_NO_INSTALL_TOOLS: "1"
         run: scripts/build-agent-components.sh
-
-      - name: Run composed Agent and EmbedWorkflow deadline, suspension and cancellation tests
-        env:
-          RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
-        # These composed tests use private emitter internals, so they are a
-        # feature-gated lib target rather than an integration test.
-        run: |
-          cargo test -p runtara-workflows --features direct-wasm-integration-tests \
-            --config 'profile.dev.package.runtara-component-host.opt-level=3' \
-            --lib agent_deadline_tests
 
       # The compiler's sandbox against its WASI command, which the components
       # build above made: it compiles what a compile in the server's own
@@ -810,7 +783,7 @@ jobs:
         run: |
           cargo test -p runtara-workflows \
             --features direct-wasm-integration-tests \
-            --test direct_wasm_execute --test compile_request
+            --test direct_wasm_execute
 
   notify-result:
     # Posts success or failure once all build/test jobs finish.

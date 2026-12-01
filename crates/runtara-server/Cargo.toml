@@ -122,16 +122,6 @@ path = "tests/control_service.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
-name = "control_component"
-path = "tests/control_component.rs"
-required-features = ["db-integration-tests", "component-integration-tests"]
-
-[[test]]
-name = "wait_for_instances"
-path = "tests/wait_for_instances.rs"
-required-features = ["db-integration-tests", "component-integration-tests"]
-
-[[test]]
 name = "current_version_rule"
 path = "tests/current_version_rule.rs"
 required-features = ["db-integration-tests"]

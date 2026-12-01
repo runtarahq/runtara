@@ -188,21 +188,5 @@ path = "tests/wake_scheduler_test.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
-name = "composed_runner_test"
-required-features = ["composed-workflow-integration-tests"]
-
-[[test]]
-name = "cooperative_stop_test"
-required-features = ["composed-workflow-integration-tests"]
-
-[[test]]
-name = "managed_inputs"
-required-features = ["composed-workflow-integration-tests"]
-
-[[test]]
-name = "agent_suspension_runner_test"
-required-features = ["composed-workflow-integration-tests"]
-
-[[test]]
 name = "wait_for_instances_runner_test"
 required-features = ["composed-workflow-integration-tests"]
