@@ -2466,7 +2466,12 @@ impl SpaceService {
         Ok(Some(WorkflowOverviewData {
             workflow,
             version: wf.record.version,
-            steps: wf.steps.clone(),
+            steps: wf
+                .record
+                .lisp_source
+                .as_deref()
+                .and_then(flow_steps)
+                .unwrap_or_else(|| wf.steps.clone()),
             attention,
             connections,
             reads,
@@ -3946,6 +3951,32 @@ fn extract_schema_ref_lisp(
         }
     }
     None
+}
+
+/// A workflow's steps as its flow graph draws them: every step of its source, pure ones
+/// included, in order; not only those that leave a runtime record.
+fn flow_steps(src: &str) -> Option<Vec<WorkflowStepSummary>> {
+    use runtara_dsl::lisp::flow_projection::FlowNodeKind as K;
+    let wf = runtara_dsl::lisp::parse_workflow(src).ok()?;
+    let graph = runtara_dsl::lisp::flow_projection::project_flow_graph(&wf, None);
+    let steps: Vec<WorkflowStepSummary> = graph
+        .nodes
+        .iter()
+        .filter(|node| !matches!(node.kind, K::Start | K::Finish | K::Merge))
+        .enumerate()
+        .map(|(i, node)| WorkflowStepSummary {
+            number: i + 1,
+            name: node.label.clone(),
+            kind_label: match node.kind {
+                K::Binding => "Value".to_string(),
+                K::AiAgent => "AI Agent".to_string(),
+                K::EmbedWorkflow => "Workflow".to_string(),
+                K::WaitForSignal => "Decision".to_string(),
+                other => format!("{other:?}"),
+            },
+        })
+        .collect();
+    Some(steps)
 }
 
 fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
@@ -6126,6 +6157,31 @@ mod tests {
         assert!(
             address.ends_with("/api/runtime/acme/events/http/trig_1/run"),
             "{address}"
+        );
+    }
+
+    #[test]
+    fn an_overview_lists_every_step_of_the_flow_pure_ones_too() {
+        let src = r#"
+(ns wf.reconcile (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [amount (:amount data)
+        total (* amount 2)
+        _ (wf/log :info "reconciled")]
+    {:total total}))
+"#;
+        let steps = flow_steps(src).expect("valid lisp");
+        let inspected = inspect_lisp_workflow(src).expect("valid lisp");
+        assert!(
+            steps.len() > inspected.steps.len(),
+            "{steps:?} vs {:?}",
+            inspected.steps
+        );
+        assert!(steps.iter().any(|s| s.kind_label == "Value"), "{steps:?}");
+        assert!(steps.iter().any(|s| s.kind_label == "Log"), "{steps:?}");
+        assert_eq!(
+            steps.iter().map(|s| s.number).collect::<Vec<_>>(),
+            (1..=steps.len()).collect::<Vec<_>>()
         );
     }
 
