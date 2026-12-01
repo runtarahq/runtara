@@ -96,7 +96,10 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
     let (heading, value, value_action, waiting_line, secondary_action) = match source.as_str() {
         "request" => (
             "Send a request to this URL".to_string(),
-            format!("/api/runtime/events/http/{}/run", t.id),
+            crate::api::services::spaces::request_start_address(
+                t.tenant_id.as_deref().unwrap_or_default(),
+                &t.id,
+            ),
             Some("copy".to_string()),
             if status == "received" {
                 "Sample request received".to_string()
@@ -1176,9 +1179,14 @@ mod tests {
         assert_eq!(req_pending.status, "listening");
         assert_eq!(req_pending.value_action.as_deref(), Some("copy"));
         assert!(
+            req_pending.value.starts_with("http"),
+            "{}",
+            req_pending.value
+        );
+        assert!(
             req_pending
                 .value
-                .contains("/api/runtime/events/http/trig_test_01/run")
+                .ends_with("/api/runtime/acme/events/http/trig_test_01/run")
         );
         assert!(req_pending.secondary_action.is_some());
 

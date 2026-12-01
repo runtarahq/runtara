@@ -742,6 +742,21 @@ pub fn workspace_host() -> String {
     format!("http://localhost:{port}")
 }
 
+/// Where a request start is sent: an absolute URL on the API's public origin, naming its
+/// tenant, as a process that serves several requires.
+pub fn request_start_address(tenant_id: &str, trigger_id: &str) -> String {
+    let tenant = if tenant_id.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", urlencoding::encode(tenant_id))
+    };
+    format!(
+        "{}/api/runtime{tenant}/events/http/{}/run",
+        workspace_host(),
+        urlencoding::encode(trigger_id)
+    )
+}
+
 pub fn derive_me_display(auth: &AuthContext) -> (String, String, String, MemberRole) {
     let name = auth
         .name
@@ -2544,7 +2559,7 @@ impl SpaceService {
                     .iter()
                     .filter(|t| t.sample_status.as_deref() == Some("received"))
                     .count() as i64;
-                let start = wf_triggers.first().map(trigger_to_start);
+                let start = wf_triggers.first().map(|t| trigger_to_start(tenant_id, t));
                 let app_trigger_names: Vec<String> = wf_triggers
                     .iter()
                     .filter(|t| {
@@ -4418,7 +4433,7 @@ fn inspect_workflow_full(def: Option<&Value>, lisp_source: Option<&str>) -> Insp
     out
 }
 
-fn trigger_to_start(t: &WorkflowTriggerRecord) -> Start {
+fn trigger_to_start(tenant_id: &str, t: &WorkflowTriggerRecord) -> Start {
     let kind = match t.start_source.as_deref() {
         Some("request") => StartType::Request,
         Some("schedule") => StartType::Schedule,
@@ -4450,7 +4465,7 @@ fn trigger_to_start(t: &WorkflowTriggerRecord) -> Start {
             StartType::Workflow => "Another workflow".to_string(),
         });
     let address = match kind {
-        StartType::Request => Some(format!("/api/runtime/events/http/{}/run", t.id)),
+        StartType::Request => Some(request_start_address(tenant_id, &t.id)),
         _ => t
             .configuration
             .as_ref()
@@ -6112,6 +6127,16 @@ async fn apply_grouping_with_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_start_is_an_absolute_url_naming_its_tenant() {
+        let address = request_start_address("acme", "trig_1");
+        assert!(address.starts_with("http"), "{address}");
+        assert!(
+            address.ends_with("/api/runtime/acme/events/http/trig_1/run"),
+            "{address}"
+        );
+    }
 
     #[test]
     fn a_workspace_name_too_long_says_so() {
