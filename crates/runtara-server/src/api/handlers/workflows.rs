@@ -385,7 +385,6 @@ pub async fn update_workflow_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -561,7 +560,6 @@ pub async fn patch_version_graph_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -668,7 +666,6 @@ pub async fn toggle_track_events_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -751,7 +748,6 @@ pub async fn update_workflow_slug_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -830,7 +826,6 @@ pub async fn publish_workflow_agent_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -991,7 +986,6 @@ pub async fn unpublish_workflow_agent_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -1340,7 +1334,6 @@ pub async fn delete_workflow_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowDelete,
@@ -3129,7 +3122,6 @@ pub async fn set_current_version_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,

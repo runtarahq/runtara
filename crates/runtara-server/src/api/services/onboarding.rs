@@ -19,7 +19,7 @@ use crate::api::repositories::spaces::{
 use crate::api::services::spaces::{
     SpaceError, SpaceService, slugify, unique_slug, workspace_host,
 };
-use crate::auth::{AuthContext, MembershipPolicy};
+use crate::auth::AuthContext;
 use crate::authz::Permission;
 use crate::entitlement_error::EntitlementDenial;
 use crate::entitlements::FeatureKey;
@@ -80,7 +80,6 @@ impl OnboardingError {
 
 fn require_user_management_access(
     auth: &AuthContext,
-    policy: MembershipPolicy,
     method: &Method,
 ) -> Result<(), OnboardingError> {
     auth.api_key_scope
@@ -93,7 +92,6 @@ fn require_user_management_access(
             ))
         })?;
     crate::middleware::authorization::require_permission(
-        policy,
         auth.role,
         Permission::UserManagementAccess,
     )
@@ -250,10 +248,9 @@ impl OnboardingService {
         &self,
         tenant_id: &str,
         auth: &AuthContext,
-        policy: MembershipPolicy,
         patch: SetupPatch,
     ) -> Result<SetupState, OnboardingError> {
-        patch_setup_with_store(self, tenant_id, auth, policy, patch).await
+        patch_setup_with_store(self, tenant_id, auth, patch).await
     }
 
     pub async fn finish_setup(
@@ -702,11 +699,10 @@ async fn patch_setup_with_store(
     store: &impl OnboardingSetupStore,
     tenant_id: &str,
     auth: &AuthContext,
-    policy: MembershipPolicy,
     patch: SetupPatch,
 ) -> Result<SetupState, OnboardingError> {
     if patch.company.is_some() {
-        require_user_management_access(auth, policy, &Method::PATCH)?;
+        require_user_management_access(auth, &Method::PATCH)?;
     }
 
     store.ensure_workspace(tenant_id, auth).await?;
@@ -978,7 +974,6 @@ mod tests {
             &store,
             "acme",
             &viewer,
-            MembershipPolicy::Required,
             SetupPatch {
                 page: Some(2),
                 areas: Some(vec![HelpArea::Orders]),
@@ -1006,7 +1001,6 @@ mod tests {
                 &store,
                 "acme",
                 &caller,
-                MembershipPolicy::Required,
                 SetupPatch {
                     company: Some(SetupCompanyPatch {
                         name: Some("Acme".to_string()),
@@ -1034,7 +1028,6 @@ mod tests {
             &owner_store,
             "acme",
             &owner,
-            MembershipPolicy::Required,
             SetupPatch {
                 company: Some(SetupCompanyPatch {
                     name: Some("Acme".to_string()),

@@ -18,11 +18,9 @@ pub struct LocalProvider {
     /// production, which never uses this provider (it runs `oidc`).
     user_id: String,
     /// Caller role. Defaults to [`Role::Owner`] — the single local user is the tenant
-    /// operator, so authorization stays permissive even under
-    /// `RUNTARA_AUTH_MEMBERSHIP_POLICY=required`. `RUNTARA_DEV_ROLE`
-    /// (owner/admin/member/viewer) overrides it so local runs can exercise role-based
-    /// behavior — `/me` reports it and, with the `required` policy, the authz middleware
-    /// enforces it. Inert in production, which never uses this provider (it runs `oidc`).
+    /// operator. `RUNTARA_DEV_ROLE` (owner/admin/member/viewer) overrides it so local runs can
+    /// exercise role-based behavior: `/me` reports it and the authz middleware enforces it.
+    /// Inert in production, which never uses this provider (it runs `oidc`).
     role: Role,
 }
 

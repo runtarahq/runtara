@@ -94,17 +94,12 @@ fn permitted(caller: &AuthContext, needs: &[Permission]) -> bool {
     if needs.is_empty() {
         return true;
     }
-    let policy = crate::auth::membership_policy();
     needs.iter().any(|permission| {
         caller
             .api_key_scope
             .permits(Some(*permission), &axum::http::Method::POST)
-            && crate::middleware::authorization::require_permission(
-                policy,
-                caller.role,
-                *permission,
-            )
-            .is_ok()
+            && crate::middleware::authorization::require_permission(caller.role, *permission)
+                .is_ok()
     })
 }
 

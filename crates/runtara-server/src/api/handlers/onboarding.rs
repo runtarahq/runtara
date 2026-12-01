@@ -14,7 +14,7 @@ use crate::api::dto::onboarding::*;
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::services::live_events;
 use crate::api::services::onboarding::OnboardingService;
-use crate::auth::{AuthContext, MembershipPolicy};
+use crate::auth::AuthContext;
 use crate::engine::Engine;
 use crate::middleware::tenant_auth::OrgId;
 use crate::valkey::live_bus::LiveEventBus;
@@ -57,17 +57,13 @@ pub async fn get_setup(
 pub async fn patch_setup(
     OrgId(tenant_id): OrgId,
     Extension(auth): Extension<AuthContext>,
-    policy: Option<Extension<MembershipPolicy>>,
     State(pool): State<PgPool>,
     State(live_bus): State<Arc<LiveEventBus>>,
     Json(patch): Json<SetupPatch>,
 ) -> Response {
     let company_changed = patch.company.is_some();
     let service = OnboardingService::new(SpaceRepository::new(pool.clone()));
-    let policy = policy
-        .map(|Extension(p)| p)
-        .unwrap_or_else(crate::auth::membership_policy);
-    match service.patch_setup(&tenant_id, &auth, policy, patch).await {
+    match service.patch_setup(&tenant_id, &auth, patch).await {
         Ok(state) => {
             if company_changed {
                 live_events::publish_top_space_changed(&pool, live_bus.as_ref(), &tenant_id).await;

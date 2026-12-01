@@ -16,7 +16,7 @@ use runtara_server::api::services::people::PeopleService;
 use runtara_server::api::services::spaces::{
     Placed, SpaceError, SpaceRemoved, SpaceService, SpaceUpdated,
 };
-use runtara_server::auth::{AuthContext, AuthMethod, MembershipPolicy};
+use runtara_server::auth::{AuthContext, AuthMethod};
 use runtara_server::authz::Role;
 use runtara_server::engine::Engine;
 use runtara_server::runtime_client::RuntimeClient;
@@ -182,7 +182,6 @@ async fn spaces_organisation_people_and_grouping_flow() {
         onboarding_svc.patch_setup(
             &tenant,
             &auth,
-            MembershipPolicy::Required,
             SetupPatch {
                 page: Some(5),
                 areas: Some(vec![HelpArea::Orders, HelpArea::Approvals]),
@@ -316,7 +315,6 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
         onboarding_svc.patch_setup(
             &tenant,
             &viewer,
-            MembershipPolicy::Required,
             SetupPatch {
                 page: Some(2),
                 ..Default::default()
@@ -341,7 +339,6 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
         onboarding_svc.patch_setup(
             &tenant,
             &member,
-            MembershipPolicy::Required,
             SetupPatch {
                 company: Some(SetupCompanyPatch {
                     name: Some("Acme".to_string()),

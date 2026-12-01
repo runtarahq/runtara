@@ -161,8 +161,7 @@ impl AuthProviders {
             .unwrap_or(false);
         // A token need not name its tenant only where membership authorizes every
         // request: without it, a token from this issuer would reach any served tenant.
-        let require_org_id = crate::auth::MembershipPolicy::from_env(AuthProviderKind::Oidc, true)
-            != crate::auth::MembershipPolicy::Required;
+        let require_org_id = false;
         // Opt-in strict MCP audience enforcement (SYN-523). Default OFF so existing
         // deployments keep today's lax behavior: audience validation is simply skipped
         // when OAUTH2_MCP_AUDIENCE is unset. When the flag is set, an unset audience is

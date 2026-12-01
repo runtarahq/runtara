@@ -4,7 +4,7 @@ pub mod presented;
 pub mod provider;
 pub mod providers;
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
@@ -160,64 +160,6 @@ impl AuthMethod {
     }
 }
 
-/// How runtara treats the per-tenant Valkey membership/revocation lookup.
-///
-/// One env var (`RUNTARA_AUTH_MEMBERSHIP_POLICY=disabled|logging|required`) is the only
-/// switch; the rollout moves it `Disabled` (the default everywhere) → `Logging` →
-/// `Required`, per tenant, explicitly. The auth middleware consumes it; [`AuthState`]
-/// carries the policy and the Valkey handle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MembershipPolicy {
-    /// No Valkey lookup at all — `local` mode, or dev with no Valkey configured.
-    Disabled,
-    /// Look up membership + token revocation and log what would be denied, but never block.
-    /// The initial observe-only rollout posture.
-    Logging,
-    /// Fail closed on missing membership, a revoked token, or an unreachable Valkey.
-    Required,
-}
-
-impl MembershipPolicy {
-    /// Resolve the policy: a caller signed in through the identity provider is
-    /// always held to their membership; the other modes have none.
-    pub fn from_env(kind: AuthProviderKind, _valkey_configured: bool) -> Self {
-        match kind {
-            AuthProviderKind::Oidc => MembershipPolicy::Required,
-            _ => MembershipPolicy::Disabled,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            MembershipPolicy::Disabled => "disabled",
-            MembershipPolicy::Logging => "logging",
-            MembershipPolicy::Required => "required",
-        }
-    }
-}
-
-/// Process-wide resolved membership policy, set once at startup. Handler-level authorization
-/// (the `Own` ownership check) reads it to know whether enforcement is active, without
-/// threading `AuthState` into every handler. The route-gate layer captures the same value at
-/// wiring time; this is the same policy, exposed for code paths that have no layer handle.
-static MEMBERSHIP_POLICY: OnceLock<MembershipPolicy> = OnceLock::new();
-
-/// Record the resolved membership policy. Called once during server start, before any request
-/// is served. A second call is ignored (the first wins).
-pub fn set_membership_policy(policy: MembershipPolicy) {
-    let _ = MEMBERSHIP_POLICY.set(policy);
-}
-
-/// The resolved membership policy. Defaults to [`MembershipPolicy::Disabled`] when unset (tests
-/// and any context that never called [`set_membership_policy`]), i.e. no enforcement — the safe
-/// default that preserves pre-enforcement behavior.
-pub fn membership_policy() -> MembershipPolicy {
-    MEMBERSHIP_POLICY
-        .get()
-        .copied()
-        .unwrap_or(MembershipPolicy::Disabled)
-}
-
 /// Shared authentication state passed to the middleware. The middleware handles the
 /// in-process bypass and the API-key fast path, then defers to `provider` for
 /// everything else.
@@ -227,10 +169,8 @@ pub struct AuthState {
     pub door: presented::Door,
     pub provider: Arc<dyn AuthProvider>,
     pub pool: PgPool,
-    /// Per-tenant Valkey handle for membership/revocation reads. `None` when Valkey is not
-    /// configured; the membership policy governs whether that is fatal.
+    /// Valkey, where a tenant's status is read from. `None` when it is not configured.
     pub valkey: Option<ConnectionManager>,
-    pub membership_policy: MembershipPolicy,
 }
 
 #[cfg(test)]

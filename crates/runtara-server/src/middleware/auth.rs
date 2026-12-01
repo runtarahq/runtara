@@ -196,8 +196,7 @@ pub(crate) async fn verify(
     if enforce_membership_here {
         enforce_tenant_status(auth_state, &auth_context.org_id).await?;
         // Resolve per-tenant membership + token revocation from Valkey,
-        // attaching the caller's role. Governed by `membership_policy`; fails
-        // the request closed under `Required`.
+        // attaching the caller's role. Fails the request closed.
         enforce_membership(auth_state, &mut auth_context).await?;
     }
     Ok(auth_context)
@@ -559,7 +558,7 @@ mod tests {
 
     use super::*;
     use crate::auth::providers::LocalProvider;
-    use crate::auth::{AuthError, AuthProvider, MembershipPolicy};
+    use crate::auth::{AuthError, AuthProvider};
 
     /// An `AuthProviderKind::Oidc` stub: membership enforcement keys the self-hosted
     /// bypass off the provider kind, so tests exercising the Valkey contract need an
@@ -583,7 +582,6 @@ mod tests {
 
     fn state_with_provider(
         provider: Arc<dyn AuthProvider>,
-        policy: MembershipPolicy,
         valkey: Option<redis::aio::ConnectionManager>,
     ) -> AuthState {
         let pool = sqlx::postgres::PgPoolOptions::new()
@@ -595,12 +593,11 @@ mod tests {
             provider,
             pool,
             valkey,
-            membership_policy: policy,
         }
     }
 
-    fn state(policy: MembershipPolicy, valkey: Option<redis::aio::ConnectionManager>) -> AuthState {
-        state_with_provider(Arc::new(OidcKindStub), policy, valkey)
+    fn state(valkey: Option<redis::aio::ConnectionManager>) -> AuthState {
+        state_with_provider(Arc::new(OidcKindStub), valkey)
     }
 
     fn jwt_ctx(user_id: &str, jti: Option<&str>) -> AuthContext {
@@ -671,14 +668,14 @@ mod tests {
     #[tokio::test]
     async fn non_jwt_requests_are_skipped() {
         let mut ctx = AuthContext::new("org".into(), "local".into(), AuthMethod::Unauthenticated);
-        let st = state(MembershipPolicy::Required, None);
+        let st = state(None);
         assert!(enforce_membership(&st, &mut ctx).await.is_ok());
     }
 
     #[tokio::test]
     async fn a_member_store_that_cannot_be_read_fails_closed_503() {
         let mut ctx = jwt_ctx("auth0|u", None);
-        let st = state(MembershipPolicy::Required, None);
+        let st = state(None);
         let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -686,7 +683,7 @@ mod tests {
     #[tokio::test]
     async fn a_token_without_a_subject_is_401() {
         let mut ctx = jwt_ctx("", None);
-        let st = state(MembershipPolicy::Required, None);
+        let st = state(None);
         let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
@@ -728,7 +725,7 @@ mod tests {
         let key = api_key_row_scoped("operator", Some("read_only"));
         let mut ctx = api_key_context(&key);
         let local = Arc::new(LocalProvider::new("tenant".to_string())) as Arc<dyn AuthProvider>;
-        let st = state_with_provider(local, MembershipPolicy::Required, None);
+        let st = state_with_provider(local, None);
         enforce_api_key_membership(&st, &key, &mut ctx)
             .await
             .expect("self-hosted keys authenticate");
@@ -740,7 +737,7 @@ mod tests {
     async fn api_key_member_store_that_cannot_be_read_fails_closed_503() {
         let key = api_key_row("auth0|u", Some("jti-1"));
         let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Required, None);
+        let st = state(None);
         let resp = enforce_api_key_membership(&st, &key, &mut ctx)
             .await
             .unwrap_err();
@@ -755,7 +752,7 @@ mod tests {
         let key = api_key_row("operator", Some("jti-1"));
         let mut ctx = api_key_context(&key);
         let local = Arc::new(LocalProvider::new("tenant".to_string())) as Arc<dyn AuthProvider>;
-        let st = state_with_provider(local, MembershipPolicy::Required, None);
+        let st = state_with_provider(local, None);
         assert!(
             enforce_api_key_membership(&st, &key, &mut ctx)
                 .await

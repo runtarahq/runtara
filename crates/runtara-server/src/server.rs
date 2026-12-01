@@ -1029,7 +1029,7 @@ async fn my_tenants_handler(
     use axum::response::IntoResponse;
 
     let by_membership = auth.auth_method == crate::auth::AuthMethod::Jwt
-        && auth_state.membership_policy != crate::auth::MembershipPolicy::Disabled;
+        && auth_state.provider.kind() == crate::auth::AuthProviderKind::Oidc;
     if !by_membership {
         return Json(serde_json::json!({
             "tenants": [{ "id": auth.org_id, "role": auth.role.map(|r| r.as_str()) }],
@@ -1102,7 +1102,6 @@ struct ApiParts {
     auth_providers: auth::AuthProviders,
     oidc_cache: Arc<api::handlers::oidc_discovery::OidcDiscoveryCache>,
     mcp_session_store: Option<Arc<dyn SessionStore>>,
-    membership_policy: auth::MembershipPolicy,
     tenant_id: String,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
 }
@@ -1123,7 +1122,6 @@ fn api_app(parts: ApiParts) -> Router {
         auth_providers,
         oidc_cache,
         mcp_session_store,
-        membership_policy,
         tenant_id,
         live_bus,
     } = parts;
@@ -1616,9 +1614,7 @@ fn api_app(parts: ApiParts) -> Router {
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         // Enforce the per-route role permission map (no-op unless membership is Required).
         // Inside auth so AuthContext (role) and the matched route are populated when it runs.
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         // Apply JWT authentication middleware to all tenant-scoped routes
         .route_layer(from_fn_with_state(
             auth_state.clone(),
@@ -1675,9 +1671,7 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -1706,9 +1700,7 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -1836,9 +1828,7 @@ fn api_app(parts: ApiParts) -> Router {
             live_bus: live_bus.clone(),
         })
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -2098,7 +2088,6 @@ struct Common {
     auth_kind: auth::provider::AuthProviderKind,
     oidc_cache: Arc<api::handlers::oidc_discovery::OidcDiscoveryCache>,
     redis_manager: Option<redis::aio::ConnectionManager>,
-    membership_policy: auth::MembershipPolicy,
     auth_state: auth::AuthState,
     mcp_auth_state: auth::AuthState,
     mcp_session_store: Option<Arc<dyn SessionStore>>,
@@ -2233,25 +2222,20 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     // Per-tenant Valkey membership enforcement policy. Built here, after the
     // shared manager, so the policy default can see whether Valkey is actually configured.
     // The auth middleware consumes both; they ride on AuthState.
-    let membership_policy = auth::MembershipPolicy::from_env(auth_kind, redis_manager.is_some());
     // Publish to the process-wide accessor so handler-level ownership checks see the same
     // policy the route gate enforces.
-    auth::set_membership_policy(membership_policy);
-    println!("✓ Auth membership policy: {}", membership_policy.as_str());
 
     let auth_state = auth::AuthState {
         door: auth::presented::Door::Api,
         provider: auth_providers.api.clone(),
         pool: pool.clone(),
         valkey: redis_manager.clone(),
-        membership_policy,
     };
     let mcp_auth_state = auth::AuthState {
         door: auth::presented::Door::Mcp,
         provider: auth_providers.mcp.clone(),
         pool: pool.clone(),
         valkey: redis_manager.clone(),
-        membership_policy,
     };
 
     let mcp_session_store: Option<Arc<dyn SessionStore>> = match config::mcp_session_store() {
@@ -2288,7 +2272,6 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
         auth_kind,
         oidc_cache,
         redis_manager,
-        membership_policy,
         auth_state,
         mcp_auth_state,
         mcp_session_store,
@@ -2370,48 +2353,6 @@ fn start_own_work(
             tracing::info!(heartbeat = true, "ping");
         }
     });
-}
-
-/// Starts the API's consumer of member control events, if there is a Valkey
-/// to read them from.
-fn start_member_control_events(
-    workers: &crate::roles::Workers,
-    shutdown_coordinator: &Arc<crate::shutdown::ShutdownCoordinator>,
-    pool: &PgPool,
-    auth_kind: auth::provider::AuthProviderKind,
-    membership_policy: auth::MembershipPolicy,
-) {
-    let Some(valkey) = valkey::ValkeyConfig::from_env() else {
-        return;
-    };
-    // Control-event consumer, one per served tenant (SYN-939): revokes a removed/disabled
-    // member's API keys when `runtara-cloud` appends a `member_removed` event to the tenant's
-    // `{tenant}:control` stream. Scoped to the tenant (row-level security) like the trigger
-    // worker, and joined on shutdown via the same intake coordinator.
-    for control_tenant in config::served_tenants() {
-        let control_pool = pool.clone();
-        let control_config = valkey.clone();
-        let control_shutdown = shutdown_coordinator.signal();
-        let control_tenant = control_tenant.clone();
-        let control_sweep =
-            crate::valkey::control_events::ReconcileSweep::for_auth(auth_kind, membership_policy);
-        let scope = control_tenant.clone();
-        workers.intake(
-            crate::roles::Role::Api,
-            "member control events",
-            shutdown_coordinator,
-            scoped(scope, async move {
-                crate::valkey::control_events::run(
-                    control_pool,
-                    control_config,
-                    control_tenant,
-                    control_sweep,
-                    control_shutdown,
-                )
-                .await;
-            }),
-        );
-    }
 }
 
 /// Binds the public listener and serves `public_app` on it until the
@@ -2953,7 +2894,6 @@ async fn start_as_api(
         auth_kind,
         oidc_cache,
         redis_manager,
-        membership_policy,
         auth_state,
         mcp_auth_state,
         mcp_session_store,
@@ -3017,13 +2957,6 @@ async fn start_as_api(
         product_event_rx,
         product_events_config,
     );
-    start_member_control_events(
-        &workers,
-        &shutdown_coordinator,
-        &pool,
-        auth_kind,
-        membership_policy,
-    );
 
     // What anyone may send goes to intake, where it is a process of its own
     // (`RUNTARA_INTAKE_URL`), with the certificate the engine is called with.
@@ -3061,7 +2994,6 @@ async fn start_as_api(
         auth_providers,
         oidc_cache,
         mcp_session_store,
-        membership_policy,
         tenant_id,
         live_bus,
     });
@@ -3321,7 +3253,6 @@ async fn start_as_platform(
         auth_kind,
         oidc_cache,
         redis_manager,
-        membership_policy,
         auth_state,
         mcp_auth_state,
         mcp_session_store,
@@ -4217,13 +4148,6 @@ async fn start_as_platform(
         product_event_rx,
         product_events_config,
     );
-    start_member_control_events(
-        &workers,
-        &shutdown_coordinator,
-        &pool,
-        auth_kind,
-        membership_policy,
-    );
 
     // Initialize Valkey-based workers (optional but recommended)
     let valkey_config = valkey::ValkeyConfig::from_env();
@@ -4692,9 +4616,7 @@ async fn start_as_platform(
                 live_bus: live_bus.clone(),
             })
             .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-            .route_layer(from_fn(crate::middleware::authorization::authorize(
-                membership_policy,
-            )))
+            .route_layer(from_fn(crate::middleware::authorization::authorize()))
             .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES)),
     );
 
@@ -4722,9 +4644,7 @@ async fn start_as_platform(
                 ))
                 .layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
                 // Enforce the per-route role permission map (no-op unless membership is Required).
-                .layer(from_fn(crate::middleware::authorization::authorize(
-                    membership_policy,
-                ))),
+                .layer(from_fn(crate::middleware::authorization::authorize())),
         ),
     );
 
@@ -4851,9 +4771,7 @@ async fn start_as_platform(
         // between the `database` gate (inner) and auth (outer).
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         // Enforce the per-route role permission map (no-op unless membership is Required).
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         // CSV import accepts multipart / base64-JSON bodies up to ~50 MB; the
         // handler already reads up to 50 MB via to_bytes, but Axum's 2 MB
         // default body limit rejected them first with 413 (SYN-457).
@@ -5014,7 +4932,6 @@ async fn start_as_platform(
             auth_providers: auth_providers.clone(),
             oidc_cache,
             mcp_session_store,
-            membership_policy,
             tenant_id: tenant_id.clone(),
             live_bus,
         })
@@ -5711,9 +5628,7 @@ mod openapi_doc_tests {
                 .route_layer(from_fn(
                     crate::middleware::live_cursor::live_cursor_middleware,
                 ))
-                .route_layer(from_fn(crate::middleware::authorization::authorize(
-                    crate::auth::MembershipPolicy::Required,
-                )))
+                .route_layer(from_fn(crate::middleware::authorization::authorize()))
                 .route_layer(from_fn(inject_auth(role)))
         };
 
@@ -5832,9 +5747,7 @@ mod openapi_doc_tests {
                     "/api/onboarding/setup/finish",
                     post(|| async { StatusCode::OK }),
                 )
-                .route_layer(from_fn(crate::middleware::authorization::authorize(
-                    crate::auth::MembershipPolicy::Required,
-                )))
+                .route_layer(from_fn(crate::middleware::authorization::authorize()))
                 .route_layer(from_fn(
                     move |mut req: axum::extract::Request, next: axum::middleware::Next| {
                         let mut auth_ctx = crate::auth::AuthContext::new(

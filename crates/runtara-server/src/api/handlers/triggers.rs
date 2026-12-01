@@ -561,7 +561,6 @@ pub async fn update_invocation_trigger(
     // Own-scoped authorization: a Member may update only triggers they created.
     let owner = repository.owner(&id).await.ok().flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::TriggerUpdate,
@@ -666,7 +665,6 @@ pub async fn delete_invocation_trigger(
     // Own-scoped authorization: a Member may delete only triggers they created.
     let owner = repository.owner(&id).await.ok().flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::TriggerDelete,
