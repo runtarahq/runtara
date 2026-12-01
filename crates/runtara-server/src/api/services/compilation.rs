@@ -21,8 +21,7 @@ use runtara_workflows::direct_wasm::{
     DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DirectArtifactMetadata,
 };
 use runtara_workflows::{
-    ChildWorkflowInput, CompilationInput, DirectWorkflowCompileOptions, NativeCompilationResult,
-    ValidationError, WorkflowCompilerMode,
+    ChildWorkflowInput, DirectWorkflowCompileOptions, NativeCompilationResult, WorkflowCompilerMode,
 };
 
 /// Global semaphore limiting concurrent compilations across all code paths.
@@ -314,38 +313,6 @@ fn workflow_image_metadata(
     })
 }
 
-/// The agents `root` and `children` call, by canonical id: every Agent step,
-/// through the subgraphs of Split, While and WaitForSignal. The steps an
-/// allowlist check walks (`middleware::entitlement::walk_graph_for_agents`).
-pub(crate) fn agents_a_closure_calls<'a>(
-    root: &runtara_dsl::ExecutionGraph,
-    children: impl IntoIterator<Item = &'a runtara_dsl::ExecutionGraph>,
-) -> std::collections::BTreeSet<String> {
-    fn walk(graph: &runtara_dsl::ExecutionGraph, found: &mut std::collections::BTreeSet<String>) {
-        for step in graph.steps.values() {
-            match step {
-                runtara_dsl::Step::Agent(agent) => {
-                    found.insert(runtara_dsl::agent_meta::canonical_agent_id(&agent.agent_id));
-                }
-                runtara_dsl::Step::Split(split) => walk(&split.subgraph, found),
-                runtara_dsl::Step::While(repeated) => walk(&repeated.subgraph, found),
-                runtara_dsl::Step::WaitForSignal(wait) => {
-                    if let Some(on_wait) = &wait.on_wait {
-                        walk(on_wait, found);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut found = std::collections::BTreeSet::new();
-    walk(root, &mut found);
-    for child in children {
-        walk(child, &mut found);
-    }
-    found
-}
-
 /// The agents of `called` a build composes, as this process's `catalog` has
 /// them. A workflow-agent whose published version parks is not composed: a
 /// call to it starts that version as a child run of its own, so nothing
@@ -579,53 +546,6 @@ fn compile_lisp_workflow_direct_only(
                 version = input.version,
                 error = %err,
                 "Direct WASM Lisp workflow compilation failed"
-            );
-            Err(err)
-        }
-    }
-}
-
-fn compile_workflow_direct_only(
-    input: CompilationInput,
-    source_checksum: String,
-    components_dir: Option<PathBuf>,
-    extra_component_dirs: Vec<PathBuf>,
-    stdlib: runtara_workflows::direct_wasm::DirectStdlibMode,
-) -> std::io::Result<NativeCompilationResult> {
-    let Some(components_dir) = components_dir else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "direct WASM compilation requires a configured component directory (RUNTARA_AGENT_COMPONENTS_DIR / RUNTARA_DIRECT_WASM_COMPONENTS_DIR)",
-        ));
-    };
-
-    let direct_start = Instant::now();
-    let options = DirectWorkflowCompileOptions {
-        output_dir: direct_output_dir(&input.tenant_id),
-        components_dir,
-        extra_component_dirs,
-        source_checksum: Some(source_checksum),
-        stdlib: Some(stdlib),
-    };
-
-    match crate::compile_executor::compile(input.clone(), options) {
-        Ok(result) => {
-            record_direct_compilation_outcome("success", "none", direct_start.elapsed());
-            info!(
-                workflow_id = %input.workflow_id,
-                version = input.version,
-                binary_size = result.binary_size,
-                "Direct WASM workflow compilation succeeded"
-            );
-            Ok(result)
-        }
-        Err(err) => {
-            record_direct_compilation_outcome("failed", "direct-error", direct_start.elapsed());
-            warn!(
-                workflow_id = %input.workflow_id,
-                version = input.version,
-                error = %err,
-                "Direct WASM workflow compilation failed"
             );
             Err(err)
         }
@@ -1235,7 +1155,6 @@ impl CompilationService {
 
         enum PreparedCompile {
             Lisp(runtara_workflows::compile_request::LispCompilationInput),
-            Json(Box<CompilationInput>),
         }
 
         let (prepared_compile, agents_called) = if let Some(src) = lisp_source {
@@ -1286,55 +1205,13 @@ impl CompilationService {
                 agents_called,
             )
         } else {
-            // 1. Parse execution graph
-            let step_start = std::time::Instant::now();
-            debug!("compile: step 1 - parsing execution graph");
-            let execution_graph = parse_execution_graph(&definition).map_err(|e| {
-                ServiceError::CompilationError(format!("Failed to parse execution graph: {}", e))
-            })?;
-            debug!(
-                duration_ms = step_start.elapsed().as_millis(),
-                "compile: step 1 completed - execution graph parsed"
-            );
-
-            if execution_graph.steps.is_empty() {
-                return Err(ServiceError::WorkflowAuthoringError(
-                    ValidationError::EmptyWorkflow.to_string(),
-                ));
-            }
-
-            // 2. Load child workflows from database
-            let step_start = std::time::Instant::now();
-            debug!("compile: step 3 - loading child workflows from database");
-            let child_workflows = self
-                .load_child_workflows_as_input(tenant_id, workflow_id, version, &definition)
-                .await?;
-            debug!(
-                duration_ms = step_start.elapsed().as_millis(),
-                child_count = child_workflows.len(),
-                "compile: step 3 completed - child workflows loaded"
-            );
-
-            let agents_called = agents_a_closure_calls(
-                &execution_graph,
-                child_workflows.iter().map(|child| &child.execution_graph),
-            );
-            let agents_called = agents_a_build_composes(agents_called, agent_catalog.as_deref());
-
-            (
-                PreparedCompile::Json(Box::new(CompilationInput {
-                    tenant_id: tenant_id.to_string(),
-                    workflow_id: workflow_id.to_string(),
-                    version: version_u32,
-                    execution_graph,
-                    track_events,
-                    child_workflows,
-                    agent_catalog,
-                    agent_slug: None,
-                    progress_callback,
-                })),
-                agents_called,
-            )
+            // A workflow is Runtara Lisp. A row kept from before, with a
+            // graph and no source, is not compiled.
+            drop(progress_callback);
+            return Err(ServiceError::WorkflowAuthoringError(format!(
+                "Workflow '{workflow_id}' version {version} has no Lisp source: it was saved as a \
+                 graph, which is no longer compiled. Save it again as Runtara Lisp."
+            )));
         };
         let desired_compiler_mode = WorkflowCompilerMode::DirectWasm;
 
@@ -1480,13 +1357,6 @@ impl CompilationService {
         let result = tokio::task::spawn_blocking(move || match prepared_compile {
             PreparedCompile::Lisp(lisp_input) => compile_lisp_workflow_direct_only(
                 lisp_input,
-                compile_source_checksum,
-                direct_compilation.components_dir,
-                extra_component_dirs,
-                direct_compilation.stdlib,
-            ),
-            PreparedCompile::Json(compilation_input) => compile_workflow_direct_only(
-                *compilation_input,
                 compile_source_checksum,
                 direct_compilation.components_dir,
                 extra_component_dirs,
@@ -3099,40 +2969,6 @@ mod tests {
         assert_eq!(
             direct_artifact["agentComponents"][0]["agentId"],
             "transform"
-        );
-    }
-
-    fn graph_of(steps: serde_json::Value) -> runtara_dsl::ExecutionGraph {
-        serde_json::from_value(serde_json::json!({
-            "entryPoint": "a", "steps": steps, "executionPlan": []
-        }))
-        .expect("a graph")
-    }
-
-    fn agent_step(id: &str, agent: &str) -> serde_json::Value {
-        serde_json::json!({"id": id, "stepType": "Agent", "agentId": agent, "capabilityId": "x"})
-    }
-
-    #[test]
-    fn the_agents_a_closure_calls_are_every_agent_step_of_it() {
-        let root = graph_of(serde_json::json!({
-            "a": agent_step("a", "http"),
-            "b": agent_step("b", "s3_storage"),
-            "finish": {"id": "finish", "stepType": "Finish"},
-        }));
-        let child = graph_of(serde_json::json!({ "a": agent_step("a", "utils") }));
-        let called = agents_a_closure_calls(&root, [&child]);
-        assert_eq!(
-            called.into_iter().collect::<Vec<_>>(),
-            [
-                runtara_dsl::agent_meta::canonical_agent_id("http"),
-                runtara_dsl::agent_meta::canonical_agent_id("s3_storage"),
-                runtara_dsl::agent_meta::canonical_agent_id("utils"),
-            ]
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
         );
     }
 
