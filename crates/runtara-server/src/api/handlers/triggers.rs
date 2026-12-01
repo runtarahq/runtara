@@ -57,6 +57,83 @@ fn resolve_app_integration_id(app_name: &str) -> String {
     key
 }
 
+/// A schedule start's cron expression and time zone, from its configuration; a new one that
+/// has none yet runs every day at 09:00 UTC.
+fn schedule_of(t: &InvocationTrigger) -> (String, String) {
+    let text = |key: &str| {
+        t.configuration
+            .as_ref()
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    (
+        text("expression").unwrap_or_else(|| "0 9 * * *".to_string()),
+        text("timezone").unwrap_or_else(|| "UTC".to_string()),
+    )
+}
+
+/// A cron expression as a person reads it: "Every day at 06:00 UTC", "Weekdays at 08:30
+/// Europe/Warsaw", "Every 15 minutes". One it cannot word is shown as it is.
+pub(crate) fn describe_schedule(expression: &str, timezone: &str) -> String {
+    let mut fields: Vec<&str> = expression.split_whitespace().collect();
+    // A six-field expression leads with seconds.
+    if fields.len() == 6 && fields[0] == "0" {
+        fields.remove(0);
+    }
+    let fallback = || format!("Cron {expression} ({timezone})");
+    let [minute, hour, day, month, weekday] = fields.as_slice() else {
+        return fallback();
+    };
+    let number = |s: &str, max: u32| s.parse::<u32>().ok().filter(|n| *n <= max);
+    if *day != "*" || *month != "*" {
+        return fallback();
+    }
+    if *hour == "*" && *weekday == "*" {
+        if let Some(step) = minute.strip_prefix("*/").and_then(|n| number(n, 59)) {
+            return if step == 1 {
+                "Every minute".to_string()
+            } else {
+                format!("Every {step} minutes")
+            };
+        }
+        if *minute == "*" {
+            return "Every minute".to_string();
+        }
+        if number(minute, 59) == Some(0) {
+            return "Every hour".to_string();
+        }
+        if let Some(m) = number(minute, 59) {
+            return format!("Every hour at :{m:02}");
+        }
+        return fallback();
+    }
+    let (Some(m), Some(h)) = (number(minute, 59), number(hour, 23)) else {
+        return fallback();
+    };
+    let at = format!("{h:02}:{m:02} {timezone}");
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    match *weekday {
+        "*" => format!("Every day at {at}"),
+        "1-5" | "MON-FRI" | "mon-fri" => format!("Weekdays at {at}"),
+        "0,6" | "6,0" | "SAT,SUN" | "sat,sun" => format!("Weekends at {at}"),
+        one => match number(one, 7) {
+            Some(d) => format!("Every {} at {at}", DAYS[(d % 7) as usize]),
+            None => fallback(),
+        },
+    }
+}
+
 fn default_pending_name(source: &str, app: Option<&str>) -> String {
     match source {
         "request" => "HTTP request start".to_string(),
@@ -114,7 +191,10 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
         ),
         "schedule" => (
             "Runs on a schedule".to_string(),
-            "Every day at 09:00 UTC".to_string(),
+            {
+                let (expression, timezone) = schedule_of(t);
+                describe_schedule(&expression, &timezone)
+            },
             Some("edit".to_string()),
             if status == "received" {
                 "Sample schedule payload ready".to_string()
@@ -784,11 +864,14 @@ pub async fn sample_invocation_trigger(
             TriggerType::Application => "app",
         });
     let payload = match source {
-        "schedule" => json!({
-            "scheduledAt": chrono::Utc::now().to_rfc3339(),
-            "cron": "0 9 * * *",
-            "timezone": "UTC",
-        }),
+        "schedule" => {
+            let (expression, timezone) = schedule_of(&existing);
+            json!({
+                "scheduledAt": chrono::Utc::now().to_rfc3339(),
+                "cron": expression,
+                "timezone": timezone,
+            })
+        }
         "email" => json!({
             "from": "customer@example.com",
             "to": format!("start+{}@inbound.runtara.local", &existing.id[..8.min(existing.id.len())]),
@@ -1160,6 +1243,32 @@ mod tests {
     }
 
     #[test]
+    fn a_schedule_is_worded_from_its_expression() {
+        assert_eq!(
+            describe_schedule("0 6 * * *", "UTC"),
+            "Every day at 06:00 UTC"
+        );
+        assert_eq!(
+            describe_schedule("30 8 * * 1-5", "Europe/Warsaw"),
+            "Weekdays at 08:30 Europe/Warsaw"
+        );
+        assert_eq!(
+            describe_schedule("0 9 * * 1", "UTC"),
+            "Every Monday at 09:00 UTC"
+        );
+        assert_eq!(
+            describe_schedule("0 0 7 * * *", "UTC"),
+            "Every day at 07:00 UTC"
+        );
+        assert_eq!(describe_schedule("*/15 * * * *", "UTC"), "Every 15 minutes");
+        assert_eq!(describe_schedule("0 * * * *", "UTC"), "Every hour");
+        assert_eq!(
+            describe_schedule("0 9 1 * *", "UTC"),
+            "Cron 0 9 1 * * (UTC)"
+        );
+    }
+
+    #[test]
     fn pending_start_shapes_request_schedule_email_and_app_variants() {
         let req_pending = pending_start_from_trigger(&sample_trigger(
             TriggerType::Http,
@@ -1211,6 +1320,19 @@ mod tests {
         assert_eq!(sched.status, "received");
         assert_eq!(sched.received_via.as_deref(), Some("sample"));
         assert_eq!(sched.value_action.as_deref(), Some("edit"));
+        assert_eq!(sched.value, "Every day at 09:00 UTC");
+        let mut edited = sample_trigger(
+            TriggerType::Cron,
+            Some("schedule"),
+            None,
+            Some("listening"),
+            None,
+        );
+        edited.configuration = Some(json!({"expression": "0 6 * * 1-5", "timezone": "UTC"}));
+        assert_eq!(
+            pending_start_from_trigger(&edited).value,
+            "Weekdays at 06:00 UTC"
+        );
         assert!(sched.payload.is_some());
 
         let email = pending_start_from_trigger(&sample_trigger(
