@@ -465,35 +465,102 @@ pub(crate) fn build_scope_ancestry_from_events<'a>(
     ancestry
 }
 
+/// Every event of `subtype` an instance recorded, oldest first.
+async fn fetch_events_of(
+    client: &dyn Engine,
+    tenant_id: &str,
+    instance_id: &str,
+    subtype: &str,
+) -> Vec<crate::runtime_types::EventSummary> {
+    const PAGE_SIZE: u32 = 1000;
+    const MAX_PAGES: usize = 20;
+    let mut events = Vec::new();
+    let mut offset = 0u32;
+    for _ in 0..MAX_PAGES {
+        let opts = crate::runtime_types::ListEventsOptions {
+            subtype: Some(subtype.to_string()),
+            limit: Some(PAGE_SIZE),
+            offset: Some(offset),
+            sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
+            ..Default::default()
+        };
+        let Ok(page) = client.list_events(tenant_id, instance_id, Some(opts)).await else {
+            break;
+        };
+        let count = page.events.len();
+        let total = page.total_count as usize;
+        events.extend(page.events);
+        if count == 0 || count < PAGE_SIZE as usize || total <= offset as usize + count {
+            break;
+        }
+        offset = offset.saturating_add(PAGE_SIZE);
+    }
+    events
+}
+
+/// Add a completed step for each Log a run recorded (`workflow_log` events), in the scope it
+/// ran in, unless the run already has that step there.
+pub(crate) fn merge_log_steps(
+    summaries: &mut Vec<crate::runtime_types::StepSummary>,
+    log_events: &[crate::runtime_types::EventSummary],
+) {
+    let mut seen: std::collections::HashSet<(String, Option<String>)> = summaries
+        .iter()
+        .map(|s| (s.step_id.clone(), s.scope_id.clone()))
+        .collect();
+    for event in log_events {
+        let Some(payload) = event.payload.as_ref() else {
+            continue;
+        };
+        let Some(step_id) = payload.get("step_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let text = |key: &str| {
+            payload
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let scope_id = text("scope_id");
+        if !seen.insert((step_id.to_owned(), scope_id.clone())) {
+            continue;
+        }
+        let at = payload
+            .get("timestamp_ms")
+            .and_then(Value::as_i64)
+            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            .unwrap_or(event.created_at);
+        summaries.push(crate::runtime_types::StepSummary {
+            step_id: step_id.to_owned(),
+            step_name: text("step_name"),
+            step_type: "Log".to_owned(),
+            status: crate::runtime_types::StepStatus::Completed,
+            started_at: at,
+            completed_at: Some(at),
+            duration_ms: Some(0),
+            launched_at_ms: None,
+            settled_at_ms: None,
+            inputs: None,
+            outputs: Some(json!({
+                "level": payload.get("level").cloned().unwrap_or(Value::Null),
+                "message": payload.get("message").cloned().unwrap_or(Value::Null),
+            })),
+            error: None,
+            scope_id,
+            parent_scope_id: text("parent_scope_id"),
+        });
+    }
+}
+
 async fn fetch_scope_ancestry_via_engine(
     client: &dyn Engine,
     tenant_id: &str,
     instance_id: &str,
 ) -> ScopeAncestry {
-    const PAGE_SIZE: u32 = 1000;
-    const MAX_PAGES: usize = 20;
     let mut events = Vec::new();
     for subtype in ["scope_enter", "scope_exit"] {
-        let mut offset = 0u32;
-        for _ in 0..MAX_PAGES {
-            let opts = crate::runtime_types::ListEventsOptions {
-                subtype: Some(subtype.to_string()),
-                limit: Some(PAGE_SIZE),
-                offset: Some(offset),
-                sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
-                ..Default::default()
-            };
-            let Ok(page) = client.list_events(tenant_id, instance_id, Some(opts)).await else {
-                break;
-            };
-            let count = page.events.len();
-            let total = page.total_count as usize;
-            events.extend(page.events);
-            if count == 0 || count < PAGE_SIZE as usize || total <= offset as usize + count {
-                break;
-            }
-            offset = offset.saturating_add(PAGE_SIZE);
-        }
+        events.extend(fetch_events_of(client, tenant_id, instance_id, subtype).await);
     }
     build_scope_ancestry_from_events(&events)
 }
@@ -862,6 +929,13 @@ pub async fn get_step_summaries(
             }
         };
 
+    // A Log step leaves no start/end pair, only its `workflow_log` event: it is a
+    // step that ran all the same.
+    let mut runtime_summaries = runtime_summaries;
+    let log_events =
+        fetch_events_of(client.as_ref(), &tenant_id, &instance_id, "workflow_log").await;
+    merge_log_steps(&mut runtime_summaries, &log_events);
+
     let archived_attempts = client
         .list_step_attempts(&tenant_id, &instance_id)
         .await
@@ -1192,6 +1266,95 @@ pub(crate) fn assemble_run_steps_from_parts_with_ancestry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Log leaves only its `workflow_log` event; a finished run shows it as run, at the
+    /// root and in each iteration of the loop it ran in.
+    #[test]
+    fn a_log_that_ran_is_completed_not_not_run() {
+        let src = r#"
+(ns wf.probe (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [_ (wf/log :info "start")
+        rows (mapv (fn [item] (do (wf/log :info "row") (wf/set-state {:last item}) item)) (:items data))]
+    {:rows rows}))
+"#;
+        let now = Utc::now();
+        let summary = |step_id: &str, step_type: &str, scope: Option<&str>| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.into(),
+                step_name: None,
+                step_type: step_type.into(),
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(1),
+                launched_at_ms: None,
+                settled_at_ms: None,
+                inputs: None,
+                outputs: None,
+                error: None,
+                scope_id: scope.map(str::to_owned),
+                parent_scope_id: None,
+            }
+        };
+        let log = |id: i64, scope: Value| crate::runtime_types::EventSummary {
+            id,
+            instance_id: "i".into(),
+            event_type: "custom".into(),
+            checkpoint_id: None,
+            payload: Some(json!({
+                "step_id": "log_1",
+                "step_name": "Unnamed",
+                "step_type": "Log",
+                "level": "info",
+                "message": "row",
+                "scope_id": scope,
+                "timestamp_ms": now.timestamp_millis(),
+            })),
+            created_at: now,
+            subtype: Some("workflow_log".into()),
+        };
+        let mut summaries = vec![
+            summary("rows", "Split", None),
+            summary("set_state_2", "SetState", Some("sc_rows_0")),
+            summary("set_state_2", "SetState", Some("sc_rows_1")),
+        ];
+        merge_log_steps(
+            &mut summaries,
+            &[
+                log(1, Value::Null),
+                log(2, json!("sc_rows_0")),
+                log(3, json!("sc_rows_1")),
+                // A duplicate of one already merged changes nothing.
+                log(4, json!("sc_rows_1")),
+            ],
+        );
+        assert_eq!(summaries.len(), 6);
+        let steps = assemble_run_steps_from_parts(
+            InstanceStatus::Completed,
+            None,
+            None,
+            None,
+            Some(src),
+            summaries,
+            vec![],
+            &HashMap::new(),
+        );
+        let got: Vec<(&str, &str)> = steps
+            .iter()
+            .map(|s| (s["stepId"].as_str().unwrap(), s["status"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("log_1", "completed"),
+                ("rows", "completed"),
+                ("log_1", "completed"),
+                ("set_state_2", "completed"),
+            ]
+        );
+        assert_eq!(steps[2]["iterationStats"]["total"], 2);
+    }
 
     #[test]
     fn completed_step_with_output_error_is_reported_failed() {
