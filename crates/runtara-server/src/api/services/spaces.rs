@@ -531,7 +531,7 @@ pub fn space_status(failing: i64, waiting: i64, workflows: i64) -> StatusLabel {
     if workflows > 0 {
         StatusLabel {
             tone: Tone::Ok,
-            text: "All running".to_string(),
+            text: "All healthy".to_string(),
         }
     } else {
         StatusLabel {
@@ -541,6 +541,9 @@ pub fn space_status(failing: i64, waiting: i64, workflows: i64) -> StatusLabel {
     }
 }
 
+/// A workflow's status word. A workflow that has run is never "No steps yet" (a run of only
+/// pure steps counts none), and one with no start that never ran is "Not run yet", not
+/// "Listening". One whose last run did not fail is "Healthy".
 pub fn workflow_status(
     failing: bool,
     waiting: bool,
@@ -548,36 +551,26 @@ pub fn workflow_status(
     needs_connection: Option<&str>,
     real_runs: i64,
     samples_received: i64,
+    has_start: bool,
 ) -> StatusLabel {
+    let label = |tone: Tone, text: String| StatusLabel { tone, text };
     if failing {
-        return StatusLabel {
-            tone: Tone::Failed,
-            text: "Failing".to_string(),
-        };
+        return label(Tone::Failed, "Failing".to_string());
     }
     if waiting {
-        return StatusLabel {
-            tone: Tone::Waiting,
-            text: "Waiting on a person".to_string(),
-        };
+        return label(Tone::Waiting, "Waiting on a person".to_string());
     }
-    if step_count == 0 {
-        return StatusLabel {
-            tone: Tone::Muted,
-            text: "No steps yet".to_string(),
-        };
+    if step_count == 0 && real_runs == 0 {
+        return label(Tone::Muted, "No steps yet".to_string());
     }
     if let Some(conn) = needs_connection {
-        return StatusLabel {
-            tone: Tone::Waiting,
-            text: format!("Needs {conn} connected"),
-        };
+        return label(Tone::Waiting, format!("Needs {conn} connected"));
     }
     if real_runs == 0 {
         if samples_received > 0 {
-            return StatusLabel {
-                tone: Tone::Muted,
-                text: format!(
+            return label(
+                Tone::Muted,
+                format!(
                     "Listening · {} {} received",
                     samples_received,
                     if samples_received == 1 {
@@ -586,17 +579,14 @@ pub fn workflow_status(
                         "samples"
                     }
                 ),
-            };
+            );
         }
-        return StatusLabel {
-            tone: Tone::Muted,
-            text: "Listening".to_string(),
-        };
+        if has_start {
+            return label(Tone::Muted, "Listening".to_string());
+        }
+        return label(Tone::Muted, "Not run yet".to_string());
     }
-    StatusLabel {
-        tone: Tone::Ok,
-        text: "Running".to_string(),
-    }
+    label(Tone::Ok, "Healthy".to_string())
 }
 
 pub fn connection_health(status: &str) -> StatusLabel {
@@ -3642,6 +3632,7 @@ fn build_workflow_summary(
             wf.needs_connection.as_deref(),
             real_runs,
             wf.samples_received,
+            wf.start.is_some(),
         ),
         needs_attention: is_failing || is_waiting,
         runs_today,
@@ -6423,7 +6414,7 @@ mod tests {
             space_status(0, 0, 3),
             StatusLabel {
                 tone: Tone::Ok,
-                text: "All running".to_string()
+                text: "All healthy".to_string()
             }
         );
         assert_eq!(
@@ -6435,16 +6426,42 @@ mod tests {
         );
 
         assert_eq!(
-            workflow_status(false, false, 3, None, 0, 1).text,
+            workflow_status(false, false, 3, None, 0, 1, true).text,
             "Listening · 1 sample received"
         );
         assert_eq!(
-            workflow_status(false, false, 3, None, 0, 2).text,
+            workflow_status(false, false, 3, None, 0, 2, true).text,
             "Listening · 2 samples received"
         );
         assert_eq!(
-            workflow_status(false, false, 3, Some("Shopify"), 0, 0).text,
+            workflow_status(false, false, 3, Some("Shopify"), 0, 0, true).text,
             "Needs Shopify connected"
+        );
+        // Never run: listening only with a start.
+        assert_eq!(
+            workflow_status(false, false, 3, None, 0, 0, true).text,
+            "Listening"
+        );
+        assert_eq!(
+            workflow_status(false, false, 3, None, 0, 0, false),
+            StatusLabel {
+                tone: Tone::Muted,
+                text: "Not run yet".to_string()
+            }
+        );
+        // Ran, and the last did not fail: healthy, even with no effect steps.
+        for steps in [0, 3] {
+            assert_eq!(
+                workflow_status(false, false, steps, None, 4, 0, false),
+                StatusLabel {
+                    tone: Tone::Ok,
+                    text: "Healthy".to_string()
+                }
+            );
+        }
+        assert_eq!(
+            workflow_status(false, false, 0, None, 0, 0, true).text,
+            "No steps yet"
         );
     }
 
@@ -7940,7 +7957,7 @@ mod tests {
         assert_eq!(inspected.steps[0].kind_label, "Split");
         assert_eq!(inspected.steps[1].kind_label, "SetState");
 
-        let label = workflow_status(false, false, inspected.step_count, None, 0, 0);
+        let label = workflow_status(false, false, inspected.step_count, None, 0, 0, true);
         assert_ne!(label.text, "No steps yet");
         assert_eq!(label.text, "Listening");
 
