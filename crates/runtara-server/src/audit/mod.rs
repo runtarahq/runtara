@@ -1,9 +1,8 @@
 //! Local audit-event recording.
 //!
-//! runtara writes audit events to its own per-tenant `audit_events` table; smo-management
-//! later ingests them into the unified audit log (transport TBD). The column shape is the
-//! cross-service contract in `docs/security/user-management-contracts.md` §6 — runtara's
-//! table *is* the wire format, so the schema here and on the smo-management side must match.
+//! runtara writes audit events to its own per-tenant `audit_events` table: who
+//! (`actor_user_id`, the subject) did what (`event_type`) to which resource. See
+//! `docs/users.md` for the events of who belongs.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;

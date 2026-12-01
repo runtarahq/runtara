@@ -963,25 +963,24 @@ async fn readiness_handler(providers: auth::AuthProviders) -> impl axum::respons
 }
 
 /// The static role → permission map runtara enforces, as JSON. Unauthenticated and
-/// tenant-independent — the distribution mechanism for smo-management and the admin UI so they
-/// render exactly what runtara enforces (see `docs/security/user-management-contracts.md`).
+/// tenant-independent, so a console renders exactly what runtara enforces (see `docs/users.md`).
 async fn permissions_handler() -> Json<serde_json::Value> {
     Json(crate::authz::permission_map_json())
 }
 
 /// The authenticated caller's identity + effective permissions for this tenant.
 ///
-/// The role is read from the per-tenant Valkey `member:{sub}` entry (attached to
-/// [`AuthContext`] by the auth middleware) — **never** from the JWT, which doesn't carry it.
+/// The role is read from the tenant's members (attached to [`AuthContext`] by the auth
+/// middleware) — **never** from the token, which doesn't carry it.
 /// `permissions` lists only what the caller may do (its role's non-`Deny` grants), with the
 /// access level (`allow`/`own`) so the SPA can show/hide controls. In `local`/`trust_proxy`
-/// modes the caller acts as Owner, minus `user_management:access`: that UI-only capability
-/// links to the managed control plane, which self-hosted deployments don't have.
+/// modes the caller acts as Owner, minus `user_management:access`: without an identity
+/// provider there are no people to manage.
 ///
 /// A scoped API key reports the *intersection* of its role's grants and its scope, so what
 /// `/me` advertises is what the credential can actually do rather than what its issuing user
 /// could. `scope` is echoed alongside so a client can tell a narrowed key from a demoted user.
-/// See `docs/security/user-management-contracts.md`.
+/// See `docs/users.md`.
 async fn me_handler(
     axum::Extension(auth): axum::Extension<crate::auth::AuthContext>,
 ) -> Json<serde_json::Value> {

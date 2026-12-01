@@ -1,9 +1,9 @@
 //! Authorization primitives: the built-in roles, the permission vocabulary, and the
 //! static role → permission map that runtara enforces.
 //!
-//! This map is the single source of truth for "which role can do what" (see
-//! `docs/security/user-management-contracts.md` §4). The caller's [`Role`] is read from the
-//! per-tenant Valkey `member:{sub}` entry on every authenticated request;
+//! This map is the single source of truth for "which role can do what" (see `docs/users.md`).
+//! The caller's [`Role`] is read from the tenant's members ([`crate::members`]) on every
+//! authenticated request;
 //! [`access_for`] then decides the [`Access`] for a given [`Permission`]. The `Own` resource
 //! check that `Access::Own` implies is enforced by the handler.
 //!
@@ -23,10 +23,9 @@ pub use scope::{ApiKeyScope, PermissionSet};
 
 /// Built-in tenant roles, most- to least-privileged.
 ///
-/// Modeled in Auth0 as Organization Roles. runtara never reads the role from the JWT — it
-/// reads it from the tenant's Valkey on every authenticated request. The wire and Valkey
-/// form is the lowercase variant name (`owner`, `admin`, `member`, `viewer`), matching the
-/// `member:{uid}` value in the contract.
+/// runtara never reads the role from the token: it reads it from the tenant's members on
+/// every authenticated request. The wire form is the lowercase variant name (`owner`,
+/// `admin`, `member`, `viewer`), as `workspace_members.role` keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
@@ -56,7 +55,7 @@ impl Role {
     }
 
     /// The lowercase wire identifier (`owner`/`admin`/`member`/`viewer`), matching the serde
-    /// form and the Valkey `member:{uid}` value.
+    /// form and `workspace_members.role`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Role::Owner => "owner",
@@ -122,9 +121,8 @@ pub enum Permission {
     ConnectionUpdate,
     ConnectionDelete,
     AnalyticsRead,
-    /// UI-only capability: gates the "User Management" link in the runtara SPA that points at
-    /// the smo-management control plane. No runtara route enforces it (see `permission_for`);
-    /// it exists purely so `/me` advertises whether to show the link. Owner/Admin only.
+    /// Managing who belongs: inviting, changing roles, removing (`/api/runtime/people/…`), and
+    /// the workspace's settings. Owner/Admin only.
     UserManagementAccess,
 }
 
@@ -227,7 +225,7 @@ impl<'de> Deserialize<'de> for Permission {
 
 // ---------------------------------------------------------------------------------------
 // The role → permission map. Each role is a constant list of the permissions it grants and
-// the scope of each. Kept in sync with `docs/security/user-management-contracts.md` §4 and
+// the scope of each. Kept in sync with `docs/users.md` and
 // pinned by `permission_map_matches_contract`.
 //
 // Reads are allowed for everyone; create/execute for Member and above. For Member, `update`
@@ -364,9 +362,8 @@ pub fn access_for(role: Role, permission: Permission) -> Access {
 }
 
 /// The full role → permission map serialized for distribution. This is the JSON the
-/// `GET /api/runtime/permissions` endpoint returns — the cross-service contract smo-management
-/// and the admin UI consume so they render exactly what runtara enforces (see
-/// `docs/security/user-management-contracts.md`). Shape:
+/// `GET /api/runtime/permissions` endpoint returns, so a console renders exactly what runtara
+/// enforces (see `docs/users.md`). Shape:
 ///
 /// ```json
 /// {
@@ -489,7 +486,7 @@ mod tests {
     }
 
     /// The exact-match guard the contracts doc references: an independent transcription of
-    /// the permission table (`docs/security/user-management-contracts.md` §4), asserted cell
+    /// the permission table (`docs/users.md`), asserted cell
     /// by cell. Any drift between the per-role lists and the contract fails here.
     #[test]
     fn permission_map_matches_contract() {

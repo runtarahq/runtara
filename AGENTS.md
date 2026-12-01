@@ -44,6 +44,11 @@ scoped README files, examples.
   secret with no policy and for a type with neither. Refresh the connection
   form snapshots afterwards (`UPDATE_CONNECTION_FORM_SNAPSHOTS=1 cargo test
   -p runtara-connections --test form_definition_snapshots`).
+- Users, tenants and roles (`docs/users.md`): the identity provider only
+  says who a caller is; a tenant's members (`workspace_members`, written by
+  the engine alone, `members.rs`) say what they may do, read on every
+  request. Do not put a tenant or a role in a token, or a member record in
+  Valkey.
 - A chat with a workflow is a conversation (`docs/native-chat.md`): found by
   a key, kept by the engine (`api/services/conversations.rs`), carried by
   one run after another, and answered with the built-in `conversation`
