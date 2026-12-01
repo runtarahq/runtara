@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use runtara_lisp::Spanned;
-use runtara_lisp::ast::{Expr, LispSchemaField};
+use runtara_lisp::ast::{Expr, LispSchemaField, Parallelism, SplitSyntax};
 use serde::{Deserialize, Serialize};
 
 use crate::{ErrorCategory, ErrorSeverity, WaitForInstancesMode};
@@ -332,6 +332,44 @@ pub struct ErrorExpr<E = Expr> {
     pub severity: Option<ErrorSeverity>,
     pub context: BTreeMap<String, Spanned<E>>,
     pub breakpoint: Option<bool>,
+}
+
+// A mapping form and a loop, as Runtara's lowering takes them: with the
+// options the language no longer has. Nothing written in the language sets
+// them, so they are always empty; they stay while the lowering reads them.
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitExpr<E = Expr> {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub syntax: SplitSyntax,
+    pub item_var: Spanned<String>,
+    pub index_var: Option<Spanned<String>>,
+    pub collection: Box<Spanned<E>>,
+    pub parallelism: Option<Parallelism>,
+    pub batch_size: Option<NonZeroU32>,
+    pub input_schema: BTreeMap<String, LispSchemaField>,
+    pub output_schema: BTreeMap<String, LispSchemaField>,
+    pub max_retries: Option<u32>,
+    pub retry_delay_ms: Option<u64>,
+    pub timeout_ms: Option<Box<Spanned<E>>>,
+    pub durable: Option<bool>,
+    pub breakpoint: Option<bool>,
+    pub body: Box<Spanned<E>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WhileExpr<E = Expr> {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub prev_var: Spanned<String>,
+    pub index_var: Option<Spanned<String>>,
+    pub condition: Box<Spanned<E>>,
+    pub max_iterations: Option<NonZeroU32>,
+    pub timeout_ms: Option<Box<Spanned<E>>>,
+    pub durable: Option<bool>,
+    pub breakpoint: Option<bool>,
+    pub body: Box<Spanned<E>>,
 }
 
 /// A step that does something once and gives a value.
