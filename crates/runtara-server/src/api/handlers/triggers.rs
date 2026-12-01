@@ -1093,15 +1093,7 @@ pub async fn create_workflow_from_trigger(
             &[],
         )
         .await;
-        crate::api::services::live_events::publish_sample_run_started(
-            &pool,
-            engine.as_ref(),
-            bus.as_ref(),
-            &tenant_id,
-            &workflow_summary,
-            &sample_run_id,
-        )
-        .await;
+        // The sample is no run: it is published, listed and counted as none.
     }
     let resp = WorkflowFromTriggerResponse {
         workflow: workflow_summary,

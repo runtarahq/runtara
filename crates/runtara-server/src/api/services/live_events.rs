@@ -10,7 +10,7 @@ use sqlx::PgPool;
 
 use crate::api::dto::executions::{RunStatus, RunSummary};
 use crate::api::dto::onboarding::AiToolState;
-use crate::api::dto::spaces::{Space, WorkflowSummary};
+use crate::api::dto::spaces::Space;
 use crate::api::dto::triggers::PendingStart;
 use crate::api::handlers::executions::dto_to_run_summary;
 use crate::api::handlers::step_summaries::{
@@ -611,49 +611,6 @@ pub(crate) async fn publish_ai_tool_connected(
 ) {
     bus.publish(tenant_id, LiveBusEventPayload::AiToolConnected { state })
         .await;
-}
-
-pub(crate) async fn publish_sample_run_started(
-    pool: &PgPool,
-    _engine: &dyn Engine,
-    bus: &LiveEventBus,
-    tenant_id: &str,
-    workflow: &WorkflowSummary,
-    run_id: &str,
-) {
-    let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
-    let Ok(scope_data) = space_service.load_run_scope_data(tenant_id).await else {
-        return;
-    };
-    let (scope_ctx, _) = build_scope_match_and_paths(
-        &scope_data.tree,
-        &workflow.space_id,
-        &workflow.tags,
-        None,
-        &[],
-    );
-    let run = RunSummary {
-        id: run_id.to_string(),
-        workflow_id: workflow.id.clone(),
-        workflow_name: workflow.name.clone(),
-        space_id: Some(workflow.space_id.clone()),
-        space_path: scope_data
-            .tree
-            .path_below(&workflow.space_id, &scope_data.tree.top.id),
-        started_by: "sample".to_string(),
-        started_by_user: None,
-        started_at: Utc::now(),
-        duration_ms: Some(0),
-        status: RunStatus::Sample,
-        status_text: Some("Sample trigger".to_string()),
-        decision_id: None,
-        run_label: None,
-    };
-    bus.publish(
-        tenant_id,
-        LiveBusEventPayload::RunStarted { run, scope_ctx },
-    )
-    .await;
 }
 
 #[allow(clippy::too_many_arguments)]
