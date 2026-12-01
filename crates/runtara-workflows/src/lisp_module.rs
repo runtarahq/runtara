@@ -132,6 +132,14 @@ const CORE: &[CoreEffect] = &[
     core("random-uuid", &[], &[], "Journal", false),
     core("set-state", &["patch"], &["patch"], "SetState", false),
     core("get-state", &[], &[], "GetState", false),
+    core("wait-for-signal", &[], &[], "WaitForSignal", true),
+    core(
+        "wait-for-instances",
+        &["instanceIds"],
+        &["instanceIds"],
+        "WaitForInstances",
+        true,
+    ),
 ];
 
 fn import_of(effect: &EffectName, overlap: bool) -> EffectImports {

@@ -354,6 +354,163 @@ impl RuntaraModuleHost {
         }
     }
 
+    /// A canonical key of the run for a step's wait: the same on every
+    /// launch, and another's on every pass of a loop.
+    fn wait_key(&self, kind: &str, call: &EffectCall, with_instance: bool) -> String {
+        let step = call
+            .step
+            .as_ref()
+            .map(|step| step.step_id.as_str())
+            .unwrap_or("wait");
+        let position = if with_instance {
+            json!([[], step, self.binding().instance_id])
+        } else {
+            json!([[], step])
+        };
+        let tuple = json!([kind, "", [], call.path, position]);
+        format!("{}{tuple}", crate::run_state_host::DURABLE_KEY_V2_PREFIX)
+    }
+
+    /// When a wait that takes `timeout` milliseconds ends, fixed when the
+    /// call is first made and kept with the run: `(deadline, first)`, where
+    /// `first` says this launch is the one that fixed it.
+    async fn wait_deadline(
+        &self,
+        call: &EffectCall,
+        timeout: &Value,
+    ) -> Result<(Option<u64>, bool), EffectAnswer> {
+        let timeout = match timeout {
+            Value::Null => None,
+            other => Some(other.as_u64().ok_or_else(|| {
+                error(
+                    "WAIT_INVALID_TIMEOUT",
+                    format!(
+                        "a wait's timeout is a whole number of milliseconds, and was given {other}"
+                    ),
+                    "permanent",
+                )
+            })?),
+        };
+        let key = call.key("wait");
+        match self.api.get_checkpoint(self.binding(), &key).await {
+            Ok(Some(bytes)) => serde_json::from_slice::<Option<u64>>(&bytes)
+                .map(|deadline| (deadline, false))
+                .map_err(|error| host_failure("a wait's record is unreadable", error)),
+            Ok(None) => {
+                let deadline = match timeout {
+                    Some(timeout) => Some(self.now().await?.saturating_add(timeout)),
+                    None => None,
+                };
+                self.checkpoint_put(&key, json!(deadline).to_string().into_bytes())
+                    .await
+                    .map_err(|error| host_failure("a wait could not be recorded", error))?;
+                Ok((deadline, true))
+            }
+            Err(error) => Err(host_failure("a wait's record could not be read", error)),
+        }
+    }
+
+    /// `(wf/wait-for-signal {:timeout-ms .. :response-schema .. :action ..})`:
+    /// the response someone gives to this request, once it is given. Until
+    /// then the run suspends on the request.
+    async fn wait_for_signal(&self, call: &EffectCall) -> EffectAnswer {
+        let signal_id = self.wait_key("wait", call, true);
+        let (deadline, first) = match self.wait_deadline(call, &call.input["timeout-ms"]).await {
+            Ok(deadline) => deadline,
+            Err(answer) => return answer,
+        };
+        let step = call.step.as_ref();
+        let step_id = step.map(|s| s.step_id.as_str()).unwrap_or("wait");
+        if first {
+            let action = &call.input["action"];
+            let descriptor = json!({
+                "type": "external_input_requested",
+                "signal_id": signal_id,
+                "step_id": step_id,
+                "step_name": step.and_then(|s| s.name.as_deref()).unwrap_or("Unnamed"),
+                "response_schema": call.input["response-schema"],
+                "action_key": action["key"],
+                "correlation": action["correlation"],
+                "context": action["context"],
+                "warning": Value::Null,
+                "assignee": Value::Null,
+                "on_timeout": "fail",
+                "timeout_ms": call.input["timeout-ms"],
+            });
+            if let Err(refused) = self
+                .api
+                .register_input(
+                    self.binding(),
+                    descriptor.to_string().into_bytes(),
+                    deadline,
+                )
+                .await
+            {
+                return error("WAIT_REFUSED", refused.to_string(), "permanent");
+            }
+        }
+        match self.api.poll_input(self.binding(), &signal_id).await {
+            Ok(runtara_workflow_api::InputRead::Accepted { value }) => EffectAnswer::Value(value),
+            Ok(runtara_workflow_api::InputRead::Open) => {
+                EffectAnswer::NotYet(vec![WorkflowWake::OnSignal(crate::lifecycle::SignalWait {
+                    checkpoint_id: signal_id,
+                    deadline_ms: deadline,
+                })])
+            }
+            Ok(runtara_workflow_api::InputRead::Closed { reason }) => {
+                let (code, category) = match reason.as_str() {
+                    "expired" => ("WAIT_TIMEOUT", "timeout"),
+                    "abandoned" => ("WAIT_ABANDONED", "permanent"),
+                    _ => ("WAIT_CLOSED", "permanent"),
+                };
+                EffectAnswer::Error(json!({
+                    "code": code,
+                    "message": format!(
+                        "the wait `{step_id}` for `{signal_id}` closed: {reason}"
+                    ),
+                    "category": category,
+                    "severity": "error",
+                    "retryable": false,
+                }))
+            }
+            Err(refused) => host_failure("a wait could not be read", refused),
+        }
+    }
+
+    /// `(wf/wait-for-instances ids {:mode :any :deadline-ms ..})`: how the
+    /// runs named ended, once all of them have, or any of them under
+    /// `:mode :any`. Until then the run suspends on the wait.
+    async fn wait_for_instances(&self, call: &EffectCall) -> EffectAnswer {
+        let key = self.wait_key("wait-instances", call, false);
+        let (deadline, first) = match self.wait_deadline(call, &call.options["deadline-ms"]).await {
+            Ok(deadline) => deadline,
+            Err(answer) => return answer,
+        };
+        let read = if first {
+            let request = json!({
+                "instanceIds": call.input["instanceIds"],
+                "mode": call.options["mode"].as_str().unwrap_or("all"),
+                "deadlineMs": deadline,
+            });
+            self.api.register_wait(self.binding(), &key, request).await
+        } else {
+            self.api.poll_wait(self.binding(), &key).await
+        };
+        let wait = match read {
+            Ok(wait) => wait,
+            Err(refused) => return error("WAIT_REFUSED", refused.to_string(), "permanent"),
+        };
+        if wait["resolution"].is_null() {
+            // The host names the wait by an id of its own, which is what
+            // wakes the run.
+            return match wait["waitId"].as_str().or_else(|| wait["id"].as_str()) {
+                Some(id) => EffectAnswer::NotYet(vec![WorkflowWake::Instances(id.to_string())]),
+                None => host_failure("a wait for runs has no id", wait),
+            };
+        }
+        EffectAnswer::Value(wait)
+    }
+
     async fn core(&self, member: &str, call: &EffectCall) -> EffectAnswer {
         match member {
             "delay" => self.delay(call).await,
@@ -361,6 +518,8 @@ impl RuntaraModuleHost {
             "now" | "rand" | "rand-int" | "random-uuid" => self.recorded_value(member, call).await,
             "set-state" => self.set_state(call).await,
             "get-state" => self.get_state(call).await,
+            "wait-for-signal" => self.wait_for_signal(call).await,
+            "wait-for-instances" => self.wait_for_instances(call).await,
             other => error(
                 "EFFECT_NOT_SUPPORTED",
                 format!("`{CORE_NAMESPACE}/{other}` is not answered by this host yet"),

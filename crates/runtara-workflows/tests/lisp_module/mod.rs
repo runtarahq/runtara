@@ -565,3 +565,42 @@ fn a_child_workflow_runs_in_place_and_the_lowering_is_chosen_where_lisp_is_compi
     // Each copy of the child made its own call.
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn a_wait_for_a_signal_suspends_the_run_until_someone_answers() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.approval (:require [runtara.core :as wf] [testkit :as tk]))
+(def config {:name "approval"})
+(defn run [data]
+  (let [before (tk/return-input {:value 1})
+        decision (wf/wait-for-signal
+                   {:timeout-ms 86400000
+                    :response-schema {:decision {:type :string :required true}}
+                    :action {:key "case_review" :correlation {:caseId (:caseId data)}}}
+                   {:id "approval"})]
+    {:decision (:decision decision)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match harness.launch(&module, host.clone(), input(json!({"caseId": "c-1"}))) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [runtara_component_host::lifecycle::WorkflowWake::OnSignal(wait)] => {
+                assert!(wait.deadline_ms.is_some());
+                wait.checkpoint_id.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not wait: {other:?}"),
+    };
+    // Launched again with no answer, it waits on the same request.
+    assert!(matches!(
+        harness.launch(&module, host.clone(), input(json!({"caseId": "c-1"}))),
+        InvokeExit::Suspended(_)
+    ));
+    host.accept_response(&signal, br#"{"decision":"approve"}"#);
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({"caseId": "c-1"})))),
+        json!({"decision": "approve"})
+    );
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+}
