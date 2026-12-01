@@ -269,22 +269,22 @@ mod tests {
     #[cfg(feature = "compiler-sandbox-tests")]
     mod with_the_compiler {
         use super::*;
-        use runtara_workflows::{CompilationInput, DirectWorkflowCompileOptions};
+        use runtara_workflows::DirectWorkflowCompileOptions;
+        use runtara_workflows::compile_request::{
+            LispCompilationInput, compile_lisp_workflow_direct,
+        };
 
-        fn input(steps: serde_json::Value, entry: &str) -> CompilationInput {
-            CompilationInput {
+        fn input(lisp_source: &str) -> LispCompilationInput {
+            LispCompilationInput {
                 tenant_id: "acme".into(),
                 workflow_id: "wf".into(),
                 version: 1,
-                execution_graph: serde_json::from_value(serde_json::json!({
-                    "entryPoint": entry, "steps": steps, "executionPlan": []
-                }))
-                .unwrap(),
+                lisp_source: lisp_source.into(),
                 track_events: false,
                 child_workflows: vec![],
                 agent_catalog: None,
-                progress_callback: None,
                 agent_slug: None,
+                dry_run: None,
             }
         }
 
@@ -307,25 +307,18 @@ mod tests {
                 .executor()
         }
 
-        fn finish() -> serde_json::Value {
-            serde_json::json!({"finish": {
-                "id": "finish", "stepType": "Finish",
-                "inputMapping": {"answer": {"valueType": "immediate", "value": 42}}
-            }})
-        }
+        /// A workflow of no step: it gives a value.
+        const FINISH: &str = "(ns sandboxed)\n(defn run [_] {:answer 42})\n";
 
         #[test]
         fn the_sandbox_makes_what_a_compile_in_this_process_does() {
             let sandbox = sandbox();
             let (native_dir, sandboxed_dir) =
                 (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-            let native = runtara_workflows::compile_workflow_direct(
-                input(finish(), "finish"),
-                options(native_dir.path()),
-            )
-            .expect("compiles natively");
+            let native = compile_lisp_workflow_direct(input(FINISH), options(native_dir.path()))
+                .expect("compiles natively");
             let sandboxed = sandbox
-                .compile(input(finish(), "finish"), options(sandboxed_dir.path()))
+                .compile_lisp(input(FINISH), options(sandboxed_dir.path()))
                 .expect("compiles in the sandbox");
             assert_eq!(sandboxed.binary_checksum, native.binary_checksum);
             assert_eq!(sandboxed.binary_size, native.binary_size);
@@ -338,15 +331,14 @@ mod tests {
         }
 
         #[test]
-        fn a_graph_that_does_not_compile_fails_as_it_does_in_this_process() {
+        fn a_source_that_does_not_compile_fails_as_it_does_in_this_process() {
             let sandbox = sandbox();
             let output = tempfile::tempdir().unwrap();
-            let broken = || input(finish(), "not-a-step");
+            let broken = || input("(ns broken)\n(defn run [_] (no-such-form 1))\n");
             let native =
-                runtara_workflows::compile_workflow_direct(broken(), options(output.path()))
-                    .unwrap_err();
+                compile_lisp_workflow_direct(broken(), options(output.path())).unwrap_err();
             let sandboxed = sandbox
-                .compile(broken(), options(output.path()))
+                .compile_lisp(broken(), options(output.path()))
                 .unwrap_err();
             assert_eq!(sandboxed.kind(), native.kind());
             assert_eq!(sandboxed.to_string(), native.to_string());
@@ -361,9 +353,7 @@ mod tests {
             let output = tempfile::tempdir().unwrap();
             let mut nowhere = options(output.path());
             nowhere.components_dir = output.path().join("no-components");
-            let error = sandbox
-                .compile(input(finish(), "finish"), nowhere)
-                .unwrap_err();
+            let error = sandbox.compile_lisp(input(FINISH), nowhere).unwrap_err();
             assert!(!error.to_string().contains("sandbox"), "{error}");
         }
     }

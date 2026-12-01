@@ -218,21 +218,16 @@ mod tests {
 
     fn request() -> CompileRequest {
         let nowhere = tempfile::tempdir().unwrap();
-        let input = runtara_workflows::CompilationInput {
+        let input = runtara_workflows::compile_request::LispCompilationInput {
             tenant_id: "acme".into(),
             workflow_id: "wf".into(),
             version: 1,
-            execution_graph: serde_json::from_value(serde_json::json!({
-                "entryPoint": "finish",
-                "steps": {"finish": {"id": "finish", "stepType": "Finish"}},
-                "executionPlan": []
-            }))
-            .unwrap(),
+            lisp_source: "(ns placed)\n(defn run [_] {:answer 42})\n".into(),
             track_events: false,
             child_workflows: vec![],
             agent_catalog: None,
-            progress_callback: None,
             agent_slug: None,
+            dry_run: None,
         };
         let options = runtara_workflows::DirectWorkflowCompileOptions {
             output_dir: nowhere.path().to_path_buf(),
@@ -241,7 +236,7 @@ mod tests {
             source_checksum: None,
             stdlib: None,
         };
-        runtara_workflows::compile_request::request(&input, &options)
+        runtara_workflows::compile_request::request_lisp(&input, &options)
             .expect("a compile request")
             .0
     }

@@ -12,30 +12,10 @@
 use std::sync::{Arc, OnceLock, RwLock};
 
 use runtara_workflows::direct_wasm::DirectStdlibMode;
-use runtara_workflows::{CompilationInput, DirectWorkflowCompileOptions, NativeCompilationResult};
+use runtara_workflows::{DirectWorkflowCompileOptions, NativeCompilationResult};
 
 /// Compiles a workflow. Called on a blocking thread.
 pub trait CompileExecutor: Send + Sync {
-    /// Compiles `input` with `options`, as
-    /// [`runtara_workflows::compile_workflow_direct`] does.
-    fn compile(
-        &self,
-        input: CompilationInput,
-        options: DirectWorkflowCompileOptions,
-    ) -> std::io::Result<NativeCompilationResult>;
-
-    /// Compiles `input`, `tenant`'s workflow, to publish it as an agent, with
-    /// the components in `components_dir` and `extra_component_dirs`,
-    /// reaching the stdlib as `stdlib` says, as its publish does in process.
-    fn compile_published_agent(
-        &self,
-        tenant: &str,
-        input: runtara_workflows::direct_wasm::DirectCompilationInput,
-        components_dir: &std::path::Path,
-        extra_component_dirs: &[std::path::PathBuf],
-        stdlib: DirectStdlibMode,
-    ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent>;
-
     /// Compiles a native Lisp DSL 4.0 workflow (zero DSL 3.9 `ExecutionGraph`).
     fn compile_lisp(
         &self,
@@ -181,88 +161,6 @@ pub(crate) fn made_as_named(named: &str, made: Vec<u8>) -> std::io::Result<Vec<u
 }
 
 impl<C: Compiler> CompileExecutor for Untrusted<C> {
-    fn compile(
-        &self,
-        input: CompilationInput,
-        options: DirectWorkflowCompileOptions,
-    ) -> std::io::Result<NativeCompilationResult> {
-        use runtara_workflows::compile_request::{self, GuestOutcome};
-        let (request, by_digest) = compile_request::request(&input, &options)?;
-        let (outcome, made) = self.0.compile(
-            &input.tenant_id,
-            &request,
-            &Shown {
-                components_dir: &options.components_dir,
-                extra_component_dirs: &options.extra_component_dirs,
-                by_digest,
-            },
-        )?;
-        match outcome {
-            GuestOutcome::Compiled {
-                outcome,
-                workflow_wasm,
-            } => compile_request::apply(
-                *outcome,
-                &made_as_named(&workflow_wasm, made)?,
-                &input.workflow_id,
-                input.version,
-                &options,
-            ),
-            GuestOutcome::Failed(failure) => Err(compile_request::apply_failure(failure, &options)),
-        }
-    }
-
-    fn compile_published_agent(
-        &self,
-        tenant: &str,
-        input: runtara_workflows::direct_wasm::DirectCompilationInput,
-        components_dir: &std::path::Path,
-        extra_component_dirs: &[std::path::PathBuf],
-        stdlib: DirectStdlibMode,
-    ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
-        use runtara_workflows::compile_request::{self, GuestOutcome};
-        let (request, by_digest) = compile_request::request_published_agent(
-            tenant,
-            &input,
-            components_dir,
-            extra_component_dirs,
-            stdlib,
-        )?;
-        let (outcome, made) = self.0.compile(
-            tenant,
-            &request,
-            &Shown {
-                components_dir,
-                extra_component_dirs,
-                by_digest,
-            },
-        )?;
-        match outcome {
-            GuestOutcome::Compiled {
-                outcome,
-                workflow_wasm,
-            } => compile_request::apply_published_agent(
-                *outcome,
-                &made_as_named(&workflow_wasm, made)?,
-                &input.workflow_id,
-                input.version,
-                &input.output_dir,
-            ),
-            GuestOutcome::Failed(failure) => {
-                // The paths a failure names are the compiler's: name the
-                // host's, as a workflow's compile does.
-                let options = DirectWorkflowCompileOptions {
-                    output_dir: input.output_dir.clone(),
-                    components_dir: components_dir.to_path_buf(),
-                    extra_component_dirs: extra_component_dirs.to_vec(),
-                    source_checksum: input.source_checksum.clone(),
-                    stdlib: Some(stdlib),
-                };
-                Err(compile_request::apply_failure(failure, &options))
-            }
-        }
-    }
-
     fn compile_lisp(
         &self,
         input: runtara_workflows::compile_request::LispCompilationInput,
