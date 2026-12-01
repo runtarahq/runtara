@@ -166,7 +166,7 @@ wait_completed() {
         case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
-    if [ "${status}" != "finished" ]; then
+    if [ "${status}" != "completed" ]; then
         print_error "Instance ${id} did not complete (status='${status}')"
         curl -sS "${API}/workflows/instances/${id}" | jq . || true
         tail -40 "${TEST_LOG}"

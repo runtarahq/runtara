@@ -174,7 +174,7 @@ def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) 
     ).assert_envelope_ok(200)["steps"]
     assert len(steps) == 4, f"expected 4 steps, got {len(steps)}: {steps}"
     assert steps[0]["stepId"] == "dup"
-    assert steps[0]["status"] == "finished"
+    assert steps[0]["status"] == "completed"
     assert steps[0].get("iterationStats") is None, f"root step 0 must not inherit loop iterationStats: {steps[0]}"
     assert steps[1]["stepId"] == "split_1"
     assert steps[1]["status"] == "failed"
@@ -191,7 +191,7 @@ def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) 
         json_body={"fromStep": 2},
     ).assert_status(202)
 
-    finished = poll_instance_status(ctx.client, run_id, "finished")
+    finished = poll_instance_status(ctx.client, run_id, "completed")
     assert finished["failedStep"] is None
     assert srv.step1_hits == 1, f"root step 'dup' must NOT re-execute on retry fromStep=2; hits={srv.step1_hits}"
     assert srv.step2_hits == 2, f"subgraph step 'dup' should re-execute cleanly; hits={srv.step2_hits}"
@@ -199,7 +199,7 @@ def test_t5_03_duplicate_step_id_subgraph_retry_and_summaries(ctx: TestContext) 
     steps_after = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)["steps"]
-    assert [s["status"] for s in steps_after] == ["finished", "finished", "finished", "finished"]
+    assert [s["status"] for s in steps_after] == ["completed", "completed", "completed", "completed"]
 
 
 @test(
@@ -217,7 +217,7 @@ def test_t5_04_submit_batch_duplicate_decision_id_goes_to_invalid(ctx: TestConte
         source=build_template_d1_choice_decision_source(f"wf-batch-dup-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-BATCH-DUP", "amount": 90},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 

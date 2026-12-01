@@ -425,10 +425,10 @@ pub async fn list_all_executions_handler(
         .filter(|s| !s.is_empty())
     {
         None | Some("all") => (None, true, false),
-        Some("finished") => (Some(vec!["finished".to_string()]), true, false),
+        Some("completed") => (Some(vec!["completed".to_string()]), true, false),
         Some("failed") => (Some(vec!["failed".to_string()]), false, true),
-        Some("waiting") => (
-            Some(vec!["waiting".to_string(), "paused".to_string()]),
+        Some("suspended") => (
+            Some(vec!["suspended".to_string(), "paused".to_string()]),
             false,
             false,
         ),
@@ -437,13 +437,13 @@ pub async fn list_all_executions_handler(
             false,
             false,
         ),
-        Some("stopped") => (Some(vec!["stopped".to_string()]), false, false),
+        Some("cancelled") => (Some(vec!["cancelled".to_string()]), false, false),
         Some(other) => {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_show",
                 format!(
-                    "Invalid show '{other}'. Valid values: all, failed, waiting, running, finished, stopped"
+                    "Invalid show '{other}'. Valid values: all, failed, suspended, running, completed, cancelled"
                 ),
             );
         }
@@ -1174,7 +1174,14 @@ mod tests {
         let map = RunStatus::empty_display_counts();
         assert_eq!(map.len(), 8);
         for key in [
-            "running", "paused", "waiting", "failed", "finished", "stopped", "retrying", "sample",
+            "running",
+            "paused",
+            "suspended",
+            "failed",
+            "completed",
+            "cancelled",
+            "retrying",
+            "sample",
         ] {
             assert_eq!(map.get(key), Some(&0));
         }
@@ -1232,7 +1239,7 @@ mod tests {
                 if i == 1204 {
                     make_row(i, "wf_z", RunStatus::Sample, Some(i))
                 } else {
-                    make_row(i, "wf_a", RunStatus::Finished, Some(i))
+                    make_row(i, "wf_a", RunStatus::Completed, Some(i))
                 }
             })
             .collect();
@@ -1246,7 +1253,7 @@ mod tests {
         // Sort by completed_at ASC with NULLS LAST
         let mixed = vec![
             make_row(1, "wf_b", RunStatus::Running, None),
-            make_row(2, "wf_a", RunStatus::Finished, Some(50)),
+            make_row(2, "wf_a", RunStatus::Completed, Some(50)),
             make_row(3, "wf_c", RunStatus::Sample, Some(20)),
         ];
         let (by_comp, _, _) = sort_and_paginate_merged_runs(mixed, "completed_at", "ASC", 0, 10, 3);
@@ -1257,8 +1264,8 @@ mod tests {
 
         // Sort by workflow_id ASC and status DESC
         let by_wf_rows = vec![
-            make_row(1, "wf_b", RunStatus::Waiting, None),
-            make_row(2, "wf_a", RunStatus::Finished, Some(10)),
+            make_row(1, "wf_b", RunStatus::Suspended, None),
+            make_row(2, "wf_a", RunStatus::Completed, Some(10)),
             make_row(3, "wf_c", RunStatus::Sample, Some(20)),
         ];
         let (by_wf, _, _) =
@@ -1272,14 +1279,14 @@ mod tests {
         );
 
         let by_st_rows = vec![
-            make_row(1, "wf_b", RunStatus::Waiting, None),
-            make_row(2, "wf_a", RunStatus::Finished, Some(10)),
+            make_row(1, "wf_b", RunStatus::Suspended, None),
+            make_row(2, "wf_a", RunStatus::Completed, Some(10)),
             make_row(3, "wf_c", RunStatus::Sample, Some(20)),
         ];
         let (by_st, _, _) = sort_and_paginate_merged_runs(by_st_rows, "status", "ASC", 0, 10, 3);
         assert_eq!(
             by_st.iter().map(|r| r.status.as_str()).collect::<Vec<_>>(),
-            vec!["finished", "sample", "waiting"]
+            vec!["completed", "sample", "suspended"]
         );
     }
 
@@ -1528,7 +1535,7 @@ mod tests {
                     started_by: "manual".to_string(),
                     started_at: now + Duration::seconds(started_offset_secs),
                     duration_ms: None,
-                    status: RunStatus::Finished,
+                    status: RunStatus::Completed,
                     status_text: None,
                     decision_id: None,
                     run_label: None,

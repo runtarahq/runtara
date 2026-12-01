@@ -269,7 +269,7 @@ COMPLETED=$(echo "${SNAPSHOT}" | jq '[.[] | select(.status == "completed")] | le
     || { print_error "the window must start all twenty children, saw ${TOTAL}: ${SNAPSHOT}"; tail -60 "${TEST_LOG}"; exit 1; }
 [ "${COMPLETED}" = "10" ] \
     || { print_error "ten children must complete while ten sleep, saw ${COMPLETED} completed after ${ELAPSED}s: ${SNAPSHOT}"; tail -60 "${TEST_LOG}"; exit 1; }
-[ "${PARENT_STATUS}" = "waiting" ] \
+[ "${PARENT_STATUS}" = "suspended" ] \
     || { print_error "the parent must park while its children sleep, it is '${PARENT_STATUS}'"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "  twenty children started in one window; ten completed, ten still sleeping after ${ELAPSED}s ✓"
 echo "  the parent parked (${PARENT_STATUS}) while its children sleep ✓"
@@ -290,7 +290,7 @@ for _ in {1..90}; do
     case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
-[ "${PARENT_STATUS}" = "finished" ] \
+[ "${PARENT_STATUS}" = "completed" ] \
     || { print_error "the parent ended '${PARENT_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 RESULTS=$(echo "${RESP}" | jq -c '.data.outputs.results | if type == "object" and has("data") then .data else . end')
 echo "${RESULTS}" | jq -e '
@@ -344,7 +344,7 @@ for _ in {1..90}; do
     case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
-[ "${PARENT_STATUS}" = "finished" ] \
+[ "${PARENT_STATUS}" = "completed" ] \
     || { print_error "the branch parent ended '${PARENT_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "${RESP}" | jq -e '.data.outputs.first == 1 and .data.outputs.second == 2' >/dev/null \
     || { print_error "the branch parent must return both results: $(echo "${RESP}" | jq -c '.data.outputs')"; exit 1; }

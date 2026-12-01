@@ -208,7 +208,7 @@ run_echo() {
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
-    [ "${status}" = "finished" ] && echo "${resp}" \
+    [ "${status}" = "completed" ] && echo "${resp}" \
         | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
@@ -301,7 +301,7 @@ for _ in {1..120}; do
     sleep 0.5
 done
 RESP=$(curl -sS "${API}/workflows/instances/${INSTANCE}")
-[ "${STATUS}" = "finished" ] && echo "${RESP}" | jq -e '.. | objects | select(has("total")) | .total == 5' >/dev/null \
+[ "${STATUS}" = "completed" ] && echo "${RESP}" | jq -e '.. | objects | select(has("total")) | .total == 5' >/dev/null \
     || { print_error "the tenant SQL workflow ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // .data.outputs')"; tail -30 "${TEST_LOG}"; exit 1; }
 [ "$(psql_quiet -d "${TEST_DB_TENANT}" -c "SELECT count(*) FROM optional_db_items")" = "1" ] \
     || { print_error "the row is not in the tenant's database"; exit 1; }

@@ -107,7 +107,7 @@ print('Created and compiled workflow', workflow, 'version', version, flush=True)
 def start(label, amount):
     response = api(f'/workflows/{workflow}/execute', {'runLabel': label, 'inputs': {'data': {'order': label or 'unlabeled', 'amount': amount}, 'variables': {}}})
     run = response['data']['instanceId']
-    poll(lambda: instance(run), lambda r: r['status'] == 'waiting', 'run waiting for an answer')
+    poll(lambda: instance(run), lambda r: r['status'] == 'suspended', 'run waiting for an answer')
     return run
 
 
@@ -131,7 +131,7 @@ for payload in [{'decision': 'other'}, {'decision': 'reject'}, {'decision': 'rej
     assert result['code'] == 'INPUT_INVALID_PAYLOAD', result
 answer = {'requestId': first['requestId'], 'operationId': operation, 'payload': {'decision': 'reject', 'reason': 'Needs review'}}
 receipt = api(f'/signals/{runs[0]}', answer)['data']
-poll(lambda: instance(runs[0]), lambda r: r['status'] == 'finished', 'answer resumes workflow')
+poll(lambda: instance(runs[0]), lambda r: r['status'] == 'completed', 'answer resumes workflow')
 assert api(f'/signals/{runs[0]}', answer)['data']['receiptId'] == receipt['receiptId']
 assert api(f'/workflows/{workflow}/instances/{runs[0]}')['data']['instance']['state']['stage'] == 'reject'
 assert requests()['totalElements'] == 2
@@ -151,7 +151,7 @@ assert any(q['workflowId'] == workflow and q['actionKey'] == 'approval' and q['c
 assert any(q['workflowId'] == workflow and q['actionKey'] == 'new_approval' for q in queues)
 assert requests()['content'][0]['inputSchema']['reason']['min'] == 3
 replayed = api(f'/workflows/instances/{runs[0]}/replay', {})['data']['instanceId']
-replay = poll(lambda: instance(replayed), lambda r: r['status'] == 'waiting', 'replay waiting')
+replay = poll(lambda: instance(replayed), lambda r: r['status'] == 'suspended', 'replay waiting')
 assert replay['runLabel'] == 'ORDER-123' and replay['id'] != runs[0]
 assert replay['usedVersion'] == new_version
 assert requests('new_approval')['content'][0]['inputSchema']['reason']['min'] == 8

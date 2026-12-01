@@ -252,7 +252,7 @@ print_step "2. A child that ends within the timeout..."
 IN_TIME_ID=$(create_and_compile "Nap In Time" "$(parent_source 3000 60000)")
 read -r STATUS ELAPSED PARENT <<<"$(run_parent "${IN_TIME_ID}")"
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
-[ "${STATUS}" = "finished" ] \
+[ "${STATUS}" = "completed" ] \
     || { print_error "the in-time parent ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "${RESP}" | jq -e '.data.outputs.slept == 3000' >/dev/null \
     || { print_error "the parent must return the child's output: $(echo "${RESP}" | jq -c '.data.outputs')"; exit 1; }
@@ -281,7 +281,7 @@ for _ in {1..20}; do
     echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("running", "suspended", "pending", "queued") | not)' >/dev/null && break
     sleep 0.5
 done
-echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("cancelled", "stopped"))' >/dev/null \
+echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("cancelled"))' >/dev/null \
     || { print_error "the timed-out child must be cancelled: ${KIDS}"; exit 1; }
 echo "  the child was cancelled ($(echo "${KIDS}" | jq -r '.[0].status')) ✓"
 
@@ -350,7 +350,7 @@ KIDS=$(settled_children "${PARENT}")
 echo "${KIDS}" | jq -e 'length == 3' >/dev/null || { print_error "three children expected: ${KIDS}"; exit 1; }
 echo "${KIDS}" | jq -e '[.[] | select(.status == "completed")] | length == 1' >/dev/null \
     || { print_error "the 1s child must complete: ${KIDS}"; exit 1; }
-echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled", "stopped"))] | length == 2' >/dev/null \
+echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled"))] | length == 2' >/dev/null \
     || { print_error "the two 60s children must be cancelled: ${KIDS}"; exit 1; }
 echo "  three children at once; failed with AGENT_TIMEOUT after ${ELAPSED}s; one completed, two cancelled ✓"
 
@@ -366,7 +366,7 @@ echo "${RESP}" | jq -r '.data.error // empty' | grep -q "SPLIT_TIMEOUT" \
 [ "${ELAPSED}" -lt 30 ] \
     || { print_error "the window must wake at the Split's 3s deadline, not after ${ELAPSED}s"; exit 1; }
 KIDS=$(settled_children "${PARENT}")
-echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled", "stopped"))] | length == 2' >/dev/null \
+echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled"))] | length == 2' >/dev/null \
     || { print_error "the two 60s children must be cancelled once the parent ended: ${KIDS}"; exit 1; }
 echo "  failed with SPLIT_TIMEOUT after ${ELAPSED}s; the 60s children were cancelled ✓"
 

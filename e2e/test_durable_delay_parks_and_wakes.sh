@@ -253,7 +253,7 @@ REPARKED=""
 for _ in {1..30}; do
     ROW=$(instance_row "${INST_LONG}")
     ST=$(instance_status "${INST_LONG}")
-    if [ "${ST}" = "finished" ]; then
+    if [ "${ST}" = "completed" ]; then
         print_error "An early resume ran the Delay out — the deadline was not re-checked"; exit 1
     fi
     if [ "${ROW%%|*}" = "suspended" ] && [ -n "${ROW##*|}" ]; then REPARKED="${ROW}"; fi
@@ -272,8 +272,8 @@ WOKE=""
 DEADLINE=$(( $(date +%s) + LONG_DELAY_MS / 1000 + 60 ))
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     ST=$(instance_status "${INST_LONG}")
-    if [ "${ST}" = "finished" ]; then WOKE="yes"; break; fi
-    if [ "${ST}" = "failed" ] || [ "${ST}" = "stopped" ]; then
+    if [ "${ST}" = "completed" ]; then WOKE="yes"; break; fi
+    if [ "${ST}" = "failed" ] || [ "${ST}" = "cancelled" ]; then
         print_error "Instance ended ${ST} instead of completing after its wake"; exit 1
     fi
     sleep 2
@@ -299,8 +299,8 @@ while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     ROW=$(instance_row "${INST_SHORT}")
     [ "${ROW%%|*}" = "suspended" ] && SAW_SUSPENDED="yes"
     ST=$(instance_status "${INST_SHORT}")
-    if [ "${ST}" = "finished" ]; then SHORT_DONE="yes"; break; fi
-    if [ "${ST}" = "failed" ] || [ "${ST}" = "stopped" ]; then
+    if [ "${ST}" = "completed" ]; then SHORT_DONE="yes"; break; fi
+    if [ "${ST}" = "failed" ] || [ "${ST}" = "cancelled" ]; then
         print_error "Short-delay instance ended ${ST}"; exit 1
     fi
     sleep 0.5
@@ -327,7 +327,7 @@ while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     ROW=$(instance_row "${INST_LIFE}")
     [ "${ROW%%|*}" = "suspended" ] && SAW_PARKED="yes"
     ST=$(instance_status "${INST_LIFE}")
-    if [ "${ST}" = "finished" ]; then print_error "The run outlived its :max-lifetime and finished"; exit 1; fi
+    if [ "${ST}" = "completed" ]; then print_error "The run outlived its :max-lifetime and finished"; exit 1; fi
     if [ "${ST}" = "failed" ]; then LIFE_FAILED="yes"; break; fi
     sleep 1
 done

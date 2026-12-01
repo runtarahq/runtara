@@ -46,15 +46,15 @@ pub struct InstanceWithImage {
 }
 
 /// Canonical SQL CASE classifying each `instances` row `i` into its 7-way
-/// runtime display status (`finished`, `stopped`, `failed`, `paused`, `retrying`,
-/// `waiting`, `running`). Synthetic `sample` runs live only in trigger config.
+/// runtime display status (`completed`, `cancelled`, `failed`, `paused`, `retrying`,
+/// `suspended`, `running`). Synthetic `sample` runs live only in trigger config.
 pub(crate) const INSTANCE_DISPLAY_STATUS_SQL: &str = "CASE \
-    WHEN i.status = 'completed' THEN 'finished' \
-    WHEN i.status = 'cancelled' THEN 'stopped' \
+    WHEN i.status = 'completed' THEN 'completed' \
+    WHEN i.status = 'cancelled' THEN 'cancelled' \
     WHEN i.status = 'failed' THEN 'failed' \
     WHEN (i.status = 'suspended' AND i.termination_reason IS NULL AND i.wake_reason IS NULL) THEN 'paused' \
     WHEN i.retried_at IS NOT NULL AND (i.status IN ('pending', 'running') OR (i.status = 'suspended' AND i.wake_reason = 'manual_resume')) THEN 'retrying' \
-    WHEN i.status = 'suspended' THEN 'waiting' \
+    WHEN i.status = 'suspended' THEN 'suspended' \
     ELSE 'running' \
 END";
 

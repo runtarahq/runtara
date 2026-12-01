@@ -260,7 +260,7 @@ work() {
             case "${status}" in finished|failed|crashed|stopped) break ;; esac
             sleep 0.5
         done
-        [ "${status}" = "finished" ] || { echo "run ${server}${n}.${run} ended '${status}'"; return 1; }
+        [ "${status}" = "completed" ] || { echo "run ${server}${n}.${run} ended '${status}'"; return 1; }
     done
 }
 JOBS=()

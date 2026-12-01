@@ -224,7 +224,7 @@ run_echo() {
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
-    [ "${status}" = "finished" ] && echo "${resp}" \
+    [ "${status}" = "completed" ] && echo "${resp}" \
         | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
@@ -253,7 +253,7 @@ run_workflow() {
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
-    [ "${status}" = "finished" ] && echo "${resp}" | jq -e --arg h "${HASH_OF_HELLO}" '.data.outputs.hash == $h' >/dev/null \
+    [ "${status}" = "completed" ] && echo "${resp}" | jq -e --arg h "${HASH_OF_HELLO}" '.data.outputs.hash == $h' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
 

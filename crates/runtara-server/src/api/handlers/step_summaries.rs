@@ -108,7 +108,7 @@ pub struct StepSummaryResponse {
     /// UI-friendly step kind label
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind_label: Option<String>,
-    /// Step execution status: "not_run", "running", "waiting", "finished", "failed"
+    /// Step execution status: "not_run", "running", "suspended", "completed", "failed"
     /// (or legacy MCP "completed" / "suspended" when filtered)
     pub status: String,
     /// When the step started (null when `not_run`)
@@ -224,11 +224,11 @@ fn run_step_status_and_error(
     let outcome = match status {
         StepStatus::Failed => "failed",
         StepStatus::Completed if err.is_some() => "failed",
-        StepStatus::Completed => "finished",
+        StepStatus::Completed => "completed",
         StepStatus::Running => match instance_status {
-            InstanceStatus::Suspended => "waiting",
+            InstanceStatus::Suspended => "suspended",
             InstanceStatus::Failed | InstanceStatus::Cancelled => "failed",
-            InstanceStatus::Completed => "finished",
+            InstanceStatus::Completed => "completed",
             _ => "running",
         },
     };
@@ -247,9 +247,9 @@ fn format_attempt_error_text(error: &Value) -> String {
 
 fn normalize_archived_outcome(raw: &str) -> &'static str {
     match raw {
-        "completed" | "finished" => "finished",
+        "completed" | "finished" => "completed",
         "timed_out" | "timeout" => "timed_out",
-        "suspended" | "waiting" => "waiting",
+        "suspended" | "waiting" => "suspended",
         "running" => "running",
         _ => "failed",
     }
@@ -257,13 +257,13 @@ fn normalize_archived_outcome(raw: &str) -> &'static str {
 
 fn attempt_text(outcome: &str, error: Option<&str>) -> String {
     match outcome {
-        "finished" => "Finished".to_string(),
+        "completed" => "Completed".to_string(),
         "timed_out" => error
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| "Timed out".to_string()),
-        "waiting" => "Waiting".to_string(),
+        "suspended" => "Waiting".to_string(),
         "running" => "Running".to_string(),
         _ => error
             .map(str::trim)
@@ -309,7 +309,7 @@ fn select_representative_scoped_summary(
         if outcome == "failed" {
             return Some(child);
         }
-        if unfinished.is_none() && matches!(outcome, "waiting" | "running") {
+        if unfinished.is_none() && matches!(outcome, "suspended" | "running") {
             unfinished = Some(child);
         } else if first.is_none() {
             first = Some(child);
@@ -1052,7 +1052,7 @@ pub(crate) fn assemble_run_steps_from_parts_with_ancestry(
                             c.error.clone(),
                         );
                         match outcome {
-                            "finished" => completed += 1,
+                            "completed" => completed += 1,
                             "failed" => failed += 1,
                             _ => {}
                         }
@@ -1275,7 +1275,7 @@ mod tests {
         assert_eq!(
             run_step_status_and_error(StepStatus::Completed, InstanceStatus::Completed, None, None)
                 .0,
-            "finished"
+            "completed"
         );
         let err_out = json!({"_error": true, "error": {"message": "boom"}});
         let (st, err) = run_step_status_and_error(
@@ -1288,14 +1288,17 @@ mod tests {
         assert_eq!(err, Some(json!({"message": "boom"})));
         assert_eq!(
             run_step_status_and_error(StepStatus::Running, InstanceStatus::Suspended, None, None).0,
-            "waiting"
+            "suspended"
         );
         assert_eq!(
             run_step_status_and_error(StepStatus::Running, InstanceStatus::Failed, None, None).0,
             "failed"
         );
-        assert_eq!(normalize_archived_outcome("completed"), "finished");
-        assert_eq!(normalize_archived_outcome("suspended"), "waiting");
+        assert_eq!(normalize_archived_outcome("completed"), "completed");
+        assert_eq!(normalize_archived_outcome("suspended"), "suspended");
+        // Archived outcomes written before the rename read as the new words.
+        assert_eq!(normalize_archived_outcome("finished"), "completed");
+        assert_eq!(normalize_archived_outcome("waiting"), "suspended");
         assert_eq!(normalize_archived_outcome("timed_out"), "timed_out");
         assert_eq!(normalize_archived_outcome("failed"), "failed");
     }
@@ -1342,8 +1345,8 @@ mod tests {
                 manual: false,
                 error: None,
             });
-        assert_eq!(finished_attempt.outcome, "finished");
-        assert_eq!(finished_attempt.text, "Finished");
+        assert_eq!(finished_attempt.outcome, "completed");
+        assert_eq!(finished_attempt.text, "Completed");
         assert_eq!(finished_attempt.duration_ms, 15);
         assert_eq!(finished_attempt.waited_ms_before, Some(200));
 
@@ -1376,7 +1379,7 @@ mod tests {
             Some("Loop Body".to_string()),
             "Agent",
             "HTTP",
-            "finished",
+            "completed",
             Some(started),
             Some(started),
             Some(10),
@@ -1575,7 +1578,7 @@ mod tests {
         );
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0]["stepId"], "dup");
-        assert_eq!(steps[0]["status"], "finished");
+        assert_eq!(steps[0]["status"], "completed");
         assert!(steps[0].get("iterationStats").is_none());
 
         assert_eq!(steps[1]["stepId"], "split_1");
@@ -2000,8 +2003,8 @@ mod tests {
         assert_eq!(
             got,
             [
-                ("cond_2", "finished"),
-                ("log_3", "finished"),
+                ("cond_2", "completed"),
+                ("log_3", "completed"),
                 ("log_4", "not_run"),
                 ("set_state_5", "failed"),
             ]
@@ -2138,7 +2141,7 @@ mod tests {
             &HashMap::new(),
         );
         assert_eq!(steps[0]["stepId"], "log_4");
-        assert_eq!(steps[0]["status"], "finished");
+        assert_eq!(steps[0]["status"], "completed");
         assert_eq!(steps[1]["stepId"], "log_2");
         assert_eq!(steps[1]["status"], "failed");
 
@@ -2245,7 +2248,7 @@ mod tests {
             got,
             [
                 (1, "log_8", "not_run"),
-                (2, "log_5", "finished"),
+                (2, "log_5", "completed"),
                 (3, "set_state_6", "failed"),
                 (4, "set_state_2", "not_run"),
             ]

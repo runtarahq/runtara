@@ -224,9 +224,9 @@ parked_parent() {
     finance=$(labelled "${parent}" finance); legal=$(labelled "${parent}" legal)
     [ -n "${finance}" ] && [ -n "${legal}" ] || { print_error "Parent ${parent} did not start both approvals"; exit 1; }
     for child in "${finance}" "${legal}"; do
-        [ "$(wait_status "${child}" waiting 90)" = "waiting" ] || { print_error "Approval ${child} did not park: $(instance_row "${child}")"; exit 1; }
+        [ "$(wait_status "${child}" suspended 90)" = "suspended" ] || { print_error "Approval ${child} did not park: $(instance_row "${child}")"; exit 1; }
     done
-    [ "$(wait_status "${parent}" waiting 90)" = "waiting" ] || { print_error "Parent ${parent} did not park: $(instance_row "${parent}")"; exit 1; }
+    [ "$(wait_status "${parent}" suspended 90)" = "suspended" ] || { print_error "Parent ${parent} did not park: $(instance_row "${parent}")"; exit 1; }
     for _ in {1..30}; do [ "$(parked_reason "${parent}")" = "waiting_instances" ] && break; sleep 0.5; done
     [ "$(parked_reason "${parent}")" = "waiting_instances" ] || { print_error "Parent ${parent} is not waiting on its children"; exit 1; }
     echo "${parent} ${finance} ${legal}"
@@ -236,7 +236,7 @@ parked_or_exit() { [ -n "${3:-}" ] || { print_error "No parked parent"; exit 1; 
 # control call after the wake read its finance approval.
 expect_resumed() {
     local parent="$1" finance="$2" out
-    [ "$(wait_status "${parent}" finished 180)" = "finished" ] || { print_error "Parent ${parent} did not resume: $(instance_row "${parent}")"; exit 1; }
+    [ "$(wait_status "${parent}" completed 180)" = "completed" ] || { print_error "Parent ${parent} did not resume: $(instance_row "${parent}")"; exit 1; }
     out=$(instance_output "${parent}")
     [ "$(echo "${out}" | jq -r '.result.resolution + "|" + (.result.finished | length | tostring)')" = "satisfied|2" ] \
         || { print_error "Unexpected result for ${parent}: ${out}"; exit 1; }
@@ -363,9 +363,9 @@ read -r P2 P2_FIN P2_LEG <<< "$(parked_parent "${PARENT_WF}" "${DATA}")"
 parked_or_exit "${P2:-}" "${P2_FIN:-}" "${P2_LEG:-}"
 # Partial progress before the upgrade: one of P2's approvals is answered.
 answer "${P2_FIN}" true
-[ "$(wait_status "${P2_FIN}" finished 90)" = "finished" ] || { print_error "P2's finance approval did not finish: $(instance_row "${P2_FIN}")"; exit 1; }
+[ "$(wait_status "${P2_FIN}" finished 90)" = "completed" ] || { print_error "P2's finance approval did not finish: $(instance_row "${P2_FIN}")"; exit 1; }
 sleep 2
-[ "$(instance_status "${P2}")" = "waiting" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${P2}")"; exit 1; }
+[ "$(instance_status "${P2}")" = "suspended" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${P2}")"; exit 1; }
 P1_IMAGE=$(bound_image "${P1}"); P2_IMAGE=$(bound_image "${P2}")
 [ -n "${P1_IMAGE}" ] && [ -n "${P2_IMAGE}" ] || { print_error "Parked parents have no bound image"; exit 1; }
 [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
@@ -378,7 +378,7 @@ start_server "${RUNTARA_SERVER_BIN_NEXT}"
 [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
     || { print_error "N+1 approved a control version"; exit 1; }
 for parent in "${P1}" "${P2}"; do
-    [ "$(instance_status "${parent}")" = "waiting" ] || { print_error "Parent ${parent} did not stay parked: $(instance_row "${parent}")"; exit 1; }
+    [ "$(instance_status "${parent}")" = "suspended" ] || { print_error "Parent ${parent} did not stay parked: $(instance_row "${parent}")"; exit 1; }
 done
 
 print_step "Release N+1: answering the remaining approvals..."

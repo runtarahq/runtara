@@ -123,7 +123,7 @@ def execute(workflow, data=None):
     while time.monotonic() < deadline:
         _, inst = call("GET", f"/workflows/instances/{instance}")
         d = (inst or {}).get("data") or {}
-        if d.get("status") in ("finished", "failed", "stopped"):
+        if d.get("status") in ("completed", "failed", "cancelled"):
             return {"instance": instance, "status": d["status"], "outputs": d.get("outputs"),
                     "error": d.get("error")}
         time.sleep(0.5)
@@ -254,7 +254,7 @@ def check_parent_variables():
     v = validate(waiting)
     r = run("p1-n3-onwait-parent-var", waiting)
     check("N3 an :on-wait body reading a parent variable validates and runs",
-          v["valid"] and r.get("status") == "finished" and (r.get("outputs") or {}).get("timedOut") == "WAIT_TIMEOUT",
+          v["valid"] and r.get("status") == "completed" and (r.get("outputs") or {}).get("timedOut") == "WAIT_TIMEOUT",
           {"validate": v, "run": r})
 
     v = validate(source.replace(COLOR, ""))
@@ -346,7 +346,7 @@ def check_conditions():
     for _ in range(60):
         _, inst = call("GET", f"/workflows/instances/{instance}")
         d = (inst or {}).get("data") or {}
-        if d.get("status") in ("finished", "failed"):
+        if d.get("status") in ("completed", "failed"):
             final = d
             break
         time.sleep(0.5)

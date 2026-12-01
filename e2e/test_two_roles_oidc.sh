@@ -362,7 +362,7 @@ for _ in {1..240}; do
     case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
-[ "${STATUS}" = "finished" ] || { print_error "the run ended '${STATUS}'"; exit 1; }
+[ "${STATUS}" = "completed" ] || { print_error "the run ended '${STATUS}'"; exit 1; }
 # A connection is a part of the API the engine serves: to the caller it found.
 [ "$(status_of "${OWNER}" GET /connections)" = "200" ] \
     || { print_error "the owner was refused the connections the engine serves"; exit 1; }

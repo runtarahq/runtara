@@ -402,7 +402,7 @@ read -r APPROVAL_WF _ <<<"$(make_workflow state-approval "$(approval_source stat
 A1=$(launch "${APPROVAL_WF}" '{"order": "o-1", "dueAt": "2026-09-29T10:00:00+02:00"}')
 A2=$(launch "${APPROVAL_WF}" '{"order": "o-2", "dueAt": "2026-10-05T10:00:00Z"}')
 for run in "${A1}" "${A2}"; do
-    [ "$(wait_status "${run}" waiting 120)" = "waiting" ] || fail "Approval ${run} did not park"
+    [ "$(wait_status "${run}" suspended 120)" = "suspended" ] || fail "Approval ${run} did not park"
 done
 
 RUN=$(instance "${A1}")
@@ -429,7 +429,7 @@ print_success "The executions API returns and filters published state"
 read -r CHILD_WF _ <<<"$(make_workflow state-child "$(approval_source state-child)")"
 read -r READER_WF _ <<<"$(make_workflow state-reader "$(reader_source)")"
 R=$(launch "${READER_WF}")
-[ "$(wait_status "${R}" finished 120)" = "finished" ] || fail "Reader run did not complete: $(instance_error "${R}")"
+[ "$(wait_status "${R}" completed 120)" = "completed" ] || fail "Reader run did not complete: $(instance_error "${R}")"
 OUT=$(instance_output "${R}")
 expect_true "${OUT}" '.total == 1 and .order == "o-7" and .version != null' "Reader saw only its child's published state"
 print_success "A workflow lists its child runs by state (control query) and reads one (get-state)"
@@ -443,7 +443,7 @@ instance_error "${P}" | grep -qi "not.child\|only itself and its child runs" \
 print_success "Another run of the tenant is refused (CONTROL_NOT_CHILD)"
 
 approve "${APPROVAL_WF}" "${A1}"
-[ "$(wait_status "${A1}" finished 120)" = "finished" ] || fail "Approved run did not complete: $(instance_error "${A1}")"
+[ "$(wait_status "${A1}" finished 120)" = "completed" ] || fail "Approved run did not complete: $(instance_error "${A1}")"
 expect_true "$(instance_output "${A1}")" '.order == "o-1" and .stage == "approved"' "GetState after the approval"
 expect_true "$(instance "${A1}")" '.data.state.stage == "approved"' "Finished run keeps its state"
 [ "$(query_total '[{"field":"stage","op":"eq","value":"approval"}]')" = "1" ] || fail "The approved run must leave the approval filter"
@@ -455,7 +455,7 @@ print_success "Approving moves a run out of the filter; a finished run keeps its
 print_step "2. Read-modify-write loop parks and replays on every iteration..."
 read -r LOOP_WF _ <<<"$(make_workflow state-loop "$(loop_source state-loop true)")"
 L=$(launch "${LOOP_WF}")
-[ "$(wait_status "${L}" finished 120)" = "finished" ] || fail "Loop run did not complete: $(instance_error "${L}")"
+[ "$(wait_status "${L}" completed 120)" = "completed" ] || fail "Loop run did not complete: $(instance_error "${L}")"
 expect_true "$(instance_output "${L}")" '.trail == "xxx"' "The loop appended once per iteration"
 expect_true "$(instance "${L}")" '.data.state == {"trail": "xxx"}' "Published loop state"
 WRITES=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM instance_state_writes WHERE instance_id = '${L}'")
@@ -481,7 +481,7 @@ PARENT_V=$(api_get "/workflows/${PARENT_WF}/versions" | jq -r '[.data[]?.version
 RESP=$(api_post "/workflows/${PARENT_WF}/versions/${PARENT_V}/compile" '{}' 900)
 expect_true "${RESP}" '.success == true' "Compiling the embedding parent failed"
 P=$(launch "${PARENT_WF}")
-[ "$(wait_status "${P}" finished 180)" = "finished" ] || fail "Parent run did not complete: $(instance_error "${P}")"
+[ "$(wait_status "${P}" completed 180)" = "completed" ] || fail "Parent run did not complete: $(instance_error "${P}")"
 expect_true "$(instance_output "${P}")" '.trail == "xxx" and .last == "c"' "Embedded children keep working local state (loop and Split snapshot)"
 expect_true "$(instance "${P}")" '.data.state == null' "The parent must not publish its children's state"
 ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM instance_state WHERE instance_id = '${P}'")
@@ -497,7 +497,7 @@ ND_V=$(api_get "/workflows/${ND_WF}/versions" | jq -r '[.data[]?.version // .dat
 RESP=$(api_post "/workflows/${ND_WF}/versions/${ND_V}/compile" '{}' 900)
 expect_true "${RESP}" '.success == true' "Compiling the non-durable workflow failed"
 N=$(launch "${ND_WF}")
-[ "$(wait_status "${N}" finished 120)" = "finished" ] || fail "Non-durable run did not complete: $(instance_error "${N}")"
+[ "$(wait_status "${N}" completed 120)" = "completed" ] || fail "Non-durable run did not complete: $(instance_error "${N}")"
 expect_true "$(instance_output "${N}")" '.trail == "xxx"' "A non-durable workflow keeps local state"
 expect_true "$(instance "${N}")" '.data.state == null' "A non-durable workflow publishes nothing"
 print_success "A non-durable workflow keeps local state and publishes nothing"

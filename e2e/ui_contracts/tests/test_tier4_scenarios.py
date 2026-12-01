@@ -190,7 +190,7 @@ def test_t4_02_ai_tool_onboarding_and_live_mcp_connection(ctx: TestContext) -> N
     put_res.assert_live_cursor()
     put_data = put_res.assert_envelope_ok(200)
     assert put_data["tool"] == target_tool
-    assert put_data["status"] == "waiting"
+    assert put_data["status"] == "suspended"
 
     sse, cid, _ = open_sse(ctx)
     _, topic_res = set_sse_topics(ctx.client, cid, ["onboarding:ai-tool"])
@@ -410,7 +410,7 @@ def test_t4_05_matrix_space_cuts_grouping_and_rollup_consistency(ctx: TestContex
         source=build_finish_source(f"wf-cut-in-{uid()}"),
         space_id=setup.child_space_id,
         tags=tags,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     conn_id, _ = create_sealed_http_bearer_connection(
         ctx, space_id=setup.child_space_id, tags=tags
@@ -584,7 +584,7 @@ def test_t4_07_human_in_the_loop_decision_inbox_warning_and_batch(ctx: TestConte
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-T407-ME", "amount": 1500},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     dec_me, _ = get_decision_for_run(ctx.client, run_me)
     # A Lisp `:action` has no assignee: every decision here waits on the team.
@@ -610,7 +610,7 @@ def test_t4_07_human_in_the_loop_decision_inbox_warning_and_batch(ctx: TestConte
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-T407-T1", "amount": 200},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     dec_t1, _ = get_decision_for_run(ctx.client, run_t1)
     run_t2, _ = execute_workflow(
@@ -653,7 +653,7 @@ def test_t4_07_human_in_the_loop_decision_inbox_warning_and_batch(ctx: TestConte
     )
     assert sub_data["decision"]["answered"]["label"] == "Send replacement"
     assert sub_data["decision"]["answered"]["note"] == "T4-07 note"
-    poll_instance_status(ctx.client, run_me, "finished")
+    poll_instance_status(ctx.client, run_me, "completed")
 
     # Two more team decisions (t1, t2) opened since phase 1; answering dec_me leaves one of them.
     wc_before_me = int(ev_payload(phase1["wc"])["team"]) + 2
@@ -686,7 +686,7 @@ def test_t4_07_human_in_the_loop_decision_inbox_warning_and_batch(ctx: TestConte
     assert batch["answered"][0]["answered"]["note"] == "Batch T4-07"
     assert [d["id"] for d in batch["alreadyAnswered"]] == [dec_me]
     assert [i["decisionId"] for i in batch["invalid"]] == [dec_t2]
-    poll_instance_status(ctx.client, run_t1, "finished")
+    poll_instance_status(ctx.client, run_t1, "completed")
 
 
 @test(
@@ -729,7 +729,7 @@ def test_t4_08_failed_run_inspection_and_retry_from_step_recovery(ctx: TestConte
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)["steps"]
     assert [s["number"] for s in steps_fail] == [1, 2, 3]
-    assert [s["status"] for s in steps_fail] == ["finished", "failed", "not_run"]
+    assert [s["status"] for s in steps_fail] == ["completed", "failed", "not_run"]
     assert steps_fail[1]["attempts"][0]["outcome"] == "failed"
 
     sse, cid, _ = open_sse(ctx)
@@ -751,7 +751,7 @@ def test_t4_08_failed_run_inspection_and_retry_from_step_recovery(ctx: TestConte
     assert ret_data["status"] == "retrying"
     assert ret_data["retriedFromStep"] == 2
 
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
     assert srv.step1_hits == 1 and srv.step2_hits == 2
 
     collect_sse_until(
@@ -760,7 +760,7 @@ def test_t4_08_failed_run_inspection_and_retry_from_step_recovery(ctx: TestConte
             "step": lambda e: ev_type(e) == "run.step" and ev_payload(e).get("runId") == run_id,
             "run_fin": lambda e: ev_type(e) == "run.changed"
             and (ev_payload(e).get("run") or {}).get("id") == run_id
-            and (ev_payload(e).get("run") or {}).get("status") == "finished",
+            and (ev_payload(e).get("run") or {}).get("status") == "completed",
             "rollup": lambda e: ev_type(e) == "rollup.changed"
             and (ev_payload(e).get("rollup") or {}).get("scope", {}).get("spaceId") == setup.primary_space_id,
         },
@@ -771,12 +771,12 @@ def test_t4_08_failed_run_inspection_and_retry_from_step_recovery(ctx: TestConte
     steps_ok = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)["steps"]
-    assert [s["status"] for s in steps_ok] == ["finished", "finished", "finished"]
+    assert [s["status"] for s in steps_ok] == ["completed", "completed", "completed"]
     assert len(steps_ok[1]["attempts"]) >= 2
 
     fin_page = ctx.client.get(
         ctx.client.runtime_path("/executions"),
-        query={"view": "summary", "workflowId": wf_id, "show": "finished"},
+        query={"view": "summary", "workflowId": wf_id, "show": "completed"},
     ).assert_page_shape()
     assert any(r["id"] == run_id for r in fin_page["content"])
 
@@ -843,7 +843,7 @@ def test_t4_09_live_run_pause_resume_stop_and_decision_cleanup(ctx: TestContext)
     )
 
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{delay_run}/stop"), json_body={}).assert_envelope_ok(200)
-    poll_instance_status(ctx.client, delay_run, "stopped")
+    poll_instance_status(ctx.client, delay_run, "cancelled")
     for action in ("pause", "stop"):
         ctx.client.post(
             ctx.client.runtime_path(f"/workflows/instances/{delay_run}/{action}"), json_body={}
@@ -856,7 +856,7 @@ def test_t4_09_live_run_pause_resume_stop_and_decision_cleanup(ctx: TestContext)
         source=build_template_d1_choice_decision_source(f"wf-t409w-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-T409W", "amount": 60},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, wait_run)
     wc_ev = collect_sse_until(
@@ -876,7 +876,7 @@ def test_t4_09_live_run_pause_resume_stop_and_decision_cleanup(ctx: TestContext)
     stop_w = ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{wait_run}/stop"), json_body={})
     stop_w.assert_live_cursor()
     stop_w.assert_envelope_ok(200)
-    poll_instance_status(ctx.client, wait_run, "stopped")
+    poll_instance_status(ctx.client, wait_run, "cancelled")
 
     collect_sse_until(
         sse,
@@ -1040,7 +1040,7 @@ def test_t4_12_workspace_timezone_day_boundary_rollup_parity(ctx: TestContext) -
             name=f"wf-t412ok-{uid()}",
             source=build_finish_source(f"wf-t412ok-{uid()}"),
             space_id=sp_id,
-            wait_for_status="finished",
+            wait_for_status="completed",
         )
         create_compile_execute_workflow(
             ctx,
@@ -1062,7 +1062,7 @@ def test_t4_12_workspace_timezone_day_boundary_rollup_parity(ctx: TestContext) -
             json_body={"spaceId": sp_id, "range": "today"},
         ).assert_envelope_ok(200)
         assert summary["total"] == 2
-        assert summary["byDisplayStatus"]["finished"] == 1
+        assert summary["byDisplayStatus"]["completed"] == 1
         assert summary["byDisplayStatus"]["failed"] == 1
 
         sp_ov = ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_id}/overview")).assert_envelope_ok(200)
@@ -1117,7 +1117,7 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
         source=build_template_d1_choice_decision_source(f"wf-iso-wait-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-ISO-413", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, wait_run_id)
 

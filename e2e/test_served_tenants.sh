@@ -520,7 +520,7 @@ run_echo() {
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
-    [ "${status}" = "finished" ] && echo "${resp}" \
+    [ "${status}" = "completed" ] && echo "${resp}" \
         | jq -e '.data.outputs.answer == 42 and .data.outputs.hash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"' >/dev/null \
         || { print_error "the run ended '${status}': $(echo "${resp}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 }
@@ -1411,7 +1411,7 @@ for value in one two; do
     RUN=$(start_labelled "${RECORDS_WF}" r-1 "{\"value\": \"${value}\"}")
     [ -n "${RUN}" ] || { print_error "a labelled run did not start"; exit 1; }
     RESP=$(wait_run "${RUN}")
-    [ "$(echo "${RESP}" | jq -r '.data.status')" = "finished" ] \
+    [ "$(echo "${RESP}" | jq -r '.data.status')" = "completed" ] \
         || { print_error "run '${value}' ended: $(echo "${RESP}" | jq -c '.data.error // .data.status')"; tail -30 "${TEST_LOG}"; exit 1; }
 done
 [ "$(echo "${RESP}" | jq -r '.data.outputs.previous')" = "one" ] \
@@ -1469,7 +1469,7 @@ done
 echo "${RESP}" | jq -e --arg holder "${HOLDER}" \
     '.data.executionPhase == "waiting_for_label" and .data.waitingFor.label == "o-1" and .data.waitingFor.holder == $holder' >/dev/null \
     || { print_error "the waiting run did not say what it waits for: $(echo "${RESP}" | jq -c '.data | {status, executionPhase, waitingFor}')"; exit 1; }
-[ "$(echo "$(wait_run "${WAITER}")" | jq -r '.data.status')" = "finished" ] \
+[ "$(echo "$(wait_run "${WAITER}")" | jq -r '.data.status')" = "completed" ] \
     || { print_error "the waiting run did not run after its holder"; tail -30 "${TEST_LOG}"; exit 1; }
 [ "$(runtime_sql "SELECT (SELECT started_at FROM instances WHERE instance_id = '${WAITER}') >= (SELECT finished_at FROM instances WHERE instance_id = '${HOLDER}')")" = "t" ] \
     || { print_error "the waiting run started before its holder ended"; exit 1; }

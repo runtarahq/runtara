@@ -15,7 +15,7 @@ pub struct ListAllExecutionsQuery {
     /// Optional dimension branch cut within the space scope.
     pub cut: Option<String>,
     /// Display status bucket filter when `view=summary`:
-    /// `all` (default), `failed`, `waiting`, `running`, `finished`, `stopped`.
+    /// `all` (default), `failed`, `suspended`, `running`, `completed`, `cancelled`.
     pub show: Option<String>,
     /// Time range preset (`today`, `yesterday`, `7d`, `custom`; defaults to `today` when `view=summary`).
     pub range: Option<String>,
@@ -140,16 +140,18 @@ impl QueryExecutionsRequest {
     }
 }
 
-/// Canonical 8-value run display status for UI/M4 endpoints.
+/// A run's display status: the engine's status (`running`, `suspended`, `completed`,
+/// `failed`, `cancelled`), with `paused`, `retrying` and `sample` telling apart runs
+/// the engine counts as one of those.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     Running,
     Paused,
-    Waiting,
+    Suspended,
     Failed,
-    Finished,
-    Stopped,
+    Completed,
+    Cancelled,
     Retrying,
     Sample,
 }
@@ -157,17 +159,24 @@ pub enum RunStatus {
 impl RunStatus {
     /// All 8 `RunStatus` keys required in `ExecutionSummary.byDisplayStatus`.
     pub const ALL_KEYS: [&'static str; 8] = [
-        "running", "paused", "waiting", "failed", "finished", "stopped", "retrying", "sample",
+        "running",
+        "paused",
+        "suspended",
+        "failed",
+        "completed",
+        "cancelled",
+        "retrying",
+        "sample",
     ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
             Self::Paused => "paused",
-            Self::Waiting => "waiting",
+            Self::Suspended => "suspended",
             Self::Failed => "failed",
-            Self::Finished => "finished",
-            Self::Stopped => "stopped",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
             Self::Retrying => "retrying",
             Self::Sample => "sample",
         }
@@ -176,7 +185,7 @@ impl RunStatus {
     pub fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::Failed | Self::Finished | Self::Stopped | Self::Sample
+            Self::Failed | Self::Completed | Self::Cancelled | Self::Sample
         )
     }
 
@@ -241,7 +250,7 @@ pub struct ExecutionFilters {
     pub state_filters: Vec<runtara_environment::state_filter::StateFilter>,
     pub state_fields: Vec<String>,
     pub state_sort: Option<runtara_environment::operations::StateSort>,
-    /// Optional 7-way display status filter (`running`, `paused`, `waiting`, `failed`, `finished`, `stopped`, `retrying`).
+    /// Optional 7-way display status filter (`running`, `paused`, `suspended`, `failed`, `completed`, `cancelled`, `retrying`).
     #[serde(default)]
     pub display_statuses: Option<Vec<String>>,
     /// Optional workflow IDs allowed by `spaceId` / `cut` scoping. `Some(vec![])` matches zero executions.
@@ -350,8 +359,8 @@ pub struct ExecutionSummary {
     /// Counts by displayed status. Filter aliases (compiling/timeout) are not
     /// counted twice: their rows display as queued/failed in execution lists.
     pub counts: std::collections::BTreeMap<String, i64>,
-    /// Exact 8-key UI `RunStatus` breakdown (`running`, `paused`, `waiting`,
-    /// `failed`, `finished`, `stopped`, `retrying`, `sample`).
+    /// Exact 8-key UI `RunStatus` breakdown (`running`, `paused`, `suspended`,
+    /// `failed`, `completed`, `cancelled`, `retrying`, `sample`).
     #[serde(default = "RunStatus::empty_display_counts")]
     #[schema(required = true)]
     pub by_display_status: std::collections::BTreeMap<String, i64>,

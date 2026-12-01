@@ -124,8 +124,8 @@ impl InstanceRepository {
             .collect()
     }
 
-    /// Aggregate runtime display statuses (`running`, `paused`, `waiting`,
-    /// `failed`, `finished`, `stopped`, `retrying`) over the same predicates
+    /// Aggregate runtime display statuses (`running`, `paused`, `suspended`,
+    /// `failed`, `completed`, `cancelled`, `retrying`) over the same predicates
     /// as `list`.
     pub async fn execution_display_counts(
         &self,
@@ -717,7 +717,7 @@ pub struct RuntimeLastRun {
     pub run_id: String,
     /// Creation timestamp of the run.
     pub at: DateTime<Utc>,
-    /// Normalized UI display status (`running`, `waiting`, `finished`, `failed`, `stopped`).
+    /// Normalized UI display status (`running`, `suspended`, `completed`, `failed`, `cancelled`).
     pub status: String,
 }
 

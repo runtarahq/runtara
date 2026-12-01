@@ -236,7 +236,7 @@ echo "  its checkpoint was refused (superseded) and its guest stopped ✓"
 
 #-------------------------------------------------------------------------
 print_step "4. The run finished once..."
-[ "${STATUS}" = "finished" ] \
+[ "${STATUS}" = "completed" ] \
     || { print_error "the run ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 echo "${RESP}" | jq -e '.data.outputs.last == 1000' >/dev/null \
     || { print_error "unexpected outputs: $(echo "${RESP}" | jq -c '.data.outputs')"; exit 1; }

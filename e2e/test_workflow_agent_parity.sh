@@ -137,7 +137,7 @@ execute_and_assert() {
         case "${status}" in finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
-    if [ "${status}" != "finished" ]; then
+    if [ "${status}" != "completed" ]; then
         print_error "${label}: instance ended '${status}': $(echo "${resp}" | jq -c '.data.error // empty')"
         tail -40 "${TEST_LOG}"
         exit 1
@@ -406,7 +406,7 @@ for _ in {1..60}; do
     case "${PARKED}" in waiting|suspended|paused) break ;; finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
-[ "${PARKED}" = "waiting" ] || [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "paused" ] \
+[ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "paused" ] \
     || { print_error "a waiting agent must park its caller, instance is '${PARKED}'"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  caller parked while the nested agent waits (${PARKED}) ✓"
 
@@ -447,7 +447,7 @@ for _ in {1..60}; do
     case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
-[ "${STATUS}" = "finished" ] \
+[ "${STATUS}" = "completed" ] \
     || { print_error "a signalled nested wait must complete, instance is '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -40 "${TEST_LOG}"; exit 1; }
 DECISION=$(echo "${RESP}" | jq -r '.data.outputs.decision // empty')
 [ "${DECISION}" = "approved-nested" ] \
@@ -542,7 +542,7 @@ for _ in {1..45}; do
     case "${EMB_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
-[ "${EMB_STATUS}" = "finished" ] \
+[ "${EMB_STATUS}" = "completed" ] \
     || { print_error "embed parent ended '${EMB_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -40 "${TEST_LOG}"; exit 1; }
 OUT=$(echo "${RESP}" | jq -cS '.data.outputs')
 [ "${OUT}" = '{"first":"first-ok","second":"second-ok"}' ] \
@@ -612,7 +612,7 @@ for _ in {1..60}; do
     case "${PAUSE_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
-[ "${PAUSE_STATUS}" = "finished" ] || {
+[ "${PAUSE_STATUS}" = "completed" ] || {
     print_error "resumed instance ended '${PAUSE_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
     tail -40 "${TEST_LOG}"
     exit 1
@@ -705,7 +705,7 @@ for _ in {1..90}; do
     case "${OWNER_STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
-[ "${OWNER_STATUS}" = "finished" ] || {
+[ "${OWNER_STATUS}" = "completed" ] || {
     print_error "owner ended '${OWNER_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
     tail -40 "${TEST_LOG}"
     exit 1

@@ -362,7 +362,7 @@ assert_err_contains "PATH_OUTSIDE_BASE" \
 #-------------------------------------------------------------------------
 print_step "Case 3: undeclared selector → refused, with no fall-through..."
 run_case "https://qb.api.intuit.com/graphql" "graphqll"
-if [ "${RUN_STATUS}" = "finished" ]; then
+if [ "${RUN_STATUS}" = "completed" ]; then
     print_error "An undeclared endpoint name must not produce a successful run"
     exit 1
 fi

@@ -293,7 +293,7 @@ def test_t3_06_workspace_timezone_execution_and_rollup_parity(ctx: TestContext) 
         name=f"wf-tzok-{uid()}",
         source=build_finish_source(f"wf-tzok-{uid()}"),
         space_id=sp_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     create_compile_execute_workflow(
         ctx,
@@ -316,7 +316,7 @@ def test_t3_06_workspace_timezone_execution_and_rollup_parity(ctx: TestContext) 
 
     assert list_page["totalElements"] == 2
     assert sum_data["total"] == 2
-    assert sum_data["byDisplayStatus"]["finished"] == 1
+    assert sum_data["byDisplayStatus"]["completed"] == 1
     assert sum_data["byDisplayStatus"]["failed"] == 1
     assert ov["rollup"]["runsToday"] == 2
     assert ov["rollup"]["failing"] == 1
@@ -446,7 +446,7 @@ def test_t3_09_people_identity_assignee_queues_partition(ctx: TestContext) -> No
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-309M", "amount": 100},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_me, _ = get_decision_for_run(ctx.client, r_me)
 
@@ -459,7 +459,7 @@ def test_t3_09_people_identity_assignee_queues_partition(ctx: TestContext) -> No
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-309T", "amount": 100},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_team, _ = get_decision_for_run(ctx.client, r_team)
 
@@ -515,7 +515,7 @@ def test_t3_10_ai_tool_mcp_sse_and_onboarding_suggestions(ctx: TestContext) -> N
         json_body={"tool": target_tool},
     )
     put_data = put_res.assert_envelope_ok(200)
-    assert put_data["status"] == "waiting"
+    assert put_data["status"] == "suspended"
 
     sse, cid, _ = open_sse(ctx, tenant_prefix=True)
     _, topic_res = set_sse_topics(ctx.client, cid, ["onboarding:ai-tool"], tenant_prefix=True)
@@ -760,7 +760,7 @@ def test_t3_15_table_writer_failing_and_recovery_parity(ctx: TestContext) -> Non
     assert any(w["id"] == wf_id for w in tbl_ov["writtenBy"])
 
     run2, _ = execute_workflow(ctx, ctx.client, wf_id, inputs_data={"sku": sku_ok, "succeed": True})
-    poll_instance_status(ctx.client, run2, "finished")
+    poll_instance_status(ctx.client, run2, "completed")
 
     tbl_page2 = ctx.client.get(ctx.client.runtime_path("/object-model/schemas"), query=tbl_q).assert_page_shape()
     tbl_row2 = next(t for t in tbl_page2["content"] if t["id"] == schema_id)
@@ -772,7 +772,7 @@ def test_t3_15_table_writer_failing_and_recovery_parity(ctx: TestContext) -> Non
         query={"view": "summary", "workflowId": wf_id, "size": 20},
     ).assert_page_shape()
     statuses = {r["id"]: r["status"] for r in runs_page["content"]}
-    assert statuses.get(fail_run) == "failed" and statuses.get(run2) == "finished"
+    assert statuses.get(fail_run) == "failed" and statuses.get(run2) == "completed"
 
 
 @test(
@@ -930,7 +930,7 @@ def test_t3_18_multistep_child_space_executions_search_detail_steps(ctx: TestCon
         tags=tags,
         inputs_data={"order": "ORD-318", "takeMain": True},
         run_label="LBL-318",
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     assert detail is not None
     assert detail["inputs"]["data"] == {"order": "ORD-318", "takeMain": True}
@@ -946,7 +946,7 @@ def test_t3_18_multistep_child_space_executions_search_detail_steps(ctx: TestCon
     assert ex_page["totalElements"] == 1 and ex_page["content"][0]["id"] == run_id
 
     sum_data = ctx.client.post(ctx.client.runtime_path("/executions/summary"), json_body=sum_b).assert_envelope_ok(200)
-    assert sum_data["total"] == 1 and sum_data["byDisplayStatus"]["finished"] == 1
+    assert sum_data["total"] == 1 and sum_data["byDisplayStatus"]["completed"] == 1
 
     search = ctx.client.get(ctx.client.runtime_path("/search"), query={"q": run_id}).assert_envelope_ok(200)
     assert any(r["id"] == run_id for r in search["runs"])
@@ -958,7 +958,7 @@ def test_t3_18_multistep_child_space_executions_search_detail_steps(ctx: TestCon
     numbers = [s["number"] for s in steps]
     assert numbers == sorted(numbers)
     by_id = {s["stepId"]: s for s in steps}
-    assert by_id["main_finish"]["status"] == "finished"
+    assert by_id["main_finish"]["status"] == "completed"
     assert by_id["alt_log"]["status"] == "not_run"
     assert by_id["alt_finish"]["status"] == "not_run"
 
@@ -985,7 +985,7 @@ def test_t3_19_cross_space_embed_workflow_handoff(ctx: TestContext) -> None:
         name=parent_name,
         source=build_embed_handoff_source(parent_name, child_wf_id),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     assert parent_run_id
 
@@ -1030,7 +1030,7 @@ def test_t3_20_retry_from_step2_sse_steps_and_terminal_409(ctx: TestContext) -> 
     steps_fail = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)["steps"]
-    assert [s["status"] for s in steps_fail] == ["finished", "failed", "not_run"]
+    assert [s["status"] for s in steps_fail] == ["completed", "failed", "not_run"]
 
     sse, cid, _ = open_sse(ctx)
     _, topic_res = set_sse_topics(ctx.client, cid, [f"run:{run_id}", f"activity:{setup.primary_space_id}"])
@@ -1045,7 +1045,7 @@ def test_t3_20_retry_from_step2_sse_steps_and_terminal_409(ctx: TestContext) -> 
     retry_data = retry_res.assert_envelope_ok(202)
     assert retry_data["status"] == "retrying"
 
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
     assert srv.step1_hits == 1 and srv.step2_hits == 2
 
     collect_sse_until(
@@ -1054,7 +1054,7 @@ def test_t3_20_retry_from_step2_sse_steps_and_terminal_409(ctx: TestContext) -> 
             "step": lambda e: ev_type(e) == "run.step" and ev_payload(e).get("runId") == run_id,
             "finished": lambda e: ev_type(e) == "run.changed"
             and (ev_payload(e).get("run") or {}).get("id") == run_id
-            and (ev_payload(e).get("run") or {}).get("status") == "finished",
+            and (ev_payload(e).get("run") or {}).get("status") == "completed",
         },
         timeout_s=12.0,
         min_cursor=c0,
@@ -1152,7 +1152,7 @@ def test_t3_22_wait_for_signal_full_decision_and_sse_flow(ctx: TestContext) -> N
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-T322", "amount": 1500},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, dec = get_decision_for_run(ctx.client, run_id)
     assert dec["warning"] is None
@@ -1197,7 +1197,7 @@ def test_t3_22_wait_for_signal_full_decision_and_sse_flow(ctx: TestContext) -> N
         timeout_s=10.0,
         min_cursor=c1,
     )
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
 
 @test(
@@ -1217,7 +1217,7 @@ def test_t3_23_duplicate_submit_and_submit_batch_partition(ctx: TestContext) -> 
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-323A", "amount": 25},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_done, _ = get_decision_for_run(ctx.client, r_done)
     submit_decision(ctx.client, wf_id=wf_id, run_id=r_done, req_id=req_done, payload={"decision": "approve"})
@@ -1244,7 +1244,7 @@ def test_t3_23_duplicate_submit_and_submit_batch_partition(ctx: TestContext) -> 
         source=build_template_d2_form_decision_source(f"wf-t323f-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-323F", "amount": 45},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_form, _ = get_decision_for_run(ctx.client, r_form)
 
@@ -1288,7 +1288,7 @@ def test_t3_24_stop_waiting_run_cancels_decision_and_emits_sse(ctx: TestContext)
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-T324", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     wc_before = collect_sse_until(
@@ -1302,7 +1302,7 @@ def test_t3_24_stop_waiting_run_cancels_decision_and_emits_sse(ctx: TestContext)
     c0 = topic_res.assert_live_cursor()
 
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{run_id}/stop"), json_body={}).assert_envelope_ok(200)
-    poll_instance_status(ctx.client, run_id, "stopped")
+    poll_instance_status(ctx.client, run_id, "cancelled")
 
     collect_sse_until(
         sse,
@@ -1313,7 +1313,7 @@ def test_t3_24_stop_waiting_run_cancels_decision_and_emits_sse(ctx: TestContext)
             and int(ev_payload(e).get("team", 999999)) < team_before,
             "run_stop": lambda e: ev_type(e) == "run.changed"
             and (ev_payload(e).get("run") or {}).get("id") == run_id
-            and (ev_payload(e).get("run") or {}).get("status") == "stopped",
+            and (ev_payload(e).get("run") or {}).get("status") == "cancelled",
         },
         timeout_s=10.0,
         min_cursor=c0,
@@ -1358,7 +1358,7 @@ def test_t3_25_uniform_errors_across_connections_schemas_and_submit(ctx: TestCon
         source=build_template_d1_choice_decision_source(f"wf-t325-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-325", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -1457,7 +1457,7 @@ def test_t3_27_tenant_prefixed_cors_executions_lookup_and_retry(ctx: TestContext
         source=build_template_d1_choice_decision_source(f"wf-t327d-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-327", "amount": 20},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, w_run)
 
@@ -1499,7 +1499,7 @@ def test_t3_27_tenant_prefixed_cors_executions_lookup_and_retry(ctx: TestContext
     ret_res.assert_live_cursor(previous_cursor=c2)
     ret_res.assert_cors_exposed(expected_origin=origin, require_expose_headers=("live-cursor",))
     assert ret_data["status"] == "retrying"
-    poll_instance_status(ctx.client, f_run, "finished")
+    poll_instance_status(ctx.client, f_run, "completed")
 
 
 @test(
@@ -1593,7 +1593,7 @@ def test_t3_29_legacy_http_trigger_execution_across_space_cut_and_overviews(ctx:
     ev_res.assert_status(200)
     run_id = str(ev_res.json_body["instance_id"])
     ctx.add_cleanup(lambda rid=run_id: safe_stop_instance(ctx.client, rid))
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
     ex_q: dict[str, Any] = {"view": "summary", "spaceId": sp_id, "size": 50}
     ov_q: dict[str, Any] | None = {"cut": setup.tag_space_id} if setup.tag_space_id else None
@@ -1601,7 +1601,7 @@ def test_t3_29_legacy_http_trigger_execution_across_space_cut_and_overviews(ctx:
         ex_q["cut"] = setup.tag_space_id
 
     ex_page = ctx.client.get(ctx.client.runtime_path("/executions"), query=ex_q).assert_page_shape()
-    assert any(r["id"] == run_id and r["status"] == "finished" for r in ex_page["content"])
+    assert any(r["id"] == run_id and r["status"] == "completed" for r in ex_page["content"])
 
     wf_ov = ctx.client.get(ctx.client.runtime_path(f"/workflows/{wf_id}/overview")).assert_envelope_ok(200)
     assert wf_ov["workflow"]["runsToday"] >= 1

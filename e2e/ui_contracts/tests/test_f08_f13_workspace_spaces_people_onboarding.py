@@ -1523,7 +1523,7 @@ def test_f12_t1_04_put_ai_tool_same_vs_switch(ctx: TestContext) -> None:
         json_body={"tool": "gemini"},
     ).assert_envelope_ok(200)
     assert switched["tool"] == "gemini"
-    assert switched["status"] == "waiting"
+    assert switched["status"] == "suspended"
 
 
 @test(
@@ -1635,7 +1635,7 @@ def test_f12_t2_03_unauthenticated_mcp_does_not_connect(ctx: TestContext) -> Non
 
     state = ctx.client.get(ctx.client.onboarding_path("/ai-tool")).assert_envelope_ok(200)
     assert state["tool"] == "grok"
-    assert state["status"] == "waiting"
+    assert state["status"] == "suspended"
 
     # Also verify unauthenticated request (no Authorization header) on secondary tenant path fails 403
     other_no_auth = mcp_initialize(ctx.other_tenant_client, include_auth=False, tenant_prefix=True)

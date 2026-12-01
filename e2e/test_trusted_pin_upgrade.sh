@@ -326,7 +326,7 @@ case "${B_PINS}" in runtara:trusted-artifacts/s3-storage-h*) ;; *) print_error "
 
 for run in 1 2; do
     INST=$(launch "${SIGN_WF}")
-    [ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Run ${run} did not complete: $(instance_row "${INST}")"; exit 1; }
+    [ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Run ${run} did not complete: $(instance_row "${INST}")"; exit 1; }
     instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Run ${run} has no signed URL: $(instance_row "${INST}")"; exit 1; }
 done
 [ "$(compilation_row "${SIGN_WF}" "${SIGN_V}")" = "${BEFORE}" ] || { print_error "An unchanged bundle recompiled: $(compilation_row "${SIGN_WF}" "${SIGN_V}")"; exit 1; }
@@ -365,7 +365,7 @@ read -r PARENT_WF PARENT_V <<< "${PARENT_WORKFLOW}"
 [ "$(compilation_row "${PARENT_WF}" "${PARENT_V}" | cut -d'|' -f3)" = "${B_PINS}" ] \
     || { print_error "Parent does not record the child's pin: $(compilation_row "${PARENT_WF}" "${PARENT_V}")"; exit 1; }
 INST=$(launch "${PARENT_WF}")
-[ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Parent run did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Parent run did not complete: $(instance_row "${INST}")"; exit 1; }
 instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Parent run has no signed URL: $(instance_row "${INST}")"; exit 1; }
 print_success "Parent presigns through the published workflow-agent and records its pin ✓"
 
@@ -401,7 +401,7 @@ print_success "Boot recorded both s3-storage versions in the approved history �
 
 print_step "Next launch recompiles once against the installed version..."
 INST=$(launch "${SIGN_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Post-upgrade run did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Post-upgrade run did not complete: $(instance_row "${INST}")"; exit 1; }
 instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Post-upgrade run has no signed URL: $(instance_row "${INST}")"; exit 1; }
 AFTER=$(compilation_row "${SIGN_WF}" "${SIGN_V}")
 IFS='|' read -r A_STATUS A_IMAGE A_PINS A_AT <<< "${AFTER}"
@@ -410,7 +410,7 @@ echo "  compilation: status=${A_STATUS} image=${A_IMAGE} pins=${A_PINS}"
     || { print_error "Expected a new image and pin after the upgrade: before=${BEFORE} after=${AFTER}"; exit 1; }
 [ "$(version_compiled "${SIGN_WF}" "${SIGN_V}")" = "true" ] || { print_error "Rebuilt artifact not reported compiled"; exit 1; }
 INST=$(launch "${SIGN_WF}")
-[ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Second post-upgrade run failed: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Second post-upgrade run failed: $(instance_row "${INST}")"; exit 1; }
 [ "$(compilation_row "${SIGN_WF}" "${SIGN_V}")" = "${AFTER}" ] || { print_error "The rebuilt artifact recompiled again"; exit 1; }
 print_success "Recompiled once to image ${A_IMAGE}, then reused ✓"
 
@@ -465,7 +465,7 @@ print_success "Stale workflow-agent: parent fails terminally with a republish di
 print_step "Republishing the workflow-agent; the parent's next launch recompiles by itself..."
 publish_signer
 INST=$(launch "${PARENT_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Parent did not complete after republish: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Parent did not complete after republish: $(instance_row "${INST}")"; exit 1; }
 [ "$(compilation_row "${PARENT_WF}" "${PARENT_V}" | cut -d'|' -f1,3)" = "success|${A_PINS}" ] \
     || { print_error "Parent does not pin the installed version: $(compilation_row "${PARENT_WF}" "${PARENT_V}")"; exit 1; }
 instance_row "${INST}" | grep -q "X-Amz-Signature=" || { print_error "Republished parent run has no signed URL: $(instance_row "${INST}")"; exit 1; }
@@ -475,7 +475,7 @@ print_step "Waiting for the parked instance to wake on its old artifact..."
 ST=$(wait_terminal "${PARKED}" $(( PARK_DELAY_MS / 1000 + 120 )))
 ROW=$(instance_row "${PARKED}")
 echo "  status=${ST} row=$(echo "${ROW}" | head -c 400)"
-[ "${ST}" = "finished" ] || { print_error "Old instance should wake and presign under its approved pin, got ${ST}: ${ROW}"; exit 1; }
+[ "${ST}" = "completed" ] || { print_error "Old instance should wake and presign under its approved pin, got ${ST}: ${ROW}"; exit 1; }
 echo "${ROW}" | grep -q "X-Amz-Signature=" \
     || { print_error "Old instance has no signed URL: ${ROW}"; exit 1; }
 if echo "${ROW} $(instance_json "${PARKED}")" | grep -q "TRUSTED_VERSION_REQUIRED"; then
@@ -512,7 +512,7 @@ stop_server
 start_server
 [ "$(version_compiled "${DRIFT_WF}" "${DRIFT_V}")" = "false" ] || { print_error "The artifact pinning the replaced version is still reported compiled"; exit 1; }
 INST=$(launch "${DRIFT_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Run after the restart did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Run after the restart did not complete: $(instance_row "${INST}")"; exit 1; }
 REBUILT=$(compilation_row "${DRIFT_WF}" "${DRIFT_V}")
 [ "$(echo "${REBUILT}" | cut -d'|' -f1)" = "success" ] && [ "$(echo "${REBUILT}" | cut -d'|' -f3)" != "${A_PINS}" ] \
     || { print_error "Expected a rebuild pinning the new version: ${REBUILT}"; exit 1; }
@@ -528,7 +528,7 @@ start_server
 [ "$(version_compiled "${DRIFT_WF}" "${DRIFT_V}")" = "false" ] \
     || { print_error "An artifact composed from the previous release is still reported compiled"; exit 1; }
 INST=$(launch "${DRIFT_WF}")
-[ "$(wait_terminal "${INST}" 300)" = "finished" ] || { print_error "Run on the new release did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 300)" = "completed" ] || { print_error "Run on the new release did not complete: $(instance_row "${INST}")"; exit 1; }
 RELEASED=$(compilation_row "${DRIFT_WF}" "${DRIFT_V}")
 [ "$(echo "${RELEASED}" | cut -d'|' -f1)" = "success" ] \
     && [ "$(echo "${RELEASED}" | cut -d'|' -f3)" = "$(echo "${REBUILT}" | cut -d'|' -f3)" ] \
@@ -542,7 +542,7 @@ start_server
 [ "$(version_compiled "${DRIFT_WF}" "${DRIFT_V}")" = "true" ] \
     || { print_error "An unchanged release made the artifact stale"; exit 1; }
 INST=$(launch "${DRIFT_WF}")
-[ "$(wait_terminal "${INST}" 120)" = "finished" ] || { print_error "Run on the same release did not complete: $(instance_row "${INST}")"; exit 1; }
+[ "$(wait_terminal "${INST}" 120)" = "completed" ] || { print_error "Run on the same release did not complete: $(instance_row "${INST}")"; exit 1; }
 [ "$(compilation_row "${DRIFT_WF}" "${DRIFT_V}")" = "${RELEASED}" ] \
     || { print_error "An unchanged release recompiled: $(compilation_row "${DRIFT_WF}" "${DRIFT_V}")"; exit 1; }
 print_success "The same release keeps the artifact compiled and reuses it ✓"

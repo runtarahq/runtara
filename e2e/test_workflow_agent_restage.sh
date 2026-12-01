@@ -272,7 +272,7 @@ for _ in {1..120}; do
     sleep 0.5
 done
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
-[ "${STATUS}" = "finished" ] && echo "${RESP}" | jq -e '.data.outputs.slept == 1000' >/dev/null \
+[ "${STATUS}" = "completed" ] && echo "${RESP}" | jq -e '.data.outputs.slept == 1000' >/dev/null \
     || { print_error "the parent ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // .data.outputs')"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  the parent completed with nap's output ✓"
 
@@ -295,7 +295,7 @@ for _ in {1..120}; do
     case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
-[ "${STATUS}" = "finished" ] \
+[ "${STATUS}" = "completed" ] \
     || { print_error "the second parent ended '${STATUS}'"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  restored from the store; a new parent compiles against nap and completes ✓"
 

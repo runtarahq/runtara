@@ -199,8 +199,8 @@ all_complete() {
     for instance in "$@"; do
         for _ in $(seq 1 "$((seconds * 2))"); do
             status="$(instance_status "${instance}")"
-            [ "${status}" = "finished" ] && continue 2
-            [ "${status}" = "failed" ] || [ "${status}" = "stopped" ] \
+            [ "${status}" = "completed" ] && continue 2
+            [ "${status}" = "failed" ] || [ "${status}" = "cancelled" ] \
                 && { print_error "instance ${instance} ended ${status}"; exit 1; }
             sleep 0.5
         done
@@ -287,7 +287,7 @@ print_step "1. With no executor, a run is not failed..."
 EARLY=$(execute)
 sleep 8
 STATUS="$(instance_status "${EARLY}")"
-[ "${STATUS}" != "failed" ] && [ "${STATUS}" != "finished" ] \
+[ "${STATUS}" != "failed" ] && [ "${STATUS}" != "completed" ] \
     || { print_error "with no executor the run is ${STATUS}"; exit 1; }
 echo "  the run is ${STATUS}"
 

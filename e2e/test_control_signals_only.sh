@@ -214,7 +214,7 @@ for _ in {1..90}; do
     sleep 2
 done
 [ -n "${PARENT}" ] || { print_error "Execute never launched: ${RESP}"; exit 1; }
-[ "$(wait_status "${PARENT}" waiting 120)" = "waiting" ] || { print_error "Parent did not park on finance"; exit 1; }
+[ "$(wait_status "${PARENT}" suspended 120)" = "suspended" ] || { print_error "Parent did not park on finance"; exit 1; }
 
 FINANCE=$(wait_single_action "${WF}" "${PARENT}")
 FINANCE_REQUEST=$(echo "${FINANCE}" | jq -r '.requestId')
@@ -241,7 +241,7 @@ read -r STATUS BODY <<< "$(api_post_status "/signals/${PARENT}" \
 echo "  legal (step id as request id) -> HTTP ${STATUS} ${BODY}"
 [ "${STATUS}" = "404" ] && [ "$(echo "${BODY}" | jq -r '.code')" = "INPUT_NOT_FOUND" ] \
     || { print_error "Expected 404 INPUT_NOT_FOUND for a step-id answer"; exit 1; }
-[ "$(instance_status "${PARENT}")" = "waiting" ] || { print_error "The early answer moved the parent"; exit 1; }
+[ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "The early answer moved the parent"; exit 1; }
 [ "$(open_actions "${WF}" "${PARENT}" | jq -r '.requestId')" = "${FINANCE_REQUEST}" ] \
     || { print_error "The parent should still wait on finance alone"; exit 1; }
 print_success "An answer to a wait that has not registered is refused (INPUT_NOT_FOUND), not buffered ✓"
@@ -256,12 +256,12 @@ LEGAL=""
 for _ in {1..60}; do
     LEGAL=$(open_actions "${WF}" "${PARENT}")
     [ -n "${LEGAL}" ] && [ "$(echo "${LEGAL}" | jq -r '.signalId | contains("legal")')" = "true" ] \
-        && [ "$(instance_status "${PARENT}")" = "waiting" ] && break
-    [ "$(instance_status "${PARENT}")" = "finished" ] && break
+        && [ "$(instance_status "${PARENT}")" = "suspended" ] && break
+    [ "$(instance_status "${PARENT}")" = "completed" ] && break
     sleep 1
 done
 echo "  now parked on: ${LEGAL}"
-[ "$(instance_status "${PARENT}")" = "waiting" ] || { print_error "The early legal answer must not complete the parent"; exit 1; }
+[ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "The early legal answer must not complete the parent"; exit 1; }
 [ "$(echo "${LEGAL}" | jq -r '.requestId')" = "${LEGAL_REQUEST_PREDICTED}" ] \
     || { print_error "The early answer did not target legal's real request id"; exit 1; }
 print_success "After finance, the parent parks on legal with no answer: the early one was dropped ✓"
@@ -270,7 +270,7 @@ print_step "Answering legal again, with the operation id of the refused attempt.
 read -r STATUS BODY <<< "$(api_post_status "/signals/${PARENT}" "${LEGAL_ANSWER}")"
 echo "  legal -> HTTP ${STATUS}"
 [ "${STATUS}" = "200" ] || { print_error "Answering legal failed: ${BODY}"; exit 1; }
-[ "$(wait_status "${PARENT}" finished 120)" = "finished" ] || { print_error "Parent did not complete"; exit 1; }
+[ "$(wait_status "${PARENT}" completed 120)" = "completed" ] || { print_error "Parent did not complete"; exit 1; }
 OUT=$(instance_output "${PARENT}")
 echo "  output: ${OUT}"
 [ "$(echo "${OUT}" | jq -c '{finance: .finance.approved, legal: .legal.approved}')" = '{"finance":true,"legal":false}' ] \

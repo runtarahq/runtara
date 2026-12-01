@@ -758,7 +758,7 @@ def get_decision_for_run(client: ApiClient, instance_id: str, *, timeout_s: floa
     detail = poll_instance(
         client,
         instance_id,
-        lambda d: d.get("status") == "waiting" and bool(d.get("decisionId")),
+        lambda d: d.get("status") == "suspended" and bool(d.get("decisionId")),
         timeout_s=timeout_s,
     )
     req_id = str(detail["decisionId"])

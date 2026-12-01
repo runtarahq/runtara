@@ -541,8 +541,8 @@ pub struct ListInstancesOptions {
     /// Empty means the status is left unfiltered.
     #[serde(default)]
     pub statuses: Vec<InstanceStatus>,
-    /// Filter by 7-way runtime display status (`running`, `paused`, `waiting`,
-    /// `failed`, `finished`, `stopped`, `retrying`).
+    /// Filter by 7-way runtime display status (`running`, `paused`, `suspended`,
+    /// `failed`, `completed`, `cancelled`, `retrying`).
     #[serde(default)]
     pub display_statuses: Option<Vec<String>>,
     /// Filter to runs whose image workflow ID is in this list (`Some(vec![])` matches none).

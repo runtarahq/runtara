@@ -303,7 +303,7 @@ for _ in $(seq 1 120); do
     case "${STATUS}" in finished|failed|stopped) break ;; esac
     sleep 2
 done
-[ "${STATUS}" = "finished" ] || { print_error "The run is ${STATUS:-unknown} after its engine was killed"; exit 1; }
+[ "${STATUS}" = "completed" ] || { print_error "The run is ${STATUS:-unknown} after its engine was killed"; exit 1; }
 LAUNCHES=$(psql_in runtara "SELECT count(*) FROM instance_launches WHERE instance_id = '${INSTANCE}'")
 compose up -d --pull never runtara >/dev/null 2>&1
 print_success "The run completed on the other engine (${LAUNCHES} launch rows) ✓"

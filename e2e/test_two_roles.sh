@@ -353,8 +353,8 @@ all_complete() {
     for instance in "$@"; do
         for _ in $(seq 1 "$((seconds * 2))"); do
             status="$(instance_status "${instance}")"
-            [ "${status}" = "finished" ] && continue 2
-            [ "${status}" = "failed" ] || [ "${status}" = "stopped" ] \
+            [ "${status}" = "completed" ] && continue 2
+            [ "${status}" = "failed" ] || [ "${status}" = "cancelled" ] \
                 && { print_error "instance ${instance} ended ${status}"; exit 1; }
             sleep 0.5
         done

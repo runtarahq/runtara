@@ -263,7 +263,7 @@ def compile_and_execute_wait_workflow(
             data = inst_resp.json_body.get("data")
             if isinstance(data, dict):
                 last_status = data.get("status")
-                if last_status in ("suspended", "waiting"):
+                if last_status == "suspended":
                     act_resp = ctx.client.get(
                         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{instance_id}/actions")
                     )
@@ -272,7 +272,7 @@ def compile_and_execute_wait_workflow(
                         actions = act_data.get("actions") if isinstance(act_data, dict) else None
                         if isinstance(actions, list) and actions:
                             return wf_id, instance_id, actions[0]
-                elif last_status in ("failed", "completed", "finished", "cancelled", "stopped", "timeout"):
+                elif last_status in ("failed", "completed", "cancelled", "timeout"):
                     raise AssertionError(
                         f"Instance {instance_id} reached terminal status {last_status!r} before suspending: {data!r}"
                     )

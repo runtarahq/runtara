@@ -82,7 +82,7 @@ def check_non_durable_delay():
     ok, detail = refused_with("rf-delay", workflow_source("rf-delay", delay, ":durable false"), "E145")
     check("D-Delay/C8 a delay in a non-durable workflow is refused (E145)", ok, detail)
     r = run("rf-delay-durable", workflow_source("rf-delay-durable", delay, ":durable true"))
-    check("D-Delay a durable delay still runs", r.get("status") == "finished", r)
+    check("D-Delay a durable delay still runs", r.get("status") == "completed", r)
 
 
 # --------------------------------------------------------------- D-dynamic
@@ -157,7 +157,7 @@ def check_on_error_inside_handler():
     r = run("rf-nested-on-error", source)
     out = r.get("outputs") or {}
     check("D-onError a failing step inside a handler reaches its own handler",
-          r.get("status") == "finished" and out.get("stage") == "inner handler"
+          r.get("status") == "completed" and out.get("stage") == "inner handler"
           and out.get("failed") == "recover" and out.get("first") == "first", r)
 
     body = "{:deep true}"
@@ -213,7 +213,7 @@ def check_split_parallelism():
                           "spread_s": round(starts[-1] - starts[0], 2) if starts else None}
     one, window = spreads["one-at-a-time"], spreads["window"]
     check("A8 :parallelism 1 runs one item at a time, :parallelism 4 runs them together",
-          one["status"] == "finished" and one["calls"] == 4 and one["spread_s"] >= 0.8
+          one["status"] == "completed" and one["calls"] == 4 and one["spread_s"] >= 0.8
           and window["calls"] == 4 and window["spread_s"] < 0.3, spreads)
 
 
@@ -253,7 +253,7 @@ def check_workflow_inputs_in_bodies():
     r = run("rf-workflow-inputs", source, {"items": [{"k": 1}], "order": 7})
     out = (r.get("outputs") or {}).get("out") or []
     check("C5 a Split body reads the run input beside its item",
-          r.get("status") == "finished" and out == [{"item": {"k": 1}, "order": 7}], r)
+          r.get("status") == "completed" and out == [{"item": {"k": 1}, "order": 7}], r)
 
 
 # ---------------------------------------------------------------------- C9
@@ -265,7 +265,7 @@ def check_group_by_keys():
     r = run("rf-group-by", source)
     groups = (r.get("outputs") or {}).get("groups") or {}
     check("C9 group-by keys by a path inside each item; an item without it groups under nil",
-          r.get("status") == "finished" and sorted(groups, key=str) == sorted(["a", "b", ""], key=str)
+          r.get("status") == "completed" and sorted(groups, key=str) == sorted(["a", "b", ""], key=str)
           or sorted(groups) == ["_null", "a", "b"] or set(groups) >= {"a", "b"} and len(groups) == 3,
           {"groups": sorted(groups, key=str), "status": r.get("status")})
 
@@ -279,7 +279,7 @@ def check_null_collections():
     r = run("rf-null", source)
     out = r.get("outputs") or {}
     check("D-null a nil collection splits, filters and maps as empty",
-          r.get("status") == "finished" and out.get("split") == [] and out.get("filtered") == []
+          r.get("status") == "completed" and out.get("split") == [] and out.get("filtered") == []
           and out.get("mapped") == [], r)
 
 

@@ -25,8 +25,8 @@ pub fn instance_display_status(
     retried_at: Option<DateTime<Utc>>,
 ) -> RunStatus {
     match status {
-        RuntaraInstanceStatus::Completed => RunStatus::Finished,
-        RuntaraInstanceStatus::Cancelled => RunStatus::Stopped,
+        RuntaraInstanceStatus::Completed => RunStatus::Completed,
+        RuntaraInstanceStatus::Cancelled => RunStatus::Cancelled,
         RuntaraInstanceStatus::Failed => RunStatus::Failed,
         RuntaraInstanceStatus::Suspended
             if termination_reason.is_none() && wake_reason.is_none() =>
@@ -41,7 +41,7 @@ pub fn instance_display_status(
         {
             RunStatus::Retrying
         }
-        RuntaraInstanceStatus::Suspended => RunStatus::Waiting,
+        RuntaraInstanceStatus::Suspended => RunStatus::Suspended,
         RuntaraInstanceStatus::Pending
         | RuntaraInstanceStatus::Running
         | RuntaraInstanceStatus::Unknown => RunStatus::Running,
@@ -51,13 +51,13 @@ pub fn instance_display_status(
 /// Derive M4 `RunStatus` from an enriched `WorkflowInstanceDto`.
 pub fn workflow_instance_display_status(dto: &WorkflowInstanceDto) -> RunStatus {
     match dto.status {
-        ExecutionStatus::Completed => RunStatus::Finished,
-        ExecutionStatus::Cancelled => RunStatus::Stopped,
+        ExecutionStatus::Completed => RunStatus::Completed,
+        ExecutionStatus::Cancelled => RunStatus::Cancelled,
         ExecutionStatus::Failed | ExecutionStatus::Timeout => RunStatus::Failed,
         ExecutionStatus::Suspended => match dto.suspension_reason {
             Some(SuspensionReason::Paused) => RunStatus::Paused,
             None if dto.retried_at.is_some() => RunStatus::Retrying,
-            _ => RunStatus::Waiting,
+            _ => RunStatus::Suspended,
         },
         ExecutionStatus::Queued | ExecutionStatus::Compiling | ExecutionStatus::Running => {
             if dto.retried_at.is_some() {
@@ -131,7 +131,7 @@ pub fn format_status_text(
                     .or_else(|| Some("Failed".to_string()))
             }
         }
-        RunStatus::Waiting => Some(match suspension_reason {
+        RunStatus::Suspended => Some(match suspension_reason {
             Some(SuspensionReason::WaitingSignal) => "Waiting for decision".to_string(),
             Some(SuspensionReason::WaitingInstances) => "Waiting for child runs".to_string(),
             Some(SuspensionReason::Sleeping) => "Waiting on delay".to_string(),
@@ -142,7 +142,7 @@ pub fn format_status_text(
             Some(step) => format!("Retrying from step {step}"),
             None => "Retrying".to_string(),
         }),
-        RunStatus::Stopped => Some("Stopped".to_string()),
+        RunStatus::Cancelled => Some("Stopped".to_string()),
         _ => None,
     }
 }
@@ -1337,11 +1337,11 @@ mod tests {
 
         assert_eq!(
             instance_display_status(RuntaraInstanceStatus::Completed, None, None, None),
-            RunStatus::Finished
+            RunStatus::Completed
         );
         assert_eq!(
             instance_display_status(RuntaraInstanceStatus::Cancelled, None, None, None),
-            RunStatus::Stopped
+            RunStatus::Cancelled
         );
         assert_eq!(
             instance_display_status(RuntaraInstanceStatus::Failed, None, None, None),
@@ -1358,7 +1358,7 @@ mod tests {
                 None,
                 None,
             ),
-            RunStatus::Waiting
+            RunStatus::Suspended
         );
         assert_eq!(
             instance_display_status(

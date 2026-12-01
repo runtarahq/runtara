@@ -373,7 +373,7 @@ if stage_enabled 1; then
     case "${PINS}" in *builtin-artifacts*) print_error "The reader records a control pin: ${PINS}"; exit 1 ;; esac
     DATA=$(jq -nc --arg done "${DONE_WF}" --arg waiting "${WAIT_WF}" '{doneWorkflow: $done, waitWorkflow: $waiting}')
     READER=$(launch "${READER_WF}" "${DATA}")
-    [ "$(wait_status "${READER}" finished 180)" = "finished" ] || { print_error "Reader failed: $(instance_row "${READER}")"; exit 1; }
+    [ "$(wait_status "${READER}" completed 180)" = "completed" ] || { print_error "Reader failed: $(instance_row "${READER}")"; exit 1; }
     OUT=$(instance_output "${READER}")
     echo "  output: $(echo "${OUT}" | head -c 600)"
     DONE=$(echo "${OUT}" | jq -r '.done')
@@ -392,7 +392,7 @@ if stage_enabled 1; then
 
     print_step "Failures carry CONTROL_* codes..."
     OTHER=$(launch "${DONE_WF}")
-    [ "$(wait_status "${OTHER}" finished 120)" = "finished" ] || { print_error "Top-level run did not complete: $(instance_row "${OTHER}")"; exit 1; }
+    [ "$(wait_status "${OTHER}" completed 120)" = "completed" ] || { print_error "Top-level run did not complete: $(instance_row "${OTHER}")"; exit 1; }
     PROBE_SOURCE=$(lisp_workflow control-probe '{:target {:type :string :required true}}' '
         get (control/get {:instanceId (:target data)} {:max-retries 0})')
     read -r PROBE_WF _ <<< "$(make_workflow control-probe "${PROBE_SOURCE}")"
@@ -414,7 +414,7 @@ if stage_enabled 1; then
     # A run without children reads an empty page of them, asked for or not.
     for children in true false; do
         RUN=$(launch "${QUERY_WF}" "{\"pageSize\": 10, \"callerChildren\": ${children}}")
-        [ "$(wait_status "${RUN}" finished 120)" = "finished" ] || { print_error "A query should read an empty page of children: $(instance_row "${RUN}")"; exit 1; }
+        [ "$(wait_status "${RUN}" completed 120)" = "completed" ] || { print_error "A query should read an empty page of children: $(instance_row "${RUN}")"; exit 1; }
     done
     # A test invocation has no run: it has no children, and it reads the
     # tenant, as a tenant user does through the executions API.
@@ -439,7 +439,7 @@ if stage_enabled 2; then
                                      :action {:key "finance"}})' '{:decision approve}')
     read -r APPROVAL_WF _ <<< "$(make_workflow control-approval "${APPROVAL_SOURCE}")"
     APPROVER=$(launch "${APPROVAL_WF}")
-    [ "$(wait_status "${APPROVER}" waiting 120)" = "waiting" ] || { print_error "Approver did not park: $(instance_row "${APPROVER}")"; exit 1; }
+    [ "$(wait_status "${APPROVER}" suspended 120)" = "suspended" ] || { print_error "Approver did not park: $(instance_row "${APPROVER}")"; exit 1; }
 
     print_step "Stage 2: a send-signal step answers the approver, then the server is SIGKILLed..."
     # The answer step is not durable, so every replay re-invokes it and only
@@ -463,7 +463,7 @@ if stage_enabled 2; then
     echo "  answered ${REQUEST_ID} as ${OPERATION_ID}"
     crash_server
     start_server
-    [ "$(wait_status "${SENDER}" finished 180)" = "finished" ] || { print_error "Sender did not finish after the crash: $(instance_row "${SENDER}")"; exit 1; }
+    [ "$(wait_status "${SENDER}" completed 180)" = "completed" ] || { print_error "Sender did not finish after the crash: $(instance_row "${SENDER}")"; exit 1; }
     OUT=$(instance_output "${SENDER}")
     echo "  sender output: ${OUT}"
     [ "$(echo "${OUT}" | jq -r '.answer.requestId')" = "${REQUEST_ID}" ] || { print_error "The replay answered another request"; exit 1; }
@@ -472,7 +472,7 @@ if stage_enabled 2; then
     RECEIPTS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c \
         "SELECT count(*) || '|' || string_agg(state, ',') FROM instance_control_receipts WHERE caller_instance_id = '${SENDER}'")
     [ "${RECEIPTS}" = "1|completed" ] || { print_error "Expected one completed receipt, got '${RECEIPTS}'"; exit 1; }
-    [ "$(wait_status "${APPROVER}" finished 120)" = "finished" ] || { print_error "Approver did not finish: $(instance_row "${APPROVER}")"; exit 1; }
+    [ "$(wait_status "${APPROVER}" completed 120)" = "completed" ] || { print_error "Approver did not finish: $(instance_row "${APPROVER}")"; exit 1; }
     instance_output "${APPROVER}" | grep -q '"approved":true' || { print_error "Approver saw another answer: $(instance_output "${APPROVER}")"; exit 1; }
     AUDIT=$(psql_quiet -d "${TEST_DB_SERVER}" -c \
         "SELECT count(*) FROM audit_events WHERE tenant_id = '${TENANT}' AND event_type = 'control.send_signal' AND resource_id = '${APPROVER}' AND payload::text NOT LIKE '%approved%'")
@@ -481,7 +481,7 @@ if stage_enabled 2; then
 
     print_step "Stage 2: pausing a waiting run is immediate; resume relaunches it..."
     PAUSED=$(launch "${APPROVAL_WF}")
-    [ "$(wait_status "${PAUSED}" waiting 120)" = "waiting" ] || { print_error "Run did not park: $(instance_row "${PAUSED}")"; exit 1; }
+    [ "$(wait_status "${PAUSED}" suspended 120)" = "suspended" ] || { print_error "Run did not park: $(instance_row "${PAUSED}")"; exit 1; }
     RESP=$(api_post "/workflows/instances/${PAUSED}/pause" '{}')
     [ "$(echo "${RESP}" | jq -r '.data.outcome')" = "applied" ] || { print_error "Pause of a waiting run should apply at once: ${RESP}"; exit 1; }
     REASON=$(test_control get "{\"instanceId\": \"${PAUSED}\"}" | jq -r '.output.instance.suspensionReason // .result.instance.suspensionReason // empty')
@@ -502,14 +502,14 @@ if stage_enabled 2; then
         instance_row "${RUN}" | grep -q "CONTROL_NOT_CHILD" || { print_error "Expected CONTROL_NOT_CHILD from ${cap}: $(instance_row "${RUN}")"; exit 1; }
         FAILED_RUN="${RUN}"
     done
-    [ "$(instance_status "${PAUSED}")" != "stopped" ] || { print_error "A refused cancel still cancelled the run"; exit 1; }
+    [ "$(instance_status "${PAUSED}")" != "cancelled" ] || { print_error "A refused cancel still cancelled the run"; exit 1; }
     CODE=$(test_control pause "{\"instanceId\": \"${PAUSED}\"}" | error_code)
     [ "${CODE}" = "CONTROL_REQUIRES_INSTANCE" ] || { print_error "A test invocation of pause should need a run, got '${CODE}'"; exit 1; }
     RESP=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
         -d '{}' "${API}/workflows/instances/${FAILED_RUN}/resume")
     [ "${RESP}" = "409" ] || { print_error "Resuming a failed run should be 409 not_paused, got ${RESP}"; exit 1; }
     OPEN=$(launch "${APPROVAL_WF}")
-    [ "$(wait_status "${OPEN}" waiting 120)" = "waiting" ] || { print_error "Run did not park: $(instance_row "${OPEN}")"; exit 1; }
+    [ "$(wait_status "${OPEN}" suspended 120)" = "suspended" ] || { print_error "Run did not park: $(instance_row "${OPEN}")"; exit 1; }
     OPEN_REQUEST=$(input_request "${OPEN}" | cut -d'|' -f2)
     RESP=$(curl -sS -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" \
         -d "{\"requestId\": \"${OPEN_REQUEST}\", \"operationId\": \"control:forged\", \"payload\": {\"approved\": true}}" \
@@ -578,12 +578,12 @@ $(start_step startB '(:child data)' b leave_running true)
     # Crash once both children have launched and parked, while the parent is
     # still in its wf/delay.
     for child in "${CHILD_A}" "${CHILD_B}"; do
-        [ "$(wait_status "${child}" waiting 60)" = "waiting" ] || { print_error "Child ${child} did not launch and park: $(instance_row "${child}")"; exit 1; }
+        [ "$(wait_status "${child}" suspended 60)" = "suspended" ] || { print_error "Child ${child} did not launch and park: $(instance_row "${child}")"; exit 1; }
     done
-    [ "$(instance_status "${PARENT}")" != "finished" ] || { print_error "The parent finished before the crash"; exit 1; }
+    [ "$(instance_status "${PARENT}")" != "completed" ] || { print_error "The parent finished before the crash"; exit 1; }
     crash_server
     start_server
-    [ "$(wait_status "${PARENT}" finished 240)" = "finished" ] || { print_error "The parent did not finish after the crash: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(wait_status "${PARENT}" completed 240)" = "completed" ] || { print_error "The parent did not finish after the crash: $(instance_row "${PARENT}")"; exit 1; }
     OUT=$(instance_output "${PARENT}")
     echo "  parent output: $(echo "${OUT}" | head -c 800)"
     [ "$(echo "${OUT}" | jq -r '.startA.instanceId')" = "${CHILD_A}" ] || { print_error "The replayed start returned another child"; exit 1; }
@@ -603,9 +603,9 @@ $(start_step startB '(:child data)' b leave_running true)
     [ "$(echo "${OUT}" | jq -r '.resumeA.outcome')" = "applied" ] || { print_error "Resuming the paused child failed"; exit 1; }
     case "$(echo "${OUT}" | jq -r '.cancelA.outcome')" in applied|requested) ;; *) print_error "Cancelling the child failed"; exit 1 ;; esac
     [ -n "$(echo "${OUT}" | jq -r '.signalB.requestId // empty')" ] || { print_error "send-signal to the child failed"; exit 1; }
-    [ "$(wait_status "${CHILD_B}" finished 120)" = "finished" ] || { print_error "Child b did not finish: $(instance_row "${CHILD_B}")"; exit 1; }
+    [ "$(wait_status "${CHILD_B}" completed 120)" = "completed" ] || { print_error "Child b did not finish: $(instance_row "${CHILD_B}")"; exit 1; }
     instance_output "${CHILD_B}" | grep -q '"approved":true' || { print_error "Child b saw another answer"; exit 1; }
-    [ "$(wait_status "${CHILD_A}" stopped 120)" = "stopped" ] || { print_error "Child a was not cancelled: $(instance_row "${CHILD_A}")"; exit 1; }
+    [ "$(wait_status "${CHILD_A}" cancelled 120)" = "cancelled" ] || { print_error "Child a was not cancelled: $(instance_row "${CHILD_A}")"; exit 1; }
     LISTED=$(curl -sS "${API}/executions?parentInstanceId=${PARENT}&size=10")
     [ "$(echo "${LISTED}" | jq -r --arg p "${PARENT}" '[.data.content[] | select(.parentInstanceId == $p)] | length')" = "2" ] \
         || { print_error "The executions API should list two children: $(echo "${LISTED}" | head -c 400)"; exit 1; }
@@ -646,7 +646,7 @@ $(start_step "s${i}" '(:child data)' "busy-${i}" leave_running true)"
     RESP=$(api_post "/workflows/${OUTSIDE_WF}/execute" '{"inputs": {"data": {}, "variables": {}}}')
     OUTSIDE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
     [ -n "${OUTSIDE}" ] || { print_error "An outside trigger should be admitted while control holds its share: ${RESP}"; exit 1; }
-    [ "$(wait_status "${OUTSIDE}" finished 120)" = "finished" ] || { print_error "The outside run did not finish: $(instance_row "${OUTSIDE}")"; exit 1; }
+    [ "$(wait_status "${OUTSIDE}" completed 120)" = "completed" ] || { print_error "The outside run did not finish: $(instance_row "${OUTSIDE}")"; exit 1; }
     print_success "The fifth running child is CONTROL_CAPACITY_RATE_LIMITED; an outside trigger still runs ✓"
 fi
 
@@ -696,7 +696,7 @@ LISP
         deadline=$(( $(date +%s) + limit ))
         while [ "$(date +%s)" -lt "${deadline}" ]; do
             st=$(instance_status "${id}")
-            [ "${st}" = "stopped" ] && return 0
+            [ "${st}" = "cancelled" ] && return 0
             case "${st}" in finished|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
             no_running_not_started "${id}"
             sleep 2
@@ -739,7 +739,7 @@ $(own_get_step boom '(:missing data)')")
     C_FAIL=$(labelled_child "${P_FAIL}" c); L_FAIL=$(labelled_child "${P_FAIL}" l)
     [ -n "${C_FAIL}" ] && [ -n "${L_FAIL}" ] || { print_error "The failing parent did not start both children"; exit 1; }
     for child in "${C_FAIL}" "${L_FAIL}"; do
-        [ "$(wait_status "${child}" waiting 90)" = "waiting" ] || { print_error "Child ${child} did not park: $(instance_row "${child}")"; exit 1; }
+        [ "$(wait_status "${child}" suspended 90)" = "suspended" ] || { print_error "Child ${child} did not park: $(instance_row "${child}")"; exit 1; }
         ST=$(control_status "${child}")
         [ "${ST}" = "suspended" ] || { print_error "control:get should read the parked child as suspended, got '${ST}': $(test_control get "{\"instanceId\": \"${child}\"}" | head -c 400)"; exit 1; }
     done
@@ -758,7 +758,7 @@ $(own_get_step getC '(:instanceId startC)')
 $(own_get_step getL '(:instanceId startL)')" '{:getC getC :getL getL}')
     read -r DONE_PARENT_WF _ <<< "$(make_workflow control-completing-parent "${DONE_PARENT_SOURCE}")"
     P_DONE=$(launch "${DONE_PARENT_WF}" "${CHILD_DATA}")
-    [ "$(wait_status "${P_DONE}" finished 120)" = "finished" ] || { print_error "The parent should complete: $(instance_row "${P_DONE}")"; exit 1; }
+    [ "$(wait_status "${P_DONE}" completed 120)" = "completed" ] || { print_error "The parent should complete: $(instance_row "${P_DONE}")"; exit 1; }
     OUT=$(instance_output "${P_DONE}")
     C_DONE=$(echo "${OUT}" | jq -r '.getC.instance.instanceId'); L_DONE=$(echo "${OUT}" | jq -r '.getL.instance.instanceId')
     for status in "$(echo "${OUT}" | jq -r '.getC.instance.status')" "$(echo "${OUT}" | jq -r '.getL.instance.status')"; do
@@ -775,8 +775,8 @@ $(own_start_step startC c cancel)
     P_CRASH=$(launch "${CRASH_WF}" "${CHILD_DATA}")
     for _ in {1..60}; do [ -n "$(labelled_child "${P_CRASH}" c)" ] && break; sleep 0.5; done
     C_CRASH=$(labelled_child "${P_CRASH}" c)
-    [ "$(wait_status "${C_CRASH}" waiting 90)" = "waiting" ] || { print_error "Child did not park: $(instance_row "${C_CRASH}")"; exit 1; }
-    [ "$(wait_status "${P_CRASH}" waiting 90)" = "waiting" ] || { print_error "Parent did not park in its Delay: $(instance_row "${P_CRASH}")"; exit 1; }
+    [ "$(wait_status "${C_CRASH}" suspended 90)" = "suspended" ] || { print_error "Child did not park: $(instance_row "${C_CRASH}")"; exit 1; }
+    [ "$(wait_status "${P_CRASH}" suspended 90)" = "suspended" ] || { print_error "Parent did not park in its Delay: $(instance_row "${P_CRASH}")"; exit 1; }
     crash_server
     # No parent code runs: the parent is ended out of band while the platform
     # is down, and only the parent link can carry the policy.
@@ -784,8 +784,8 @@ $(own_start_step startC c cancel)
         "UPDATE instances SET status = 'failed', finished_at = NOW(), sleep_until = NULL, error = 'e2e: ended while the platform was down' WHERE instance_id = '${P_CRASH}'" >/dev/null
     start_server
     wait_cancelled "${C_CRASH}" 90
-    [ "$(instance_status "${L_FAIL}")" = "waiting" ] || { print_error "The leave_running child did not survive: $(instance_row "${L_FAIL}")"; exit 1; }
-    [ "$(instance_status "${L_DONE}")" = "waiting" ] || { print_error "The leave_running child did not survive: $(instance_row "${L_DONE}")"; exit 1; }
+    [ "$(instance_status "${L_FAIL}")" = "suspended" ] || { print_error "The leave_running child did not survive: $(instance_row "${L_FAIL}")"; exit 1; }
+    [ "$(instance_status "${L_DONE}")" = "suspended" ] || { print_error "The leave_running child did not survive: $(instance_row "${L_DONE}")"; exit 1; }
     no_running_not_started "${L_FAIL}" "${L_DONE}"
     print_success "After a SIGKILL restart the cascade cancelled the child; leave_running children survived ✓"
 
@@ -897,9 +897,9 @@ $(approvals_step legal legal "$2")
         finance=$(labelled "${parent}" finance); legal=$(labelled "${parent}" legal)
         [ -n "${finance}" ] && [ -n "${legal}" ] || { print_error "Parent ${parent} did not start both approvals"; exit 1; }
         for child in "${finance}" "${legal}"; do
-            [ "$(wait_status "${child}" waiting 90)" = "waiting" ] || { print_error "Approval ${child} did not park: $(instance_row "${child}")"; exit 1; }
+            [ "$(wait_status "${child}" suspended 90)" = "suspended" ] || { print_error "Approval ${child} did not park: $(instance_row "${child}")"; exit 1; }
         done
-        [ "$(wait_status "${parent}" waiting 90)" = "waiting" ] || { print_error "Parent ${parent} did not park: $(instance_row "${parent}")"; exit 1; }
+        [ "$(wait_status "${parent}" suspended 90)" = "suspended" ] || { print_error "Parent ${parent} did not park: $(instance_row "${parent}")"; exit 1; }
         for _ in {1..30}; do [ "$(parked_reason "${parent}")" = "waiting_instances" ] && break; sleep 0.5; done
         [ "$(parked_reason "${parent}")" = "waiting_instances" ] || { print_error "Parent ${parent} is not waiting on its children: '$(parked_reason "${parent}")'"; exit 1; }
         echo "${parent} ${finance} ${legal}"
@@ -937,18 +937,18 @@ if stage_enabled 5; then
         # The parked wait step reads waiting (the run-status vocabulary of the
         # steps endpoint), and the legacy status=suspended filter finds it.
         WAIT_ROWS=$(step_rows "${ALL_WF}" "${PARENT}" | jq -c '[.[] | select(.stepId == "wait") | .status]')
-        [ "${WAIT_ROWS}" = '["waiting"]' ] || { print_error "The parked wait step should read waiting once: ${WAIT_ROWS}"; exit 1; }
+        [ "${WAIT_ROWS}" = '["suspended"]' ] || { print_error "The parked wait step should read waiting once: ${WAIT_ROWS}"; exit 1; }
         SUSPENDED=$(step_rows "${ALL_WF}" "${PARENT}" "&status=suspended" | jq -c '[.[].stepId]')
         [ "${SUSPENDED}" = '["wait"]' ] || { print_error "status=suspended should find the wait step: ${SUSPENDED}"; exit 1; }
         [ "$(step_rows "${ALL_WF}" "${PARENT}" "&status=running" | jq 'length')" = "0" ] \
             || { print_error "status=running should find nothing in a suspended run"; exit 1; }
         if [ "${order}" = "finance-first" ]; then FIRST="${FINANCE}"; SECOND="${LEGAL}"; else FIRST="${LEGAL}"; SECOND="${FINANCE}"; fi
         answer "${FIRST}" true
-        [ "$(wait_status "${FIRST}" finished 90)" = "finished" ] || { print_error "The first approval did not finish: $(instance_row "${FIRST}")"; exit 1; }
+        [ "$(wait_status "${FIRST}" completed 90)" = "completed" ] || { print_error "The first approval did not finish: $(instance_row "${FIRST}")"; exit 1; }
         sleep 3
-        [ "$(instance_status "${PARENT}")" = "waiting" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${PARENT}")"; exit 1; }
+        [ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${PARENT}")"; exit 1; }
         answer "${SECOND}" false
-        [ "$(wait_status "${PARENT}" finished 120)" = "finished" ] || { print_error "The parent did not finish: $(instance_row "${PARENT}")"; exit 1; }
+        [ "$(wait_status "${PARENT}" completed 120)" = "completed" ] || { print_error "The parent did not finish: $(instance_row "${PARENT}")"; exit 1; }
         OUT=$(instance_output "${PARENT}")
         [ "$(echo "${OUT}" | jq -r '.result.resolution')" = "satisfied" ] || { print_error "Unexpected resolution: ${OUT}"; exit 1; }
         [ "$(echo "${OUT}" | jq -r '.result.finished | map(.instanceId) | join(",")')" = "${FIRST},${SECOND}" ] \
@@ -960,7 +960,7 @@ if stage_enabled 5; then
             || { print_error "The settled wait was not released"; exit 1; }
         # The replayed steps and the re-entered wait step report one row each.
         ROWS=$(step_rows "${ALL_WF}" "${PARENT}" | jq -c 'group_by(.stepId) | map({key: .[0].stepId, value: (map(.status) | join(","))}) | from_entries')
-        [ "${ROWS}" = '{"finance":"finished","legal":"finished","wait":"finished"}' ] \
+        [ "${ROWS}" = '{"finance":"completed","legal":"completed","wait":"completed"}' ] \
             || { print_error "Each step should report one finished row after the resume: ${ROWS}"; exit 1; }
         print_success "Both approvals answered (${order}): the parent parked slot-free, its wait step read suspended, and it resumed with both results and one row per step ✓"
     done
@@ -972,8 +972,8 @@ if stage_enabled 5; then
     [ "$(echo "${RESP}" | jq -r '.data.outcome')" = "applied" ] || { print_error "Pausing the parked parent should apply at once: ${RESP}"; exit 1; }
     answer "${FINANCE}" true
     answer "${LEGAL}" true
-    [ "$(wait_status "${LEGAL}" finished 90)" = "finished" ] || { print_error "Legal did not finish: $(instance_row "${LEGAL}")"; exit 1; }
-    [ "$(wait_status "${FINANCE}" finished 90)" = "finished" ] || { print_error "Finance did not finish: $(instance_row "${FINANCE}")"; exit 1; }
+    [ "$(wait_status "${LEGAL}" completed 90)" = "completed" ] || { print_error "Legal did not finish: $(instance_row "${LEGAL}")"; exit 1; }
+    [ "$(wait_status "${FINANCE}" completed 90)" = "completed" ] || { print_error "Finance did not finish: $(instance_row "${FINANCE}")"; exit 1; }
     sleep 5
     [ "$(instance_status "${PARENT}")" = "paused" ] || { print_error "A paused parent was woken by its children: $(instance_row "${PARENT}")"; exit 1; }
     REASON=$(test_control get "{\"instanceId\": \"${PARENT}\"}" | jq -r '.output.instance.suspensionReason // .result.instance.suspensionReason // empty')
@@ -982,7 +982,7 @@ if stage_enabled 5; then
     [ "${REASON}" = "paused" ] || { print_error "The executions API should report suspensionReason paused, got '${REASON}'"; exit 1; }
     RESP=$(api_post "/workflows/instances/${PARENT}/resume" '{}')
     [ "$(echo "${RESP}" | jq -r '.data.outcome')" = "applied" ] || { print_error "Resume failed: ${RESP}"; exit 1; }
-    [ "$(wait_status "${PARENT}" finished 120)" = "finished" ] || { print_error "The resumed parent did not finish: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(wait_status "${PARENT}" completed 120)" = "completed" ] || { print_error "The resumed parent did not finish: $(instance_row "${PARENT}")"; exit 1; }
     [ "$(instance_output "${PARENT}" | jq -r '.result.resolution')" = "satisfied" ] || { print_error "Unexpected: $(instance_output "${PARENT}")"; exit 1; }
     print_success "A paused parent stayed paused while its children finished, and resumed to their results ✓"
 
@@ -990,15 +990,15 @@ if stage_enabled 5; then
     read -r PARENT FINANCE LEGAL <<< "$(parked_parent "${ANY_WF}" "${APPROVER_DATA}")"
     parked_or_exit "${PARENT:-}" "${FINANCE:-}" "${LEGAL:-}"
     answer "${LEGAL}" true
-    [ "$(wait_status "${PARENT}" finished 120)" = "finished" ] || { print_error "The any-parent did not finish: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(wait_status "${PARENT}" completed 120)" = "completed" ] || { print_error "The any-parent did not finish: $(instance_row "${PARENT}")"; exit 1; }
     OUT=$(instance_output "${PARENT}")
     [ "$(echo "${OUT}" | jq -r '.result.mode + "|" + .result.resolution')" = "any|satisfied" ] || { print_error "Unexpected: ${OUT}"; exit 1; }
     [ "$(echo "${OUT}" | jq -r '.result.finished | map(.instanceId) | join(",")')" = "${LEGAL}" ] || { print_error "Only legal finished: ${OUT}"; exit 1; }
     [ "$(echo "${OUT}" | jq -r '.result.remaining | join(",")')" = "${FINANCE}" ] || { print_error "Finance remains: ${OUT}"; exit 1; }
     sleep 8
-    [ "$(instance_status "${FINANCE}")" = "waiting" ] || { print_error "The leave_running approval did not survive its parent: $(instance_row "${FINANCE}")"; exit 1; }
+    [ "$(instance_status "${FINANCE}")" = "suspended" ] || { print_error "The leave_running approval did not survive its parent: $(instance_row "${FINANCE}")"; exit 1; }
     answer "${FINANCE}" true
-    [ "$(wait_status "${FINANCE}" finished 90)" = "finished" ] || { print_error "The surviving approval did not finish: $(instance_row "${FINANCE}")"; exit 1; }
+    [ "$(wait_status "${FINANCE}" completed 90)" = "completed" ] || { print_error "The surviving approval did not finish: $(instance_row "${FINANCE}")"; exit 1; }
     print_success "\`any\` returned on the first answer; the leave_running sibling kept running ✓"
 
     print_step "Stage 5: a :deadline-ms deadline returns what finished so far..."
@@ -1006,8 +1006,8 @@ if stage_enabled 5; then
     read -r PARENT FINANCE LEGAL <<< "$(parked_parent "${TIMED_WF}" "${APPROVER_DATA}")"
     parked_or_exit "${PARENT:-}" "${FINANCE:-}" "${LEGAL:-}"
     answer "${FINANCE}" true
-    [ "$(wait_status "${FINANCE}" finished 90)" = "finished" ] || { print_error "Finance did not finish: $(instance_row "${FINANCE}")"; exit 1; }
-    [ "$(wait_status "${PARENT}" finished 120)" = "finished" ] || { print_error "The timed parent did not finish at its deadline: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(wait_status "${FINANCE}" completed 90)" = "completed" ] || { print_error "Finance did not finish: $(instance_row "${FINANCE}")"; exit 1; }
+    [ "$(wait_status "${PARENT}" completed 120)" = "completed" ] || { print_error "The timed parent did not finish at its deadline: $(instance_row "${PARENT}")"; exit 1; }
     [ "$(( $(date +%s) * 1000 ))" -ge "$(( STARTED_MS + 25000 ))" ] || { print_error "The timed parent finished before its deadline"; exit 1; }
     OUT=$(instance_output "${PARENT}")
     [ "$(echo "${OUT}" | jq -r '.result.resolution')" = "deadline" ] || { print_error "Expected resolution deadline: ${OUT}"; exit 1; }
@@ -1016,9 +1016,9 @@ if stage_enabled 5; then
     [ "$(echo "${OUT}" | jq -r '.result.remaining | join(",")')" = "${LEGAL}" ] || { print_error "Legal remains: ${OUT}"; exit 1; }
     # The deadline never cancels a child.
     sleep 3
-    [ "$(instance_status "${LEGAL}")" = "waiting" ] || { print_error "The deadline touched the remaining approval: $(instance_row "${LEGAL}")"; exit 1; }
+    [ "$(instance_status "${LEGAL}")" = "suspended" ] || { print_error "The deadline touched the remaining approval: $(instance_row "${LEGAL}")"; exit 1; }
     answer "${LEGAL}" true
-    [ "$(wait_status "${LEGAL}" finished 90)" = "finished" ] || { print_error "Legal did not finish: $(instance_row "${LEGAL}")"; exit 1; }
+    [ "$(wait_status "${LEGAL}" completed 90)" = "completed" ] || { print_error "Legal did not finish: $(instance_row "${LEGAL}")"; exit 1; }
     print_success "The deadline settled the wait with finance finished and legal remaining and still running ✓"
 
     print_step "Stage 5: a restart while parked resumes the parent..."
@@ -1028,7 +1028,7 @@ if stage_enabled 5; then
     start_server
     answer "${FINANCE}" true
     answer "${LEGAL}" true
-    [ "$(wait_status "${PARENT}" finished 180)" = "finished" ] || { print_error "The parent did not resume after the restart: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(wait_status "${PARENT}" completed 180)" = "completed" ] || { print_error "The parent did not resume after the restart: $(instance_row "${PARENT}")"; exit 1; }
     [ "$(instance_output "${PARENT}" | jq -r '.result.finished | length')" = "2" ] || { print_error "Unexpected: $(instance_output "${PARENT}")"; exit 1; }
     print_success "A parent parked across a SIGKILL restart resumed to both results ✓"
 
@@ -1037,18 +1037,18 @@ if stage_enabled 5; then
         wait (wf/wait-for-instances (:children data))' '{:result wait}')
     read -r TARGETS_WF _ <<< "$(make_workflow control-wait-targets "${TARGETS_SOURCE}")"
     RUN=$(launch "${TARGETS_WF}" '{"children": []}')
-    [ "$(wait_status "${RUN}" finished 120)" = "finished" ] || { print_error "An empty wait should settle: $(instance_row "${RUN}")"; exit 1; }
+    [ "$(wait_status "${RUN}" completed 120)" = "completed" ] || { print_error "An empty wait should settle: $(instance_row "${RUN}")"; exit 1; }
     [ "$(instance_output "${RUN}" | jq -r '.result.resolution')" = "empty" ] || { print_error "Expected resolution empty: $(instance_output "${RUN}")"; exit 1; }
     RUN=$(launch "${TARGETS_WF}" '{"children": ["no-such-run"]}')
     [ "$(wait_status "${RUN}" failed 120)" = "failed" ] || { print_error "An unknown target should fail: $(instance_row "${RUN}")"; exit 1; }
     instance_row "${RUN}" | grep -q "INSTANCE_WAIT_NOT_FOUND" || { print_error "Expected INSTANCE_WAIT_NOT_FOUND: $(instance_row "${RUN}")"; exit 1; }
     OUTSIDER=$(launch "${APPROVER_WF}")
-    [ "$(wait_status "${OUTSIDER}" waiting 90)" = "waiting" ] || { print_error "The outside approval did not park: $(instance_row "${OUTSIDER}")"; exit 1; }
+    [ "$(wait_status "${OUTSIDER}" suspended 90)" = "suspended" ] || { print_error "The outside approval did not park: $(instance_row "${OUTSIDER}")"; exit 1; }
     RUN=$(launch "${TARGETS_WF}" "$(jq -nc --arg o "${OUTSIDER}" '{children: [$o]}')")
     [ "$(wait_status "${RUN}" failed 120)" = "failed" ] || { print_error "A non-child target should fail: $(instance_row "${RUN}")"; exit 1; }
     instance_row "${RUN}" | grep -q "INSTANCE_WAIT_NOT_CHILD" || { print_error "Expected INSTANCE_WAIT_NOT_CHILD: $(instance_row "${RUN}")"; exit 1; }
     answer "${OUTSIDER}" true
-    [ "$(wait_status "${OUTSIDER}" finished 90)" = "finished" ] || { print_error "The outside approval did not finish: $(instance_row "${OUTSIDER}")"; exit 1; }
+    [ "$(wait_status "${OUTSIDER}" completed 90)" = "completed" ] || { print_error "The outside approval did not finish: $(instance_row "${OUTSIDER}")"; exit 1; }
     print_success "An empty list settles empty; unknown and non-child targets fail with INSTANCE_WAIT_* codes ✓"
 
     print_step "Stage 5: bad placements are validation errors (E028, E131, E147)..."
@@ -1173,11 +1173,11 @@ PYEOF
     [ -f "${PARENT_PACKAGE}" ] || { print_error "Image cleanup deleted the parked parent's package"; exit 1; }
     [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
         || { print_error "The upgrade approved a control version"; exit 1; }
-    [ "$(instance_status "${PARENT}")" = "waiting" ] || { print_error "The parent did not stay parked: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "The parent did not stay parked: $(instance_row "${PARENT}")"; exit 1; }
 
     answer "${FINANCE}" true
     answer "${LEGAL}" true
-    [ "$(wait_status "${PARENT}" finished 180)" = "finished" ] || { print_error "The parent did not resume after the upgrade: $(instance_row "${PARENT}")"; exit 1; }
+    [ "$(wait_status "${PARENT}" completed 180)" = "completed" ] || { print_error "The parent did not resume after the upgrade: $(instance_row "${PARENT}")"; exit 1; }
     OUT=$(instance_output "${PARENT}")
     [ "$(echo "${OUT}" | jq -r '.result.resolution + "|" + (.result.finished | length | tostring)')" = "satisfied|2" ] \
         || { print_error "Unexpected result after the upgrade: ${OUT}"; exit 1; }

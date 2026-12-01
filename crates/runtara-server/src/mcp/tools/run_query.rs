@@ -23,8 +23,7 @@ pub struct QueryRunsParams {
     /// conditions, NOT one condition. EQ, NE, GT, GTE, LT, LTE, CONTAINS,
     /// STARTS_WITH, ENDS_WITH take [path, value]; IN, NOT_IN [path,
     /// [values]]; IS_DEFINED, IS_EMPTY, IS_NOT_EMPTY [path]. A run's
-    /// status is pending, running, suspended, completed, failed or cancelled
-    /// (a run the executions API shows as finished is completed).
+    /// status is pending, running, suspended, completed, failed or cancelled.
     #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
     pub condition: Option<Value>,
     /// A path to an array in state (e.g. "state.items"): each element

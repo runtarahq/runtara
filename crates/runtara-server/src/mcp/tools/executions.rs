@@ -143,10 +143,8 @@ pub struct ExecuteWorkflowWaitParams {
 /// Whether a run in `status` is where the waiter stops: a terminal state, or,
 /// when asked, a suspended one.
 fn wait_is_over(status: &str, return_when_waiting: bool) -> bool {
-    matches!(
-        status,
-        "completed" | "failed" | "timeout" | "cancelled" | "finished" | "stopped"
-    ) || (return_when_waiting && matches!(status, "suspended" | "waiting" | "paused"))
+    matches!(status, "completed" | "failed" | "timeout" | "cancelled")
+        || (return_when_waiting && matches!(status, "suspended" | "paused"))
 }
 
 // ===== Tool Implementations =====
@@ -2406,17 +2404,10 @@ mod tests {
     /// asked to (`return_when_waiting`).
     #[test]
     fn a_waiter_stops_at_a_suspension_only_when_asked() {
-        for terminal in [
-            "completed",
-            "failed",
-            "timeout",
-            "cancelled",
-            "finished",
-            "stopped",
-        ] {
+        for terminal in ["completed", "failed", "timeout", "cancelled"] {
             assert!(super::wait_is_over(terminal, false));
         }
-        for waiting in ["suspended", "waiting", "paused"] {
+        for waiting in ["suspended", "paused"] {
             assert!(!super::wait_is_over(waiting, false));
             assert!(super::wait_is_over(waiting, true));
         }

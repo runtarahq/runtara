@@ -346,7 +346,7 @@ print_step "Case 1: valid ref → send-message reaches the Bot Connector..."
 : > "${MOCK_RECORD}"
 REF_VALID=$(mint_ref "${CONN_ID}" "${MOCK_BASE}" "${CONV_ID}")
 run_workflow "${REF_VALID}" "${CONV_ID}"
-if [ "${RUN_STATUS}" != "finished" ]; then
+if [ "${RUN_STATUS}" != "completed" ]; then
     print_error "Expected completed, got '${RUN_STATUS}'"
     echo "${RUN_RESP}" | jq -r '.data.error // .error // empty'
     tail -60 "${TEST_LOG}"; exit 1
@@ -382,7 +382,7 @@ print_step "Case 2: ref bound to a different connection → proxy fail-closes...
 : > "${MOCK_RECORD}"
 REF_FOREIGN=$(mint_ref "some-other-connection" "${MOCK_BASE}" "${CONV_ID}")
 run_workflow "${REF_FOREIGN}" "${CONV_ID}"
-if [ "${RUN_STATUS}" = "finished" ]; then
+if [ "${RUN_STATUS}" = "completed" ]; then
     print_error "Foreign-connection ref must NOT succeed"; exit 1
 fi
 if [ -s "${MOCK_RECORD}" ]; then
@@ -395,7 +395,7 @@ print_step "Case 3: ref conversation id ≠ request path → proxy fail-closes..
 : > "${MOCK_RECORD}"
 REF_OTHERCONV=$(mint_ref "${CONN_ID}" "${MOCK_BASE}" "19:DIFFERENT@thread.tacv2")
 run_workflow "${REF_OTHERCONV}" "${CONV_ID}"
-if [ "${RUN_STATUS}" = "finished" ]; then
+if [ "${RUN_STATUS}" = "completed" ]; then
     print_error "Conversation-id mismatch must NOT succeed"; exit 1
 fi
 if [ -s "${MOCK_RECORD}" ]; then

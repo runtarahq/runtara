@@ -330,7 +330,7 @@ for _ in {1..90}; do
     case "${STATUS}" in finished|failed|stopped) break ;; esac
     sleep 1
 done
-[ "${STATUS}" = "finished" ] || { print_error "The run ended ${STATUS}"; exit 1; }
+[ "${STATUS}" = "completed" ] || { print_error "The run ended ${STATUS}"; exit 1; }
 [ "$(sed -n 3p "${PROVIDER_LOG}" | jq '.stream')" = "false" ] || { print_error "A run with no conversation asked to stream: $(cat "${PROVIDER_LOG}")"; exit 1; }
 print_success "Unstreamed, as before ✓"
 
@@ -374,7 +374,7 @@ for _ in {1..90}; do
     case "${STATUS}" in finished|failed|stopped) break ;; esac
     sleep 1
 done
-[ "${STATUS}" = "finished" ] || { print_error "The run ended ${STATUS}"; exit 1; }
+[ "${STATUS}" = "completed" ] || { print_error "The run ended ${STATUS}"; exit 1; }
 OFFERED=$(tail -n 1 "${PROVIDER_LOG}" | jq -c '.tools')
 echo "  offered: ${OFFERED}"
 [ "$(echo "${OFFERED}" | jq -c '.[] | select(.name == "calculate") | .parameters.required')" = '["expression","variables"]' ] \

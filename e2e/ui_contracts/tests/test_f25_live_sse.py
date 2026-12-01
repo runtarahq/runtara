@@ -230,7 +230,7 @@ def test_f25_t1_05_decision_and_waiting_count_sse_events(ctx: TestContext) -> No
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-SSE-DEC", "amount": 90},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     # A Lisp `:action` has no assignee: the decision and its count are the team's.
@@ -529,7 +529,7 @@ def test_f25_t2_05_cross_tenant_sse_isolation(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-sse-isow-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-SSE-ISO", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
 
     # Owner's stream must still receive workflow.changed (not cleared by ro's PUT {"topics": []}).

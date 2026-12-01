@@ -869,7 +869,7 @@ def test_f15_t2_02_written_by_failing_flag(ctx: TestContext) -> None:
 
     # Recover with a successful run on the same writer workflow
     run2_id, _ = execute_workflow(ctx, ctx.client, wf_id, inputs_data={"succeed": True})
-    poll_instance_status(ctx.client, run2_id, "finished")
+    poll_instance_status(ctx.client, run2_id, "completed")
 
     ov_ok = ctx.client.get(
         ctx.client.runtime_path(f"/object-model/schemas/{schema_id}/overview")
@@ -1011,7 +1011,7 @@ def test_f16_t1_02_summary_filters_and_sorting(ctx: TestContext) -> None:
     # Run wf_b so sort=lastRun places wf_b before never-run wf_a
     update_and_compile_workflow(ctx.client, wf_b_id, build_finish_source(wf_b["name"]))
     run_id, _ = execute_workflow(ctx, ctx.client, wf_b_id)
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
     shallow = ctx.client.get(
         ctx.client.runtime_path("/workflows"),
@@ -1084,7 +1084,7 @@ def test_f16_t1_03_status_precedence_and_attention_flag(ctx: TestContext) -> Non
         name=f"{prefix}-ok",
         source=build_finish_source(f"{prefix}-ok"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     # 3. Waiting on a person
@@ -1095,7 +1095,7 @@ def test_f16_t1_03_status_precedence_and_attention_flag(ctx: TestContext) -> Non
         source=build_template_d1_choice_decision_source(f"{prefix}-wait"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-1", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
 
     # 4. Failing
@@ -1207,9 +1207,9 @@ def test_f16_t1_05_runs_today_and_last_run(ctx: TestContext) -> None:
     update_and_compile_workflow(ctx.client, wf_id, build_finish_source(wf_name))
 
     r1, _ = execute_workflow(ctx, ctx.client, wf_id)
-    poll_instance_status(ctx.client, r1, "finished")
+    poll_instance_status(ctx.client, r1, "completed")
     r2, _ = execute_workflow(ctx, ctx.client, wf_id)
-    poll_instance_status(ctx.client, r2, "finished")
+    poll_instance_status(ctx.client, r2, "completed")
 
     page = ctx.client.get(
         ctx.client.runtime_path("/workflows"),
@@ -1219,7 +1219,7 @@ def test_f16_t1_05_runs_today_and_last_run(ctx: TestContext) -> None:
     assert item["runsToday"] == 2
     assert isinstance(item["lastRun"], dict)
     assert item["lastRun"]["id"] == r2
-    assert item["lastRun"]["status"] == "finished"
+    assert item["lastRun"]["status"] == "completed"
 
 
 @test(
@@ -1329,7 +1329,7 @@ def test_f16_t2_04_status_recovery_failing_to_running(ctx: TestContext) -> None:
 
     update_and_compile_workflow(ctx.client, wf_id, build_finish_source(wf_name))
     run2, _ = execute_workflow(ctx, ctx.client, wf_id)
-    poll_instance_status(ctx.client, run2, "finished")
+    poll_instance_status(ctx.client, run2, "completed")
 
     ov_ok = ctx.client.get(ctx.client.runtime_path(f"/workflows/{wf_id}/overview")).assert_envelope_ok(200)
     assert ov_ok["workflow"]["status"] == {"tone": "ok", "text": "Running"}
@@ -1603,7 +1603,7 @@ def test_f17_t1_05_legacy_attached_http_trigger_executes(ctx: TestContext) -> No
     assert ev_body.get("workflow_id") == wf_id
     run_id = str(ev_body["instance_id"])
     ctx.add_cleanup(lambda: safe_stop_instance(ctx.client, run_id))
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
 
 @test(

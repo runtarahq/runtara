@@ -162,8 +162,8 @@ pub struct ListInstancesOptions {
     /// Filter by status — a row matches if it holds any one of these. `None`
     /// (or an empty list) leaves the status unfiltered.
     pub statuses: Option<Vec<String>>,
-    /// Filter by 7-way runtime display status (`running`, `paused`, `waiting`,
-    /// `failed`, `finished`, `stopped`, `retrying`).
+    /// Filter by 7-way runtime display status (`running`, `paused`, `suspended`,
+    /// `failed`, `completed`, `cancelled`, `retrying`).
     pub display_statuses: Option<Vec<String>>,
     /// Filter to runs whose image workflow ID (`split_part(img.name, ':', 1)`)
     /// is in this set. `Some(vec![])` matches zero instances.

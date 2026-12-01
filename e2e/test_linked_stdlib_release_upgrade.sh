@@ -161,8 +161,8 @@ wait_completed() {
     deadline=$(( $(date +%s) + seconds ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${inst}")
-        [ "${st}" = "finished" ] && return 0
-        if [ "${st}" = "failed" ] || [ "${st}" = "stopped" ]; then
+        [ "${st}" = "completed" ] && return 0
+        if [ "${st}" = "failed" ] || [ "${st}" = "cancelled" ]; then
             print_error "Instance ${inst} ended ${st}"; exit 1
         fi
         sleep 2

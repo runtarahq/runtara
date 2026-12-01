@@ -68,7 +68,7 @@ def test_f22_t1_01_queues_for_me_vs_team(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-TEAM", "amount": 300},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     get_decision_for_run(ctx.client, run_team)
 
@@ -120,7 +120,7 @@ def test_f22_t1_02_queues_omit_zero_open_and_sort(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-A1", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     get_decision_for_run(ctx.client, r_a1)
     r_a2, _ = execute_workflow(
@@ -138,7 +138,7 @@ def test_f22_t1_02_queues_omit_zero_open_and_sort(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-B1", "amount": 30},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     get_decision_for_run(ctx.client, r_b1)
 
@@ -149,7 +149,7 @@ def test_f22_t1_02_queues_omit_zero_open_and_sort(ctx: TestContext) -> None:
         name=f"wf-qc-{uid()}",
         source=build_finish_source(f"wf-qc-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     items = ctx.client.get(
@@ -180,7 +180,7 @@ def test_f22_t1_03_cross_workflow_inbox_query(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-IQ1", "amount": 100},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req1, _ = get_decision_for_run(ctx.client, r1)
 
@@ -193,7 +193,7 @@ def test_f22_t1_03_cross_workflow_inbox_query(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-IQ2", "amount": 200},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req2, _ = get_decision_for_run(ctx.client, r2)
 
@@ -228,7 +228,7 @@ def test_f22_t1_04_inbox_query_status_open_vs_all(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-ST", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req1, _ = get_decision_for_run(ctx.client, r1)
 
@@ -285,7 +285,7 @@ def test_f22_t1_05_fact_filters_and_sorting(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-50", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_low, _ = get_decision_for_run(ctx.client, r_low)
 
@@ -347,7 +347,7 @@ def test_f22_t1_06_legacy_requests_query_preserved(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-LEG", "amount": 75},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     get_decision_for_run(ctx.client, run_id)
 
@@ -426,7 +426,7 @@ def test_f22_t2_03_cross_tenant_isolation(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-ISO22", "amount": 55},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -516,7 +516,7 @@ def test_f23_t1_01_lookup_open_choice_decision(ctx: TestContext) -> None:
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-2301", "amount": 2500},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, dec = get_decision_for_run(ctx.client, run_id)
 
@@ -553,7 +553,7 @@ def test_f23_t1_02_lookup_open_form_decision(ctx: TestContext) -> None:
         source=build_template_d2_form_decision_source(f"wf-d23f-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-2302", "amount": 100},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, dec = get_decision_for_run(ctx.client, run_id)
     assert dec["id"] == req_id
@@ -578,7 +578,7 @@ def test_f23_t1_03_lookup_answered_decision_after_submit(ctx: TestContext) -> No
         source=build_template_d1_choice_decision_source(f"wf-d23a-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-2303", "amount": 100},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -622,7 +622,7 @@ def test_f23_t1_04_untriggered_warning_null_assignee_fail_timeout(ctx: TestConte
         ),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-2304", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     _, dec = get_decision_for_run(ctx.client, run_id)
     assert dec["warning"] is None
@@ -657,7 +657,7 @@ def test_f23_t2_02_cross_tenant_isolation_open_and_answered(ctx: TestContext) ->
         source=build_template_d1_choice_decision_source(f"wf-iso23-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-ISO23", "amount": 25},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -696,7 +696,7 @@ def test_f23_t2_03_readonly_key_allowed(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-ro23-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-RO23", "amount": 15},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -720,12 +720,12 @@ def test_f23_t2_04_lookup_after_run_stopped_not_open(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-st23-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-ST23", "amount": 15},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{run_id}/stop"), json_body={}).assert_status(200)
-    poll_instance_status(ctx.client, run_id, "stopped")
+    poll_instance_status(ctx.client, run_id, "cancelled")
 
     res = ctx.client.get(ctx.client.runtime_path(f"/operations/requests/{req_id}"))
     if res.status == 200:
@@ -768,7 +768,7 @@ def test_f24_t1_01_submit_choice_returns_decision_and_finishes_run(ctx: TestCont
         source=build_template_d1_choice_decision_source(f"wf-sub1-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-SUB1", "amount": 120},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -792,7 +792,7 @@ def test_f24_t1_01_submit_choice_returns_decision_and_finishes_run(ctx: TestCont
     assert dec["answered"]["label"] == "Send replacement"
     assert dec["answered"]["note"] == "Ship ASAP"
 
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
 
 @test(
@@ -810,7 +810,7 @@ def test_f24_t1_02_submit_idempotent_replay(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-idem-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-IDEM", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     op_id = str(uuid.uuid4())
@@ -845,7 +845,7 @@ def test_f24_t1_03_submit_note_boundaries_0_and_2000(ctx: TestContext) -> None:
             source=build_template_d1_choice_decision_source(f"wf-nbnd-{uid()}"),
             space_id=setup.primary_space_id,
             inputs_data={"orderId": f"ORD-{len(note_val)}", "amount": 10},
-            wait_for_status="waiting",
+            wait_for_status="suspended",
         )
         req_id, _ = get_decision_for_run(ctx.client, run_id)
         data = ctx.client.post(
@@ -877,7 +877,7 @@ def test_f24_t1_04_submit_form_decision(ctx: TestContext) -> None:
         source=build_template_d2_form_decision_source(f"wf-subf-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-FORM", "amount": 80},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
@@ -912,7 +912,7 @@ def test_f24_t1_05_submit_batch_all_answered(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-bat-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-B1", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req1, _ = get_decision_for_run(ctx.client, r1)
     r2, _ = execute_workflow(ctx, ctx.client, wf_id, inputs_data={"orderId": "ORD-B2", "amount": 20})
@@ -953,7 +953,7 @@ def test_f24_t1_06_submit_batch_mixed_outcomes(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-bmix-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-M1", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_open, _ = get_decision_for_run(ctx.client, r_open)
 
@@ -978,7 +978,7 @@ def test_f24_t1_06_submit_batch_mixed_outcomes(ctx: TestContext) -> None:
         source=build_template_d2_form_decision_source(f"wf-bmixf-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-MF", "amount": 40},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_form, _ = get_decision_for_run(ctx.client, r_form)
     missing_id = str(uuid.uuid4())
@@ -1020,7 +1020,7 @@ def test_f24_t2_01_duplicate_submit_409_input_already_answered(ctx: TestContext)
         source=build_template_d1_choice_decision_source(f"wf-dup24-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-DUP", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     path = ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/actions/{req_id}/submit")
@@ -1065,7 +1065,7 @@ def test_f24_t2_02_operation_conflict_409(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-conf24-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-CONF", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     op_id = str(uuid.uuid4())
@@ -1103,7 +1103,7 @@ def test_f24_t2_03_note_over_2000_rejected(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-nover-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-NOVER", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     long_note = "n" * 2001
@@ -1158,7 +1158,7 @@ def test_f24_t2_04_invalid_payload_and_mismatched_request_id(ctx: TestContext) -
         source=build_template_d2_form_decision_source(f"wf-badp-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-BADP", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
     path = ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/actions/{req_id}/submit")
@@ -1225,7 +1225,7 @@ def test_f24_t2_06_readonly_and_cross_tenant_isolation(ctx: TestContext) -> None
         source=build_template_d1_choice_decision_source(f"wf-iso24-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-ISO24", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 

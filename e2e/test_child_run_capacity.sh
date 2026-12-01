@@ -250,7 +250,7 @@ SPLIT_PARENT=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${SPLIT_PARENT}" ] || { print_error "split execute failed: ${RESP}"; exit 1; }
 STATUS=$(wait_for_end "${SPLIT_PARENT}")
 RESP=$(curl -sS "${API}/workflows/instances/${SPLIT_PARENT}")
-[ "${STATUS}" = "finished" ] \
+[ "${STATUS}" = "completed" ] \
     || { print_error "the split parent ended '${STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"; tail -60 "${TEST_LOG}"; exit 1; }
 REFUSED=$(refused_for_capacity "${SPLIT_PARENT}")
 [ "${REFUSED}" -ge 1 ] \

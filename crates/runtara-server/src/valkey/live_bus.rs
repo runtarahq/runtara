@@ -2171,7 +2171,7 @@ mod tests {
                 "run.changed",
                 vec!["run:r1".into()],
                 LiveBusEventPayload::RunChanged {
-                    run: dummy_run("r1", RunStatus::Finished),
+                    run: dummy_run("r1", RunStatus::Completed),
                     scope_ctx: scope,
                 },
             ),

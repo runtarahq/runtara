@@ -274,7 +274,7 @@ for i in {1..90}; do
     esac
     sleep 2
 done
-if [ "${STATUS}" != "finished" ]; then
+if [ "${STATUS}" != "completed" ]; then
     print_error "Instance did not complete (status='${STATUS}'): ${RESP}"
     tail -40 "${TEST_LOG}"
     exit 1

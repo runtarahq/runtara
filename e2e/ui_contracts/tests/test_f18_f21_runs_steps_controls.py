@@ -47,10 +47,10 @@ RUN_SUMMARY_KEYS = (
 BY_DISPLAY_STATUS_KEYS = (
     "running",
     "paused",
-    "waiting",
+    "suspended",
     "failed",
-    "finished",
-    "stopped",
+    "completed",
+    "cancelled",
     "retrying",
     "sample",
 )
@@ -75,9 +75,9 @@ def test_f18_t1_01_executions_summary_defaults_and_shape(ctx: TestContext) -> No
     update_and_compile_workflow(ctx.client, wf_id, build_finish_source(wf_name))
 
     r1, _ = execute_workflow(ctx, ctx.client, wf_id, run_label="RUN-1")
-    poll_instance_status(ctx.client, r1, "finished")
+    poll_instance_status(ctx.client, r1, "completed")
     r2, _ = execute_workflow(ctx, ctx.client, wf_id, run_label="RUN-2")
-    poll_instance_status(ctx.client, r2, "finished")
+    poll_instance_status(ctx.client, r2, "completed")
 
     res = ctx.client.get(
         ctx.client.runtime_path("/executions"),
@@ -112,7 +112,7 @@ def test_f18_t1_02_executions_show_filter(ctx: TestContext) -> None:
         name=f"wf-fin-{uid()}",
         source=build_finish_source(f"wf-fin-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     _, _, r_fail, _ = create_compile_execute_workflow(
         ctx,
@@ -129,7 +129,7 @@ def test_f18_t1_02_executions_show_filter(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-wait-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-SHOW", "amount": 25},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     _, _, r_paused, _ = create_compile_execute_workflow(
         ctx,
@@ -151,7 +151,7 @@ def test_f18_t1_02_executions_show_filter(ctx: TestContext) -> None:
         wait_for_status="running",
     )
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{r_stopped}/stop"), json_body={}).assert_status(200)
-    poll_instance_status(ctx.client, r_stopped, "stopped")
+    poll_instance_status(ctx.client, r_stopped, "cancelled")
 
     _, _, r_run, _ = create_compile_execute_workflow(
         ctx,
@@ -171,12 +171,12 @@ def test_f18_t1_02_executions_show_filter(ctx: TestContext) -> None:
         return {r["id"] for r in page["content"]}
 
     assert {r_fin, r_fail, r_wait, r_paused, r_stopped, r_run}.issubset(_ids("all"))
-    assert r_fin in _ids("finished") and r_fail not in _ids("finished")
+    assert r_fin in _ids("completed") and r_fail not in _ids("completed")
     assert r_fail in _ids("failed") and r_fin not in _ids("failed")
-    waiting_ids = _ids("waiting")
+    waiting_ids = _ids("suspended")
     assert r_wait in waiting_ids and r_paused in waiting_ids
     assert r_run in _ids("running")
-    assert r_stopped in _ids("stopped")
+    assert r_stopped in _ids("cancelled")
 
 
 @test(
@@ -194,7 +194,7 @@ def test_f18_t1_03_summary_by_display_status_matches_list(ctx: TestContext) -> N
         name=f"wf-sfin-{uid()}",
         source=build_finish_source(f"wf-sfin-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     create_compile_execute_workflow(
         ctx,
@@ -211,7 +211,7 @@ def test_f18_t1_03_summary_by_display_status_matches_list(ctx: TestContext) -> N
         source=build_template_d1_choice_decision_source(f"wf-swait-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-SUM", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
 
     list_page = ctx.client.get(
@@ -229,9 +229,9 @@ def test_f18_t1_03_summary_by_display_status_matches_list(ctx: TestContext) -> N
     for key in BY_DISPLAY_STATUS_KEYS:
         assert key in by_disp and isinstance(by_disp[key], int), f"Missing {key} in {by_disp!r}"
     assert sum(by_disp.values()) == sum_data["total"] == list_page["totalElements"]
-    assert by_disp["finished"] >= 1
+    assert by_disp["completed"] >= 1
     assert by_disp["failed"] >= 1
-    assert by_disp["waiting"] >= 1
+    assert by_disp["suspended"] >= 1
 
 
 @test(
@@ -251,7 +251,7 @@ def test_f18_t1_04_space_and_cut_parity(ctx: TestContext) -> None:
         source=build_finish_source(f"wf-in-{uid()}"),
         space_id=setup.child_space_id,
         tags=tags,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     _, _, r_out, _ = create_compile_execute_workflow(
         ctx,
@@ -260,7 +260,7 @@ def test_f18_t1_04_space_and_cut_parity(ctx: TestContext) -> None:
         source=build_finish_source(f"wf-out-{uid()}"),
         space_id=setup.other_primary_space_id,
         tags=[],
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     q_params: dict[str, Any] = {"view": "summary", "spaceId": setup.primary_space_id, "size": 200}
@@ -291,7 +291,7 @@ def test_f18_t1_05_range_yesterday_7d_custom(ctx: TestContext) -> None:
         name=f"wf-rng-{uid()}",
         source=build_finish_source(f"wf-rng-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     assert detail is not None
 
@@ -344,7 +344,7 @@ def test_f18_t1_06_search_compat_buckets_and_exact_run_id(ctx: TestContext) -> N
         source=build_finish_source(f"{prefix}-Workflow"),
         space_id=sp_id,
         run_label=f"{prefix}-Run",
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     by_prefix_res = ctx.client.get(ctx.client.runtime_path("/search"), query={"q": prefix})
@@ -374,7 +374,7 @@ def test_f18_t2_01_size_clamp_vs_legacy_executions(ctx: TestContext) -> None:
         name=f"wf-leg-{uid()}",
         source=build_finish_source(f"wf-leg-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     sum_res = ctx.client.get(
@@ -485,7 +485,7 @@ def test_f18_t2_06_cross_tenant_isolation(ctx: TestContext) -> None:
         source=build_finish_source(f"wf-tiso-{uid()}"),
         space_id=setup.primary_space_id,
         run_label=label,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     other = ctx.other_tenant_client
 
@@ -526,7 +526,7 @@ def test_f19_t1_01_run_detail_includes_inputs_by_default(ctx: TestContext) -> No
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-F19-1", "takeMain": True},
         run_label="ORD-F19-1",
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     res = ctx.client.get(ctx.client.runtime_path(f"/workflows/instances/{run_id}"))
@@ -536,7 +536,7 @@ def test_f19_t1_01_run_detail_includes_inputs_by_default(ctx: TestContext) -> No
     assert detail["id"] == run_id
     assert detail["workflowId"] == wf_id
     assert detail["spaceId"] == setup.primary_space_id
-    assert detail["status"] == "finished"
+    assert detail["status"] == "completed"
     assert detail["version"] == version
     assert isinstance(detail["durationMs"], int) and detail["durationMs"] >= 0
     assert detail["terminationType"] == "normal_completion"
@@ -562,7 +562,7 @@ def test_f19_t1_02_steps_default_ascending(ctx: TestContext) -> None:
         source=build_template_a_multistep_source(f"wf-steps-asc-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-ASC", "takeMain": True},
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     res = ctx.client.get(ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps"))
@@ -571,7 +571,7 @@ def test_f19_t1_02_steps_default_ascending(ctx: TestContext) -> None:
     steps = data["steps"]
     assert [s["number"] for s in steps] == [1, 2, 3, 4, 5]
     for step in steps[:3]:
-        assert step["status"] == "finished"
+        assert step["status"] == "completed"
         assert step["startedAt"] is not None
         assert isinstance(step["durationMs"], int) and step["durationMs"] >= 0
         assert isinstance(step["attempts"], list)
@@ -593,7 +593,7 @@ def test_f19_t1_03_steps_include_unreached_not_run(ctx: TestContext) -> None:
         source=build_template_a_multistep_source(f"wf-unreach-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-NR", "takeMain": True},
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     data = ctx.client.get(
@@ -626,7 +626,7 @@ def test_f19_t1_04_steps_explicit_sort_desc(ctx: TestContext) -> None:
         source=build_template_a_multistep_source(f"wf-desc-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-DESC", "takeMain": True},
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     res = ctx.client.get(
@@ -664,7 +664,7 @@ def test_f19_t1_05_failed_step2_detail_and_steps(ctx: TestContext) -> None:
     steps = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)["steps"]
-    assert [s["status"] for s in steps] == ["finished", "failed", "not_run"]
+    assert [s["status"] for s in steps] == ["completed", "failed", "not_run"]
     assert steps[1]["error"] is not None
     assert steps[1]["kindLabel"]
     assert "connection" in steps[1]
@@ -687,10 +687,10 @@ def test_f19_t1_06_waiting_run_detail(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-wdet-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-WAIT", "amount": 50},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     assert detail is not None
-    assert detail["status"] == "waiting"
+    assert detail["status"] == "suspended"
     assert detail["durationMs"] is None
     assert isinstance(detail["decisionId"], str) and detail["decisionId"]
     assert detail["executionPhase"] == "suspended"
@@ -744,7 +744,7 @@ def test_f19_t2_03_cross_tenant_isolation(ctx: TestContext) -> None:
         name=f"wf-iso19-{uid()}",
         source=build_finish_source(f"wf-iso19-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     other = ctx.other_tenant_client
     other.get(other.runtime_path(f"/workflows/instances/{run_id}")).assert_error_shape(
@@ -770,7 +770,7 @@ def test_f19_t2_04_readonly_key_allowed(ctx: TestContext) -> None:
         name=f"wf-ro19-{uid()}",
         source=build_finish_source(f"wf-ro19-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     r1 = ro.get(ro.runtime_path(f"/workflows/instances/{run_id}"))
@@ -796,7 +796,7 @@ def test_f19_t2_05_steps_pagination_limit_offset(ctx: TestContext) -> None:
         source=build_template_a_multistep_source(f"wf-pg19-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-PG", "takeMain": True},
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     data = ctx.client.get(
@@ -919,7 +919,7 @@ def test_f20_t1_03_stop_inflight_http_run(ctx: TestContext) -> None:
     data = res.assert_envelope_ok(200)
     assert data["outcome"] in ("applied", "requested")
 
-    detail = poll_instance_status(ctx.client, run_id, "stopped")
+    detail = poll_instance_status(ctx.client, run_id, "cancelled")
     assert detail["terminationType"] == "user_initiated"
 
 
@@ -939,7 +939,7 @@ def test_f20_t1_04_replay_completed_run(ctx: TestContext) -> None:
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-REPLAY", "takeMain": True},
         run_label="REPLAY-LBL",
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
 
     res = ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{orig_id}/replay"), json_body={})
@@ -949,7 +949,7 @@ def test_f20_t1_04_replay_completed_run(ctx: TestContext) -> None:
     assert new_id != orig_id
     assert data["workflowId"] == wf_id
 
-    new_detail = poll_instance_status(ctx.client, new_id, "finished")
+    new_detail = poll_instance_status(ctx.client, new_id, "completed")
     assert new_detail["runLabel"] == "REPLAY-LBL"
     assert new_detail["inputs"]["data"] == {"order": "ORD-REPLAY", "takeMain": True}
 
@@ -999,14 +999,14 @@ def test_f20_t1_06_stop_waiting_run_cleans_up_decision(ctx: TestContext) -> None
         source=build_template_d1_choice_decision_source(f"wf-stopw-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-STOPW", "amount": 40},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     req_id, _ = get_decision_for_run(ctx.client, run_id)
 
     stop_res = ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{run_id}/stop"), json_body={})
     stop_res.assert_live_cursor()
     assert stop_res.assert_envelope_ok(200)["outcome"] == "applied"
-    poll_instance_status(ctx.client, run_id, "stopped")
+    poll_instance_status(ctx.client, run_id, "cancelled")
 
     dec_after = ctx.client.get(ctx.client.runtime_path(f"/operations/requests/{req_id}"))
     if dec_after.status == 200:
@@ -1045,7 +1045,7 @@ def test_f20_t2_01_pause_and_stop_on_terminal_409_not_live(ctx: TestContext) -> 
         name=f"wf-term-{uid()}",
         source=build_finish_source(f"wf-term-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     for action in ("pause", "stop"):
         ctx.client.post(
@@ -1061,7 +1061,7 @@ def test_f20_t2_01_pause_and_stop_on_terminal_409_not_live(ctx: TestContext) -> 
         wait_for_status="running",
     )
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{stop_id}/stop"), json_body={}).assert_status(200)
-    poll_instance_status(ctx.client, stop_id, "stopped")
+    poll_instance_status(ctx.client, stop_id, "cancelled")
 
     for action in ("pause", "stop"):
         ctx.client.post(
@@ -1083,7 +1083,7 @@ def test_f20_t2_02_resume_non_paused_409_not_paused(ctx: TestContext) -> None:
         name=f"wf-npf-{uid()}",
         source=build_finish_source(f"wf-npf-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     _, _, r_sleep, _ = create_compile_execute_workflow(
         ctx,
@@ -1100,7 +1100,7 @@ def test_f20_t2_02_resume_non_paused_409_not_paused(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-npw-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-NP", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
 
     for rid in (r_fin, r_sleep, r_wait):
@@ -1188,7 +1188,7 @@ def test_f20_t2_06_replay_uses_latest_compiled_version(ctx: TestContext) -> None
         space_id=setup.primary_space_id,
         inputs_data={"order": "ORD-V2", "takeMain": True},
         run_label="LBL-V2",
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     assert v1 >= 1
 
@@ -1203,7 +1203,7 @@ def test_f20_t2_06_replay_uses_latest_compiled_version(ctx: TestContext) -> None
         ctx.client.runtime_path(f"/workflows/instances/{orig_id}/replay"), json_body={}
     ).assert_envelope_ok(200)
     new_id = str(rep["instanceId"])
-    detail = poll_instance_status(ctx.client, new_id, "finished")
+    detail = poll_instance_status(ctx.client, new_id, "completed")
     assert detail["version"] == v2
     assert detail["runLabel"] == "LBL-V2"
     assert detail["inputs"]["data"] == {"order": "ORD-V2", "takeMain": True}
@@ -1245,7 +1245,7 @@ def test_f21_t1_01_retry_from_step2_returns_202_retrying(ctx: TestContext) -> No
     assert data["status"] == "retrying"
     assert data["retriedFromStep"] == 2
     assert isinstance(data["retriedAt"], str) and data["retriedAt"]
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
 
 @test(
@@ -1274,7 +1274,7 @@ def test_f21_t1_02_retry_from_step2_preserves_step1_checkpoint(ctx: TestContext)
         json_body={"fromStep": 2},
     ).assert_status(202)
 
-    detail = poll_instance_status(ctx.client, run_id, "finished")
+    detail = poll_instance_status(ctx.client, run_id, "completed")
     assert detail["failedStep"] is None
     assert srv.step1_hits == 1, f"Step 1 should NOT re-execute on retry fromStep=2; hits={srv.step1_hits}"
     assert srv.step2_hits == 2
@@ -1282,7 +1282,7 @@ def test_f21_t1_02_retry_from_step2_preserves_step1_checkpoint(ctx: TestContext)
     steps = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
     ).assert_envelope_ok(200)["steps"]
-    assert [s["status"] for s in steps] == ["finished", "finished", "finished"]
+    assert [s["status"] for s in steps] == ["completed", "completed", "completed"]
 
 
 @test(
@@ -1312,7 +1312,7 @@ def test_f21_t1_03_retry_from_step1_truncates_checkpoints(ctx: TestContext) -> N
     )
     data = res.assert_envelope_ok(202)
     assert data["retriedFromStep"] == 1
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
     assert srv.step1_hits == 2
     assert srv.step2_hits == 2
 
@@ -1351,7 +1351,7 @@ def test_f21_t1_04_re_retry_after_second_failure(ctx: TestContext) -> None:
         json_body={"fromStep": 2},
     ).assert_envelope_ok(202)
     assert r2["retriedAt"] >= first_retried_at
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
     assert srv.step1_hits == 1
     assert srv.step2_hits == 3
 
@@ -1379,7 +1379,7 @@ def test_f21_t1_05_run_detail_preserves_retry_metadata(ctx: TestContext) -> None
         ctx.client.runtime_path(f"/workflows/instances/{run_id}/retry"),
         json_body={"fromStep": 2},
     ).assert_status(202)
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
     detail = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/instances/{run_id}")
@@ -1412,7 +1412,7 @@ def test_f21_t1_06_step_attempts_record_failed_and_finished(ctx: TestContext) ->
         ctx.client.runtime_path(f"/workflows/instances/{run_id}/retry"),
         json_body={"fromStep": 2},
     ).assert_status(202)
-    poll_instance_status(ctx.client, run_id, "finished")
+    poll_instance_status(ctx.client, run_id, "completed")
 
     steps = ctx.client.get(
         ctx.client.runtime_path(f"/workflows/{wf_id}/instances/{run_id}/steps")
@@ -1420,7 +1420,7 @@ def test_f21_t1_06_step_attempts_record_failed_and_finished(ctx: TestContext) ->
     attempts = steps[1]["attempts"]
     assert len(attempts) >= 2, f"Expected >= 2 attempts on retried step 2, got {attempts!r}"
     assert attempts[0]["outcome"] == "failed"
-    assert attempts[-1]["outcome"] == "finished"
+    assert attempts[-1]["outcome"] == "completed"
 
 
 @test(
@@ -1437,7 +1437,7 @@ def test_f21_t2_01_retry_non_failed_409_not_failed(ctx: TestContext) -> None:
         name=f"wf-nff-{uid()}",
         source=build_finish_source(f"wf-nff-{uid()}"),
         space_id=setup.primary_space_id,
-        wait_for_status="finished",
+        wait_for_status="completed",
     )
     _, _, r_sleep, _ = create_compile_execute_workflow(
         ctx,
@@ -1454,7 +1454,7 @@ def test_f21_t2_01_retry_non_failed_409_not_failed(ctx: TestContext) -> None:
         source=build_template_d1_choice_decision_source(f"wf-nfw-{uid()}"),
         space_id=setup.primary_space_id,
         inputs_data={"orderId": "ORD-NF", "amount": 10},
-        wait_for_status="waiting",
+        wait_for_status="suspended",
     )
     _, _, r_stop, _ = create_compile_execute_workflow(
         ctx,
@@ -1465,7 +1465,7 @@ def test_f21_t2_01_retry_non_failed_409_not_failed(ctx: TestContext) -> None:
         wait_for_status="running",
     )
     ctx.client.post(ctx.client.runtime_path(f"/workflows/instances/{r_stop}/stop"), json_body={}).assert_status(200)
-    poll_instance_status(ctx.client, r_stop, "stopped")
+    poll_instance_status(ctx.client, r_stop, "cancelled")
 
     for rid in (r_fin, r_sleep, r_wait, r_stop):
         ctx.client.post(

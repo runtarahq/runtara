@@ -241,7 +241,7 @@ echo "  image memory limit: ${LIMIT} bytes"
 MEMORY=$(curl -sS "${API}/workflows/${WF_PAD}" | jq -r '.data.memoryMb // empty')
 [ "${MEMORY}" = 128 ] || { print_error "The workflow reports memoryMb '${MEMORY}', not 128"; exit 1; }
 OUT=$(run "${WF_PAD}")
-[ "${OUT%%|*}" = "finished" ] || { print_error "Expected finished, got ${OUT}"; exit 1; }
+[ "${OUT%%|*}" = "completed" ] || { print_error "Expected finished, got ${OUT}"; exit 1; }
 print_success "Completed with 128 MiB, floor ${FLOOR} bytes recorded ✓"
 
 # ---------------------------------------------------------------------------
@@ -281,7 +281,7 @@ V=$(update_workflow "${WF_WIDE}" "$(source_of "${STEPS}")" 16)
 RESP=$(compile "${WF_WIDE}" "${V}")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "Compile with 16 MiB failed: ${RESP}"; exit 1; }
 OUT=$(run "${WF_WIDE}")
-[ "${OUT%%|*}" = "finished" ] || { print_error "Expected finished with 16 MiB, got ${OUT}"; exit 1; }
+[ "${OUT%%|*}" = "completed" ] || { print_error "Expected finished with 16 MiB, got ${OUT}"; exit 1; }
 print_success "Refused at 8 MiB with its floor named, ran at 16 MiB ✓"
 
 echo
