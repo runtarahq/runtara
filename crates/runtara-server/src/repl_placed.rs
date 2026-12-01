@@ -475,7 +475,7 @@ pub async fn eval_lisp_repl(
         .chain(
             parsed_children
                 .iter()
-                .flat_map(|c| runtara_dsl::lisp_steps::summary::collect_agent_ids(c)),
+                .flat_map(runtara_dsl::lisp_steps::summary::collect_agent_ids),
         )
         .any(|id| canonical_agent_id(&id) == CONTROL_AGENT_ID);
 
