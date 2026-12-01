@@ -39,6 +39,9 @@ fn runtime_module(components: &Path) -> Vec<u8> {
 struct Counting {
     agents: Arc<ComponentDispatcherService>,
     calls: AtomicUsize,
+    /// How many calls from now fail, and whether another attempt may fix
+    /// the failure.
+    failing: Mutex<(usize, bool)>,
 }
 
 #[async_trait::async_trait]
@@ -49,6 +52,23 @@ impl AgentCalls for Counting {
 
     async fn call(&self, call: AgentCall<'_>) -> Result<AgentEnded, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        {
+            let mut failing = self.failing.lock().unwrap();
+            if failing.0 > 0 {
+                failing.0 -= 1;
+                let transient = failing.1;
+                return Ok(AgentEnded::Failed(runtara_component_host::ErrorInfo {
+                    code: "FLAKY".into(),
+                    message: "the test made this call fail".into(),
+                    category: if transient { "transient" } else { "permanent" }.into(),
+                    severity: "error".into(),
+                    retryable: transient,
+                    retry_after_ms: None,
+                    attributes: None,
+                    details: None,
+                }));
+            }
+        }
         AgentCalls::call(self.agents.as_ref(), call).await
     }
 }
@@ -93,6 +113,7 @@ impl Harness {
             agents: Arc::new(Counting {
                 agents: dispatcher,
                 calls: AtomicUsize::new(0),
+                failing: Mutex::new((0, true)),
             }),
             runtime_module: runtime_module(&components),
             runtime,
@@ -416,5 +437,77 @@ fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
     let output = completed(harness.launch(&module, host, input(json!({}))));
     assert_eq!(output.as_array().map(Vec::len), Some(2));
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
+}
+
+const ONE_CALL: &str = r#"(ns demo.retry (:require [testkit :as tk]))
+(def config {:name "retry"})
+(defn run [data]
+  (let [echo (tk/return-input {:value "x"} OPTIONS)]
+    {:echo echo}))"#;
+
+#[test]
+fn a_call_that_fails_is_made_again_until_it_answers_or_its_retries_run_out() {
+    let harness = Harness::new();
+    let module =
+        harness.compile(&ONE_CALL.replace("OPTIONS", "{:max-retries 3 :retry-delay-ms 5}"));
+
+    // Two failures another attempt may fix, then an answer.
+    *harness.agents.failing.lock().unwrap() = (2, true);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&module, host, input(json!({}))));
+    assert!(!output["echo"].is_null(), "{output}");
+    assert_eq!(harness.agents.calls.swap(0, Ordering::SeqCst), 3);
+
+    // More failures than retries: the last failure is the call's, and names
+    // the step the call is.
+    *harness.agents.failing.lock().unwrap() = (10, true);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    match harness.launch(&module, host, input(json!({}))) {
+        InvokeExit::Failed(error) => {
+            assert_eq!(error.code, "FLAKY");
+            let details: Value = serde_json::from_str(error.details.as_deref().unwrap()).unwrap();
+            assert_eq!(details["stepId"], "echo");
+            assert_eq!(details["agentId"], "testkit");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(harness.agents.calls.swap(0, Ordering::SeqCst), 4);
+
+    // A failure no attempt can fix is not retried.
+    *harness.agents.failing.lock().unwrap() = (10, false);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert!(matches!(
+        harness.launch(&module, host, input(json!({}))),
+        InvokeExit::Failed(_)
+    ));
+    assert_eq!(harness.agents.calls.swap(0, Ordering::SeqCst), 1);
+    *harness.agents.failing.lock().unwrap() = (0, true);
+}
+
+#[test]
+fn a_retry_s_delay_parks_the_run_and_the_failed_attempt_is_not_made_again() {
+    let harness = Harness::new();
+    // No options: three retries, a second apart at first.
+    let module = harness.compile(&ONE_CALL.replace(" OPTIONS", ""));
+    *harness.agents.failing.lock().unwrap() = (1, true);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let due = match harness.launch(&module, host.clone(), input(json!({}))) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [runtara_component_host::lifecycle::WorkflowWake::At(due)] => *due,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not park on the retry's delay: {other:?}"),
+    };
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(due > now && due <= now + 1_000, "{due} from {now}");
+
+    *host.clock_offset_ms.lock().unwrap() = 1_001;
+    let output = completed(harness.launch(&module, host, input(json!({}))));
+    assert!(!output["echo"].is_null(), "{output}");
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
 }

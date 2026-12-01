@@ -1,0 +1,237 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Runtara's forms for the Runtara Lisp compiler: what a call means here
+//! when it means more than one call of an effect.
+//!
+//! The language knows a call of an effect, a loop, and a group with a
+//! handler. What Runtara builds of them is written here, as general kernel
+//! (`runtara_lisp_forms::GExpr`), and given to the compiler through
+//! `runtara_lisp_forms::Forms`.
+//!
+//! - **A call of an agent is retried.** While it fails with an error that
+//!   another attempt may fix, it is made again after a delay, up to
+//!   `:max-retries` more times. With no options a call is retried 3 times,
+//!   1 s apart at first; a rate-limited capability 5 times, from 2 s.
+//!
+//! Every attempt is a pass of a loop, so it has its own place in the run's
+//! record: a relaunch does not repeat an attempt that failed, and waits out
+//! only what is left of a delay.
+
+use runtara_dsl::agent_meta::AgentCatalog;
+use runtara_lisp::EffectName;
+use runtara_lisp::pure_expr::PureExprOp;
+use runtara_lisp_forms::{
+    Arg, EffectCall, FormCall, Forms, GBinding, GExpr, GPattern, Handler, LowerError,
+};
+use serde_json::json;
+
+use crate::lisp_module::CORE_NAMESPACE;
+
+/// How many more times a failed call is made, when its options do not say.
+pub const DEFAULT_MAX_RETRIES: i64 = 3;
+/// The delay before the first retry, when its options do not say.
+pub const DEFAULT_RETRY_DELAY_MS: i64 = 1_000;
+/// How many more times a failed call of a rate-limited capability is made.
+pub const RATE_LIMITED_MAX_RETRIES: i64 = 5;
+/// The delay before the first retry of a rate-limited capability.
+pub const RATE_LIMITED_RETRY_DELAY_MS: i64 = 2_000;
+/// No delay between attempts is longer than this.
+pub const MAX_RETRY_DELAY_MS: i64 = 60_000;
+
+/// The options the retry form acts on itself: they are not the effect's.
+const RETRY_OPTIONS: [&str; 2] = ["max-retries", "retry-delay-ms"];
+
+/// The key under which a failed attempt leaves its marker: the loop goes
+/// round again while the last attempt's value has it.
+const RETRY: &str = "__runtara_retry";
+
+/// Runtara's forms.
+pub struct RuntaraForms<'a> {
+    /// The agents, for what a capability says of itself.
+    pub catalog: &'a AgentCatalog,
+}
+
+fn local(name: &str) -> GExpr {
+    GExpr::Local {
+        name: name.to_string(),
+    }
+}
+
+fn op(op: PureExprOp, args: Vec<GExpr>) -> GExpr {
+    GExpr::Call { op, args }
+}
+
+fn lit(value: serde_json::Value) -> GExpr {
+    GExpr::Lit { value }
+}
+
+fn when(cond: GExpr, then: GExpr, otherwise: GExpr) -> GExpr {
+    GExpr::If {
+        cond: Box::new(cond),
+        then_branch: Box::new(then),
+        else_branch: Some(Box::new(otherwise)),
+    }
+}
+
+/// `(get map "key")`.
+fn field(map: &str, key: &str) -> GExpr {
+    op(PureExprOp::Get, vec![local(map), GExpr::string(key)])
+}
+
+/// An option that is a value, or `default` when the call does not give it.
+fn value_option(call: &FormCall<'_>, name: &str, default: i64) -> Result<GExpr, LowerError> {
+    match call.option(name) {
+        Some(Arg::Value(value)) => Ok(value.clone()),
+        Some(Arg::Function { .. }) => Err(LowerError::Arguments {
+            effect: call.effect.clone(),
+            what: format!("`:{name}` is a number, and was given a function"),
+            at: call.at,
+        }),
+        None => Ok(lit(json!(default))),
+    }
+}
+
+impl RuntaraForms<'_> {
+    /// A call of an agent, made again while it fails with an error another
+    /// attempt may fix.
+    ///
+    /// ```text
+    /// step
+    ///   loop [last, attempt] while attempt = 0 or last is the retry marker
+    ///     group, on error e:
+    ///       if attempt < max and e may be retried
+    ///         delay; give the retry marker
+    ///       else fail e
+    ///     body: the call
+    /// ```
+    fn retried(&self, call: &FormCall<'_>, rate_limited: bool) -> Result<GExpr, LowerError> {
+        let max = value_option(
+            call,
+            "max-retries",
+            if rate_limited {
+                RATE_LIMITED_MAX_RETRIES
+            } else {
+                DEFAULT_MAX_RETRIES
+            },
+        )?;
+        let base = value_option(
+            call,
+            "retry-delay-ms",
+            if rate_limited {
+                RATE_LIMITED_RETRY_DELAY_MS
+            } else {
+                DEFAULT_RETRY_DELAY_MS
+            },
+        )?;
+        let attempt = call.call(&RETRY_OPTIONS)?;
+        // A call that is never retried is the call.
+        if matches!(&max, GExpr::Lit { value } if value.as_i64() == Some(0)) {
+            return Ok(call.as_step(attempt));
+        }
+
+        // An error may be retried when it says so and is not permanent.
+        let may_retry = when(
+            op(
+                PureExprOp::Eq,
+                vec![field("__failure", "retryable"), lit(json!(true))],
+            ),
+            op(
+                PureExprOp::Ne,
+                vec![field("__failure", "category"), GExpr::string("permanent")],
+            ),
+            lit(json!(false)),
+        );
+        // What the error asks for when it names a wait, else the base delay
+        // doubled for every attempt already made; never more than the cap.
+        let backoff = op(
+            PureExprOp::Mul,
+            vec![
+                base,
+                op(
+                    PureExprOp::IntCast,
+                    vec![op(
+                        PureExprOp::MathPow,
+                        vec![lit(json!(2)), local("__attempt")],
+                    )],
+                ),
+            ],
+        );
+        let delay = op(
+            PureExprOp::Min,
+            vec![
+                when(
+                    op(
+                        PureExprOp::IntegerPred,
+                        vec![field("__failure", "retryAfterMs")],
+                    ),
+                    field("__failure", "retryAfterMs"),
+                    backoff,
+                ),
+                lit(json!(MAX_RETRY_DELAY_MS)),
+            ],
+        );
+        let wait = GExpr::Effect(EffectCall {
+            effect: EffectName::new(CORE_NAMESPACE, "delay"),
+            input: Box::new(GExpr::map([("durationMs", delay)])),
+            options: None,
+        });
+        let on_failure = when(
+            when(
+                op(PureExprOp::Lt, vec![local("__attempt"), max]),
+                may_retry,
+                lit(json!(false)),
+            ),
+            GExpr::Let {
+                bindings: vec![GBinding {
+                    pattern: GPattern::Wildcard,
+                    value: wait,
+                }],
+                body: Box::new(GExpr::map([(RETRY, lit(json!(true)))])),
+            },
+            op(PureExprOp::Fail, vec![local("__failure")]),
+        );
+        let marked = when(
+            op(PureExprOp::MapPred, vec![local("__last")]),
+            op(
+                PureExprOp::Contains,
+                vec![local("__last"), GExpr::string(RETRY)],
+            ),
+            lit(json!(false)),
+        );
+        Ok(call.as_step(GExpr::Loop {
+            prev: "__last".to_string(),
+            index: Some("__attempt".to_string()),
+            condition: Box::new(when(
+                op(PureExprOp::Eq, vec![local("__attempt"), lit(json!(0))]),
+                lit(json!(true)),
+                marked,
+            )),
+            limit: None,
+            // The attempt is no step of its own: the step is the call, and
+            // an error it ends with names that step.
+            body: Box::new(GExpr::Group {
+                step: None,
+                handler: Some(Handler {
+                    error: "__failure".to_string(),
+                    body: Box::new(on_failure),
+                }),
+                body: Box::new(attempt),
+            }),
+        }))
+    }
+}
+
+impl Forms for RuntaraForms<'_> {
+    fn expand(&self, call: &FormCall<'_>) -> Option<Result<GExpr, LowerError>> {
+        // An effect nobody declared is refused where it is lowered.
+        call.declared?;
+        if call.effect.namespace() == CORE_NAMESPACE {
+            return None;
+        }
+        let rate_limited = self
+            .catalog
+            .capability(call.effect.namespace(), call.effect.member())
+            .is_some_and(|capability| capability.rate_limited);
+        Some(self.retried(call, rate_limited))
+    }
+}

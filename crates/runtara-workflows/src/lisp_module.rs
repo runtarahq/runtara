@@ -15,8 +15,9 @@
 //! - **the effects** ([`effect_declarations`]): every capability of every
 //!   agent in the catalog, as `<agent>/<capability>`, and what the engine
 //!   does itself, under `runtara.core`;
-//! - **its forms**: none yet. Retries, a wait with a handler, a child
-//!   workflow and the AI agent are added as each kind is adopted.
+//! - **its forms** (`lisp_forms`): what a call means here when it is more
+//!   than one call of an effect. Retries so far; a wait with a handler, a
+//!   child workflow and the AI agent are added as each kind is adopted.
 //!
 //! Which way a workflow is compiled is chosen by [`LispLowering`]. Not yet
 //! stable: the compiler's interface is not frozen.
@@ -28,7 +29,6 @@ use runtara_lisp::{
     EffectDeclaration, EffectDeclarations, EffectImports, EffectInput, EffectName, EffectSignature,
     ImportName,
 };
-use runtara_lisp_forms::NoForms;
 
 /// The namespace of the effects the engine itself answers.
 pub const CORE_NAMESPACE: &str = "runtara.core";
@@ -216,7 +216,8 @@ pub fn compile_lisp_module(
     runtime_module: &[u8],
 ) -> Result<CompiledLispModule, CompileError> {
     let declarations = effect_declarations(catalog, true);
-    let compiled = compile_with(source, &declarations, &NoForms, runtime_module)?;
+    let forms = crate::lisp_forms::RuntaraForms { catalog };
+    let compiled = compile_with(source, &declarations, &forms, runtime_module)?;
     let description = compiled.description.to_json();
     let mut module = compiled.module;
     wasm_encoder::Section::append_to(
