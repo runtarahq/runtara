@@ -8,9 +8,11 @@
 //! include Runtara's runtime module.
 use super::*;
 use runtara_component_host::dispatcher::AgentEnded;
-use runtara_component_host::lisp_effects::{AgentCalls, RuntaraEffects};
-use runtara_component_host::lisp_module::{LispModuleExecutor, LispModuleRun, is_lisp_module};
-use runtara_component_host::{ComponentDispatcherService, EngineConfig, InvokeExit};
+use runtara_component_host::lisp_effects::{AgentCall, AgentCalls};
+use runtara_component_host::lisp_module::is_lisp_module;
+use runtara_component_host::{
+    ComponentDispatcherService, EngineConfig, InvokeExit, WorkflowExecutor, WorkflowRunSpec,
+};
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_workflows::lisp_module::{RUNTIME_MODULE_FILE, compile_lisp_module};
 use serde_json::json;
@@ -45,32 +47,15 @@ impl AgentCalls for Counting {
         self.agents.has_agent(agent)
     }
 
-    async fn call(
-        &self,
-        tenant: &str,
-        agent: &str,
-        capability: &str,
-        input: Value,
-        connection: Option<String>,
-        timeout: Duration,
-    ) -> Result<AgentEnded, String> {
+    async fn call(&self, call: AgentCall<'_>) -> Result<AgentEnded, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        AgentCalls::call(
-            self.agents.as_ref(),
-            tenant,
-            agent,
-            capability,
-            input,
-            connection,
-            timeout,
-        )
-        .await
+        AgentCalls::call(self.agents.as_ref(), call).await
     }
 }
 
 struct Harness {
     runtime: tokio::runtime::Runtime,
-    executor: LispModuleExecutor,
+    executor: WorkflowExecutor,
     agents: Arc<Counting>,
     catalog: Arc<AgentCatalog>,
     runtime_module: Vec<u8>,
@@ -94,8 +79,16 @@ impl Harness {
                 .block_on(ComponentDispatcherService::from_dir(&components))
                 .expect("the staged agents load"),
         );
+        let executor = WorkflowExecutor::new(engine).expect("the executor builds");
+        executor
+            .set_run_state_host(Arc::new(
+                runtara_component_host::run_state_host::EphemeralRunStateHost::new(
+                    Default::default(),
+                ),
+            ))
+            .expect("the run state host is set once");
         Self {
-            executor: LispModuleExecutor::new(engine),
+            executor,
             catalog: dispatcher.catalog(),
             agents: Arc::new(Counting {
                 agents: dispatcher,
@@ -118,22 +111,25 @@ impl Harness {
         host: Arc<CheckpointingRuntimeHost>,
         input: Value,
     ) -> InvokeExit {
-        let prepared = self.executor.prepare(module).expect("the module prepares");
+        let prepared = self
+            .executor
+            .prepare_lisp_module(module)
+            .expect("the module prepares");
         self.runtime
-            .block_on(self.executor.execute(
+            .block_on(self.executor.execute_lisp_module(
                 &prepared,
-                LispModuleRun {
-                    effects: Arc::new(RuntaraEffects {
-                        runtime: host.clone(),
-                        agents: self.agents.clone(),
-                        tenant_id: "lisp-module".into(),
-                        default_agent_timeout: Duration::from_secs(30),
-                    }),
-                    runtime: host,
-                    input: input.to_string().into_bytes(),
+                self.agents.clone(),
+                WorkflowRunSpec {
+                    trusted_instance: Some("lisp-module-run".into()),
+                    trusted_tenant: Some("lisp-module".into()),
+                    env: HashMap::new(),
+                    stderr: None,
                     timeout: Duration::from_secs(30),
-                    memory_max_bytes: 256 << 20,
+                    cancel: None,
+                    limits: Default::default(),
+                    runtime: Some(host),
                 },
+                input.to_string().into_bytes(),
             ))
             .exit
     }
@@ -167,16 +163,18 @@ fn a_compiled_module_calls_an_agent_through_a_plain_import() {
     ));
     let direct = harness
         .runtime
-        .block_on(AgentCalls::call(
-            harness.agents.agents.as_ref(),
-            "lisp-module",
-            "testkit",
-            "return-input",
-            json!({"value": "hello"}),
-            None,
+        .block_on(harness.agents.agents.invoke_agent(
+            &runtara_component_host::TestCapabilityRequest {
+                tenant_id: "lisp-module".into(),
+                agent_id: "testkit".into(),
+                capability_id: "return-input".into(),
+                input: json!({"value": "hello"}),
+                connection: None,
+            },
             Duration::from_secs(30),
         ))
-        .unwrap();
+        .unwrap()
+        .ended;
     let AgentEnded::Completed(direct) = direct else {
         panic!("{direct:?}")
     };
@@ -237,5 +235,186 @@ fn a_delay_suspends_the_run_and_a_relaunch_resumes_it_without_calling_again() {
         "{output}"
     );
     assert_ne!(output["before"], output["after"]);
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
+}
+
+fn input(data: Value) -> Value {
+    json!({"data": data, "variables": {}})
+}
+
+#[test]
+fn a_log_line_is_an_event_of_the_run_and_a_failure_is_the_run_s_error() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.log (:require [runtara.core :as wf]))
+(def config {:name "log"})
+(defn run [data]
+  (let [_ (wf/log :warning (str "saw " (:n data)) {:id "note" :context {:n (:n data)}})]
+    (if (> (:n data) 1)
+      (fail {:code "TOO_MANY" :message "more than one" :category "permanent"})
+      {:ok true})))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&module, host.clone(), input(json!({"n": 1})))),
+        json!({"ok": true})
+    );
+    let events = host.custom_events.lock().unwrap().clone();
+    let logs: Vec<Value> = events
+        .iter()
+        .filter(|(kind, _)| kind == "workflow_log")
+        .map(|(_, payload)| serde_json::from_slice(payload).unwrap())
+        .collect();
+    assert_eq!(logs.len(), 1, "{events:?}");
+    assert_eq!(logs[0]["level"], "warn");
+    assert_eq!(logs[0]["message"], "saw 1");
+    assert_eq!(logs[0]["step_id"], "note");
+    assert_eq!(logs[0]["context"], json!({"n": 1}));
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    match harness.launch(&module, host, input(json!({"n": 2}))) {
+        InvokeExit::Failed(error) => {
+            assert_eq!(error.code, "TOO_MANY");
+            assert_eq!(error.message, "more than one");
+            assert_eq!(error.category, "permanent");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn recorded_values_are_the_same_on_a_relaunch() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.journal (:require [runtara.core :as wf]))
+(def config {:name "journal"})
+(defn run [_]
+  (let [t (wf/now)
+        id (wf/random-uuid)
+        die (wf/rand-int 1000)
+        r (wf/rand)
+        _ (wf/delay 3600000 {:id "pause"})
+        later (wf/now)]
+    {:t t :id id :die die :r r :later later}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert!(matches!(
+        harness.launch(&module, host.clone(), input(json!({}))),
+        InvokeExit::Suspended(_)
+    ));
+    *host.clock_offset_ms.lock().unwrap() = 3_600_001;
+    let first = completed(harness.launch(&module, host.clone(), input(json!({}))));
+    assert!(first["later"].as_u64().unwrap() >= first["t"].as_u64().unwrap() + 3_600_000);
+    assert_eq!(first["id"].as_str().unwrap().len(), 36);
+    assert!((0..1000).contains(&first["die"].as_i64().unwrap()));
+    assert!((0.0..1.0).contains(&first["r"].as_f64().unwrap()));
+    // A third launch replays everything, the values after the delay too.
+    *host.clock_offset_ms.lock().unwrap() = 7_200_000;
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({})))),
+        first
+    );
+}
+
+#[test]
+fn try_loops_and_mapping_forms_run_as_compiled_code() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.control (:require [runtara.core :as wf] [testkit :as tk]))
+(def config {:name "control"})
+(defn run [data]
+  (let [caught (try
+                 (fn [] (tk/calculate {:expression "1 +" :variables {}}))
+                 (fn [err] {:code (:code err) :agent (:agentId err) :step (:stepId err)}))
+        total (loop [i 0 acc 0]
+                (if (< i 3)
+                  (let [echo (tk/return-input {:value i})]
+                    (recur (+ i 1) (+ acc 1)))
+                  acc))
+        each (mapv (fn [x] (let [echo (tk/return-input {:value x})] x)) (:items data))]
+    {:caught caught :total total :each each}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&module, host, input(json!({"items": [7, 8]}))));
+    assert_eq!(output["total"], 3);
+    assert_eq!(output["each"], json!([7, 8]));
+    assert_eq!(output["caught"]["agent"], "testkit");
+    // The step is the call inside the `try`, which has no name of its own.
+    assert!(output["caught"]["step"].is_string(), "{output}");
+    assert!(output["caught"]["code"].is_string(), "{output}");
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 6);
+}
+
+#[test]
+fn the_calls_of_parallel_bodies_overlap() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.parallel (:require [testkit :as tk]))
+(def config {:name "parallel"})
+(defn run [_]
+  (let [a (future (tk/delay-in-ms {:delay_value 400}))
+        b (future (tk/delay-in-ms {:delay_value 400}))
+        c (future (tk/delay-in-ms {:delay_value 400}))]
+    [@a @b @c]))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let started = Instant::now();
+    let output = completed(harness.launch(&module, host, input(json!({}))));
+    let elapsed = started.elapsed();
+    assert_eq!(output.as_array().map(Vec::len), Some(3), "{output}");
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 3);
+    assert!(
+        elapsed < Duration::from_millis(1_000),
+        "three 400 ms calls took {elapsed:?}: they did not overlap"
+    );
+}
+
+#[test]
+fn a_run_s_state_is_written_once_and_read_back() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.state (:require [runtara.core :as wf]))
+(def config {:name "state"})
+(defn run [data]
+  (let [before (wf/get-state)
+        _ (wf/set-state {:stage (:stage data) :n 1} {:id "mark"})
+        after (wf/get-state)]
+    {:before before :after after}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&module, host.clone(), input(json!({"stage": "done"}))));
+    assert_eq!(output["before"], json!({}));
+    assert_eq!(output["after"], json!({"stage": "done", "n": 1}));
+    // A relaunch replays the reads as they were, and writes nothing again.
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({"stage": "other"})))),
+        output
+    );
+}
+
+#[test]
+fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.pause (:require [testkit :as tk]))
+(def config {:name "pause"})
+(defn run [_]
+  (let [a (tk/return-input {:value 1})
+        b (tk/return-input {:value 2})]
+    [a b]))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    // The pause is waiting when the first call's outcome is recorded.
+    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    match harness.launch(&module, host.clone(), input(json!({}))) {
+        InvokeExit::Suspended(wakes) => assert_eq!(
+            wakes,
+            [runtara_component_host::lifecycle::WorkflowWake::OnResume]
+        ),
+        other => panic!("the run did not pause: {other:?}"),
+    }
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+    let output = completed(harness.launch(&module, host, input(json!({}))));
+    assert_eq!(output.as_array().map(Vec::len), Some(2));
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
 }

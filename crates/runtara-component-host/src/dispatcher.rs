@@ -581,6 +581,18 @@ impl ComponentDispatcherService {
         req: &TestCapabilityRequest,
         timeout: Duration,
     ) -> Result<AgentInvocation> {
+        self.invoke_agent_for(req, timeout, None).await
+    }
+
+    /// [`Self::invoke_agent`], for a run when `run` is given: the agent is
+    /// then served the workflow API as that run's launch, as an agent
+    /// composed into a workflow is, and not a standalone launch of its own.
+    pub async fn invoke_agent_for(
+        &self,
+        req: &TestCapabilityRequest,
+        timeout: Duration,
+        run: Option<&RunLaunch>,
+    ) -> Result<AgentInvocation> {
         let agent = self
             .agents
             .get(&canonical_agent_id(&req.agent_id))
@@ -620,46 +632,56 @@ impl ComponentDispatcherService {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut state = HostState::new(ctx).with_http_deadline(deadline);
         // An agent on the guest SDK reaches its connections over the
-        // workflow API: a standalone launch of the call's tenant.
-        let _launch = {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let (launches, transport) = self.workflow_api();
-            let binding = runtara_workflow_api::Binding {
-                tenant_id: req.tenant_id.clone(),
-                instance_id: String::new(),
-                launch_id: format!(
-                    "agent-test-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                ),
-                root_lease_epoch: 0,
-            };
-            launches
-                .begin_standalone_with_alarm(
-                    binding.clone(),
-                    // Unpinned, as test calls always were. Only the control
-                    // agent acts for the tenant (with no calling run).
-                    crate::api_launches::StandaloneTrust::Unpinned,
-                    if canonical_agent_id(&req.agent_id)
-                        == runtara_dsl::agent_meta::CONTROL_AGENT_ID
-                    {
-                        crate::api_launches::StandaloneControl::Tenant
-                    } else {
-                        crate::api_launches::StandaloneControl::Denied
-                    },
-                    // The call's own cleanup alarm, which its guards watch.
-                    Some(state.cleanup_alarm.clone()),
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-            let launch = TestLaunch {
-                launches: Arc::clone(launches),
-                launch_id: binding.launch_id.clone(),
-            };
+        // workflow API: its run's launch, or outside a run a standalone
+        // launch of the call's tenant.
+        let _launch = if let Some(run) = run {
+            let binding = run.binding.clone();
             state.api_hooks = crate::workflow_api::WorkflowApiHooks::for_run(
-                Some(Arc::clone(transport)),
+                Some(run.launches.transport()),
                 Some(Arc::new(move || Some(binding.clone()))),
             );
-            launch
+            None
+        } else {
+            Some({
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let (launches, transport) = self.workflow_api();
+                let binding = runtara_workflow_api::Binding {
+                    tenant_id: req.tenant_id.clone(),
+                    instance_id: String::new(),
+                    launch_id: format!(
+                        "agent-test-{}-{}",
+                        std::process::id(),
+                        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ),
+                    root_lease_epoch: 0,
+                };
+                launches
+                    .begin_standalone_with_alarm(
+                        binding.clone(),
+                        // Unpinned, as test calls always were. Only the control
+                        // agent acts for the tenant (with no calling run).
+                        crate::api_launches::StandaloneTrust::Unpinned,
+                        if canonical_agent_id(&req.agent_id)
+                            == runtara_dsl::agent_meta::CONTROL_AGENT_ID
+                        {
+                            crate::api_launches::StandaloneControl::Tenant
+                        } else {
+                            crate::api_launches::StandaloneControl::Denied
+                        },
+                        // The call's own cleanup alarm, which its guards watch.
+                        Some(state.cleanup_alarm.clone()),
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                let launch = TestLaunch {
+                    launches: Arc::clone(launches),
+                    launch_id: binding.launch_id.clone(),
+                };
+                state.api_hooks = crate::workflow_api::WorkflowApiHooks::for_run(
+                    Some(Arc::clone(transport)),
+                    Some(Arc::new(move || Some(binding.clone()))),
+                );
+                launch
+            })
         };
         state.set_limits(self.memory_max_bytes, DEFAULT_GUEST_TABLE_MAX_ELEMENTS);
         let (mut store, instance) = instantiate(&self.engine, &agent.pre, state).await?;
@@ -771,6 +793,14 @@ impl ComponentDispatcherService {
             },
         })
     }
+}
+
+/// The launch of a run an agent is called for: where it is served the
+/// workflow API, and as what.
+#[derive(Clone)]
+pub struct RunLaunch {
+    pub launches: Arc<crate::api_launches::ApiLaunches>,
+    pub binding: runtara_workflow_api::Binding,
 }
 
 /// How a call of an agent's capability ended ([`ComponentDispatcherService::invoke_agent`]).

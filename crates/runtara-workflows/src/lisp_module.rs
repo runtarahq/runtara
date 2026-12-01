@@ -109,6 +109,8 @@ const CORE: &[CoreEffect] = &[
     core("rand", &[], &[], "Journal", false),
     core("rand-int", &["n"], &["n"], "Journal", false),
     core("random-uuid", &[], &[], "Journal", false),
+    core("set-state", &["patch"], &["patch"], "SetState", false),
+    core("get-state", &[], &[], "GetState", false),
 ];
 
 fn import_of(effect: &EffectName, overlap: bool) -> EffectImports {

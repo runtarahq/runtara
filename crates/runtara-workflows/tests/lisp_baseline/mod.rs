@@ -252,12 +252,7 @@ impl runtara_component_host::lisp_effects::AgentCalls for NoAgents {
 
     async fn call(
         &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: Value,
-        _: Option<String>,
-        _: Duration,
+        _: runtara_component_host::lisp_effects::AgentCall<'_>,
     ) -> Result<runtara_component_host::dispatcher::AgentEnded, String> {
         Err("the baseline has no agents".into())
     }
@@ -268,8 +263,6 @@ fn module_reports(
     engine: &Arc<wasmtime::Engine>,
     components: &Path,
 ) -> Vec<Value> {
-    use runtara_component_host::lisp_effects::RuntaraEffects;
-    use runtara_component_host::lisp_module::{LispModuleExecutor, LispModuleRun};
     use runtara_workflows::lisp_module::{RUNTIME_MODULE_FILE, compile_lisp_module};
 
     let built = workspace_root()
@@ -280,7 +273,7 @@ fn module_reports(
         .find_map(|path| fs::read(path).ok())
         .expect("Runtara's runtime module is built");
     let catalog = runtara_dsl::agent_meta::AgentCatalog::new();
-    let executor = LispModuleExecutor::new(engine.clone());
+    let executor = WorkflowExecutor::new(engine.clone()).unwrap();
     let mut reports = Vec::new();
     for case in cases() {
         let input = serde_json::to_vec(&case.input).unwrap();
@@ -306,7 +299,7 @@ fn module_reports(
             sizes = json!({"workflow_wasm_bytes":compiled.module.len(),
                 "workflow_wasm_gzip_bytes":gzip.stdout.len(),
                 "serialized_native_bytes":module.serialize().unwrap().len()});
-            prepared = Some(executor.prepare(&compiled.module).unwrap());
+            prepared = Some(executor.prepare_lisp_module(&compiled.module).unwrap());
         }
         let prepared = prepared.unwrap();
         let mut warm = Vec::new();
@@ -320,20 +313,20 @@ fn module_reports(
         for i in 0..n + 5 {
             let (host, _rx) = wasm_performance_baseline::host();
             let start = Instant::now();
-            let result = runtime.block_on(executor.execute(
+            let result = runtime.block_on(executor.execute_lisp_module(
                 &prepared,
-                LispModuleRun {
-                    effects: Arc::new(RuntaraEffects {
-                        runtime: host.clone(),
-                        agents: Arc::new(NoAgents),
-                        tenant_id: "baseline".into(),
-                        default_agent_timeout: Duration::from_secs(30),
-                    }),
-                    runtime: host.clone(),
-                    input: input.clone(),
+                Arc::new(NoAgents),
+                WorkflowRunSpec {
+                    trusted_instance: None,
+                    trusted_tenant: None,
+                    env: HashMap::new(),
+                    stderr: None,
                     timeout: Duration::from_secs(60),
-                    memory_max_bytes: 1 << 30,
+                    cancel: None,
+                    limits: Default::default(),
+                    runtime: Some(host.clone()),
                 },
+                input.clone(),
             ));
             let elapsed = micros(start);
             assert!(

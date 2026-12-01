@@ -11,8 +11,8 @@
 //!   function that starts each, with `wait` and `take`.
 //!
 //! This module satisfies those imports. A checkpoint is the run's
-//! ([`RuntimeHost`]); an effect is answered by an [`EffectHost`], which is
-//! where an agent call, a delay or a wait becomes the host's own calls. The
+//! and an effect is answered by a [`ModuleHost`], which is where an agent
+//! call, a delay or a wait becomes the host's own calls. The
 //! module is told nothing else: it has no WASI, no network and no clock but
 //! the effect declared as one.
 //!
@@ -30,7 +30,6 @@ use serde_json::{Value, json};
 use wasmtime::{Caller, Engine, Extern, Linker, Memory, Module, Store};
 
 use crate::lifecycle::{SignalWait, WorkflowErrorInfo, WorkflowWake};
-use crate::runtime_host::RuntimeHost;
 use crate::workflow::{InvokeExit, InvokeRunResult};
 
 /// The runner's own errors are wasmtime's, which its imports must give.
@@ -231,10 +230,41 @@ pub enum EffectAnswer {
     NotYet(Vec<WorkflowWake>),
 }
 
-/// What answers a workflow's effects.
+/// What a compiled workflow is given by its host: its effects answered, its
+/// checkpoints kept, its steps reported.
 #[async_trait::async_trait]
-pub trait EffectHost: Send + Sync {
+pub trait ModuleHost: Send + Sync {
+    /// Answer a call of an effect.
     async fn call(&self, call: EffectCall) -> EffectAnswer;
+
+    /// A recorded outcome of the run, by the key the module's plug chose.
+    async fn checkpoint_get(&self, key: &str) -> Result<Option<Vec<u8>>, String>;
+
+    /// Record an outcome of the run. A key is written once.
+    async fn checkpoint_put(&self, key: &str, value: Vec<u8>) -> Result<(), String>;
+
+    /// A step started, finished, failed or was replayed.
+    async fn step_event(&self, event: StepEvent) -> Result<(), String>;
+}
+
+/// What the module's plug says of a step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepEvent {
+    pub what: StepEventKind,
+    pub step: ModuleStep,
+    /// The iteration of every loop around the step, outermost first.
+    pub path: Vec<u32>,
+    /// What the step gave, when it ended: its value, or its error.
+    pub outcome: Option<Value>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepEventKind {
+    Started,
+    /// Not run in this launch: its recorded outcome was used.
+    Replayed,
+    Finished,
+    Failed,
 }
 
 /// How a wake crosses the module, which only carries it: the run gives it
@@ -318,8 +348,7 @@ fn error_info(error: &Value) -> WorkflowErrorInfo {
 
 /// What a run's store holds.
 struct RunState {
-    runtime: Arc<dyn RuntimeHost>,
-    effects: Arc<dyn EffectHost>,
+    host: Arc<dyn ModuleHost>,
     description: Arc<ModuleDescription>,
     /// Calls that were started and not yet taken, by ticket.
     started: HashMap<u32, Started>,
@@ -328,7 +357,6 @@ struct RunState {
     /// The import traps, and this is the reason reported.
     fault: Option<String>,
     limits: wasmtime::StoreLimits,
-    debug: bool,
 }
 
 enum Started {
@@ -429,42 +457,36 @@ fn fault<T>(caller: &mut Caller<'_, RunState>, error: impl std::fmt::Display) ->
     Err(wasmtime::format_err!("{reason}"))
 }
 
-/// A step event of the plug's, as the run's host records step events: only
-/// in debug mode.
-async fn step_event(state: &RunState, event: &[u8]) -> std::result::Result<(), String> {
-    if !state.debug {
-        return Ok(());
-    }
+/// A step event as the plug wrote it.
+fn step_event(
+    description: &ModuleDescription,
+    event: &[u8],
+) -> std::result::Result<StepEvent, String> {
     let event: Value = serde_json::from_slice(event).map_err(|e| e.to_string())?;
-    let now = state.runtime.now_ms()?;
-    let path: Vec<u64> = event["path"]
-        .as_array()
-        .map(|p| p.iter().filter_map(Value::as_u64).collect())
-        .unwrap_or_default();
-    let mut payload = json!({
-        "step_id": event["stepId"],
-        "step_name": event["stepName"],
-        "step_type": event["stepType"],
-        "loop_indices": path,
-        "timestamp_ms": now,
-    });
-    let kind = match event["event"].as_str() {
-        Some("started") => "step_debug_start",
-        Some("replayed") => return Ok(()),
-        Some("finished") => {
-            payload["outputs"] = event["outcome"].clone();
-            "step_debug_end"
-        }
-        Some("failed") => {
-            payload["outputs"] = json!({"_error": true, "error": event["outcome"]});
-            "step_debug_end"
-        }
-        other => return Err(format!("a step event of the kind {other:?}")),
-    };
-    state
-        .runtime
-        .custom_event(kind.to_string(), payload.to_string().into_bytes())
-        .await
+    let step = event["group"]
+        .as_u64()
+        .and_then(|group| description.steps.get(group as usize))
+        .cloned()
+        .ok_or_else(|| format!("a step event names no step: {event}"))?;
+    Ok(StepEvent {
+        what: match event["event"].as_str() {
+            Some("started") => StepEventKind::Started,
+            Some("replayed") => StepEventKind::Replayed,
+            Some("finished") => StepEventKind::Finished,
+            Some("failed") => StepEventKind::Failed,
+            other => return Err(format!("a step event of the kind {other:?}")),
+        },
+        step,
+        path: event["path"]
+            .as_array()
+            .map(|path| {
+                path.iter()
+                    .filter_map(|index| index.as_u64().map(|index| index as u32))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        outcome: event.get("outcome").cloned(),
+    })
 }
 
 fn link(linker: &mut Linker<RunState>, description: &ModuleDescription) -> WResult<()> {
@@ -479,8 +501,8 @@ fn link(linker: &mut Linker<RunState>, description: &ModuleDescription) -> WResu
                         Box::new(async move {
                             let key = String::from_utf8_lossy(&read(&mut caller, key, key_len)?)
                                 .into_owned();
-                            let runtime = Arc::clone(&caller.data().runtime);
-                            match runtime.get_checkpoint(key).await {
+                            let host = Arc::clone(&caller.data().host);
+                            match host.checkpoint_get(&key).await {
                                 Ok(Some(value)) => {
                                     give(&mut caller, &value, out).await?;
                                     Ok(1)
@@ -502,9 +524,9 @@ fn link(linker: &mut Linker<RunState>, description: &ModuleDescription) -> WResu
                             let key = String::from_utf8_lossy(&read(&mut caller, key, key_len)?)
                                 .into_owned();
                             let value = read(&mut caller, value, value_len)?;
-                            let runtime = Arc::clone(&caller.data().runtime);
-                            match runtime.checkpoint(key, value).await {
-                                Ok(_) => Ok(()),
+                            let host = Arc::clone(&caller.data().host);
+                            match host.checkpoint_put(&key, value).await {
+                                Ok(()) => Ok(()),
                                 Err(error) => fault(&mut caller, error),
                             }
                         })
@@ -518,7 +540,12 @@ fn link(linker: &mut Linker<RunState>, description: &ModuleDescription) -> WResu
                     |mut caller: Caller<'_, RunState>, (event, event_len): (i32, i32)| {
                         Box::new(async move {
                             let event = read(&mut caller, event, event_len)?;
-                            match step_event(caller.data(), &event).await {
+                            let host = Arc::clone(&caller.data().host);
+                            let reported = match step_event(&caller.data().description, &event) {
+                                Ok(event) => host.step_event(event).await,
+                                Err(error) => Err(error),
+                            };
+                            match reported {
                                 Ok(()) => Ok(()),
                                 Err(error) => fault(&mut caller, error),
                             }
@@ -554,7 +581,7 @@ fn link(linker: &mut Linker<RunState>, description: &ModuleDescription) -> WResu
                                 &effect,
                                 (site, path, path_len, args, args_len, expiry),
                             )?;
-                            let effects = Arc::clone(&caller.data().effects);
+                            let effects = Arc::clone(&caller.data().host);
                             let answer = effects.call(call).await;
                             answered(&mut caller, answer, out).await
                         })
@@ -582,7 +609,7 @@ fn link(linker: &mut Linker<RunState>, description: &ModuleDescription) -> WResu
                             &effect,
                             (site, path, path_len, args, args_len, expiry),
                         )?;
-                        let effects = Arc::clone(&caller.data().effects);
+                        let effects = Arc::clone(&caller.data().host);
                         let task = tokio::spawn(async move { effects.call(call).await });
                         let state = caller.data_mut();
                         state.next_ticket += 1;
@@ -662,8 +689,7 @@ impl PreparedLispModule {
 
 /// What one run is given.
 pub struct LispModuleRun {
-    pub runtime: Arc<dyn RuntimeHost>,
-    pub effects: Arc<dyn EffectHost>,
+    pub host: Arc<dyn ModuleHost>,
     /// The run's input: `{"data": ..., "variables": ...}`.
     pub input: Vec<u8>,
     pub timeout: Duration,
@@ -726,12 +752,10 @@ impl LispModuleExecutor {
     ) -> WResult<InvokeExit> {
         let mut linker: Linker<RunState> = Linker::new(&self.engine);
         link(&mut linker, &prepared.description)?;
-        let debug = run.runtime.debug_mode_enabled().unwrap_or(false);
         let mut store = Store::new(
             &self.engine,
             RunState {
-                runtime: run.runtime,
-                effects: run.effects,
+                host: run.host,
                 description: Arc::clone(&prepared.description),
                 started: HashMap::new(),
                 next_ticket: 0,
@@ -739,7 +763,6 @@ impl LispModuleExecutor {
                 limits: wasmtime::StoreLimitsBuilder::new()
                     .memory_size(run.memory_max_bytes)
                     .build(),
-                debug,
             },
         );
         store.limiter(|state| &mut state.limits);

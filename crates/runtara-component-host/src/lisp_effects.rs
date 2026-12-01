@@ -1,7 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! What answers the effects of a workflow compiled by the Runtara Lisp
-//! compiler ([`crate::lisp_module`]).
+//! Runtara's host for a workflow compiled by the Runtara Lisp compiler
+//! ([`crate::lisp_module`]): its effects answered, its checkpoints kept and
+//! its steps reported, by the services every run is served.
 //!
 //! The compiled workflow knows an effect only as an import it calls with the
 //! effect's inputs and the call's options. Everything else a call needs is
@@ -9,12 +10,17 @@
 //! in the options, bounding the call by its time limit, keeping what a delay
 //! must remember across launches.
 //!
+//! The services are the workflow API's own ([`WorkflowApiBackend`]), reached
+//! in this process with the run's binding. A component workflow reaches the
+//! same ones over `runtara:api`; nothing here is a second implementation of
+//! a checkpoint, a signal or the run's state.
+//!
 //! Two kinds of effect:
 //!
 //! - **`runtara.core/<member>`**: what the engine itself does for a workflow
-//!   (a delay, a log line, the clock, a random value).
+//!   (a delay, a log line, the clock, a random value, the run's state).
 //! - **`<agent>/<capability>`**: a capability of an agent, called in a store
-//!   of its own ([`AgentCalls`]).
+//!   of its own ([`AgentCalls`]) and served the workflow API as this run.
 //!
 //! An effect's answer is recorded by the module's durable plug, so on a
 //! relaunch a call that was answered is not asked again. A call that was not
@@ -22,14 +28,16 @@
 //! that is what [`EffectCall::key`] is for.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use runtara_workflow_api::server::WorkflowApiBackend;
+use runtara_workflow_api::{Binding, Event};
 use serde_json::{Value, json};
 
-use crate::dispatcher::{AgentEnded, ComponentDispatcherService, ResolvedConnection};
+use crate::dispatcher::{AgentEnded, ComponentDispatcherService, ResolvedConnection, RunLaunch};
 use crate::lifecycle::WorkflowWake;
-use crate::lisp_module::{EffectAnswer, EffectCall, EffectHost};
-use crate::runtime_host::RuntimeHost;
+use crate::lisp_module::{EffectAnswer, EffectCall, ModuleHost, StepEvent, StepEventKind};
 use crate::{ErrorInfo, TestCapabilityRequest};
 
 /// The namespace of the effects the engine itself answers.
@@ -39,21 +47,25 @@ pub const CORE_NAMESPACE: &str = "runtara.core";
 /// suspends the run until it is due.
 pub const IN_LAUNCH_DELAY_MS: u64 = 1_000;
 
-/// Calls an agent's capability for a workflow.
+/// Calls an agent's capability for a workflow's run.
 #[async_trait::async_trait]
 pub trait AgentCalls: Send + Sync {
     /// Whether `agent` is an agent this host has.
     fn has_agent(&self, agent: &str) -> bool;
 
-    async fn call(
-        &self,
-        tenant: &str,
-        agent: &str,
-        capability: &str,
-        input: Value,
-        connection: Option<String>,
-        timeout: Duration,
-    ) -> Result<AgentEnded, String>;
+    async fn call(&self, call: AgentCall<'_>) -> Result<AgentEnded, String>;
+}
+
+/// One call of an agent's capability.
+pub struct AgentCall<'a> {
+    /// The run the call is made for.
+    pub run: &'a RunLaunch,
+    pub agent: &'a str,
+    pub capability: &'a str,
+    pub input: Value,
+    /// The id of the connection the call uses.
+    pub connection: Option<String>,
+    pub timeout: Duration,
 }
 
 #[async_trait::async_trait]
@@ -62,23 +74,15 @@ impl AgentCalls for ComponentDispatcherService {
         ComponentDispatcherService::has_agent(self, agent)
     }
 
-    async fn call(
-        &self,
-        tenant: &str,
-        agent: &str,
-        capability: &str,
-        input: Value,
-        connection: Option<String>,
-        timeout: Duration,
-    ) -> Result<AgentEnded, String> {
+    async fn call(&self, call: AgentCall<'_>) -> Result<AgentEnded, String> {
         let request = TestCapabilityRequest {
-            tenant_id: tenant.to_string(),
-            agent_id: agent.to_string(),
-            capability_id: capability.to_string(),
-            input,
+            tenant_id: call.run.binding.tenant_id.clone(),
+            agent_id: call.agent.to_string(),
+            capability_id: call.capability.to_string(),
+            input: call.input,
             // An agent is given a connection's id and nothing of it: the
             // host's outbound service resolves it for the tenant.
-            connection: connection.map(|connection_id| ResolvedConnection {
+            connection: call.connection.map(|connection_id| ResolvedConnection {
                 connection_id,
                 integration_id: String::new(),
                 connection_subtype: None,
@@ -86,20 +90,24 @@ impl AgentCalls for ComponentDispatcherService {
                 rate_limit_config: None,
             }),
         };
-        self.invoke_agent(&request, timeout)
+        self.invoke_agent_for(&request, call.timeout, Some(call.run))
             .await
             .map(|invocation| invocation.ended)
             .map_err(|error| format!("{error:#}"))
     }
 }
 
-/// Runtara's answers to a workflow's effects, for one run.
-pub struct RuntaraEffects {
-    pub runtime: Arc<dyn RuntimeHost>,
-    pub agents: Arc<dyn AgentCalls>,
-    pub tenant_id: String,
+/// Runtara's host for one run of a compiled workflow.
+pub struct RuntaraModuleHost {
+    api: Arc<dyn WorkflowApiBackend>,
+    run: RunLaunch,
+    agents: Arc<dyn AgentCalls>,
     /// How long an agent call has when its options name no time limit.
-    pub default_agent_timeout: Duration,
+    default_agent_timeout: Duration,
+    /// Whether the run's steps are reported.
+    debug: bool,
+    /// A pause or a cancel was acted on: the run is to stop at its next call.
+    stopping: AtomicBool,
 }
 
 /// An error as a workflow sees one.
@@ -142,18 +150,46 @@ fn agent_error(info: ErrorInfo, agent: &str, capability: &str) -> Value {
 }
 
 /// Random bits from the host's source: a version 4 UUID has 122 of them, and
-/// its six fixed bits are shifted or reduced away by both uses.
+/// mixing its halves leaves none of its six fixed bits in place.
 fn random_bits() -> u128 {
     let bits = uuid::Uuid::new_v4().as_u128();
-    // Drop the version and variant nibbles' fixed bits by mixing the halves.
     bits ^ bits.rotate_left(64)
 }
 
-impl RuntaraEffects {
-    fn now(&self) -> Result<u64, EffectAnswer> {
-        self.runtime
-            .now_ms()
+impl RuntaraModuleHost {
+    /// The host of a run served the workflow API as `run`.
+    pub fn new(run: RunLaunch, agents: Arc<dyn AgentCalls>, debug: bool) -> Self {
+        Self {
+            api: run.launches.backend(),
+            run,
+            agents,
+            default_agent_timeout: Duration::from_millis(runtara_dsl::DEFAULT_STEP_TIMEOUT_MS),
+            debug,
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    fn binding(&self) -> &Binding {
+        &self.run.binding
+    }
+
+    async fn now(&self) -> Result<u64, EffectAnswer> {
+        self.api
+            .now_ms(self.binding())
+            .await
             .map_err(|error| host_failure("the clock could not be read", error))
+    }
+
+    /// The canonical key of a state step: what the state service takes as
+    /// the identity of a write, the same on every replay of the same pass.
+    fn state_key(&self, kind: &str, call: &EffectCall) -> String {
+        let step = call
+            .step
+            .as_ref()
+            .map(|step| step.step_id.as_str())
+            .unwrap_or("state");
+        let tuple = json!([kind, "", [], call.path, [[], step]]);
+        format!("{}{tuple}", crate::run_state_host::DURABLE_KEY_V2_PREFIX)
     }
 
     /// `(wf/delay ms)`: nothing, once `ms` have passed since the call was
@@ -170,12 +206,12 @@ impl RuntaraEffects {
                 "permanent",
             );
         };
-        let now = match self.now() {
+        let now = match self.now().await {
             Ok(now) => now,
             Err(answer) => return answer,
         };
         let key = call.key("delay");
-        let due = match self.runtime.get_checkpoint(key.clone()).await {
+        let due = match self.api.get_checkpoint(self.binding(), &key).await {
             Ok(Some(bytes)) => match serde_json::from_slice::<u64>(&bytes) {
                 Ok(due) => due,
                 Err(error) => return host_failure("a delay's record is unreadable", error),
@@ -184,8 +220,7 @@ impl RuntaraEffects {
                 let due = now.saturating_add(ms);
                 if ms >= IN_LAUNCH_DELAY_MS
                     && let Err(error) = self
-                        .runtime
-                        .checkpoint(key, due.to_string().into_bytes())
+                        .checkpoint_put(&key, due.to_string().into_bytes())
                         .await
                 {
                     return host_failure("a delay could not be recorded", error);
@@ -199,16 +234,28 @@ impl RuntaraEffects {
             return EffectAnswer::Value(Value::Null);
         }
         if left < IN_LAUNCH_DELAY_MS {
-            if !self.runtime.virtual_sleep(left) {
-                let _waiting = self.runtime.in_process_wait();
-                tokio::time::sleep(Duration::from_millis(left)).await;
-            }
-            return EffectAnswer::Value(Value::Null);
+            return match self.api.sleep(self.binding(), left).await {
+                Ok(()) => EffectAnswer::Value(Value::Null),
+                Err(error) => host_failure("a delay could not be waited out", error),
+            };
         }
         EffectAnswer::NotYet(vec![WorkflowWake::At(due)])
     }
 
-    /// `(wf/log level message context?)`: a log event of the run's.
+    async fn event(&self, kind: &str, payload: Value) -> Result<(), String> {
+        self.api
+            .append_events(
+                self.binding(),
+                vec![Event {
+                    kind: kind.to_string(),
+                    payload,
+                }],
+            )
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// `(wf/log level message {:context ...})`: a log event of the run's.
     async fn log(&self, call: &EffectCall) -> EffectAnswer {
         let level = match call.input["level"].as_str() {
             // The host's levels are those of its log, where a warning is `warn`.
@@ -216,7 +263,7 @@ impl RuntaraEffects {
             Some(level) => level,
             None => "info",
         };
-        let now = match self.now() {
+        let now = match self.now().await {
             Ok(now) => now,
             Err(answer) => return answer,
         };
@@ -234,11 +281,7 @@ impl RuntaraEffects {
             "loop_indices": call.path,
             "timestamp_ms": now,
         });
-        match self
-            .runtime
-            .custom_event("workflow_log".into(), payload.to_string().into_bytes())
-            .await
-        {
+        match self.event("workflow_log", payload).await {
             Ok(()) => EffectAnswer::Value(Value::Null),
             Err(error) => host_failure("a log line could not be recorded", error),
         }
@@ -246,9 +289,9 @@ impl RuntaraEffects {
 
     /// A value that differs between runs and is the same on every replay of
     /// one: the module's plug records it.
-    fn recorded_value(&self, member: &str, call: &EffectCall) -> EffectAnswer {
+    async fn recorded_value(&self, member: &str, call: &EffectCall) -> EffectAnswer {
         match member {
-            "now" => match self.now() {
+            "now" => match self.now().await {
                 Ok(now) => EffectAnswer::Value(json!(now)),
                 Err(answer) => answer,
             },
@@ -257,7 +300,7 @@ impl RuntaraEffects {
                 EffectAnswer::Value(json!((random_bits() >> 75) as f64 / (1_u64 << 53) as f64))
             }
             "rand-int" => match call.input["n"].as_i64().filter(|n| *n > 0) {
-                // 122 random bits over a bound of at most 63: no bias to speak of.
+                // 128 random bits over a bound of at most 63: no bias to speak of.
                 Some(n) => EffectAnswer::Value(json!((random_bits() % n as u128) as i64)),
                 None => error(
                     "RAND_INT_INVALID_BOUND",
@@ -272,11 +315,52 @@ impl RuntaraEffects {
         }
     }
 
+    /// `(wf/set-state patch)`: merge `patch` into the run's state, once.
+    async fn set_state(&self, call: &EffectCall) -> EffectAnswer {
+        let Value::Object(patch) = &call.input["patch"] else {
+            return error(
+                "STATE_INVALID_PATCH",
+                format!(
+                    "a state patch is a map, and was given {}",
+                    call.input["patch"]
+                ),
+                "permanent",
+            );
+        };
+        match self
+            .api
+            .set_state(
+                self.binding(),
+                &self.state_key("state", call),
+                patch.clone(),
+            )
+            .await
+        {
+            Ok(()) => EffectAnswer::Value(Value::Null),
+            Err(refused) => error("STATE_WRITE_REFUSED", refused.to_string(), "permanent"),
+        }
+    }
+
+    /// `(wf/get-state)`: the run's state as it is now. The plug records it,
+    /// so a replay reads what the first pass read.
+    async fn get_state(&self, call: &EffectCall) -> EffectAnswer {
+        match self
+            .api
+            .get_state(self.binding(), &self.state_key("state-read", call))
+            .await
+        {
+            Ok(state) => EffectAnswer::Value(Value::Object(state)),
+            Err(refused) => error("STATE_READ_REFUSED", refused.to_string(), "permanent"),
+        }
+    }
+
     async fn core(&self, member: &str, call: &EffectCall) -> EffectAnswer {
         match member {
             "delay" => self.delay(call).await,
             "log" => self.log(call).await,
-            "now" | "rand" | "rand-int" | "random-uuid" => self.recorded_value(member, call),
+            "now" | "rand" | "rand-int" | "random-uuid" => self.recorded_value(member, call).await,
+            "set-state" => self.set_state(call).await,
+            "get-state" => self.get_state(call).await,
             other => error(
                 "EFFECT_NOT_SUPPORTED",
                 format!("`{CORE_NAMESPACE}/{other}` is not answered by this host yet"),
@@ -293,16 +377,16 @@ impl RuntaraEffects {
                 "permanent",
             );
         }
-        let now = match self.now() {
-            Ok(now) => now,
-            Err(answer) => return answer,
-        };
         // The sooner of the call's own limit and the deadline it is under.
         let mut timeout = call.options["timeout-ms"]
             .as_u64()
             .map(Duration::from_millis)
             .unwrap_or(self.default_agent_timeout);
         if let Some(expiry) = call.expiry {
+            let now = match self.now().await {
+                Ok(now) => now,
+                Err(answer) => return answer,
+            };
             let left = Duration::from_millis((expiry.max(0) as u64).saturating_sub(now));
             if left.is_zero() {
                 return error(
@@ -313,17 +397,16 @@ impl RuntaraEffects {
             }
             timeout = timeout.min(left);
         }
-        let connection = call.options["connection"].as_str().map(str::to_string);
         let ended = self
             .agents
-            .call(
-                &self.tenant_id,
+            .call(AgentCall {
+                run: &self.run,
                 agent,
                 capability,
-                call.input.clone(),
-                connection,
+                input: call.input.clone(),
+                connection: call.options["connection"].as_str().map(str::to_string),
                 timeout,
-            )
+            })
             .await;
         match ended {
             Ok(AgentEnded::Completed(bytes)) => match serde_json::from_slice(&bytes) {
@@ -361,8 +444,13 @@ impl RuntaraEffects {
 }
 
 #[async_trait::async_trait]
-impl EffectHost for RuntaraEffects {
+impl ModuleHost for RuntaraModuleHost {
     async fn call(&self, call: EffectCall) -> EffectAnswer {
+        // A pause or a cancel that was acted on stops the run here: it
+        // suspends, to be launched again on resume.
+        if self.stopping.load(Ordering::SeqCst) {
+            return EffectAnswer::NotYet(vec![WorkflowWake::OnResume]);
+        }
         let Some((namespace, member)) = call.effect.split_once('/') else {
             return error(
                 "EFFECT_NOT_SUPPORTED",
@@ -375,5 +463,62 @@ impl EffectHost for RuntaraEffects {
         } else {
             self.agent(namespace, member, &call).await
         }
+    }
+
+    async fn checkpoint_get(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        self.api
+            .get_checkpoint(self.binding(), key)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn checkpoint_put(&self, key: &str, value: Vec<u8>) -> Result<(), String> {
+        let written = self
+            .api
+            .put_checkpoint(self.binding(), key, value)
+            .await
+            .map_err(|error| error.to_string())?;
+        // A pause or a cancel waiting for the run is seen where it writes.
+        if let Some(signal) = written.pending_signal
+            && self
+                .api
+                .ack_lifecycle_signal(self.binding(), &signal.command_id, &signal.signal_type)
+                .await
+                .map_err(|error| error.to_string())?
+        {
+            self.stopping.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    async fn step_event(&self, event: StepEvent) -> Result<(), String> {
+        if !self.debug {
+            return Ok(());
+        }
+        let now = self
+            .api
+            .now_ms(self.binding())
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut payload = json!({
+            "step_id": event.step.step_id,
+            "step_name": event.step.name,
+            "step_type": event.step.kind,
+            "loop_indices": event.path,
+            "timestamp_ms": now,
+        });
+        let kind = match event.what {
+            StepEventKind::Started => "step_debug_start",
+            StepEventKind::Replayed => return Ok(()),
+            StepEventKind::Finished => {
+                payload["outputs"] = event.outcome.unwrap_or(Value::Null);
+                "step_debug_end"
+            }
+            StepEventKind::Failed => {
+                payload["outputs"] = json!({"_error": true, "error": event.outcome});
+                "step_debug_end"
+            }
+        };
+        self.event(kind, payload).await
     }
 }

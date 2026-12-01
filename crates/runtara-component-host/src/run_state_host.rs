@@ -141,7 +141,7 @@ impl RunStateHost for EphemeralRunStateHost {
 }
 
 /// Prefix of a canonical v2 durable key.
-const DURABLE_KEY_V2_PREFIX: &str = "runtara:v2:";
+pub(crate) const DURABLE_KEY_V2_PREFIX: &str = "runtara:v2:";
 
 /// Key kind of a SetState step.
 pub const STATE_KEY_KIND: &str = "state";
