@@ -321,6 +321,8 @@ impl WorkflowService {
         path: Option<String>,
         space_id: Option<String>,
         tags: Vec<String>,
+        lisp_source: Option<String>,
+        layout_sidecar: Option<Value>,
     ) -> Result<WorkflowDto, ServiceError> {
         validate_memory_mb(memory_mb)?;
 
@@ -373,6 +375,19 @@ impl WorkflowService {
         // Generate new workflow ID
         let workflow_id = Uuid::new_v4().to_string();
 
+        // Source for the first version passes the gate an update's does, before anything is
+        // written: a refused source creates no workflow.
+        let first_source = match lisp_source {
+            Some(source) => {
+                let source = normalize_lisp_source(&source);
+                let validated = self
+                    .validate_lisp_source(tenant_id, &workflow_id, &source, layout_sidecar.as_ref())
+                    .await?;
+                Some((source, validated))
+            }
+            None => None,
+        };
+
         // Resolve the slug: a supplied one is validated + must be free; an
         // auto-derived one disambiguates on collision instead of failing.
         let slug = self
@@ -411,6 +426,22 @@ impl WorkflowService {
             )
             .await
             .map_err(|e| ServiceError::DatabaseError(e.to_string()))?;
+
+        if let Some((source, validated)) = first_source {
+            self.save_checked(
+                tenant_id,
+                &workflow_id,
+                LispSaveTarget::InPlace(1),
+                None,
+                &validated.metadata_def,
+                &source,
+                layout_sidecar.as_ref(),
+                None,
+                None,
+            )
+            .await?;
+            return self.get_workflow(tenant_id, &workflow_id, Some(1)).await;
+        }
 
         // Build and return WorkflowDto with empty graph containing name/description
         // execution_timeout is now stored in executionGraph, so it's None for new workflows

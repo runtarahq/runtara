@@ -982,6 +982,8 @@ pub async fn create_workflow_from_trigger(
             None,
             resolved_space.clone(),
             resolved_tags.clone(),
+            None,
+            None,
         )
         .await
         .map_err(|err| {

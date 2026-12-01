@@ -79,6 +79,13 @@ pub struct CreateWorkflowRequest {
     pub space_id: Option<String>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
+    /// Lisp source for the first version, validated as an update's is. Without it the first
+    /// version is empty.
+    #[serde(default, rename = "lispSource")]
+    pub lisp_source: Option<String>,
+    /// Canvas layout sidecar for `lispSource`.
+    #[serde(default, rename = "layoutSidecar")]
+    pub layout_sidecar: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -280,6 +287,8 @@ pub async fn create_workflow_handler(
             request.path,
             resolved_space,
             resolved_tags,
+            request.lisp_source,
+            request.layout_sidecar,
         )
         .await
     {

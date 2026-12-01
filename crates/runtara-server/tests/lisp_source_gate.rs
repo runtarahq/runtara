@@ -266,3 +266,66 @@ async fn edits_follow_the_version_rule() {
         .expect("reads");
     assert!(!stored.source.contains('\r'));
 }
+
+#[tokio::test]
+async fn create_saves_its_source_as_the_first_version_or_creates_nothing() {
+    let pool = pool().await;
+    let (tenant, _, service, _) = workflow(&pool).await;
+    let created = service
+        .create_workflow(
+            &tenant,
+            "Gate".into(),
+            String::new(),
+            None,
+            None,
+            "u_1",
+            None,
+            None,
+            None,
+            Vec::new(),
+            Some(VALID.into()),
+            None,
+        )
+        .await
+        .expect("a valid source creates the workflow");
+    assert_eq!(created.last_version_number, 1);
+    let stored = service
+        .read_lisp_source(&tenant, &created.id, Some(1))
+        .await
+        .expect("the first version reads");
+    assert_eq!(stored.source, VALID);
+
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM workflows WHERE tenant_id = $1")
+            .bind(&tenant)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = count().await;
+    let refused = service
+        .create_workflow(
+            &tenant,
+            "Broken".into(),
+            String::new(),
+            None,
+            None,
+            "u_1",
+            None,
+            None,
+            None,
+            Vec::new(),
+            Some(INVALID.into()),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(ServiceError::WorkflowValidationError { .. })),
+        "an invalid source is refused"
+    );
+    assert_eq!(
+        count().await,
+        before,
+        "a refused source creates no workflow"
+    );
+}
