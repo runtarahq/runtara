@@ -84,6 +84,7 @@ runtara-control-contract = { path = "../runtara-control-contract" }
 # parses each agent's meta.json into AgentInfo and serves it back to the
 # server unchanged.
 runtara-dsl = { path = "../runtara-dsl" }
+runtara-lisp = { workspace = true }
 # Canonical LIFECYCLE_INTERFACE_NAME — one source of truth for the invoke
 # export name shared with the compiler.
 runtara-wit = { path = "../runtara-wit" }

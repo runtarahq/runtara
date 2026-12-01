@@ -230,7 +230,7 @@ fn mock_error(error: &Map<String, Value>) -> ErrorInfo {
 /// Evaluate the function mock `source`, `(fn [input] body)`, on `input` with
 /// the DSL's pure evaluator.
 pub fn eval_fn_mock(source: &str, input: &Value) -> Result<Value, String> {
-    use runtara_dsl::lisp::sexpr::{SExpr, parse_single_sexpr};
+    use runtara_lisp::sexpr::{SExpr, parse_single_sexpr};
     let shape = "a function mock is `(fn [input] body)`";
     let form = parse_single_sexpr(source).map_err(|diagnostic| diagnostic.to_string())?;
     let SExpr::List(items) = &form.node else {
@@ -259,15 +259,15 @@ pub fn eval_fn_mock(source: &str, input: &Value) -> Result<Value, String> {
         .get(body.span.start..body.span.end)
         .ok_or_else(|| shape.to_owned())?;
     let expr =
-        runtara_dsl::lisp::parse_expr(body_source).map_err(|diagnostic| diagnostic.to_string())?;
-    let mut context = runtara_dsl::lisp::EvalContext::workflow(input.clone(), json!({}), json!({}));
+        runtara_lisp::parse_expr(body_source).map_err(|diagnostic| diagnostic.to_string())?;
+    let mut context = runtara_lisp::EvalContext::workflow(input.clone(), json!({}), json!({}));
     if !param.is_empty() {
         context = context.with_local(param, input.clone());
     }
-    runtara_dsl::lisp::eval_pure_expr(&expr.node, &context).map_err(|error| error.to_string())
+    runtara_lisp::eval_pure_expr(&expr.node, &context).map_err(|error| error.to_string())
 }
 
-use runtara_dsl::lisp::Spanned;
+use runtara_lisp::Spanned;
 
 /// The fields of an agent's input that are the platform's, not the
 /// capability's: left out of the checks, the trace and a function mock's

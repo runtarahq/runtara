@@ -11,11 +11,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use anyhow::Result;
-use runtara_dsl::lisp::{
-    DataType, DiagnosticSeverity, ReplInputKind, ReplRequire, ReplSessionContext, RequireKind,
-    helper_name_of, parse_require_specs, parse_workflow, unwrap_repl_output, validate_workflow,
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_dsl::lisp_steps::repl_wrap::{
+    ReplInputKind, ReplRequire, ReplSessionContext, helper_name_of, unwrap_repl_output,
     wrap_repl_input,
 };
+use runtara_lisp::ast::{DataType, RequireKind};
+use runtara_lisp::{DiagnosticSeverity, parse_require_specs};
 use runtara_workflows::direct_wasm::DirectStdlibMode;
 use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use serde_json::{Value, json};
@@ -91,7 +93,14 @@ impl ReplSession {
         let specs = parse_require_specs(input).map_err(|d| d.to_string())?;
         let catalog = self.executor.catalog();
         for spec in &specs {
-            if matches!(spec.kind, RequireKind::Agent) && catalog.agent(&spec.namespace).is_none() {
+            // A namespace of effects is an agent's, unless it is the engine's
+            // own or a child workflow's.
+            let an_agent = matches!(spec.kind, RequireKind::Effects)
+                && spec.namespace != runtara_dsl::lisp_steps::CORE_NAMESPACE
+                && !spec
+                    .namespace
+                    .starts_with(runtara_dsl::lisp_steps::WORKFLOW_NAMESPACE_PREFIX);
+            if an_agent && catalog.agent(&spec.namespace).is_none() {
                 return Err(format!(
                     "unknown agent namespace `{}` (check `:agents` or `:reload`)",
                     spec.namespace
@@ -196,7 +205,7 @@ impl ReplSession {
                 if rest.is_empty() {
                     return Err("usage: :doc <namespace> or :doc <namespace>/<capability>".into());
                 }
-                if let Some(doc) = runtara_dsl::lisp::builtin_namespace_doc(rest) {
+                if let Some(doc) = runtara_lisp::ast::builtin_namespace_doc(rest) {
                     return Ok(Some(doc));
                 }
                 let catalog = self.executor.catalog();
@@ -299,8 +308,10 @@ impl ReplSession {
                     .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
                 let wf = parse_workflow(&src).map_err(|d| d.to_string())?;
                 let catalog = self.executor.catalog();
-                let diags =
-                    validate_workflow(&wf, (!catalog.is_empty()).then_some(catalog.as_ref()));
+                let diags = runtara_workflows::lisp_check::check_lisp_workflow_against(
+                    &wf,
+                    (!catalog.is_empty()).then_some(catalog.as_ref()),
+                );
                 let errs: Vec<String> = diags
                     .iter()
                     .filter(|d| d.severity == DiagnosticSeverity::Error)

@@ -20,7 +20,7 @@ use runtara_lisp::ast::{EffectCallExpr, LispWorkflow};
 use runtara_lisp::{Diagnostic, DiagnosticSeverity};
 use runtara_lisp_analysis::validate::{ValidationOptions, validate_workflow_with};
 
-use crate::lisp_module::effect_declarations;
+use crate::lisp_declarations::{declare_child_workflow, effect_declarations};
 
 /// A call the language's analysis does not check against a declaration:
 /// Runtara reads it itself. A child workflow has no declaration; the engine's
@@ -32,11 +32,28 @@ fn read_by_runtara(call: &EffectCallExpr) -> bool {
 
 /// Everything wrong with `workflow`, and everything worth a warning.
 pub fn check_lisp_workflow(workflow: &LispWorkflow, catalog: &AgentCatalog) -> Vec<Diagnostic> {
-    let declarations = effect_declarations(catalog, false);
+    check_lisp_workflow_against(workflow, Some(catalog))
+}
+
+/// [`check_lisp_workflow`], where the agents may not be known: with no
+/// catalog, a call of an agent is not checked against one.
+pub fn check_lisp_workflow_against(
+    workflow: &LispWorkflow,
+    catalog: Option<&AgentCatalog>,
+) -> Vec<Diagnostic> {
+    let declarations = catalog.map(|catalog| {
+        let mut declarations = effect_declarations(catalog, false);
+        for require in &workflow.requires {
+            if require.namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX) {
+                declare_child_workflow(&mut declarations, &require.namespace);
+            }
+        }
+        declarations
+    });
     let mut found = validate_workflow_with(
         workflow,
         &ValidationOptions {
-            effects: Some(&declarations),
+            effects: declarations.as_ref(),
             runtime_variables: runtara_dsl::RUNTIME_VARIABLE_NAMES,
             forms: Some(&read_by_runtara),
         },

@@ -246,7 +246,7 @@ async fn an_error_mock_is_caught_by_wf_try() {
             [crypto :as crypto]))
 
 (defn run [data]
-  (wf/try
+  (try
     (fn []
       (let [digest (crypto/hash {:data "x" :algorithm "sha256"})]
         {:ok (:hash digest)}))

@@ -613,7 +613,9 @@ async fn a_validation_placed_on_an_executor_reports_what_one_in_process_does() {
 /// + trace events with zero persisted instance.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
-    use runtara_dsl::lisp::{ReplSessionContext, unwrap_repl_output, wrap_repl_input};
+    use runtara_dsl::lisp_steps::repl_wrap::{
+        ReplSessionContext, unwrap_repl_output, wrap_repl_input,
+    };
     use runtara_environment::runner::{TestElsewhere, TestedElsewhere};
     use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
     use runtara_workflows::direct_wasm::DirectStdlibMode;

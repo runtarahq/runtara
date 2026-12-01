@@ -18,14 +18,20 @@
 // the language returns it.
 #![allow(clippy::result_large_err)]
 
+pub mod dry_run;
 pub mod flow_projection;
 pub mod kernel;
 pub mod model;
 pub mod pure_ir;
 pub mod read;
+pub mod repl_wrap;
 pub mod settings;
 pub mod source_map;
 pub mod summary;
+
+/// Parses a workflow, with the comments above its constructs kept as their
+/// notes: the language's parser, as Runtara uses it everywhere.
+pub use runtara_lisp_analysis::parse_workflow;
 
 use runtara_lisp::Spanned;
 use runtara_lisp::ast::{EffectCallExpr, Expr};

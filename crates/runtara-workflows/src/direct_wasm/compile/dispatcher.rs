@@ -672,7 +672,7 @@ pub(super) fn emit_run_plan_mapping(
                 failure_target,
                 error_plan.is_some(),
             );
-            // Inside a `wf/try`: the error runs the handler, as a failed agent's does.
+            // Inside a `try`: the error runs the handler, as a failed agent's does.
             if let Some(error_plan) = error_plan {
                 super::agent_error::emit_agent_error_route_or_fail(
                     body,

@@ -592,7 +592,7 @@ fn emit_branch_agent(
     failure_target: Option<DirectFailureTarget>,
     handled_target: Option<DirectHandledTarget>,
 ) {
-    // A branch agent's error route (a future's, a `wf/try`'s) ends where the agent's own
+    // A branch agent's error route (a future's, a `try`'s) ends where the agent's own
     // success does: the route's handler runs, then leaves this block, and the branch is done.
     let routed = branch.error_plan.is_some();
     let (failure_target, handled_target) = if routed {
@@ -1211,7 +1211,7 @@ pub(super) fn emit_parallel_branches(
                     workflow_log_kind,
                     workflow_error_kind,
                     failure_target.map(|target| target.nested(1)),
-                    // A handled failure (a `wf/try`'s, a future's) ends this branch,
+                    // A handled failure (a `try`'s, a future's) ends this branch,
                     // and the next one runs.
                     Some(DirectHandledTarget { branch_depth: 0 }),
                 );
@@ -1285,7 +1285,7 @@ pub(super) fn emit_parallel_branches(
                     workflow_log_kind,
                     workflow_error_kind,
                     failure_target.map(|target| target.nested(1)),
-                    // A handled failure (a `wf/try`'s, a future's) ends this branch,
+                    // A handled failure (a `try`'s, a future's) ends this branch,
                     // and the next one runs.
                     Some(DirectHandledTarget { branch_depth: 0 }),
                 );

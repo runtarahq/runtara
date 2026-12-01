@@ -201,10 +201,10 @@ pub fn walk_closure_for_agents<'a>(
 /// denial for any agent call not permitted by the tenant's allowlist.
 pub fn walk_lisp_for_agents(
     snapshot: &EntitlementSnapshot,
-    wf: &runtara_dsl::lisp::LispWorkflow,
+    wf: &runtara_lisp::ast::LispWorkflow,
     exempt_agents: &std::collections::HashSet<String>,
 ) -> Result<(), EntitlementDenial> {
-    for agent_id in wf.collect_agent_ids() {
+    for agent_id in runtara_dsl::lisp_steps::summary::collect_agent_ids(&wf) {
         if !snapshot.is_registered_agent(&agent_id) && exempt_agents.contains(&agent_id) {
             continue;
         }
@@ -217,8 +217,8 @@ pub fn walk_lisp_for_agents(
 /// against the tenant's per-agent allowlist.
 pub fn walk_lisp_closure_for_agents<'a>(
     snapshot: &EntitlementSnapshot,
-    root: &runtara_dsl::lisp::LispWorkflow,
-    children: impl IntoIterator<Item = &'a runtara_dsl::lisp::LispWorkflow>,
+    root: &runtara_lisp::ast::LispWorkflow,
+    children: impl IntoIterator<Item = &'a runtara_lisp::ast::LispWorkflow>,
     exempt_agents: &std::collections::HashSet<String>,
 ) -> Result<(), EntitlementDenial> {
     walk_lisp_for_agents(snapshot, root, exempt_agents)?;

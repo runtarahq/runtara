@@ -5,7 +5,7 @@
 //!
 //! Every REPL input goes through the exact same pipeline as a compiled
 //! production workflow:
-//! 1. Wrap expression / `(def ...)` / inline workflow via [`runtara_dsl::lisp::wrap_repl_input`].
+//! 1. Wrap expression / `(def ...)` / inline workflow via [`runtara_dsl::lisp_steps::repl_wrap::wrap_repl_input`].
 //! 2. Reject durable-parking primitives (`wf/wait-for-signal`, `wf/wait-for-instances`).
 //! 3. Load any embedded Lisp child workflows and verify each against
 //!    [`crate::engine::approvals`] so tampered/unapproved children never run.
@@ -24,11 +24,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use runtara_dsl::agent_meta::{AgentCatalog, CONTROL_AGENT_ID, canonical_agent_id};
-use runtara_dsl::lisp::{
-    Diagnostic, ReplInputKind, ReplSessionContext, Span, find_ephemeral_disallowed_primitive,
-    parse_workflow, unwrap_repl_output, wrap_repl_input,
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_dsl::lisp_steps::repl_wrap::{
+    ReplInputKind, ReplSessionContext, find_ephemeral_disallowed_primitive, unwrap_repl_output,
+    wrap_repl_input,
 };
 use runtara_environment::runner::{Runner, TestElsewhere, TestedElsewhere};
+use runtara_lisp::{Diagnostic, Span};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -184,7 +186,7 @@ fn failed_diagnostics_response(
     }
 }
 
-fn check_ephemeral_primitives(wf: &runtara_dsl::lisp::LispWorkflow) -> Result<(), ReplEvalError> {
+fn check_ephemeral_primitives(wf: &runtara_lisp::ast::LispWorkflow) -> Result<(), ReplEvalError> {
     if let Some(prim) = find_ephemeral_disallowed_primitive(wf) {
         return Err(ReplEvalError::InvalidInput(format!(
             "`{prim}` parks a durable run and cannot execute in the ephemeral REPL"
@@ -259,19 +261,20 @@ pub async fn eval_lisp_repl(
     check_ephemeral_primitives(&parsed_root)?;
 
     // 3. Load embedded child workflows (if any) and verify engine/approvals.rs.
-    let loaded_children = if parsed_root.collect_embed_steps().is_empty() {
-        Vec::new()
-    } else {
-        crate::compiler::child_workflows::load_lisp_child_workflows(
-            pool,
-            tenant_id,
-            "__repl__",
-            1,
-            &parsed_root,
-        )
-        .await
-        .map_err(ReplEvalError::InvalidInput)?
-    };
+    let loaded_children =
+        if runtara_dsl::lisp_steps::summary::collect_embed_steps(&parsed_root).is_empty() {
+            Vec::new()
+        } else {
+            crate::compiler::child_workflows::load_lisp_child_workflows(
+                pool,
+                tenant_id,
+                "__repl__",
+                1,
+                &parsed_root,
+            )
+            .await
+            .map_err(ReplEvalError::InvalidInput)?
+        };
 
     let mut parsed_children = Vec::with_capacity(loaded_children.len());
     for child in &loaded_children {
@@ -467,10 +470,13 @@ pub async fn eval_lisp_repl(
             ReplEvalError::ExecutionFailed(format!("stage ephemeral artifact: {e}"))
         })?;
 
-    let acts_for_tenant = parsed_root
-        .collect_agent_ids()
+    let acts_for_tenant = runtara_dsl::lisp_steps::summary::collect_agent_ids(&parsed_root)
         .into_iter()
-        .chain(parsed_children.iter().flat_map(|c| c.collect_agent_ids()))
+        .chain(
+            parsed_children
+                .iter()
+                .flat_map(|c| runtara_dsl::lisp_steps::summary::collect_agent_ids(&c)),
+        )
         .any(|id| canonical_agent_id(&id) == CONTROL_AGENT_ID);
 
     let guest_input = serde_json::to_vec(&json!({

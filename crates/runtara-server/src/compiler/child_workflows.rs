@@ -332,7 +332,7 @@ pub async fn load_lisp_child_workflows(
     tenant_id: &str,
     parent_workflow_id: &str,
     parent_version: i32,
-    parent_wf: &runtara_dsl::lisp::LispWorkflow,
+    parent_wf: &runtara_lisp::ast::LispWorkflow,
 ) -> Result<Vec<LispChildWorkflowInfo>, String> {
     let mut children = Vec::new();
     let mut loaded: HashSet<String> = HashSet::new();
@@ -343,11 +343,11 @@ pub async fn load_lisp_child_workflows(
         version: parent_version,
     };
 
-    let mut queue: Vec<(WorkflowReference, runtara_dsl::lisp::LispWorkflow)> =
+    let mut queue: Vec<(WorkflowReference, runtara_lisp::ast::LispWorkflow)> =
         vec![(parent_ref.clone(), parent_wf.clone())];
 
     while let Some((cur_ref, cur_wf)) = queue.pop() {
-        for embed in cur_wf.collect_embed_steps() {
+        for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(&cur_wf) {
             let (child_src, version_req, child_ref) = load_or_get_cached_lisp_workflow(
                 pool,
                 tenant_id,
@@ -366,7 +366,7 @@ pub async fn load_lisp_child_workflows(
             });
             let key = workflow_ref_key(&child_ref.workflow_id, child_ref.version);
             if loaded.insert(key) {
-                let parsed = runtara_dsl::lisp::parse_workflow(&child_src).map_err(|d| {
+                let parsed = runtara_dsl::lisp_steps::parse_workflow(&child_src).map_err(|d| {
                     format!(
                         "Child workflow '{}' Lisp parse error: {d}",
                         child_ref.workflow_id
@@ -388,15 +388,15 @@ pub async fn load_lisp_child_workflows(
 pub async fn load_lisp_child_workflows_for_validation(
     pool: &PgPool,
     tenant_id: &str,
-    parent_wf: &runtara_dsl::lisp::LispWorkflow,
+    parent_wf: &runtara_lisp::ast::LispWorkflow,
 ) -> Result<Vec<LispChildWorkflowInfo>, String> {
     let mut children = Vec::new();
     let mut loaded: HashSet<String> = HashSet::new();
     let mut cache: HashMap<String, (String, String)> = HashMap::new();
-    let mut pending: Vec<runtara_dsl::lisp::LispWorkflow> = vec![parent_wf.clone()];
+    let mut pending: Vec<runtara_lisp::ast::LispWorkflow> = vec![parent_wf.clone()];
 
     while let Some(wf) = pending.pop() {
-        for embed in wf.collect_embed_steps() {
+        for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(&wf) {
             match load_or_get_cached_lisp_workflow(
                 pool,
                 tenant_id,
@@ -416,7 +416,7 @@ pub async fn load_lisp_child_workflows_for_validation(
                     });
                     let key = workflow_ref_key(&child_ref.workflow_id, child_ref.version);
                     if loaded.insert(key)
-                        && let Ok(parsed) = runtara_dsl::lisp::parse_workflow(&child_src)
+                        && let Ok(parsed) = runtara_dsl::lisp_steps::parse_workflow(&child_src)
                     {
                         pending.push(parsed);
                     }

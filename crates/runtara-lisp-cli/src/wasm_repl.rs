@@ -23,7 +23,8 @@ use runtara_component_host::{
     spawn_epoch_ticker,
 };
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_dsl::lisp::{find_ephemeral_disallowed_primitive, parse_workflow};
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_dsl::lisp_steps::repl_wrap::find_ephemeral_disallowed_primitive;
 use runtara_workflows::direct_wasm::DirectStdlibMode;
 use runtara_workflows::lisp_compile::{
     LispCompileOptions, compile_lisp_workflow, discover_lisp_agents,

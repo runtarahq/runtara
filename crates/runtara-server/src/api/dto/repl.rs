@@ -5,7 +5,9 @@
 
 use std::collections::BTreeMap;
 
-use runtara_dsl::lisp::{DataType, Diagnostic, ReplRequire};
+use runtara_dsl::lisp_steps::repl_wrap::ReplRequire;
+use runtara_lisp::Diagnostic;
+use runtara_lisp::ast::DataType;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;

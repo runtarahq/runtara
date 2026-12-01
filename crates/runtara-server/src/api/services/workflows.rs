@@ -38,7 +38,7 @@ pub fn normalize_lisp_source(source: &str) -> String {
 
 /// A source that passed the gate.
 pub struct ValidatedLisp {
-    pub wf: runtara_dsl::lisp::LispWorkflow,
+    pub wf: runtara_lisp::ast::LispWorkflow,
     pub metadata_def: Value,
     /// Warnings as text, as the REST routes have always returned them.
     pub warnings: Vec<String>,
@@ -179,14 +179,19 @@ pub(crate) fn validate_execution_timeout(definition: &Value) -> Result<(), Servi
 /// A Lisp source's `:execution-timeout-ms` against this server's limit, refused in the
 /// source's own terms: the option it wrote, in milliseconds, and what to use instead.
 pub(crate) fn validate_lisp_execution_timeout(
-    wf: &runtara_dsl::lisp::LispWorkflow,
+    wf: &runtara_lisp::ast::LispWorkflow,
 ) -> Result<(), ServiceError> {
     use runtara_environment::execution_timeout::ExecutionTimeoutError;
     crate::config::execution_timeout_policy()
-        .timeout_from_definition(&wf.metadata_summary_json())
+        .timeout_from_definition(&runtara_dsl::lisp_steps::summary::metadata_summary_json(
+            &wf,
+        ))
         .map(|_| ())
         .map_err(|error| {
-            let written = wf.execution_timeout_ms.map_or(0, |ms| ms.get());
+            let written = runtara_dsl::lisp_steps::settings::read_settings(wf)
+                .ok()
+                .and_then(|settings| settings.execution_timeout_ms)
+                .unwrap_or(0);
             ServiceError::ValidationError(match error {
                 ExecutionTimeoutError::ExceedsMaximum {
                     maximum_seconds, ..
@@ -779,19 +784,19 @@ impl WorkflowService {
             )));
         }
 
-        let wf = runtara_dsl::lisp::parse_workflow(lisp_source).map_err(|diag| {
+        let wf = runtara_dsl::lisp_steps::parse_workflow(lisp_source).map_err(|diag| {
             ServiceError::WorkflowValidationError {
                 message: diag.to_string(),
                 errors: vec![ValidationErrorDto::from_lisp_diagnostic(lisp_source, &diag)],
             }
         })?;
-        let metadata_def = wf.metadata_summary_json();
+        let metadata_def = runtara_dsl::lisp_steps::summary::metadata_summary_json(&wf);
         validate_execution_graph_name(&metadata_def)?;
         validate_lisp_execution_timeout(&wf)?;
         validate_description_length(&metadata_def)?;
 
         if let Some(sidecar) = layout_sidecar {
-            serde_json::from_value::<runtara_dsl::lisp::LayoutSidecar>(sidecar.clone()).map_err(
+            serde_json::from_value::<runtara_lisp::ast::LayoutSidecar>(sidecar.clone()).map_err(
                 |e| ServiceError::ValidationError(format!("Invalid layoutSidecar: {e}")),
             )?;
         }
@@ -810,7 +815,7 @@ impl WorkflowService {
         let mut parsed_children = Vec::with_capacity(child_infos.len());
         let mut closure_children = Vec::with_capacity(child_infos.len());
         for info in child_infos {
-            if let Ok(cwf) = runtara_dsl::lisp::parse_workflow(&info.lisp_source) {
+            if let Ok(cwf) = runtara_dsl::lisp_steps::parse_workflow(&info.lisp_source) {
                 parsed_children.push(cwf);
             }
             closure_children.push(runtara_workflows::LispClosureChild {
@@ -912,8 +917,7 @@ impl WorkflowService {
 
         // Statically bound connection references against tenant connections.
         if !crate::api::utils::connection_validation::extract_lisp_connection_ids(&wf).is_empty()
-            || wf
-                .collect_static_connections()
+            || runtara_dsl::lisp_steps::summary::collect_static_connections(&wf)
                 .iter()
                 .any(|u| !u.has_dynamic_connection && !u.is_ai_agent)
         {
@@ -931,7 +935,8 @@ impl WorkflowService {
                     &effective_catalog,
                 );
             if !issues.is_empty() {
-                let positions = runtara_dsl::lisp::step_source_map(lisp_source, &wf);
+                let positions =
+                    runtara_dsl::lisp_steps::source_map::step_source_map(lisp_source, &wf);
                 let errors: Vec<ValidationErrorDto> = issues
                     .into_iter()
                     .map(|issue| {
@@ -2081,8 +2086,8 @@ mod tests {
         }
     }
 
-    fn lisp_with(config: &str) -> runtara_dsl::lisp::LispWorkflow {
-        runtara_dsl::lisp::parse_workflow(&format!(
+    fn lisp_with(config: &str) -> runtara_lisp::ast::LispWorkflow {
+        runtara_dsl::lisp_steps::parse_workflow(&format!(
             "(ns workflow.t (:require [runtara.core :as wf]))\n(def config {{:name \"T\" {config}}})\n(defn run [data] 1)"
         ))
         .expect("parses")

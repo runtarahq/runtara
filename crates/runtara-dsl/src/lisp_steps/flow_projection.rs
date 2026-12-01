@@ -202,7 +202,7 @@ pub struct LoopBindingSummary {
     pub init_expr: String,
 }
 
-/// Summary of one `wf/try` catch arm.
+/// Summary of one `try` catch arm.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]

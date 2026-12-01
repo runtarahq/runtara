@@ -1159,10 +1159,10 @@ impl WorkflowRepository {
                     supports_chat: row
                         .10
                         .as_deref()
-                        .and_then(|src| runtara_dsl::lisp::parse_workflow(src).ok())
+                        .and_then(|src| runtara_dsl::lisp_steps::parse_workflow(src).ok())
                         .map_or_else(
                             || graph_supports_chat(&execution_graph),
-                            |wf| wf.supports_chat(),
+                            |wf| runtara_dsl::lisp_steps::summary::supports_chat(&wf),
                         ),
                     space_id: row.11.clone(),
                     tags: serde_json::from_value(row.12.clone()).unwrap_or_default(),
@@ -1294,10 +1294,10 @@ impl WorkflowRepository {
                 supports_chat: r
                     .9
                     .as_deref()
-                    .and_then(|src| runtara_dsl::lisp::parse_workflow(src).ok())
+                    .and_then(|src| runtara_dsl::lisp_steps::parse_workflow(src).ok())
                     .map_or_else(
                         || graph_supports_chat(execution_graph),
-                        |wf| wf.supports_chat(),
+                        |wf| runtara_dsl::lisp_steps::summary::supports_chat(&wf),
                     ),
                 space_id: r.11.clone(),
                 tags: serde_json::from_value(r.12.clone()).unwrap_or_default(),

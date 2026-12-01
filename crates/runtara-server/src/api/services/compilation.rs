@@ -659,7 +659,7 @@ pub async fn check_compile_agent_allowlist(
         return Ok(AllowedClosure::default());
     };
     if let Some(src) = lisp_source {
-        let root_wf = runtara_dsl::lisp::parse_workflow(&src)
+        let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src)
             .map_err(|d| CompileAgentGateError::Invalid(format!("Lisp parse error: {d}")))?;
         let lisp_children = crate::compiler::child_workflows::load_lisp_child_workflows(
             pool,
@@ -677,10 +677,10 @@ pub async fn check_compile_agent_allowlist(
                 CompileAgentGateError::Invalid(message)
             }
         })?;
-        let parsed_children: Vec<runtara_dsl::lisp::LispWorkflow> = lisp_children
+        let parsed_children: Vec<runtara_lisp::ast::LispWorkflow> = lisp_children
             .iter()
             .map(|c| {
-                runtara_dsl::lisp::parse_workflow(&c.lisp_source).map_err(|d| {
+                runtara_dsl::lisp_steps::parse_workflow(&c.lisp_source).map_err(|d| {
                     CompileAgentGateError::Invalid(format!(
                         "Failed to parse child workflow '{}': {d}",
                         c.workflow_ref.workflow_id
@@ -997,7 +997,7 @@ impl CompilationService {
             // Lisp compilation does not consume `progress_callback`; drop it here so
             // `drop(outer_tx)` after `spawn_blocking` closes the channel cleanly.
             drop(progress_callback);
-            let root_wf = runtara_dsl::lisp::parse_workflow(&src).map_err(|d| {
+            let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src).map_err(|d| {
                 ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
             })?;
             let loaded_children = crate::compiler::child_workflows::load_lisp_child_workflows(
@@ -1011,11 +1011,11 @@ impl CompilationService {
             .map_err(|e| {
                 ServiceError::CompilationError(format!("Failed to load child workflows: {e}"))
             })?;
-            let mut called = root_wf.collect_agent_ids();
+            let mut called = runtara_dsl::lisp_steps::summary::collect_agent_ids(&root_wf);
             let mut req_children = Vec::with_capacity(loaded_children.len());
             for child in loaded_children {
-                if let Ok(cwf) = runtara_dsl::lisp::parse_workflow(&child.lisp_source) {
-                    called.extend(cwf.collect_agent_ids());
+                if let Ok(cwf) = runtara_dsl::lisp_steps::parse_workflow(&child.lisp_source) {
+                    called.extend(runtara_dsl::lisp_steps::summary::collect_agent_ids(&cwf));
                 }
                 req_children.push(runtara_workflows::compile_request::RequestLispChild {
                     step_id: child.step_id,
@@ -1697,7 +1697,7 @@ impl CompilationService {
         let stdlib = self.direct_compilation.stdlib;
 
         let (safety, info, result) = if let Some(src) = lisp_source {
-            let root_wf = runtara_dsl::lisp::parse_workflow(&src).map_err(|d| {
+            let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src).map_err(|d| {
                 ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
             })?;
             let loaded_children = crate::compiler::child_workflows::load_lisp_child_workflows(
@@ -1761,8 +1761,7 @@ impl CompilationService {
             let description = root_wf.description.clone().unwrap_or_default();
             let input_schema: std::collections::HashMap<String, runtara_dsl::SchemaField> =
                 serde_json::from_value(
-                    root_wf
-                        .metadata_summary_json()
+                    runtara_dsl::lisp_steps::summary::metadata_summary_json(&root_wf)
                         .get("inputSchema")
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({})),
@@ -1770,8 +1769,7 @@ impl CompilationService {
                 .unwrap_or_default();
             let output_schema: std::collections::HashMap<String, runtara_dsl::SchemaField> =
                 serde_json::from_value(
-                    root_wf
-                        .metadata_summary_json()
+                    runtara_dsl::lisp_steps::summary::metadata_summary_json(&root_wf)
                         .get("outputSchema")
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({})),

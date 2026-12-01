@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use runtara_dsl::agent_meta::{AgentCatalog, CONTROL_AGENT_ID, canonical_agent_id};
-use runtara_dsl::lisp::parse_workflow;
+use runtara_dsl::lisp_steps::parse_workflow;
 use runtara_environment::runner::{
     DryRunCapability, DryRunSetup, TestElsewhere, TestedElsewhere, UnmockedMode,
 };
@@ -46,7 +46,8 @@ pub async fn dry_run(
         .map_err(|d| ReplEvalError::InvalidInput(format!("the source does not parse: {d}")))?;
 
     // Embedded children: loaded and approval-checked as the REPL's are.
-    let loaded_children = if root.collect_embed_steps().is_empty() {
+    let loaded_children = if runtara_dsl::lisp_steps::summary::collect_embed_steps(&root).is_empty()
+    {
         Vec::new()
     } else {
         crate::compiler::child_workflows::load_lisp_child_workflows(
@@ -95,7 +96,12 @@ pub async fn dry_run(
     }
 
     // What the run must answer, keyed as it reports it.
-    let plan = runtara_dsl::lisp::dry_run_prepare(&source, &root, Some(&catalog), &parsed_children);
+    let plan = runtara_dsl::lisp_steps::dry_run::dry_run_prepare(
+        &source,
+        &root,
+        Some(&catalog),
+        &parsed_children,
+    );
 
     // Which agents run for real: under `unmocked: real`, those whose every
     // capability the workflow calls is unmocked and free of side effects.
@@ -327,13 +333,12 @@ pub async fn dry_run(
         child_workflows,
     };
 
-    let acts_for_tenant = root
-        .collect_agent_ids()
+    let acts_for_tenant = runtara_dsl::lisp_steps::summary::collect_agent_ids(&root)
         .into_iter()
         .chain(
             parsed_children
                 .values()
-                .flat_map(|(_, c)| c.collect_agent_ids()),
+                .flat_map(|(_, c)| runtara_dsl::lisp_steps::summary::collect_agent_ids(&c)),
         )
         .any(|id| canonical_agent_id(&id) == CONTROL_AGENT_ID && real_agents.contains(&id));
     let guest_input = serde_json::to_vec(&json!({
@@ -391,7 +396,7 @@ pub async fn dry_run(
                 })
                 .collect()
         };
-    let positions = runtara_dsl::lisp::step_source_map(&source, &root);
+    let positions = runtara_dsl::lisp_steps::source_map::step_source_map(&source, &root);
     match tested {
         TestedElsewhere::Completed {
             output,

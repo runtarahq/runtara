@@ -95,7 +95,7 @@ pub(super) fn emit_error_plan(
     return_if_retptr_error(body, indices);
     load_retptr_list(body, output_ptr_local, output_len_local);
 
-    // A routed error (inside a `wf/try`) goes to its handler; the caller emits the route.
+    // A routed error (inside a `try`) goes to its handler; the caller emits the route.
     if routed {
         return;
     }

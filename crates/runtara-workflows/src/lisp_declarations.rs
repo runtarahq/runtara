@@ -1,0 +1,185 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What Runtara tells the Runtara Lisp language about the calls a workflow
+//! may make: every capability of every agent in the catalog, as
+//! `<agent>/<capability>`, and what the engine does itself, under
+//! `runtara.core`.
+//!
+//! The language's analysis checks a workflow's calls against these, and its
+//! compiler reads the import each is reached through. They are needed
+//! wherever a workflow is checked, the browser included, so nothing here
+//! depends on the compiler.
+
+use runtara_dsl::agent_meta::AgentCatalog;
+use runtara_lisp::ast::DataType;
+use runtara_lisp::{
+    EffectDeclaration, EffectDeclarations, EffectImports, EffectInput, EffectName, EffectSignature,
+    ImportName,
+};
+
+/// The namespace of the effects the engine itself answers.
+pub const CORE_NAMESPACE: &str = "runtara.core";
+
+/// The wasm module every effect's import is in.
+pub const EFFECT_MODULE: &str = "runtara_effect";
+
+/// One of the engine's own effects.
+struct CoreEffect {
+    member: &'static str,
+    /// Its inputs, which a call gives by position.
+    inputs: &'static [&'static str],
+    /// Those a call must give.
+    required: &'static [&'static str],
+    /// The kind of step a call is.
+    kind: &'static str,
+    may_suspend: bool,
+}
+
+const fn core(
+    member: &'static str,
+    inputs: &'static [&'static str],
+    required: &'static [&'static str],
+    kind: &'static str,
+    may_suspend: bool,
+) -> CoreEffect {
+    CoreEffect {
+        member,
+        inputs,
+        required,
+        kind,
+        may_suspend,
+    }
+}
+
+/// What the engine does itself.
+const CORE: &[CoreEffect] = &[
+    core("delay", &["durationMs"], &["durationMs"], "Delay", true),
+    core("log", &["level", "message"], &["message"], "Log", false),
+    core("now", &[], &[], "Journal", false),
+    core("rand", &[], &[], "Journal", false),
+    core("rand-int", &["n"], &["n"], "Journal", false),
+    core("random-uuid", &[], &[], "Journal", false),
+    core("set-state", &["patch"], &["patch"], "SetState", false),
+    core("get-state", &[], &[], "GetState", false),
+    // What a wait's `:on-wait` is given: the request, made and not waited on.
+    core("wait-request", &[], &[], "WaitForSignal", false),
+    core("wait-for-signal", &[], &[], "WaitForSignal", true),
+    core(
+        "wait-for-instances",
+        &["instanceIds"],
+        &["instanceIds"],
+        "WaitForInstances",
+        true,
+    ),
+];
+
+fn import_of(effect: &EffectName, overlap: bool) -> EffectImports {
+    let name = effect.to_string();
+    EffectImports {
+        start: overlap.then(|| ImportName::new(EFFECT_MODULE, &format!("{name}!start"))),
+        call: ImportName::new(EFFECT_MODULE, &name),
+    }
+}
+
+fn data_type(type_name: &str) -> Option<DataType> {
+    Some(match type_name {
+        "string" => DataType::String,
+        "integer" => DataType::Integer,
+        "number" => DataType::Number,
+        "boolean" => DataType::Boolean,
+        "array" => DataType::Array,
+        "object" => DataType::Object,
+        _ => return None,
+    })
+}
+
+/// The effects a workflow may call: every capability of every agent in
+/// `catalog`, and the engine's own. With `overlap`, an agent's calls may be
+/// started ahead of their turn, so that parallel bodies' calls overlap.
+pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDeclarations {
+    let mut declarations = EffectDeclarations::new();
+    for effect in CORE {
+        let name = EffectName::new(CORE_NAMESPACE, effect.member);
+        declarations
+            .declare(EffectDeclaration {
+                // The engine's own effects are answered at once or suspend:
+                // none is worth starting ahead.
+                imports: import_of(&name, false),
+                name,
+                signature: EffectSignature {
+                    inputs: effect
+                        .inputs
+                        .iter()
+                        .map(|input| EffectInput {
+                            name: (*input).to_string(),
+                            data_type: None,
+                            required: effect.required.contains(input),
+                        })
+                        .collect(),
+                    output: None,
+                },
+                positional: effect.inputs.iter().map(|p| (*p).to_string()).collect(),
+                kind: Some(effect.kind.to_string()),
+                clock: effect.member == "now",
+                may_suspend: effect.may_suspend,
+                operation_scoped: false,
+                starts_run: None,
+            })
+            .expect("the engine's effects are declared once each");
+    }
+    for agent in catalog.agents() {
+        for capability in &agent.capabilities {
+            let name = EffectName::new(&agent.id, &capability.id);
+            // A catalog that lists a capability twice declares it once.
+            let _ = declarations.declare(EffectDeclaration {
+                imports: import_of(&name, overlap),
+                name,
+                signature: EffectSignature {
+                    inputs: capability
+                        .inputs
+                        .iter()
+                        .map(|input| EffectInput {
+                            name: input.name.clone(),
+                            data_type: data_type(&input.type_name),
+                            required: input.required && input.default_value.is_none(),
+                        })
+                        .collect(),
+                    output: None,
+                },
+                positional: Vec::new(),
+                kind: Some("Agent".to_string()),
+                clock: false,
+                may_suspend: capability.suspends,
+                operation_scoped: false,
+                starts_run: None,
+            });
+        }
+    }
+    declarations
+}
+
+/// Declare that the workflow in `namespace` (`workflow.<id>`) can be run:
+/// its `run`, given one input. A workflow says which children it runs by
+/// requiring them, so a check declares each one it requires.
+pub fn declare_child_workflow(declarations: &mut EffectDeclarations, namespace: &str) {
+    let name = EffectName::new(namespace, "run");
+    // A child required twice is declared once.
+    let _ = declarations.declare(EffectDeclaration {
+        imports: import_of(&name, false),
+        name,
+        signature: EffectSignature {
+            inputs: vec![EffectInput {
+                name: "input".to_string(),
+                data_type: None,
+                required: false,
+            }],
+            output: None,
+        },
+        positional: vec!["input".to_string()],
+        kind: Some("workflow".to_string()),
+        clock: false,
+        may_suspend: true,
+        operation_scoped: false,
+        starts_run: None,
+    });
+}

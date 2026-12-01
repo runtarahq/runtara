@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_dsl::lisp::{DiagnosticSeverity, parse_workflow, validate_workflow};
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_lisp::DiagnosticSeverity;
 use runtara_lisp_cli::repl::ReplSession;
 use runtara_lisp_cli::wasm_repl::{WasmReplExecutor, read_child_lisp_sources};
 use runtara_workflows::direct_wasm::DirectStdlibMode;
@@ -294,7 +295,10 @@ fn check_file(opts: CliOpts) -> Result<(), String> {
         let discovered = discover_lisp_agents(&opts.agents_dirs)?;
         AgentCatalog::from_agents(discovered.into_iter().map(|a| a.namespace_info).collect())
     };
-    let diags = validate_workflow(&wf, (!catalog.is_empty()).then_some(&catalog));
+    let diags = runtara_workflows::lisp_check::check_lisp_workflow_against(
+        &wf,
+        (!catalog.is_empty()).then_some(&catalog),
+    );
     let mut has_error = false;
     for d in &diags {
         if d.severity == DiagnosticSeverity::Error {

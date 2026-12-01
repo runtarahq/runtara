@@ -217,7 +217,7 @@ pub(super) enum DirectRunPlan {
         step_id: String,
         error_id: u32,
         breakpoint: bool,
-        /// Where the error goes inside a `wf/try`: its handler, as for a failed agent.
+        /// Where the error goes inside a `try`: its handler, as for a failed agent.
         error_plan: Option<DirectErrorRoutePlan>,
     },
     Conditional {
@@ -346,7 +346,7 @@ pub(super) struct DirectErrorRoutePlan {
     pub(super) branches: Vec<DirectEdgeConditionPlan>,
     pub(super) default_plan: Option<Box<DirectRunPlan>>,
     /// Whether the route already runs what follows the step it catches for (a `let`-bound
-    /// `wf/try`'s handler runs the rest of the `let`). One that does not ends in `Join`, and
+    /// `try`'s handler runs the rest of the `let`). One that does not ends in `Join`, and
     /// what follows is appended to it as to the step's own success path.
     pub(super) complete: bool,
 }

@@ -271,17 +271,21 @@ pub struct LispIssue {
 }
 
 impl LispIssue {
-    /// Convert a Lisp [`Diagnostic`](runtara_dsl::lisp::Diagnostic) against the
+    /// Convert a Lisp [`Diagnostic`](runtara_lisp::Diagnostic) against the
     /// source it was found in. `nodes` (the workflow's projected flow nodes)
     /// give the step the diagnostic is in; pass none for a parse error.
     pub fn from_diagnostic(
         source: &str,
-        diag: &runtara_dsl::lisp::Diagnostic,
-        nodes: &[runtara_dsl::lisp::FlowNode],
+        diag: &runtara_lisp::Diagnostic,
+        nodes: &[runtara_dsl::lisp_steps::flow_projection::FlowNode],
     ) -> Self {
-        let view = runtara_dsl::lisp::LineIndex::new(source).span_view(diag.span);
-        let step_id = runtara_dsl::lisp::find_node_at_span(nodes, diag.span.start, diag.span.end)
-            .and_then(|n| n.runtime_step_id.clone());
+        let view = runtara_lisp::LineIndex::new(source).span_view(diag.span);
+        let step_id = runtara_dsl::lisp_steps::flow_projection::find_node_at_span(
+            nodes,
+            diag.span.start,
+            diag.span.end,
+        )
+        .and_then(|n| n.runtime_step_id.clone());
         Self {
             code: diag.code.clone(),
             message: diag.message.clone(),
@@ -2685,23 +2689,25 @@ pub fn validate_lisp_workflow_closure(
     catalog: &runtara_dsl::agent_meta::AgentCatalog,
     children: &[LispClosureChild],
 ) -> ClosureValidationReport {
-    use runtara_dsl::lisp::{
-        DiagnosticSeverity, parse_workflow, validate_workflow as validate_lisp,
-    };
+    use runtara_dsl::lisp_steps::parse_workflow;
+    use runtara_lisp::DiagnosticSeverity;
+
+    let validate_lisp =
+        |wf: &runtara_lisp::ast::LispWorkflow| crate::lisp_check::check_lisp_workflow(wf, catalog);
 
     let mut report = ClosureValidationReport::default();
 
     let push_lisp_diags = |target: &mut ValidationResult,
                            source: &str,
-                           wf: Option<&runtara_dsl::lisp::LispWorkflow>,
-                           diags: Vec<runtara_dsl::lisp::Diagnostic>| {
+                           wf: Option<&runtara_lisp::ast::LispWorkflow>,
+                           diags: Vec<runtara_lisp::Diagnostic>| {
         let nodes = match wf {
             Some(wf) if !diags.is_empty() => {
-                runtara_dsl::lisp::project_flow_graph_with_options(
+                runtara_dsl::lisp_steps::flow_projection::project_flow_graph_with_options(
                     wf,
                     Some(source),
                     None,
-                    &runtara_dsl::lisp::FlowProjectionOptions::default(),
+                    &runtara_dsl::lisp_steps::flow_projection::FlowProjectionOptions::default(),
                 )
                 .nodes
             }
@@ -2727,11 +2733,11 @@ pub fn validate_lisp_workflow_closure(
         &mut report.root,
         root_source,
         Some(&root_wf),
-        validate_lisp(&root_wf, Some(catalog)),
+        validate_lisp(&root_wf),
     );
 
     // Index and parse each unique `(workflow_id, version)` child.
-    let mut parsed_children: HashMap<String, (i32, runtara_dsl::lisp::LispWorkflow)> =
+    let mut parsed_children: HashMap<String, (i32, runtara_lisp::ast::LispWorkflow)> =
         HashMap::new();
     let mut seen_versions: HashSet<(String, i32)> = HashSet::new();
     for child in children {
@@ -2745,7 +2751,7 @@ pub fn validate_lisp_workflow_closure(
                     &mut child_res,
                     &child.lisp_source,
                     Some(&cwf),
-                    validate_lisp(&cwf, Some(catalog)),
+                    validate_lisp(&cwf),
                 );
                 parsed_children.insert(child.workflow_id.clone(), (child.version, cwf));
             }
@@ -2766,7 +2772,7 @@ pub fn validate_lisp_workflow_closure(
         workflow_id: root_workflow_id.to_string(),
         version: 0,
     };
-    for embed in root_wf.collect_embed_steps() {
+    for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(&root_wf) {
         if let Some((ver, _)) = parsed_children.get(&embed.child_workflow_id) {
             dep_graph.add_edge(
                 root_ref.clone(),
@@ -2794,7 +2800,7 @@ pub fn validate_lisp_workflow_closure(
             workflow_id: cid.clone(),
             version: *ver,
         };
-        for embed in cwf.collect_embed_steps() {
+        for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(&cwf) {
             if let Some((gc_ver, _)) = parsed_children.get(&embed.child_workflow_id) {
                 dep_graph.add_edge(
                     cref.clone(),

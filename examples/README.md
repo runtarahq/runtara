@@ -8,7 +8,7 @@ running `seed.py` directly.
 | File | Feature | Try it with |
 | --- | --- | --- |
 | `workflows/01-conditional.rt` | `if` — each branch returns its own output | `{ "amount": 150 }` |
-| `workflows/02-error-handling.rt` | `wf/try` — recover instead of failing | `{}` |
+| `workflows/02-error-handling.rt` | `try` — recover instead of failing | `{}` |
 | `workflows/03-split.rt` | A split: `map-indexed` over an effectful function — iterate an array, collect per-item results | `{ "items": ["a","b","c"] }` |
 | `workflows/04-while.rt` | `loop`/`recur` — a durable loop on the iteration index | `{ "target": 3 }` |
 | `workflows/05-api-call.rt` | An agent call (`http/http-request`) — call a public REST API | `{}` |

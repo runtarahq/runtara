@@ -3644,7 +3644,7 @@ mod tests {
 }
 
 /// Where each step of the version a run ran is in that version's source:
-/// runtime step id → span (`runtara_dsl::lisp::step_source_map`). `None`
+/// runtime step id → span (`runtara_dsl::lisp_steps::source_map::step_source_map`). `None`
 /// when the run, its version or its source cannot be read or parsed.
 async fn step_positions_for_run(
     server: &SmoMcpServer,
@@ -3663,16 +3663,16 @@ async fn step_positions_for_run(
     };
     let stored = api_get(server, &path).await.ok()?;
     let source = stored.pointer("/data/source")?.as_str()?;
-    let wf = runtara_dsl::lisp::parse_workflow(source).ok()?;
+    let wf = runtara_dsl::lisp_steps::parse_workflow(source).ok()?;
     Some(StepSources {
-        spans: runtara_dsl::lisp::step_source_map(source, &wf),
-        notes: runtara_dsl::lisp::step_notes(source, &wf),
+        spans: runtara_dsl::lisp_steps::source_map::step_source_map(source, &wf),
+        notes: runtara_dsl::lisp_steps::source_map::step_notes(source, &wf),
     })
 }
 
 /// Each step's position and note in the source of the version a run ran.
 struct StepSources {
-    spans: std::collections::BTreeMap<String, runtara_dsl::lisp::SourceSpanView>,
+    spans: std::collections::BTreeMap<String, runtara_lisp::SourceSpanView>,
     notes: std::collections::BTreeMap<String, String>,
 }
 
@@ -3751,9 +3751,9 @@ mod step_source_tests {
     #[test]
     fn steps_are_annotated_with_their_source_position() {
         let src = "(ns demo.where\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [pause (wf/delay 10)]\n    {:ok true}))\n";
-        let wf = runtara_dsl::lisp::parse_workflow(src).unwrap();
+        let wf = runtara_dsl::lisp_steps::parse_workflow(src).unwrap();
         let positions = StepSources {
-            spans: runtara_dsl::lisp::step_source_map(src, &wf),
+            spans: runtara_dsl::lisp_steps::source_map::step_source_map(src, &wf),
             notes: [("pause".to_string(), "why".to_string())].into(),
         };
         assert!(positions.spans.contains_key("pause"));

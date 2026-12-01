@@ -96,7 +96,7 @@ pub async fn dry_run_prepare_handler(
         Ok(source) => source,
         Err(refusal) => return refusal,
     };
-    let wf = match runtara_dsl::lisp::parse_workflow(&source) {
+    let wf = match runtara_dsl::lisp_steps::parse_workflow(&source) {
         Ok(wf) => wf,
         Err(diag) => {
             let dto = crate::api::dto::workflows::ValidationErrorDto::from_lisp_diagnostic(
@@ -120,7 +120,7 @@ pub async fn dry_run_prepare_handler(
     }
 
     let mut children = BTreeMap::new();
-    if !wf.collect_embed_steps().is_empty() {
+    if !runtara_dsl::lisp_steps::summary::collect_embed_steps(&wf).is_empty() {
         match crate::compiler::child_workflows::load_lisp_child_workflows_for_validation(
             &pool, &tenant_id, &wf,
         )
@@ -128,7 +128,7 @@ pub async fn dry_run_prepare_handler(
         {
             Ok(infos) => {
                 for info in infos {
-                    if let Ok(cwf) = runtara_dsl::lisp::parse_workflow(&info.lisp_source) {
+                    if let Ok(cwf) = runtara_dsl::lisp_steps::parse_workflow(&info.lisp_source) {
                         children.insert(info.workflow_ref.workflow_id, (info.lisp_source, cwf));
                     }
                 }
@@ -144,7 +144,8 @@ pub async fn dry_run_prepare_handler(
     }
 
     let catalog = crate::workflow_agents::catalog_with_workflow_agents(&agent_catalog, &tenant_id);
-    let plan = runtara_dsl::lisp::dry_run_prepare(&source, &wf, Some(&catalog), &children);
+    let plan =
+        runtara_dsl::lisp_steps::dry_run::dry_run_prepare(&source, &wf, Some(&catalog), &children);
     (
         StatusCode::OK,
         Json(json!({ "success": true, "data": plan })),
@@ -197,7 +198,7 @@ pub async fn dry_run_handler(
     if let Some(Ok(wf)) = request
         .source
         .as_deref()
-        .map(runtara_dsl::lisp::parse_workflow)
+        .map(runtara_dsl::lisp_steps::parse_workflow)
         && let Err(refused) = crate::api::services::workflows::validate_lisp_execution_timeout(&wf)
     {
         return map_service_error_to_response(refused);

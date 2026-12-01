@@ -212,6 +212,7 @@ runtara-workflow-stdlib = { path = "../runtara-workflow-stdlib", default-feature
 runtara-dsl = { path = "../runtara-dsl", features = ["utoipa"] }
 # The Runtara Lisp language, whose tree the compiler takes.
 runtara-lisp = { workspace = true }
+runtara-lisp-analysis = { workspace = true }
 runtara-agents = { path = "../runtara-agents" }
 runtara-core = { path = "../runtara-core" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }

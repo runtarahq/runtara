@@ -104,12 +104,13 @@ pub async fn eval_repl(
             match stored_source {
                 None => workflow_source,
                 Some(expr) => {
-                    let wf = runtara_dsl::lisp::parse_workflow(&workflow_source).map_err(|d| {
-                        rmcp::ErrorData::invalid_params(
-                            format!("the stored workflow does not parse: {d}"),
-                            None,
-                        )
-                    })?;
+                    let wf =
+                        runtara_dsl::lisp_steps::parse_workflow(&workflow_source).map_err(|d| {
+                            rmcp::ErrorData::invalid_params(
+                                format!("the stored workflow does not parse: {d}"),
+                                None,
+                            )
+                        })?;
                     for spec in &wf.requires {
                         if !requires.iter().any(|r| r.namespace == spec.namespace) {
                             requires.push(EvalReplRequireParam {
@@ -119,7 +120,7 @@ pub async fn eval_repl(
                         }
                     }
                     for helper in &wf.helpers {
-                        helpers.push(runtara_dsl::lisp::format_workflow_helper(&wf, helper));
+                        helpers.push(runtara_lisp_analysis::format_workflow_helper(&wf, helper));
                     }
                     expr
                 }

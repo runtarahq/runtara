@@ -1635,7 +1635,7 @@ fn lower_catch_route(
     })
 }
 
-/// Lower the error route of a `wf/try` bound in a `let`: the handler's value binds
+/// Lower the error route of a `try` bound in a `let`: the handler's value binds
 /// `pattern`, then `rest_bindings` and `body` run into `target`.
 #[allow(clippy::too_many_arguments)]
 fn lower_catch_route_with_cont(
@@ -2582,9 +2582,9 @@ fn lower_error_step(
         ErrorSeverity::Critical => "critical",
     };
 
-    // Inside an active `wf/try`, `wf/fail` runs the handler directly with `error_var`
+    // Inside an active `try`, `fail` runs the handler directly with `error_var`
     // bound to the structured error map. The handler lowers in the outer env, so a
-    // `wf/fail` in it goes to the outer `wf/try`.
+    // `fail` in it goes to the outer `try`.
     // A future's error re-raised at its deref (`kernel::RETHROW_CODE`): the error map is the
     // one the future failed with.
     let rethrown = if e.code == runtara_dsl::lisp_steps::kernel::RETHROW_CODE {
@@ -2597,7 +2597,7 @@ fn lower_error_step(
     } else {
         None
     };
-    // Inside a `wf/try` the step is routed to the handler (`attach_error_route`), as a
+    // Inside a `try` the step is routed to the handler (`attach_error_route`), as a
     // failed agent is, so the rest of the try's body does not run.
     let step_id = b.unique_step_id(e.id.as_deref().or(binding_name), "error");
     let error_id = b.alloc.alloc_error();

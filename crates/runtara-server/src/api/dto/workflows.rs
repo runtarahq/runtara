@@ -829,7 +829,7 @@ impl ValidationErrorDto {
 
     /// A Lisp diagnostic found directly against `source` (a parse error, or a
     /// check the server runs itself), with its position and excerpt.
-    pub fn from_lisp_diagnostic(source: &str, diag: &runtara_dsl::lisp::Diagnostic) -> Self {
+    pub fn from_lisp_diagnostic(source: &str, diag: &runtara_lisp::Diagnostic) -> Self {
         Self::from_lisp_issue(&runtara_workflows::LispIssue::from_diagnostic(
             source,
             diag,

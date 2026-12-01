@@ -1967,7 +1967,7 @@ impl ExecutionEngine {
                 let is_lisp = lisp
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .is_some_and(|s| runtara_dsl::lisp::parse_workflow(s).is_ok());
+                    .is_some_and(|s| runtara_dsl::lisp_steps::parse_workflow(s).is_ok());
                 let steps = crate::api::services::spaces::ordered_workflow_steps(
                     Some(&def),
                     lisp.as_deref(),

@@ -1,4 +1,4 @@
-;; Calls a flaky endpoint that returns HTTP 500. `wf/try` routes the failure
+;; Calls a flaky endpoint that returns HTTP 500. `try` routes the failure
 ;; to a handler, so the workflow completes gracefully instead of failing.
 ;; Input: {}
 (ns workflow.example-error-handling
@@ -7,13 +7,13 @@
 
 (def config
   {:name "Example: Error handling"
-   :description "Calls a flaky endpoint that returns HTTP 500. `wf/try` routes the failure to a handler so the workflow completes gracefully instead of failing. Input: {}."
+   :description "Calls a flaky endpoint that returns HTTP 500. `try` routes the failure to a handler so the workflow completes gracefully instead of failing. Input: {}."
    :outputs {:handled {:type :boolean}
              :status {:type :integer}
              :message {:type :string}}})
 
 (defn run [data]
-  (wf/try
+  (try
     (fn []
       (let [call (http/http-request {:method "GET"
                                      :url "https://httpbin.org/status/500"}
@@ -21,4 +21,4 @@
         {:handled false :status (:status_code call)}))
     (fn [err]
       {:handled true
-       :message "The API call failed; the wf/try handler ran instead of failing the workflow."})))
+       :message "The API call failed; the try handler ran instead of failing the workflow."})))

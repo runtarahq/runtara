@@ -234,7 +234,6 @@ fn hierarchical_agents_discovery_hot_reload_and_repl_invocation() {
 }
 
 #[test]
-#[ignore = "the REPL still reads Runtara's own copy of the language, which writes `wf/try` and `wf/fail`; it is ported next"]
 fn differential_conformance_repl_matches_compiled_wasm() {
     let Some(runtime_dir) = find_runtime_components_dir() else {
         eprintln!("SKIPPED: prebuilt runtara_workflow_stdlib.wasm not found");
@@ -420,7 +419,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
         }
     }
 
-    // A failed future fails where it is read: a `wf/try` around the read catches it, the
+    // A failed future fails where it is read: a `try` around the read catches it, the
     // other futures keep their values, and one never read fails nothing.
     let futures_fail_src = r#"(ns diff.futures-fail
              (:require [runtara.core :as wf]
@@ -432,7 +431,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
              (let [a       (future (testkit/calculate {:expression "1/0" :variables {}}))
                    b       (future (testkit/return-input-string {:value "b"}))
                    _unread (future (testkit/calculate {:expression "2/0" :variables {}}))
-                   caught  (wf/try (fn [] @a) (fn [err] (:code err)))]
+                   caught  (try (fn [] @a) (fn [err] (:code err)))]
                {:caught caught :b @b}))"#;
     run_differential(
         "futures_fail",
@@ -564,7 +563,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
         ],
     );
 
-    // Case 2: Branching cond + multi-arity `<=` + `contains? #{...}` + bare-default `case` + `if` + `wf/fail`
+    // Case 2: Branching cond + multi-arity `<=` + `contains? #{...}` + bare-default `case` + `if` + `fail`
     run_differential(
         "branching_pricing",
         r#"(ns diff.tier-pricing
@@ -585,7 +584,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                           {:tier tier :discount 0.2}
                           {:tier tier :discount 0.05})
                  "pending" {:tier tier :discount 0.0}
-                 (wf/fail {:category :permanent
+                 (fail {:category :permanent
                            :code "INVALID_STATUS"
                            :message "Bad status"
                            :id "bad-status"}))))"#,
@@ -905,7 +904,6 @@ fn differential_conformance_repl_matches_compiled_wasm() {
 }
 
 #[test]
-#[ignore = "the REPL still reads Runtara's own copy of the language, which writes `wf/try` and `wf/fail`; it is ported next"]
 fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
     let tmp = TempDir::new().unwrap();
 
@@ -927,11 +925,11 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
                  {:tier tier :region "NA" :discount 0.05})
                {:tier tier :region "INTL" :discount 0.0})
       "pending" {:tier tier :region "HOLD" :discount 0.0}
-      (wf/fail {:category :permanent :code "BAD_STATUS" :message "Unknown status" :id "bad"}))))"#;
+      (fail {:category :permanent :code "BAD_STATUS" :message "Unknown status" :id "bad"}))))"#;
 
     // Workflow 2: Full orchestration using `defn-`, keyword fns, `->`/`->>`, `if-let`, `when-let`,
-    // `first`/`second`, `#(...)`, `mapv`, `vec+map-indexed`, `future`, `loop`, `wf/try`,
-    // `wf/fail`, `wf/set-state`, `wf/get-state`, `wf/log`, `filter`, `group-by`, `runtara.string`
+    // `first`/`second`, `#(...)`, `mapv`, `vec+map-indexed`, `future`, `loop`, `try`,
+    // `fail`, `wf/set-state`, `wf/get-state`, `wf/log`, `filter`, `group-by`, `runtara.string`
     let orch_src = r#"(ns demo.orchestration
   (:require [runtara.core :as wf]
             [runtara.string :as str]))
@@ -962,12 +960,12 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
         bonus   (when-let [tag (:tag data)]
                   (str "ok:" tag))
         counted (loop [prev nil i 0] (let [_ (wf/log :info "tick")] (if (and (< i 5) (< i 3) (not= (:done prev) true)) (recur {:iter i :hadPrev (some? prev)} (inc i)) prev)))
-        left (future (wf/try
-                             (fn [] (wf/fail {:category :transient :code "RETRY_ME" :message "flaky"}))
+        left (future (try
+                             (fn [] (fail {:category :transient :code "RETRY_ME" :message "flaky"}))
                              (fn [err]
                                (cond
                                  (= (:category err) "transient") {:recovered (:code err)}
-                                 :else (wf/fail {:category :permanent :code "FATAL" :message (:message err)}))))) right (future {:count (count mapped) :stage (:stage st)})]
+                                 :else (fail {:category :permanent :code "FATAL" :message (:message err)}))))) right (future {:count (count mapped) :stage (:stage st)})]
     {:ids ids
      :grouped grouped
      :mapped mapped
@@ -1128,16 +1126,16 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
         mi       (map-indexed (fn [i x] (let [_ (wf/log :info "m")] [i x])) [:a])
         ;; Futures: a step after them runs alongside, a failure surfaces only at `@`.
         fut-ok   (future (let [_ (wf/log :info "f")] #{1}))
-        fut-bad  (future (wf/fail {:category :permanent :code "FUT" :message "bad"}))
-        _unread  (future (wf/fail {:category :permanent :code "UNREAD" :message "never read"}))
+        fut-bad  (future (fail {:category :permanent :code "FUT" :message "bad"}))
+        _unread  (future (fail {:category :permanent :code "UNREAD" :message "never read"}))
         between  (let [_ (wf/log :info "between")] :kw)
-        caught   (wf/try (fn [] @fut-bad) (fn [err] (:code err)))
+        caught   (try (fn [] @fut-bad) (fn [err] (:code err)))
         ;; A failure before the end of a try's body ends the body there.
-        nontail  (wf/try (fn [] (let [_ (when (:z data) (wf/fail {:category :permanent :code "NT" :message "x"}))] 1))
+        nontail  (try (fn [] (let [_ (when (:z data) (fail {:category :permanent :code "NT" :message "x"}))] 1))
                          (fn [err] (:code err)))
         ;; Each try keeps the error it caught, whatever fails after it.
-        t1       (wf/try (fn [] (wf/fail {:category :permanent :code "T1" :message "a"})) (fn [err] (:code err)))
-        t2       (wf/try (fn [] (wf/fail {:category :permanent :code "T2" :message "b"})) (fn [err] (:code err)))]
+        t1       (try (fn [] (fail {:category :permanent :code "T1" :message "a"})) (fn [err] (:code err)))
+        t2       (try (fn [] (fail {:category :permanent :code "T2" :message "b"})) (fn [err] (:code err)))]
     {:stageIsShipped (= (:stage st) :shipped)
      :stage (:stage st)
      :tags (:tags st)

@@ -233,9 +233,11 @@ mod tests {
             )
         );
         // It parses as a workflow whose one step is the call.
-        let workflow = runtara_dsl::lisp::parse_workflow(&source).unwrap();
+        let workflow = runtara_dsl::lisp_steps::parse_workflow(&source).unwrap();
         assert_eq!(
-            workflow.collect_agent_ids().into_iter().collect::<Vec<_>>(),
+            runtara_dsl::lisp_steps::summary::collect_agent_ids(&workflow)
+                .into_iter()
+                .collect::<Vec<_>>(),
             ["crypto"]
         );
     }
@@ -244,7 +246,7 @@ mod tests {
     fn a_call_with_a_connection_names_it_on_its_step() {
         let source = a_call("http", "request", ["url".to_owned()], Some("conn-1"));
         assert!(source.contains(r#":connection "conn-1""#), "{source}");
-        runtara_dsl::lisp::parse_workflow(&source).unwrap();
+        runtara_dsl::lisp_steps::parse_workflow(&source).unwrap();
     }
 
     #[tokio::test]
