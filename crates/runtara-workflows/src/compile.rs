@@ -21,10 +21,7 @@ use std::path::PathBuf;
 use runtara_dsl::ExecutionGraph;
 use serde_json::Value;
 
-use crate::direct_wasm::{
-    DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DirectCompilationInput, DirectCompileError,
-    compile_direct_workflow, compose_direct_workflow_with_extra_dirs,
-};
+use crate::direct_wasm::DirectCompileError;
 
 pub use crate::direct_wasm::compile::direct_lowering_tag;
 
@@ -82,34 +79,6 @@ pub struct ChildWorkflowInput {
 /// it `None` with no overhead.
 pub type ProgressCallback = std::sync::Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-/// Input for compilation (all data pre-loaded, no DB access needed).
-#[derive(Clone)]
-pub struct CompilationInput {
-    /// Tenant ID for multi-tenant isolation.
-    pub tenant_id: String,
-    /// Unique workflow identifier.
-    pub workflow_id: String,
-    /// Version number for this workflow.
-    pub version: u32,
-    /// The workflow's execution graph definition.
-    pub execution_graph: ExecutionGraph,
-    /// Whether to enable debug mode (additional logging).
-    pub track_events: bool,
-    /// Pre-loaded child workflows (empty if none).
-    pub child_workflows: Vec<ChildWorkflowInput>,
-    /// Runtime agent metadata catalog. Optional so callers that haven't
-    /// migrated yet keep working — `None` falls back to building one from
-    /// the statically-linked `runtara_agents::registry`. Production code
-    /// (the server) passes the dispatcher's catalog so the compile picks
-    /// up exactly the agents the runtime can dispatch.
-    pub agent_catalog: Option<std::sync::Arc<runtara_dsl::agent_meta::AgentCatalog>>,
-    /// Optional progress callback. See [`ProgressCallback`].
-    pub progress_callback: Option<ProgressCallback>,
-    /// The workflow's slug — the capability id an agent-shaped compile exports
-    /// (`runtara:agent-<slug>`). `None` derives one from the graph name.
-    pub agent_slug: Option<String>,
-}
-
 /// Explicit options for compiling through the direct WebAssembly emitter.
 #[derive(Debug, Clone)]
 pub struct DirectWorkflowCompileOptions {
@@ -128,21 +97,6 @@ pub struct DirectWorkflowCompileOptions {
     /// artifacts in. `None` compiles in the process's
     /// ([`crate::direct_wasm::DirectStdlibMode::current`]).
     pub stdlib: Option<crate::direct_wasm::DirectStdlibMode>,
-}
-
-impl std::fmt::Debug for CompilationInput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompilationInput")
-            .field("tenant_id", &self.tenant_id)
-            .field("workflow_id", &self.workflow_id)
-            .field("version", &self.version)
-            .field("execution_graph", &self.execution_graph)
-            .field("track_events", &self.track_events)
-            .field("child_workflows", &self.child_workflows)
-            .field("agent_catalog", &self.agent_catalog)
-            .field("progress_callback", &self.progress_callback.is_some())
-            .finish()
-    }
 }
 
 /// Compiler path used to produce a workflow artifact.
@@ -196,129 +150,6 @@ pub struct NativeCompilationResult {
     pub trusted_pins: Vec<String>,
 }
 
-/// Compile a workflow through the production direct WebAssembly emitter into a
-/// composed `workflow.wasm`.
-///
-/// The caller provides explicit direct output/component paths. Unsupported
-/// graphs return [`io::ErrorKind::Unsupported`] before any direct build output
-/// is written.
-pub fn compile_workflow_direct(
-    input: CompilationInput,
-    options: DirectWorkflowCompileOptions,
-) -> io::Result<NativeCompilationResult> {
-    let stdlib = options
-        .stdlib
-        .unwrap_or_else(crate::direct_wasm::DirectStdlibMode::current);
-    stdlib.scope(|| compile_workflow_direct_in_mode(input, options))
-}
-
-fn compile_workflow_direct_in_mode(
-    input: CompilationInput,
-    options: DirectWorkflowCompileOptions,
-) -> io::Result<NativeCompilationResult> {
-    let CompilationInput {
-        tenant_id: _,
-        workflow_id,
-        version,
-        execution_graph,
-        track_events,
-        child_workflows,
-        agent_catalog,
-        progress_callback,
-        agent_slug,
-    } = input;
-
-    let child_dependencies = child_dependencies_from_inputs(&child_workflows);
-    let default_variables = default_variable_values(&execution_graph);
-
-    report_progress(
-        &progress_callback,
-        "generating",
-        "Generating direct workflow component",
-    );
-    let direct_input = DirectCompilationInput {
-        workflow_id,
-        version,
-        source_checksum: options.source_checksum,
-        execution_graph,
-        child_workflows,
-        output_dir: options.output_dir,
-        track_events,
-        agent_catalog,
-        agent_slug,
-    };
-    let mut direct_result =
-        compile_direct_workflow(direct_input).map_err(direct_compile_error_to_io)?;
-    report_progress(
-        &progress_callback,
-        "composing",
-        "Linking direct workflow components",
-    );
-    compose_direct_workflow_with_extra_dirs(
-        &mut direct_result,
-        options.components_dir,
-        &options.extra_component_dirs,
-    )
-    .map_err(direct_compile_error_to_io)?;
-    let package_size = direct_artifact_package_size(&direct_result.build_dir);
-    let trusted_pins = crate::direct_wasm::trusted_artifact_pins(&crate::compile_fs::read(
-        &direct_result.wasm_path,
-    )?)
-    .map_err(direct_compile_error_to_io)?
-    .into_iter()
-    .collect();
-
-    Ok(NativeCompilationResult {
-        binary_path: direct_result.wasm_path,
-        binary_size: direct_result.wasm_size,
-        binary_checksum: direct_result.wasm_checksum,
-        build_dir: direct_result.build_dir,
-        package_size,
-        child_dependencies,
-        default_variables,
-        compiler_mode: WorkflowCompilerMode::DirectWasm,
-        trusted_pins,
-    })
-}
-
-fn report_progress(progress: &Option<ProgressCallback>, stage: &str, message: &str) {
-    if let Some(cb) = progress {
-        cb(stage, message);
-    }
-}
-
-fn child_dependencies_from_inputs(child_workflows: &[ChildWorkflowInput]) -> Vec<ChildDependency> {
-    child_workflows
-        .iter()
-        .map(|child| ChildDependency {
-            step_id: child.step_id.clone(),
-            child_workflow_id: child.workflow_id.clone(),
-            child_version_requested: child.version_requested.clone(),
-            child_version_resolved: child.version_resolved,
-        })
-        .collect()
-}
-
-fn direct_artifact_package_size(build_dir: &std::path::Path) -> usize {
-    const PACKAGE_FILES: &[&str] = &[
-        "workflow-logic.wasm",
-        "manifest.json",
-        "support-report.json",
-        DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME,
-        "wit/world.wit",
-        "workflow.wac",
-    ];
-
-    PACKAGE_FILES
-        .iter()
-        .map(|rel| {
-            crate::compile_fs::file_len(build_dir.join(rel))
-                .map(|len| len as usize)
-                .unwrap_or(0)
-        })
-        .sum()
-}
-
 pub(crate) fn direct_compile_error_to_io(err: DirectCompileError) -> io::Error {
     match err {
         DirectCompileError::Manifest(err) => io::Error::new(io::ErrorKind::InvalidData, err),
@@ -337,21 +168,6 @@ pub(crate) fn direct_compile_error_to_io(err: DirectCompileError) -> io::Error {
     }
 }
 
-/// Each declared variable's value, keyed by name.
-///
-/// Image metadata carries these as the defaults the environment merges into a
-/// run's stored input. The guest treats input variables as overrides, so this
-/// must be the bare value, never the `{type, value}` declaration.
-fn default_variable_values(execution_graph: &ExecutionGraph) -> Value {
-    Value::Object(
-        execution_graph
-            .variables
-            .iter()
-            .map(|(name, variable)| (name.clone(), variable.value.clone()))
-            .collect(),
-    )
-}
-
 // ============================================================================
 // Tests
 // ============================================================================
@@ -359,24 +175,6 @@ fn default_variable_values(execution_graph: &ExecutionGraph) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn default_variables_are_values_not_declarations() {
-        let graph: ExecutionGraph = serde_json::from_value(serde_json::json!({
-            "entryPoint": "finish",
-            "steps": {"finish": {"stepType": "Finish", "id": "finish"}},
-            "variables": {
-                "color": {"type": "string", "value": "red", "description": "d"},
-                "limits": {"type": "object", "value": {"type": "x", "value": 1}}
-            }
-        }))
-        .expect("graph parses");
-
-        assert_eq!(
-            default_variable_values(&graph),
-            serde_json::json!({"color": "red", "limits": {"type": "x", "value": 1}})
-        );
-    }
 
     #[test]
     fn template_major_version_matches_cargo() {
@@ -390,80 +188,5 @@ mod tests {
     #[test]
     fn workflow_compiler_mode_metadata_values_are_stable() {
         assert_eq!(WorkflowCompilerMode::DirectWasm.as_str(), "direct-wasm");
-    }
-
-    #[test]
-    fn compile_workflow_direct_rejects_unsupported_graph_before_writing_output() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let output_dir = temp.path().join("direct-out");
-        // A parallel fan-out (multiple unconditioned normal edges from one step)
-        // is explicitly deferred in direct mode, so it is a stable choice for
-        // asserting unsupported-graph rejection that will not become supported as
-        // individual step features (timeouts, etc.) are lowered over time.
-        let graph: ExecutionGraph = serde_json::from_value(serde_json::json!({
-            "steps": {
-                "log": { "stepType": "Log", "id": "log", "message": "fanout" },
-                "finish_a": { "stepType": "Finish", "id": "finish_a" },
-                "finish_b": { "stepType": "Finish", "id": "finish_b" }
-            },
-            "entryPoint": "log",
-            "executionPlan": [
-                { "fromStep": "log", "toStep": "finish_a" },
-                { "fromStep": "log", "toStep": "finish_b" }
-            ],
-            "variables": {},
-            "inputSchema": {},
-            "outputSchema": {}
-        }))
-        .expect("graph parses");
-
-        let err = compile_workflow_direct(
-            CompilationInput {
-                tenant_id: "tenant".to_string(),
-                workflow_id: "parallel-fanout".to_string(),
-                version: 1,
-                execution_graph: graph,
-                track_events: false,
-                child_workflows: vec![],
-                agent_catalog: None,
-                agent_slug: None,
-                progress_callback: None,
-            },
-            DirectWorkflowCompileOptions {
-                output_dir: output_dir.clone(),
-                components_dir: temp.path().join("missing-components"),
-                extra_component_dirs: Vec::new(),
-                source_checksum: Some("source-sha256".to_string()),
-                stdlib: None,
-            },
-        )
-        .expect_err("parallel fan-out is not supported in direct mode");
-
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-        assert!(err.to_string().contains("execution-plan-routing"));
-        assert!(
-            !output_dir.exists(),
-            "unsupported direct graphs should not write build output"
-        );
-    }
-
-    #[test]
-    fn child_dependencies_from_inputs_preserves_embed_metadata() {
-        let child_graph: ExecutionGraph =
-            serde_json::from_str(include_str!("../tests/fixtures/simple_passthrough.json"))
-                .expect("fixture parses");
-        let deps = child_dependencies_from_inputs(&[ChildWorkflowInput {
-            step_id: "embed".to_string(),
-            workflow_id: "child".to_string(),
-            version_requested: "latest".to_string(),
-            version_resolved: 3,
-            execution_graph: child_graph,
-        }]);
-
-        assert_eq!(deps.len(), 1);
-        assert_eq!(deps[0].step_id, "embed");
-        assert_eq!(deps[0].child_workflow_id, "child");
-        assert_eq!(deps[0].child_version_requested, "latest");
-        assert_eq!(deps[0].child_version_resolved, 3);
     }
 }

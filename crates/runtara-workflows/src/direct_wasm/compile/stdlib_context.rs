@@ -146,46 +146,6 @@ pub(super) fn thread_stdlib_context(core: &[u8]) -> Result<Vec<u8>, DirectCompil
     Ok(out.finish())
 }
 
-/// Each context-taking stdlib import with the shim that stands for it, for
-/// tests that read the emitted module: the emitter's calls reach the imports
-/// through these.
-#[cfg(test)]
-pub(super) fn shims(core: &[u8]) -> Vec<(u32, u32)> {
-    let mut imported = 0;
-    let mut defined = 0;
-    let mut stdlib = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(core) {
-        match payload.expect("core payload") {
-            wasmparser::Payload::ImportSection(reader) => {
-                for import in reader.into_imports() {
-                    let import = import.expect("import");
-                    if let wasmparser::TypeRef::Func(_) = import.ty {
-                        if is_stdlib_module(import.module) && !CONTEXT_FREE.contains(&import.name) {
-                            stdlib.push(imported);
-                        }
-                        imported += 1;
-                    }
-                }
-            }
-            wasmparser::Payload::FunctionSection(reader) => defined = reader.count(),
-            _ => {}
-        }
-    }
-    let first_shim = imported + defined - stdlib.len() as u32;
-    stdlib
-        .into_iter()
-        .enumerate()
-        .map(|(position, import)| (import, first_shim + position as u32))
-        .collect()
-}
-
-/// Whether `name`, a stdlib import, takes the context as its first core
-/// parameter (`agent-error` takes it in its argument area).
-#[cfg(test)]
-pub(super) fn takes_context(name: &str) -> bool {
-    !CONTEXT_FREE.contains(&name) && name != AGENT_ERROR
-}
-
 fn val_type(ty: wasmparser::ValType) -> Result<ValType, DirectCompileError> {
     Ok(match ty {
         wasmparser::ValType::I32 => ValType::I32,

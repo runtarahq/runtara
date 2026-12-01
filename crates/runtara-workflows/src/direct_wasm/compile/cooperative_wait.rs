@@ -1107,7 +1107,3 @@ pub(super) fn emit_if_safe_boundary(body: &mut Function, indices: &DirectCoreFun
     body.instruction(&Instruction::I32Eqz);
     body.instruction(&Instruction::If(BlockType::Empty));
 }
-
-#[cfg(test)]
-#[path = "cooperative_wait_tests.rs"]
-mod tests;

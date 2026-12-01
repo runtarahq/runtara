@@ -46,8 +46,6 @@ pub use compile::{
     DirectCompilationInput, DirectCompilationResult, DirectComponentDependencyMetadata,
     DirectComponentSidecarMetadata, DryRunCompile, bundled_trusted_pin,
     check_agent_component_imports, compile_direct_lisp_workflow, compile_direct_lisp_workflow_with,
-    compile_direct_workflow, compile_direct_workflow_composed,
-    compile_direct_workflow_composed_configured, compile_direct_workflow_with_abi,
     compose_direct_workflow, compose_direct_workflow_with_extra_dirs, set_composition_validated,
     staged_dependency_is_stale, trusted_artifact_pins,
 };

@@ -12,6 +12,8 @@
 //! composed `workflow.wasm`. The host writes them into its build directory
 //! with [`apply`], answering as [`compile_workflow_direct`] would have.
 
+use crate::direct_wasm::compile::compile_direct_lisp_workflow;
+use crate::direct_wasm::compile::compile_direct_lisp_workflow_with;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,8 +28,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::compile::{
-    ChildDependency, ChildWorkflowInput, CompilationInput, DirectWorkflowCompileOptions,
-    NativeCompilationResult, WorkflowCompilerMode, compile_workflow_direct,
+    ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult, WorkflowCompilerMode,
 };
 use crate::compile_fs::{MemoryFs, in_memory};
 use crate::direct_wasm::{DirectCompileError, DirectStdlibMode};
@@ -326,106 +327,6 @@ fn digest_of(path: &Path) -> io::Result<String> {
     }
 }
 
-/// The request for compiling `input` with `options`, and where each file it
-/// names is, by SHA-256: what the compiler may fetch.
-pub fn request(
-    input: &CompilationInput,
-    options: &DirectWorkflowCompileOptions,
-) -> io::Result<(CompileRequest, BTreeMap<String, PathBuf>)> {
-    let mut paths = BTreeMap::new();
-    let components = listed(&options.components_dir, &mut paths)?;
-    let extra_components = options
-        .extra_component_dirs
-        .iter()
-        .map(|dir| listed(dir, &mut paths))
-        .collect::<io::Result<_>>()?;
-    Ok((
-        CompileRequest {
-            role: CompileRole::Workflow,
-            tenant_id: input.tenant_id.clone(),
-            workflow_id: input.workflow_id.clone(),
-            version: input.version,
-            execution_graph: input.execution_graph.clone(),
-            lisp_source: None,
-            track_events: input.track_events,
-            child_workflows: input
-                .child_workflows
-                .iter()
-                .map(|child| RequestChild {
-                    step_id: child.step_id.clone(),
-                    workflow_id: child.workflow_id.clone(),
-                    version_requested: child.version_requested.clone(),
-                    version_resolved: child.version_resolved,
-                    execution_graph: child.execution_graph.clone(),
-                })
-                .collect(),
-            lisp_child_workflows: Vec::new(),
-            agent_catalog: input.agent_catalog.as_deref().cloned(),
-            agent_slug: input.agent_slug.clone(),
-            source_checksum: options.source_checksum.clone(),
-            components,
-            extra_components,
-            stdlib: Some(options.stdlib.unwrap_or_else(DirectStdlibMode::current)),
-            agent_catalog_sha256: None,
-            files_in_artifact: false,
-            dry_run: None,
-        },
-        paths,
-    ))
-}
-
-/// The request for publishing `input`, `tenant`'s workflow, as an agent
-/// with the components in `components_dir` and `extra_component_dirs`,
-/// reaching the stdlib as `stdlib` says, and where each file it names is,
-/// by SHA-256.
-pub fn request_published_agent(
-    tenant: &str,
-    input: &crate::direct_wasm::DirectCompilationInput,
-    components_dir: &Path,
-    extra_component_dirs: &[PathBuf],
-    stdlib: DirectStdlibMode,
-) -> io::Result<(CompileRequest, BTreeMap<String, PathBuf>)> {
-    let mut paths = BTreeMap::new();
-    let components = listed(components_dir, &mut paths)?;
-    let extra_components = extra_component_dirs
-        .iter()
-        .map(|dir| listed(dir, &mut paths))
-        .collect::<io::Result<_>>()?;
-    Ok((
-        CompileRequest {
-            role: CompileRole::PublishedAgent,
-            tenant_id: tenant.to_owned(),
-            workflow_id: input.workflow_id.clone(),
-            version: input.version,
-            execution_graph: input.execution_graph.clone(),
-            lisp_source: None,
-            track_events: input.track_events,
-            child_workflows: input
-                .child_workflows
-                .iter()
-                .map(|child| RequestChild {
-                    step_id: child.step_id.clone(),
-                    workflow_id: child.workflow_id.clone(),
-                    version_requested: child.version_requested.clone(),
-                    version_resolved: child.version_resolved,
-                    execution_graph: child.execution_graph.clone(),
-                })
-                .collect(),
-            lisp_child_workflows: Vec::new(),
-            agent_catalog: input.agent_catalog.as_deref().cloned(),
-            agent_slug: input.agent_slug.clone(),
-            source_checksum: input.source_checksum.clone(),
-            components,
-            extra_components,
-            stdlib: Some(stdlib),
-            agent_catalog_sha256: None,
-            files_in_artifact: false,
-            dry_run: None,
-        },
-        paths,
-    ))
-}
-
 /// Build a [`CompileRequest`] for a native Lisp DSL 4.0 workflow (zero DSL 3.9 `ExecutionGraph`).
 pub fn request_lisp(
     input: &LispCompilationInput,
@@ -510,8 +411,7 @@ pub fn compile_lisp_workflow_direct(
 ) -> io::Result<NativeCompilationResult> {
     use crate::direct_wasm::{
         DirectLispChildWorkflowInput, DirectLispCompilationInput, WorkflowRole,
-        compile_direct_lisp_workflow_with, compose_direct_workflow_with_extra_dirs,
-        default_lisp_variables, trusted_artifact_pins,
+        compose_direct_workflow_with_extra_dirs, default_lisp_variables, trusted_artifact_pins,
     };
 
     let root_wf = runtara_dsl::lisp::parse_workflow(&input.lisp_source).map_err(|d| {
@@ -739,59 +639,13 @@ fn compile_in_mode(
             wasm,
         ));
     }
-    let input = CompilationInput {
-        tenant_id: request.tenant_id,
-        workflow_id: request.workflow_id,
-        version: request.version,
-        execution_graph: request.execution_graph,
-        track_events: request.track_events,
-        child_workflows: request
-            .child_workflows
-            .into_iter()
-            .map(|child| ChildWorkflowInput {
-                step_id: child.step_id,
-                workflow_id: child.workflow_id,
-                version_requested: child.version_requested,
-                version_resolved: child.version_resolved,
-                execution_graph: child.execution_graph,
-            })
-            .collect(),
-        agent_catalog: request.agent_catalog.map(Arc::new),
-        progress_callback: None,
-        agent_slug: request.agent_slug,
-    };
-    let options = DirectWorkflowCompileOptions {
-        output_dir: PathBuf::from(BUILD),
-        components_dir: PathBuf::from(COMPONENTS),
-        extra_component_dirs: extra_dirs,
-        source_checksum: request.source_checksum,
-        stdlib: request.stdlib,
-    };
-    let result =
-        in_memory(memory.clone(), || compile_workflow_direct(input, options)).map_err(failure)?;
-    let (files, files_in_artifact, wasm) = handed_back(&memory, &result.build_dir, by_reference)?;
-    Ok((
-        CompileOutcome {
-            files,
-            files_in_artifact,
-            binary_size: result.binary_size,
-            binary_checksum: result.binary_checksum,
-            package_size: result.package_size,
-            child_dependencies: result
-                .child_dependencies
-                .into_iter()
-                .map(|child| OutcomeChild {
-                    step_id: child.step_id,
-                    child_workflow_id: child.child_workflow_id,
-                    child_version_requested: child.child_version_requested,
-                    child_version_resolved: child.child_version_resolved,
-                })
-                .collect(),
-            default_variables: result.default_variables,
-            trusted_pins: result.trusted_pins,
-        },
-        wasm,
-    ))
+    // A workflow is Runtara Lisp: a request that carries no source carries
+    // nothing this compiler compiles.
+    let _ = (memory, extra_dirs, by_reference);
+    Err(failure(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the compile request has no Lisp source: a workflow saved as a graph is no longer compiled",
+    )))
 }
 
 /// [`compile`] for a workflow published as an agent.
@@ -802,8 +656,7 @@ fn compile_published_agent(
     by_reference: bool,
 ) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
     use crate::direct_wasm::{
-        DirectCompilationInput, DirectLispChildWorkflowInput, DirectLispCompilationInput,
-        WorkflowRole, compile_direct_lisp_workflow, compile_direct_workflow_with_abi,
+        DirectLispChildWorkflowInput, DirectLispCompilationInput, WorkflowRole,
         compose_direct_workflow_with_extra_dirs,
     };
     if let Some(lisp_source) = request.lisp_source {
@@ -871,48 +724,11 @@ fn compile_published_agent(
             wasm,
         ));
     }
-    let input = DirectCompilationInput {
-        workflow_id: request.workflow_id,
-        version: request.version,
-        source_checksum: request.source_checksum,
-        execution_graph: request.execution_graph,
-        child_workflows: request
-            .child_workflows
-            .into_iter()
-            .map(|child| ChildWorkflowInput {
-                step_id: child.step_id,
-                workflow_id: child.workflow_id,
-                version_requested: child.version_requested,
-                version_resolved: child.version_resolved,
-                execution_graph: child.execution_graph,
-            })
-            .collect(),
-        output_dir: PathBuf::from(BUILD),
-        track_events: request.track_events,
-        agent_catalog: request.agent_catalog.map(Arc::new),
-        agent_slug: request.agent_slug,
-    };
-    let result = in_memory(memory.clone(), || {
-        let mut result =
-            compile_direct_workflow_with_abi(input, WorkflowRole::PublishedAgent, true)?;
-        compose_direct_workflow_with_extra_dirs(&mut result, Path::new(COMPONENTS), &extra_dirs)?;
-        Ok::<_, DirectCompileError>(result)
-    })
-    .map_err(|error| failure(crate::compile::direct_compile_error_to_io(error)))?;
-    let (files, files_in_artifact, wasm) = handed_back(&memory, &result.build_dir, by_reference)?;
-    Ok((
-        CompileOutcome {
-            files,
-            files_in_artifact,
-            binary_size: result.wasm_size,
-            binary_checksum: result.wasm_checksum,
-            package_size: 0,
-            child_dependencies: Vec::new(),
-            default_variables: Value::Null,
-            trusted_pins: Vec::new(),
-        },
-        wasm,
-    ))
+    let _ = (memory, extra_dirs, by_reference);
+    Err(failure(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the publish request has no Lisp source: a workflow saved as a graph is no longer compiled",
+    )))
 }
 
 /// The build in `build_dir`: its files but the composed component, base64,

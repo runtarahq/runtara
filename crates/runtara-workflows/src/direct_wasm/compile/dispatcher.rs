@@ -19,14 +19,12 @@ use super::abi::{emit_retptr_error_or_step_fail, load_retptr_list, push_retptr_a
 use super::agent::emit_agent_plan;
 use super::debug::{emit_step_breakpoint, emit_step_debug_event};
 use super::delay::emit_delay_plan;
-use super::edge_route::emit_edge_route_dispatch;
 use super::embed_workflow::emit_embed_workflow_plan;
 use super::error_step::emit_error_plan;
 use super::log::emit_log_plan;
 use super::mapping::{emit_apply_mapping_step_error, emit_build_source};
 use super::split::emit_split_plan;
 use super::step_context::emit_step_context_plan;
-use super::switch_route::emit_switch_route_plan;
 use super::wait::emit_wait_for_signal_plan;
 use super::while_loop::emit_while_plan;
 use super::{
@@ -132,223 +130,6 @@ pub(super) fn emit_run_plan_mapping(
                 step_id,
                 indices.stdlib_bind_mapping,
                 *mapping_id,
-                *breakpoint,
-                next_plan,
-                data_ptr_local,
-                data_len_local,
-                steps_ptr_local,
-                steps_len_local,
-                source_ptr_local,
-                source_len_local,
-                output_ptr_local,
-                output_len_local,
-                route_ptr_local,
-                route_len_local,
-                workflow_log_kind,
-                workflow_error_kind,
-                failure_target,
-                handled_target,
-            );
-        }
-        DirectRunPlan::Filter {
-            step_id,
-            filter_id,
-            breakpoint,
-            next_plan,
-        } => {
-            emit_step_context_plan(
-                body,
-                indices,
-                static_data,
-                track_events,
-                variables,
-                step_id,
-                indices.stdlib_filter,
-                *filter_id,
-                *breakpoint,
-                next_plan,
-                data_ptr_local,
-                data_len_local,
-                steps_ptr_local,
-                steps_len_local,
-                source_ptr_local,
-                source_len_local,
-                output_ptr_local,
-                output_len_local,
-                route_ptr_local,
-                route_len_local,
-                workflow_log_kind,
-                workflow_error_kind,
-                failure_target,
-                handled_target,
-            );
-        }
-        DirectRunPlan::SwitchValue {
-            step_id,
-            switch_id,
-            breakpoint,
-            next_plan,
-        } => {
-            emit_step_context_plan(
-                body,
-                indices,
-                static_data,
-                track_events,
-                variables,
-                step_id,
-                indices.stdlib_value_switch,
-                *switch_id,
-                *breakpoint,
-                next_plan,
-                data_ptr_local,
-                data_len_local,
-                steps_ptr_local,
-                steps_len_local,
-                source_ptr_local,
-                source_len_local,
-                output_ptr_local,
-                output_len_local,
-                route_ptr_local,
-                route_len_local,
-                workflow_log_kind,
-                workflow_error_kind,
-                failure_target,
-                handled_target,
-            );
-        }
-        DirectRunPlan::SwitchRoute {
-            step_id,
-            switch_id,
-            breakpoint,
-            branches,
-            default_plan,
-            merge_plan,
-        } => {
-            emit_switch_route_plan(
-                body,
-                indices,
-                static_data,
-                track_events,
-                variables,
-                step_id,
-                *switch_id,
-                *breakpoint,
-                branches,
-                default_plan,
-                data_ptr_local,
-                data_len_local,
-                steps_ptr_local,
-                steps_len_local,
-                source_ptr_local,
-                source_len_local,
-                output_ptr_local,
-                output_len_local,
-                route_ptr_local,
-                route_len_local,
-                workflow_log_kind,
-                workflow_error_kind,
-                failure_target,
-                handled_target,
-            );
-            // Diamond: all routes (and default) reach the merge as a `Join` and
-            // fall through the nested dispatch, so the shared continuation runs
-            // once here at the original depth.
-            if let Some(merge_plan) = merge_plan {
-                emit_run_plan_mapping(
-                    body,
-                    indices,
-                    static_data,
-                    track_events,
-                    variables,
-                    merge_plan,
-                    data_ptr_local,
-                    data_len_local,
-                    steps_ptr_local,
-                    steps_len_local,
-                    source_ptr_local,
-                    source_len_local,
-                    output_ptr_local,
-                    output_len_local,
-                    route_ptr_local,
-                    route_len_local,
-                    workflow_log_kind,
-                    workflow_error_kind,
-                    failure_target,
-                    handled_target,
-                );
-            }
-        }
-        DirectRunPlan::EdgeRoute {
-            branches,
-            default_plan,
-            merge_plan,
-        } => {
-            emit_edge_route_dispatch(
-                body,
-                indices,
-                static_data,
-                track_events,
-                variables,
-                branches,
-                default_plan,
-                data_ptr_local,
-                data_len_local,
-                steps_ptr_local,
-                steps_len_local,
-                source_ptr_local,
-                source_len_local,
-                output_ptr_local,
-                output_len_local,
-                route_ptr_local,
-                route_len_local,
-                workflow_log_kind,
-                workflow_error_kind,
-                failure_target,
-                handled_target,
-            );
-            // Diamond: all conditioned branches (and default) reach the merge as a
-            // `Join` and fall through the nested dispatch, so the shared
-            // continuation runs once here at the original depth.
-            if let Some(merge_plan) = merge_plan {
-                emit_run_plan_mapping(
-                    body,
-                    indices,
-                    static_data,
-                    track_events,
-                    variables,
-                    merge_plan,
-                    data_ptr_local,
-                    data_len_local,
-                    steps_ptr_local,
-                    steps_len_local,
-                    source_ptr_local,
-                    source_len_local,
-                    output_ptr_local,
-                    output_len_local,
-                    route_ptr_local,
-                    route_len_local,
-                    workflow_log_kind,
-                    workflow_error_kind,
-                    failure_target,
-                    handled_target,
-                );
-            }
-        }
-        DirectRunPlan::GroupBy {
-            step_id,
-            group_id,
-            breakpoint,
-            next_plan,
-        } => {
-            emit_step_context_plan(
-                body,
-                indices,
-                static_data,
-                track_events,
-                variables,
-                step_id,
-                indices.stdlib_group_by,
-                *group_id,
                 *breakpoint,
                 next_plan,
                 data_ptr_local,
@@ -1142,15 +923,6 @@ pub(super) fn emit_run_plan_mapping(
             // A branch that reached its enclosing branching step's merge point;
             // the merge is emitted by the parent as the shared continuation, so
             // this falls through and emits nothing.
-        }
-        DirectRunPlan::ImplicitFinish => {
-            // No explicit Finish step: complete the workflow with a `null` output
-            // (the generated compiler returns `Ok(Value::Null)` in this case).
-            // The entry returns `output_ptr/len` after the plan.
-            body.instruction(&Instruction::I32Const(static_data.output_null.offset));
-            body.instruction(&Instruction::LocalSet(output_ptr_local));
-            body.instruction(&Instruction::I32Const(static_data.output_null.len_i32()));
-            body.instruction(&Instruction::LocalSet(output_len_local));
         }
     }
 }

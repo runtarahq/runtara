@@ -1138,7 +1138,7 @@ fn append_continuation(plan: DirectRunPlan, cont: DirectRunPlan) -> DirectRunPla
             breakpoint,
             error_plan: extend_route(error_plan, &cont),
         },
-        DirectRunPlan::Finish { .. } | DirectRunPlan::ImplicitFinish => plan,
+        DirectRunPlan::Finish { .. } => plan,
         DirectRunPlan::Conditional {
             step_id,
             condition_id,
@@ -1417,7 +1417,6 @@ fn append_continuation(plan: DirectRunPlan, cont: DirectRunPlan) -> DirectRunPla
             branches,
             merge_plan: Box::new(append_continuation(*merge_plan, cont)),
         },
-        other => other,
     }
 }
 

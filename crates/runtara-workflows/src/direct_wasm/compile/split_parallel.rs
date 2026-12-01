@@ -261,41 +261,11 @@ fn collect_parallel_agent_components(
                 collect_error_route(static_data, error_plan, out);
             }
         }
-        P::Filter { next_plan, .. }
-        | P::SwitchValue { next_plan, .. }
-        | P::BindExpr { next_plan, .. }
-        | P::GroupBy { next_plan, .. }
+        P::BindExpr { next_plan, .. }
         | P::Delay { next_plan, .. }
         | P::Journal { next_plan, .. }
         | P::Log { next_plan, .. } => {
             collect_parallel_agent_components(static_data, next_plan, out);
-        }
-        P::SwitchRoute {
-            branches,
-            default_plan,
-            merge_plan,
-            ..
-        } => {
-            for branch in branches {
-                collect_parallel_agent_components(static_data, &branch.plan, out);
-            }
-            collect_parallel_agent_components(static_data, default_plan, out);
-            if let Some(merge_plan) = merge_plan {
-                collect_parallel_agent_components(static_data, merge_plan, out);
-            }
-        }
-        P::EdgeRoute {
-            branches,
-            default_plan,
-            merge_plan,
-        } => {
-            for branch in branches {
-                collect_parallel_agent_components(static_data, &branch.plan, out);
-            }
-            collect_parallel_agent_components(static_data, default_plan, out);
-            if let Some(merge_plan) = merge_plan {
-                collect_parallel_agent_components(static_data, merge_plan, out);
-            }
         }
         P::While {
             nested_plan,
@@ -409,7 +379,7 @@ fn collect_parallel_agent_components(
                 collect_error_route(static_data, error_plan, out);
             }
         }
-        P::Finish { .. } | P::Join | P::ImplicitFinish => {}
+        P::Finish { .. } | P::Join => {}
     }
 }
 

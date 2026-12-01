@@ -56,15 +56,11 @@ pub(super) struct DirectCoreImportIndices {
     stdlib_bind_mapping: Option<u32>,
     stdlib_eval_condition: Option<u32>,
     stdlib_conditional_output: Option<u32>,
-    stdlib_process_switch: Option<u32>,
-    stdlib_filter: Option<u32>,
     stdlib_log_event: Option<u32>,
     stdlib_log: Option<u32>,
     stdlib_error_event: Option<u32>,
     stdlib_error: Option<u32>,
     stdlib_error_steps: Option<u32>,
-    stdlib_value_switch: Option<u32>,
-    stdlib_group_by: Option<u32>,
     stdlib_split_item_count: Option<u32>,
     stdlib_split_item: Option<u32>,
     stdlib_split_iteration_variables: Option<u32>,
@@ -361,18 +357,11 @@ impl DirectCoreImportIndices {
                 self.stdlib_conditional_output,
                 "stdlib.conditional-output",
             )?,
-            stdlib_process_switch: require_import(
-                self.stdlib_process_switch,
-                "stdlib.process-switch",
-            )?,
-            stdlib_filter: require_import(self.stdlib_filter, "stdlib.filter")?,
             stdlib_log_event: require_import(self.stdlib_log_event, "stdlib.log-event")?,
             stdlib_log: require_import(self.stdlib_log, "stdlib.log")?,
             stdlib_error_event: require_import(self.stdlib_error_event, "stdlib.error-event")?,
             stdlib_error: require_import(self.stdlib_error, "stdlib.error")?,
             stdlib_error_steps: require_import(self.stdlib_error_steps, "stdlib.error-steps")?,
-            stdlib_value_switch: require_import(self.stdlib_value_switch, "stdlib.value-switch")?,
-            stdlib_group_by: require_import(self.stdlib_group_by, "stdlib.group-by")?,
             stdlib_split_item_count: require_import(
                 self.stdlib_split_item_count,
                 "stdlib.split-item-count",
@@ -852,15 +841,11 @@ pub(super) struct DirectCoreFunctionIndices {
     pub(super) stdlib_bind_mapping: u32,
     pub(super) stdlib_eval_condition: u32,
     pub(super) stdlib_conditional_output: u32,
-    pub(super) stdlib_process_switch: u32,
-    pub(super) stdlib_filter: u32,
     pub(super) stdlib_log_event: u32,
     pub(super) stdlib_log: u32,
     pub(super) stdlib_error_event: u32,
     pub(super) stdlib_error: u32,
     pub(super) stdlib_error_steps: u32,
-    pub(super) stdlib_value_switch: u32,
-    pub(super) stdlib_group_by: u32,
     pub(super) stdlib_split_item_count: u32,
     pub(super) stdlib_split_item: u32,
     pub(super) stdlib_split_iteration_variables: u32,
@@ -1263,10 +1248,12 @@ pub(super) fn import_core_function(
         import_indices.stdlib_eval_condition = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "conditional-output") {
         import_indices.stdlib_conditional_output = Some(function_index);
-    } else if is_stdlib_import(resolve, interface, function, "process-switch") {
-        import_indices.stdlib_process_switch = Some(function_index);
-    } else if is_stdlib_import(resolve, interface, function, "filter") {
-        import_indices.stdlib_filter = Some(function_index);
+    } else if ["process-switch", "filter", "value-switch", "group-by"]
+        .iter()
+        .any(|name| is_stdlib_import(resolve, interface, function, name))
+    {
+        // The stdlib still exports these for workflows saved as graphs, which
+        // are no longer compiled: imported with the interface, never called.
     } else if is_stdlib_import(resolve, interface, function, "log-event") {
         import_indices.stdlib_log_event = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "log") {
@@ -1277,10 +1264,6 @@ pub(super) fn import_core_function(
         import_indices.stdlib_error = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "error-steps") {
         import_indices.stdlib_error_steps = Some(function_index);
-    } else if is_stdlib_import(resolve, interface, function, "value-switch") {
-        import_indices.stdlib_value_switch = Some(function_index);
-    } else if is_stdlib_import(resolve, interface, function, "group-by") {
-        import_indices.stdlib_group_by = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "split-item-count") {
         import_indices.stdlib_split_item_count = Some(function_index);
     } else if is_stdlib_import(resolve, interface, function, "split-item") {

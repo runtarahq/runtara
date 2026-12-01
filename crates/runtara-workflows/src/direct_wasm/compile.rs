@@ -25,8 +25,6 @@ mod abi;
 mod agent;
 mod agent_call_deadline;
 mod agent_deadline;
-#[cfg(all(test, feature = "direct-wasm-integration-tests"))]
-mod agent_deadline_tests;
 mod agent_error;
 mod agent_invoke;
 mod agent_io;
@@ -71,8 +69,6 @@ mod while_loop;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
-#[cfg(test)]
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -85,32 +81,20 @@ use wit_component::{ComponentEncoder, StringEncoding, embed_component_metadata};
 use wit_parser::{Resolve, WorldId};
 
 pub use super::child_workflows::DirectChildWorkflowDependencyMetadata;
-use super::child_workflows::resolve_direct_child_workflow_metadata;
 use super::component::{
     DIRECT_AGENT_WIT_VERSION, DIRECT_WORKFLOW_LOGIC_PACKAGE, DirectComponentArtifacts, wac_name,
 };
 use super::error::DirectCompileError;
-use super::manifest::{
-    DIRECT_WORKFLOW_MANIFEST_VERSION, DirectManifestChildWorkflowInput, DirectWorkflowManifest,
-    build_direct_workflow_manifest_with_child_workflows_and_agent_catalog,
-};
+use super::manifest::{DIRECT_WORKFLOW_MANIFEST_VERSION, DirectWorkflowManifest};
 use super::plan::{
     DirectEdgeConditionPlan, DirectErrorRoutePlan, DirectFailureTarget, DirectHandledTarget,
-    DirectRunPlan, DirectSwitchRoutePlan, direct_run_plan, node_body_suspends, node_has_breakpoint,
-};
-#[cfg(test)]
-use super::static_data::{
-    DIRECT_AGENT_RATE_LIMIT_WAIT, DIRECT_STEP_DEBUG_END_KIND, DIRECT_STEP_DEBUG_START_KIND,
-    DIRECT_WORKFLOW_ERROR_KIND, DIRECT_WORKFLOW_LOG_KIND,
+    DirectRunPlan, node_body_suspends, node_has_breakpoint,
 };
 use super::static_data::{
     DIRECT_EMPTY_STEPS_CONTEXT, DirectCoreStaticData, DirectDataSegment, WASM_PAGE_SIZE,
     direct_core_variables_json,
 };
-use super::support::{
-    DirectWorkflowSupportReport, analyze_direct_wasm_support_with_child_workflows,
-    analyze_workflow_agent_safety, workflow_agent_requires_runtime,
-};
+use super::support::DirectWorkflowSupportReport;
 pub use artifact_metadata::{
     AGENT_IMPORT_ALLOWLIST, AgentImportKind, DirectArtifactFileMetadata, DirectArtifactMetadata,
     DirectComponentDependencyMetadata, DirectComponentSidecarMetadata,
@@ -939,31 +923,6 @@ fn compose_workflow_component_in_process(
     encoded
 }
 
-/// Compile and statically compose a direct workflow into the final
-/// `workflow.wasm` artifact shape used by the runtime.
-pub fn compile_direct_workflow_composed(
-    input: DirectCompilationInput,
-    components_dir: impl AsRef<Path>,
-) -> Result<DirectCompilationResult, DirectCompileError> {
-    let mut result = compile_direct_workflow(input)?;
-    compose_direct_workflow(&mut result, components_dir)?;
-    Ok(result)
-}
-
-/// Fully-configured compile+compose: explicit
-/// [`super::component::WorkflowRole`] — the entry the ABI-differential test
-/// axis drives.
-pub fn compile_direct_workflow_composed_configured(
-    input: DirectCompilationInput,
-    components_dir: impl AsRef<Path>,
-    abi: super::component::WorkflowRole,
-    omit_runtime: bool,
-) -> Result<DirectCompilationResult, DirectCompileError> {
-    let mut result = compile_direct_workflow_with_abi(input, abi, omit_runtime)?;
-    compose_direct_workflow(&mut result, components_dir)?;
-    Ok(result)
-}
-
 /// Stack size for the dedicated compile thread.
 ///
 /// Run-plan construction, Wasm emission, and the run-plan drop all recurse
@@ -978,28 +937,6 @@ pub fn compile_direct_workflow_composed_configured(
 /// thread the stack instead; see `build.rs`.)
 #[cfg(not(target_os = "wasi"))]
 const DIRECT_COMPILE_STACK_SIZE: usize = 256 * 1024 * 1024;
-
-/// Compile a workflow through the direct path — the only compile path.
-///
-/// Accepts exactly the graphs passed by [`super::support::analyze_direct_wasm_support`];
-/// anything else is a hard [`DirectCompileError::Unsupported`] carrying the
-/// per-feature report. The emitted component-format artifact is a stable
-/// direct pipeline artifact with the canonical workflow entry export, stdlib
-/// JSON calls, and runtime completion calls.
-///
-/// Runs on a dedicated thread with an explicit [`DIRECT_COMPILE_STACK_SIZE`]
-/// stack so compilation never depends on the caller's stack budget; panics
-/// from the compile body resume on the caller.
-pub fn compile_direct_workflow(
-    input: DirectCompilationInput,
-) -> Result<DirectCompilationResult, DirectCompileError> {
-    ensure_supported_production_workflow_abi()?;
-    compile_direct_workflow_selected(
-        input,
-        super::component::WorkflowRole::Root,
-        omit_runtime_from_env(),
-    )
-}
 
 /// A stable tag for the lowering options the direct compiler is currently
 /// configured to use.
@@ -1061,33 +998,6 @@ pub(crate) fn omit_runtime_from_env() -> bool {
 /// to one gate's semantics into a silent change to the other's.
 fn omit_runtime_from_raw(raw: Option<&str>) -> bool {
     matches!(raw, Some("1") | Some("true"))
-}
-
-/// Reject the removed direct-workflow ABI switch.
-///
-/// Production direct workflows always export the workflow entry; no other
-/// export shape exists. A stale environment that
-/// still sets `RUNTARA_DIRECT_WORKFLOW_ABI` to anything else fails loudly
-/// instead of being silently ignored.
-fn ensure_supported_production_workflow_abi() -> Result<(), DirectCompileError> {
-    match std::env::var("RUNTARA_DIRECT_WORKFLOW_ABI") {
-        Err(std::env::VarError::NotPresent) => ensure_supported_production_workflow_abi_raw(None),
-        Err(std::env::VarError::NotUnicode(_)) => Err(DirectCompileError::Component(
-            "RUNTARA_DIRECT_WORKFLOW_ABI is not valid Unicode; direct workflows must export the workflow entry".to_string(),
-        )),
-        Ok(value) => ensure_supported_production_workflow_abi_raw(Some(&value)),
-    }
-}
-
-fn ensure_supported_production_workflow_abi_raw(
-    raw: Option<&str>,
-) -> Result<(), DirectCompileError> {
-    match raw {
-        None | Some("") | Some("invoke") => Ok(()),
-        Some(value) => Err(DirectCompileError::Component(format!(
-            "RUNTARA_DIRECT_WORKFLOW_ABI={value:?} is unsupported: direct workflows must export the workflow entry; rebuild or republish legacy artifacts"
-        ))),
-    }
 }
 
 /// A build for a dry run: the workflow compiled as deploy compiles it, but
@@ -1325,282 +1235,12 @@ fn compile_direct_lisp_workflow_inner(
     })
 }
 
-/// [`compile_direct_workflow`] with an explicit [`super::component::WorkflowRole`].
-///
-/// Production callers use [`compile_direct_workflow`], which compiles a root.
-/// This lower-level entry also compiles a published workflow-agent, which
-/// exports its slug instead of the workflow entry.
-pub fn compile_direct_workflow_with_abi(
-    input: DirectCompilationInput,
-    abi: super::component::WorkflowRole,
-    omit_runtime: bool,
-) -> Result<DirectCompilationResult, DirectCompileError> {
-    compile_direct_workflow_selected(input, abi, omit_runtime)
-}
-
-fn compile_direct_workflow_selected(
-    input: DirectCompilationInput,
-    abi: super::component::WorkflowRole,
-    omit_runtime: bool,
-) -> Result<DirectCompilationResult, DirectCompileError> {
-    // WASI has no threads: a compiler built as a WASI command (to compile in
-    // a sandbox) runs inline, on the stack its build gives the main thread.
-    #[cfg(target_os = "wasi")]
-    {
-        compile_direct_workflow_inner(input, abi, omit_runtime)
-    }
-    #[cfg(not(target_os = "wasi"))]
-    {
-        let span = tracing::Span::current();
-        // A compile in memory stays in memory on its own thread, in its mode.
-        let memory = crate::compile_fs::current();
-        let stdlib = super::component::DirectStdlibMode::current();
-        let handle = std::thread::Builder::new()
-            .name("direct-compile".to_string())
-            .stack_size(DIRECT_COMPILE_STACK_SIZE)
-            .spawn(move || {
-                let _span = span.entered();
-                let compile = || compile_direct_workflow_inner(input, abi, omit_runtime);
-                stdlib.scope(|| match memory {
-                    Some(memory) => crate::compile_fs::in_memory(memory, compile),
-                    None => compile(),
-                })
-            })
-            .map_err(DirectCompileError::Io)?;
-        match handle.join() {
-            Ok(result) => result,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-    }
-}
-
-fn compile_direct_workflow_inner(
-    input: DirectCompilationInput,
-    abi: super::component::WorkflowRole,
-    omit_runtime_requested: bool,
-) -> Result<DirectCompilationResult, DirectCompileError> {
-    // The agent catalog is supplied by the caller (the server passes the
-    // runtime catalog loaded from component `meta.json`). When absent, the
-    // manifest builder handles `None` directly — there is no static-registry
-    // fallback.
-    let agent_catalog = input.agent_catalog.as_deref();
-    let child_manifest_inputs = input
-        .child_workflows
-        .iter()
-        .map(|child| DirectManifestChildWorkflowInput {
-            step_id: child.step_id.as_str(),
-            workflow_id: child.workflow_id.as_str(),
-            version_requested: child.version_requested.as_str(),
-            version_resolved: child.version_resolved,
-            execution_graph: &child.execution_graph,
-        })
-        .collect::<Vec<_>>();
-    let mut manifest = build_direct_workflow_manifest_with_child_workflows_and_agent_catalog(
-        &input.execution_graph,
-        &child_manifest_inputs,
-        agent_catalog,
-    )?;
-    let support_report = analyze_direct_wasm_support_with_child_workflows(
-        &input.execution_graph,
-        &input.child_workflows,
-    );
-    if !support_report.supported {
-        return Err(DirectCompileError::Unsupported {
-            report: Box::new(support_report),
-        });
-    }
-    let workflow_agent_safety = analyze_workflow_agent_safety(
-        &input.execution_graph,
-        &input.child_workflows,
-        agent_catalog,
-    );
-    let child_workflow_metadata =
-        resolve_direct_child_workflow_metadata(&manifest, &input.child_workflows)?;
-
-    // Callable workflows use cancellable guest-local waits for non-durable
-    // Agent I/O/backoff and then omit the workflow runtime. One that parks,
-    // or makes an operation-scoped call (suspending or control) or waits on
-    // instances, keeps it: those run under the caller's instance.
-    // Production publishing additionally requires the static safety report.
-    let needs_runtime = manifest.feature_summary.needs_runtime(input.track_events);
-    let omit_runtime = match abi {
-        super::component::WorkflowRole::PublishedAgent => {
-            !needs_runtime
-                || (!workflow_agent_safety.may_suspend_or_sleep
-                    && !manifest.has_operation_scoped_sites()
-                    && !manifest.has_wait_for_instances()
-                    && !workflow_agent_requires_runtime(
-                        &input.execution_graph,
-                        &input.child_workflows,
-                        input.track_events,
-                    ))
-        }
-        super::component::WorkflowRole::Root => omit_runtime_requested && !needs_runtime,
-    };
-
-    // The export id an PublishedAgent compile publishes under. A supplied
-    // slug is re-validated defensively (a corrupt/legacy row would otherwise
-    // surface as an opaque wit-parser lexer error that bricks the compile);
-    // absent one, derive from the graph name — same transform the server uses.
-    let export_agent_id = match abi {
-        super::component::WorkflowRole::PublishedAgent => {
-            let slug = match input.agent_slug.as_deref() {
-                Some(slug) => {
-                    runtara_dsl::agent_meta::validate_workflow_slug(slug).map_err(|e| {
-                        DirectCompileError::Component(format!(
-                            "workflow slug {slug:?} is not a valid capability id: {e}"
-                        ))
-                    })?;
-                    slug.to_string()
-                }
-                None => runtara_dsl::agent_meta::generate_workflow_slug(
-                    input.execution_graph.name.as_deref().unwrap_or(""),
-                    &input.workflow_id,
-                ),
-            };
-            Some(slug)
-        }
-        _ => None,
-    };
-
-    agent_suspend::check_sites(&manifest, omit_runtime, agent_catalog.is_some())?;
-    // Only a top-level run publishes its state; a published workflow-agent
-    // runs inside its caller's instance and keeps local state, like an
-    // embedded child.
-    manifest.configure_run_state(abi == super::component::WorkflowRole::Root, !omit_runtime);
-    let manifest_json = manifest.to_canonical_json()?;
-    let support_json = serde_json::to_vec(&support_report)?;
-    let (wasm, parallel_pools) = emit_direct_artifact(
-        &manifest,
-        &manifest_json,
-        &support_json,
-        input.track_events,
-        &input.workflow_id,
-        abi,
-        omit_runtime,
-        export_agent_id.as_deref(),
-    )?;
-    let wasm_checksum = sha256_hex(&wasm);
-    let support_report_checksum = sha256_hex(&support_json);
-    let has_connections = manifest.graph.agents.iter().any(|agent| {
-        agent
-            .connection_id
-            .as_deref()
-            .is_some_and(|id| !id.is_empty())
-            || agent.connection_ref.is_some()
-    });
-    let component_artifacts = super::component::emit_direct_component_artifacts_scoped(
-        &manifest.feature_summary.agent_ids,
-        abi,
-        omit_runtime,
-        export_agent_id.as_deref(),
-        &parallel_pools,
-        has_connections,
-        &manifest.suspending_agent_ids(),
-        manifest.has_operation_scoped_sites(),
-        super::plan::needs_cooperative_timers(&manifest),
-        super::manifest::needs_monotonic_clock(&manifest.graph, &manifest.child_workflows),
-    )
-    .with_wait_instances(manifest.has_wait_for_instances())
-    .with_child_runs(manifest.has_child_runs())
-    .with_run_state(manifest.publishes_state())
-    .with_random(manifest.draws_random());
-
-    let build_dir = input.output_dir.join(format!(
-        "{}-v{}-direct",
-        sanitize_path_segment(&input.workflow_id),
-        input.version
-    ));
-    crate::compile_fs::create_dir_all(&build_dir)?;
-    crate::compile_fs::create_dir_all(build_dir.join("wit"))?;
-
-    let wasm_path = build_dir.join("workflow-logic.wasm");
-    let manifest_path = build_dir.join("manifest.json");
-    let support_report_path = build_dir.join("support-report.json");
-    let artifact_metadata_path = build_dir.join(DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME);
-    let world_wit_path = build_dir.join("wit/world.wit");
-    let wac_path = build_dir.join("workflow.wac");
-    let artifact_metadata = initial_artifact_metadata(InitialArtifactMetadataInput {
-        workflow_id: &input.workflow_id,
-        workflow_version: input.version,
-        source_checksum: input.source_checksum.as_deref(),
-        manifest_checksum: manifest.checksum(),
-        support_report_checksum: &support_report_checksum,
-        workflow_logic_checksum: &wasm_checksum,
-        workflow_logic_size: wasm.len(),
-        direct_abi_version: workflow_abi_version(abi),
-        entry_abi: workflow_abi_tag(abi),
-        workflow_agent_safety: &workflow_agent_safety,
-        component_artifacts: &component_artifacts,
-        child_workflows: &child_workflow_metadata,
-    });
-
-    crate::compile_fs::write(&wasm_path, &wasm)?;
-    crate::compile_fs::write(&manifest_path, &manifest_json)?;
-    crate::compile_fs::write(&support_report_path, &support_json)?;
-    write_artifact_metadata(&artifact_metadata_path, &artifact_metadata)?;
-    crate::compile_fs::write(&world_wit_path, &component_artifacts.world_wit)?;
-    crate::compile_fs::write(&wac_path, &component_artifacts.wac_source)?;
-
-    Ok(DirectCompilationResult {
-        workflow_agents: manifest.workflow_agent_ids(),
-        agent_capability_sites: manifest.agent_capability_sites(),
-        wasm_path,
-        workflow_logic_wasm_path: build_dir.join("workflow-logic.wasm"),
-        manifest_path,
-        support_report_path,
-        artifact_metadata_path,
-        world_wit_path,
-        wac_path,
-        build_dir,
-        wasm_size: wasm.len(),
-        wasm_checksum: wasm_checksum.clone(),
-        workflow_logic_wasm_size: wasm.len(),
-        workflow_logic_wasm_checksum: wasm_checksum,
-        composed_wasm_path: None,
-        composed_wasm_size: None,
-        composed_wasm_checksum: None,
-        manifest_checksum: manifest.checksum().to_string(),
-        support_report,
-        component_artifacts,
-        artifact_metadata,
-        omit_runtime,
-        parallel_pools,
-        dry_run_mocked_agents: std::collections::BTreeSet::new(),
-    })
-}
-
 fn workflow_abi_version(abi: super::component::WorkflowRole) -> u32 {
     match abi {
         super::component::WorkflowRole::Root | super::component::WorkflowRole::PublishedAgent => {
             DIRECT_WORKFLOW_INVOKE_ABI_VERSION
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_direct_artifact(
-    manifest: &DirectWorkflowManifest,
-    manifest_json: &[u8],
-    support_json: &[u8],
-    track_events: bool,
-    workflow_id: &str,
-    abi: super::component::WorkflowRole,
-    omit_runtime: bool,
-    export_agent_id: Option<&str>,
-) -> Result<(Vec<u8>, std::collections::BTreeMap<String, u32>), DirectCompileError> {
-    let run_plan = direct_run_plan(manifest)?;
-    emit_direct_artifact_with_plan(
-        manifest,
-        manifest_json,
-        support_json,
-        run_plan,
-        track_events,
-        workflow_id,
-        abi,
-        omit_runtime,
-        export_agent_id,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1734,91 +1374,6 @@ fn lift_published_agent_with_callback(
     Err(component_error(
         "a published workflow-agent exports no capabilities.invoke",
     ))
-}
-
-#[cfg(test)]
-fn build_direct_component_resolve() -> Result<(Resolve, WorldId), DirectCompileError> {
-    // Pinned to the default (invoke) world to match DirectCoreConfig::new.
-    build_direct_component_resolve_configured(
-        &[],
-        super::component::WorkflowRole::Root,
-        false,
-        None,
-        &std::collections::BTreeMap::new(),
-        false,
-    )
-}
-
-#[cfg(test)]
-fn build_direct_component_resolve_with_agents(
-    agents: &[String],
-) -> Result<(Resolve, WorldId), DirectCompileError> {
-    // See build_direct_component_resolve: pinned to the default world.
-    build_direct_component_resolve_configured(
-        agents,
-        super::component::WorkflowRole::Root,
-        false,
-        None,
-        &std::collections::BTreeMap::new(),
-        true,
-    )
-}
-
-#[cfg(test)]
-fn build_direct_component_resolve_configured(
-    agents: &[String],
-    abi: super::component::WorkflowRole,
-    omit_runtime: bool,
-    export_agent_id: Option<&str>,
-    parallel_pools: &std::collections::BTreeMap<String, u32>,
-    has_connections: bool,
-) -> Result<(Resolve, WorldId), DirectCompileError> {
-    build_direct_component_resolve_scoped(
-        agents,
-        abi,
-        omit_runtime,
-        export_agent_id,
-        parallel_pools,
-        has_connections,
-        &Default::default(),
-        false,
-        // Structural tests use a superset world; production derives this from
-        // the actual manifest, including Agent-free composite retry waits.
-        !omit_runtime,
-        false,
-    )
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-fn build_direct_component_resolve_scoped(
-    agents: &[String],
-    abi: super::component::WorkflowRole,
-    omit_runtime: bool,
-    export_agent_id: Option<&str>,
-    parallel_pools: &std::collections::BTreeMap<String, u32>,
-    has_connections: bool,
-    suspending_agents: &std::collections::BTreeSet<String>,
-    operation_scope: bool,
-    needs_timers: bool,
-    needs_monotonic_clock: bool,
-) -> Result<(Resolve, WorldId), DirectCompileError> {
-    build_direct_component_resolve_with_waits(
-        agents,
-        abi,
-        omit_runtime,
-        export_agent_id,
-        parallel_pools,
-        has_connections,
-        suspending_agents,
-        operation_scope,
-        needs_timers,
-        needs_monotonic_clock,
-        false,
-        false,
-        false,
-        false,
-    )
 }
 
 /// [`build_direct_component_resolve_scoped`], also importing
@@ -2043,12 +1598,6 @@ mod state_tests;
 
 #[cfg(test)]
 mod operation_scoped_tests;
-
-#[cfg(test)]
-mod wait_failure_tests;
-
-#[cfg(test)]
-mod asyncify_shape_tests;
 
 #[cfg(test)]
 mod wide_result_tests;

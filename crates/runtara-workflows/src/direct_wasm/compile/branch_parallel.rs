@@ -202,13 +202,8 @@ fn chain_next(node: &DirectRunPlan) -> Option<&DirectRunPlan> {
     match node {
         DirectRunPlan::Agent { next_plan, .. }
         | DirectRunPlan::Log { next_plan, .. }
-        | DirectRunPlan::Filter { next_plan, .. }
-        | DirectRunPlan::SwitchValue { next_plan, .. }
-        | DirectRunPlan::BindExpr { next_plan, .. }
-        | DirectRunPlan::GroupBy { next_plan, .. } => Some(next_plan),
-        DirectRunPlan::Conditional { merge_plan, .. }
-        | DirectRunPlan::SwitchRoute { merge_plan, .. }
-        | DirectRunPlan::EdgeRoute { merge_plan, .. } => merge_plan.as_deref(),
+        | DirectRunPlan::BindExpr { next_plan, .. } => Some(next_plan),
+        DirectRunPlan::Conditional { merge_plan, .. } => merge_plan.as_deref(),
         DirectRunPlan::While { next_plan, .. }
         | DirectRunPlan::Split { next_plan, .. }
         | DirectRunPlan::EmbedWorkflow { next_plan, .. }
@@ -251,28 +246,6 @@ fn with_next_join(node: &DirectRunPlan) -> DirectRunPlan {
             breakpoint: *breakpoint,
             next_plan,
         },
-        DirectRunPlan::Filter {
-            step_id,
-            filter_id,
-            breakpoint,
-            ..
-        } => DirectRunPlan::Filter {
-            step_id: step_id.clone(),
-            filter_id: *filter_id,
-            breakpoint: *breakpoint,
-            next_plan,
-        },
-        DirectRunPlan::SwitchValue {
-            step_id,
-            switch_id,
-            breakpoint,
-            ..
-        } => DirectRunPlan::SwitchValue {
-            step_id: step_id.clone(),
-            switch_id: *switch_id,
-            breakpoint: *breakpoint,
-            next_plan,
-        },
         DirectRunPlan::BindExpr {
             step_id,
             mapping_id,
@@ -281,17 +254,6 @@ fn with_next_join(node: &DirectRunPlan) -> DirectRunPlan {
         } => DirectRunPlan::BindExpr {
             step_id: step_id.clone(),
             mapping_id: *mapping_id,
-            breakpoint: *breakpoint,
-            next_plan,
-        },
-        DirectRunPlan::GroupBy {
-            step_id,
-            group_id,
-            breakpoint,
-            ..
-        } => DirectRunPlan::GroupBy {
-            step_id: step_id.clone(),
-            group_id: *group_id,
             breakpoint: *breakpoint,
             next_plan,
         },
@@ -311,30 +273,6 @@ fn with_next_join(node: &DirectRunPlan) -> DirectRunPlan {
             breakpoint: *breakpoint,
             true_plan: true_plan.clone(),
             false_plan: false_plan.clone(),
-            merge_plan: Some(next_plan),
-        },
-        DirectRunPlan::SwitchRoute {
-            step_id,
-            switch_id,
-            breakpoint,
-            branches,
-            default_plan,
-            ..
-        } => DirectRunPlan::SwitchRoute {
-            step_id: step_id.clone(),
-            switch_id: *switch_id,
-            breakpoint: *breakpoint,
-            branches: branches.clone(),
-            default_plan: default_plan.clone(),
-            merge_plan: Some(next_plan),
-        },
-        DirectRunPlan::EdgeRoute {
-            branches,
-            default_plan,
-            ..
-        } => DirectRunPlan::EdgeRoute {
-            branches: branches.clone(),
-            default_plan: default_plan.clone(),
             merge_plan: Some(next_plan),
         },
         // next_plan composites — run the loop body / child graph blocking; its
@@ -748,11 +686,7 @@ fn is_schedulable_branch(static_data: &DirectCoreStaticData, branch: &DirectRunP
                         operation_scoped,
                         ..
                     } => !static_data.agent_is_workflow_agent(*agent_id) && !operation_scoped,
-                    DirectRunPlan::Log { .. }
-                    | DirectRunPlan::Filter { .. }
-                    | DirectRunPlan::SwitchValue { .. }
-                    | DirectRunPlan::BindExpr { .. }
-                    | DirectRunPlan::GroupBy { .. } => true,
+                    DirectRunPlan::Log { .. } | DirectRunPlan::BindExpr { .. } => true,
                     _ => false,
                 }
         })

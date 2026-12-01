@@ -36,11 +36,6 @@ direct-wasm-integration-tests = []
 lisp-poc = ["runtara-dsl/lisp-poc"]
 
 [[test]]
-name = "compile_request"
-path = "tests/compile_request.rs"
-required-features = ["direct-wasm-integration-tests"]
-
-[[test]]
 name = "direct_wasm_execute"
 path = "tests/direct_wasm_execute.rs"
 required-features = ["direct-wasm-integration-tests"]

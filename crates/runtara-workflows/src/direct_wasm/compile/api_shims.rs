@@ -1525,19 +1525,6 @@ pub(super) fn describe_moves(resolve: &Resolve) -> Result<DescribeMoves, DirectC
     Ok(moves)
 }
 
-/// Byte offset of `path` in the result of `runtara:api` `interface.name`,
-/// for the tests that answer the shims' imports.
-#[cfg(test)]
-pub(super) fn api_result_offset(
-    resolve: &Resolve,
-    interface: &str,
-    name: &str,
-    path: &[Step],
-) -> u64 {
-    let ty = result_type(function(resolve, "runtara:api", interface, name).unwrap()).unwrap();
-    Layouts::new(resolve).offset(&ty, path).unwrap()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
