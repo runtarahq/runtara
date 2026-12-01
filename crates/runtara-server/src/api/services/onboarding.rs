@@ -539,6 +539,9 @@ impl OnboardingService {
             .await?;
         let setup = self.repo.get_onboarding_setup(tenant_id).await?;
         let workflows = self.repo.list_workflow_records(tenant_id).await?;
+        // The team is invited once someone else belongs, or is invited.
+        let invited = self.repo.list_members(tenant_id).await?.len() > 1
+            || !self.repo.list_invitations(tenant_id).await?.is_empty();
 
         let first = workflows.first();
         let first_id = first.map(|w| w.workflow_id.clone());
@@ -590,6 +593,16 @@ impl OnboardingService {
                         GettingStartedItemState::Open
                     },
                     detail: ai_detail,
+                    workflow_id: None,
+                },
+                GettingStartedItem {
+                    key: GettingStartedKey::Invite,
+                    state: if invited {
+                        GettingStartedItemState::Done
+                    } else {
+                        GettingStartedItemState::Open
+                    },
+                    detail: None,
                     workflow_id: None,
                 },
             ],
