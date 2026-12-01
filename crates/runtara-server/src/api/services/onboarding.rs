@@ -621,10 +621,14 @@ impl OnboardingService {
         self.getting_started(tenant_id, auth).await
     }
 
+    /// Starter suggestions for the areas the workspace helps with. `connection_apps` are the
+    /// integration ids of the tenant's connections: the suggestion started by another app names
+    /// the one most of them are for, and is left out when there are none.
     pub async fn suggestions(
         &self,
         tenant_id: &str,
         auth: &AuthContext,
+        connection_apps: &[String],
     ) -> Result<SuggestionsResponse, OnboardingError> {
         self.space_service
             .ensure_workspace_and_top_space(tenant_id, auth)
@@ -632,17 +636,6 @@ impl OnboardingService {
         let setup = self.repo.get_onboarding_setup(tenant_id).await?;
 
         let canonical = [
-            (
-                HelpArea::Orders,
-                Suggestion {
-                    id: "sug_orders".to_string(),
-                    area: HelpArea::Orders,
-                    name: "Release new orders to the warehouse".to_string(),
-                    source: StartSource::App,
-                    source_label: "Another app · Shopify".to_string(),
-                    app: Some("Shopify".to_string()),
-                },
-            ),
             (
                 HelpArea::Documents,
                 Suggestion {
@@ -689,8 +682,22 @@ impl OnboardingService {
             ),
         ];
 
-        let suggestions = canonical
+        let orders = most_used_app(connection_apps).map(|app| {
+            (
+                HelpArea::Orders,
+                Suggestion {
+                    id: "sug_orders".to_string(),
+                    area: HelpArea::Orders,
+                    name: "Release new orders to the warehouse".to_string(),
+                    source: StartSource::App,
+                    source_label: format!("Another app · {app}"),
+                    app: Some(app),
+                },
+            )
+        });
+        let suggestions = orders
             .into_iter()
+            .chain(canonical)
             .filter(|(area, _)| setup.areas.contains(area))
             .map(|(_, s)| s)
             .collect();
@@ -873,9 +880,39 @@ pub fn error_json(status: StatusCode, code: &str, message: &str) -> (StatusCode,
     )
 }
 
+/// The app most of a tenant's connections are for, by its display name; ties go to the first
+/// by name. `None` when the tenant has no connection to an app.
+pub(crate) fn most_used_app(integration_ids: &[String]) -> Option<String> {
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for id in integration_ids {
+        let id = id.trim();
+        if !id.is_empty() {
+            *counts.entry(id).or_default() += 1;
+        }
+    }
+    let (best, _) = counts
+        .into_iter()
+        .fold(None::<(&str, usize)>, |best, (id, n)| match best {
+            Some((_, m)) if m >= n => best,
+            _ => Some((id, n)),
+        })?;
+    Some(crate::api::services::spaces::format_connection_display_name(best))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_suggestion_names_the_tenants_own_app_or_none() {
+        assert_eq!(most_used_app(&[]), None);
+        assert_eq!(most_used_app(&["  ".to_string()]), None);
+        let apps: Vec<String> = ["acme_erp", "acme_erp", "wholesale_portal"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(most_used_app(&apps).as_deref(), Some("Acme Erp"));
+    }
     use std::sync::Mutex;
 
     use crate::auth::AuthMethod;
