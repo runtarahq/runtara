@@ -18,7 +18,23 @@ use uuid::Uuid;
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
+static CONFIG: std::sync::Once = std::sync::Once::new();
+
+fn init_config() {
+    CONFIG.call_once(|| {
+        for (key, value) in [("TENANT_ID", "test-tenant"), ("VALKEY_HOST", "127.0.0.1")] {
+            if std::env::var(key).is_err() {
+                unsafe { std::env::set_var(key, value) };
+            }
+        }
+        runtara_server::config::init(
+            runtara_server::config::Config::from_env().expect("test configuration must load"),
+        );
+    });
+}
+
 async fn setup_pool() -> PgPool {
+    init_config();
     let url = std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")
         .expect("db-integration-tests requires TEST_RUNTARA_SERVER_DATABASE_URL");
     let pool = PgPool::connect(&url).await.expect("connect");
