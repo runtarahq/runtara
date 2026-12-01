@@ -28,9 +28,10 @@ use crate::api::dto::workflows::{
     InstanceCommandOutcomeDto, ListCheckpointsQuery, ListCheckpointsResponse, ListInstancesQuery,
     ListStepTypesResponse, MoveWorkflowRequest, MoveWorkflowResponse, PageWorkflowDto,
     PageWorkflowInstanceHistoryDto, RenameFolderRequest, RenameFolderResponse,
-    ReplayInstanceResponse, StepTypeInfo, UpdateTrackEventsRequest, VersionSchemasResponse,
-    WorkflowDependency, WorkflowDependent, WorkflowDto, WorkflowInstanceDto,
-    WorkflowValidationErrorResponse, WorkflowVersionInfoDto, validate_workflow_inputs,
+    ReplayInstanceResponse, StepTypeInfo, UpdateTrackEventsRequest, UpdateWorkflowPlacementRequest,
+    VersionSchemasResponse, WorkflowDependency, WorkflowDependent, WorkflowDto,
+    WorkflowInstanceDto, WorkflowValidationErrorResponse, WorkflowVersionInfoDto,
+    validate_workflow_inputs,
 };
 use crate::api::handlers::common::{execution_error_response, execution_error_response_with};
 use crate::api::repositories::workflows::WorkflowRepository;
@@ -3788,6 +3789,120 @@ pub async fn move_workflow_handler(
             )
         }
         Err(e) => map_service_error_to_response(e),
+    }
+}
+
+/// Change a workflow's space and/or tags, validated as creating one validates them. Answers the
+/// workflow's summary, and publishes `workflow.changed` to the spaces it left and joined.
+///
+/// Authorization: gated by `workflow:update`, as moving a workflow between folders is (see
+/// `move_workflow_handler` on why no ownership check applies).
+#[utoipa::path(
+    patch,
+    path = "/api/runtime/workflows/{id}/placement",
+    request_body = UpdateWorkflowPlacementRequest,
+    params(
+        ("id" = String, Path, description = "Workflow identifier")
+    ),
+    responses(
+        (status = 200, description = "Placement changed; the workflow's summary", body = Value),
+        (status = 400, description = "Neither spaceId nor tags given", body = Value),
+        (status = 404, description = "No such workflow, space or tag space", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+pub async fn update_workflow_placement_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateWorkflowPlacementRequest>,
+) -> (StatusCode, Json<Value>) {
+    if request.space_id.is_none() && request.tags.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
+                "message": "Give a spaceId, tags, or both.",
+            })),
+        );
+    }
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let (space_id, tags) = match space_service
+        .validate_space_and_tags(
+            &tenant_id,
+            request.space_id.as_deref(),
+            request.tags.as_deref(),
+            false,
+        )
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return err.into_http_response(),
+    };
+    let (prev_space, prev_tags, _) = space_service
+        .workflow_placement_and_table_refs(&tenant_id, &id)
+        .await;
+    let repository = WorkflowRepository::new(pool.clone());
+    match repository
+        .update_placement(
+            &tenant_id,
+            &id,
+            space_id.as_deref(),
+            request.tags.is_some().then_some(tags.as_slice()),
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "success": false,
+                    "error": "not_found",
+                    "code": "not_found",
+                    "message": format!("Workflow '{id}' not found"),
+                })),
+            );
+        }
+        Err(e) => {
+            return map_service_error_to_response(ServiceError::DatabaseError(e.to_string()));
+        }
+    }
+    live_events::publish_workflow_changed(
+        &pool,
+        engine.as_ref(),
+        live_bus.as_ref(),
+        &tenant_id,
+        &id,
+        prev_space.as_deref(),
+        &prev_tags,
+        &[],
+    )
+    .await;
+    match space_service
+        .get_workflow_summary(&tenant_id, engine.as_ref(), &id)
+        .await
+    {
+        Ok(Some(summary)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(ApiResponse::success(summary)).unwrap()),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": format!("Workflow '{id}' not found"),
+            })),
+        ),
+        Err(err) => err.into_http_response(),
     }
 }
 

@@ -308,6 +308,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("PUT", "/api/runtime/workflows/folders/rename") => WorkflowFolderRename,
         // Move is single-workflow authoring → gated like update (tenant-wide Allow for Member).
         ("PUT", "/api/runtime/workflows/{id}/move") => WorkflowUpdate,
+        ("PATCH", "/api/runtime/workflows/{id}/placement") => WorkflowUpdate,
         // A workflow's slug and its publication as an agent are authoring too; their
         // handlers check ownership against WorkflowUpdate. Unmapped, a scoped key was
         // refused them on the method alone, whatever it was granted.
@@ -1007,6 +1008,11 @@ mod tests {
             (
                 Method::PUT,
                 "/api/runtime/workflows/{id}/move",
+                Permission::WorkflowUpdate,
+            ),
+            (
+                Method::PATCH,
+                "/api/runtime/workflows/{id}/placement",
                 Permission::WorkflowUpdate,
             ),
             (
@@ -1777,6 +1783,7 @@ mod tests {
             (Method::POST, "/api/runtime/workflows/{id}/delete"),
             (Method::POST, "/api/runtime/workflows/{id}/unpublish-agent"),
             (Method::PUT, "/api/runtime/workflows/{id}/move"),
+            (Method::PATCH, "/api/runtime/workflows/{id}/placement"),
             (Method::PUT, "/api/runtime/workflows/folders/rename"),
             (Method::POST, "/api/runtime/workflows/{id}/execute"),
             (Method::POST, "/api/runtime/workflows/{id}/clone"),

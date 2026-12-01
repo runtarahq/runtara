@@ -94,6 +94,7 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::get_version_schemas_handler,
         // Folder management endpoints
         api::handlers::workflows::move_workflow_handler,
+        api::handlers::workflows::update_workflow_placement_handler,
         api::handlers::workflows::list_folders_handler,
         api::handlers::workflows::rename_folder_handler,
         api::handlers::step_events::get_step_events,
@@ -1447,6 +1448,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/{id}/move",
             put(api::handlers::workflows::move_workflow_handler),
+        )
+        .route(
+            "/api/runtime/workflows/{id}/placement",
+            patch(api::handlers::workflows::update_workflow_placement_handler),
         )
         // NOTE: Connection CRUD, OAuth authorize, and type discovery routes are now
         // served by runtara-connections crate — see connections_tenant_routes below.

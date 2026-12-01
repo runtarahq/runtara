@@ -1945,6 +1945,17 @@ pub struct MoveWorkflowRequest {
     pub path: String,
 }
 
+/// Request to change where a workflow sits: its space, and its tags (spaces of the other
+/// dimensions). An absent field is left as it is; `tags` replaces the whole set.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWorkflowPlacementRequest {
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+}
+
 /// Request to rename a folder (updates all workflows in that folder and subfolders)
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

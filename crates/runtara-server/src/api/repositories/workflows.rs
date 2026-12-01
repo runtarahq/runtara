@@ -1609,6 +1609,30 @@ impl WorkflowRepository {
     // ============================================================================
 
     /// Update the path (folder) of a workflow
+    /// Set a workflow's space and/or tags; `None` leaves each as it is. `false` when there is
+    /// no such workflow.
+    pub async fn update_placement(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        space_id: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<bool, sqlx::Error> {
+        let tags = tags.map(|tags| serde_json::json!(tags));
+        let updated = sqlx::query(
+            "UPDATE workflows \
+             SET space_id = COALESCE($3, space_id), tags = COALESCE($4, tags), updated_at = NOW() \
+             WHERE tenant_id = $1 AND workflow_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(space_id)
+        .bind(tags)
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
     pub async fn update_path(
         &self,
         tenant_id: &str,
