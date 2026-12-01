@@ -237,6 +237,9 @@ pub struct DecisionDto {
     pub asked_at: DateTime<Utc>,
     pub status: String,
     pub answered: Option<DecisionAnsweredDto>,
+    /// The run's label, which with the correlation facts says which record this is about.
+    #[serde(default)]
+    pub run_label: Option<String>,
 }
 
 /// Public acknowledgement deliberately omits the top-level accepted response payload.
@@ -695,7 +698,7 @@ pub(crate) fn build_decision_from_source(
     } else {
         "open"
     };
-    project_decision_dto(
+    let mut decision = project_decision_dto(
         ctx,
         &workflow_id,
         &row.instance_id,
@@ -710,7 +713,9 @@ pub(crate) fn build_decision_from_source(
         row.note.clone(),
         answered_by,
         row.accepted_at,
-    )
+    );
+    decision.run_label = row.run_label.clone();
+    decision
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -729,13 +734,16 @@ async fn build_answered_decision_fallback(
         .get_input_request(&auth.org_id, instance_id, request_id)
         .await
         .ok();
+    let instance = client
+        .control_instance(&auth.org_id, instance_id, 0, 0)
+        .await
+        .ok()
+        .flatten();
+    let run_label = instance.as_ref().and_then(|ci| ci.run_label.clone());
     let workflow_id = match workflow_id_hint {
         Some(id) if !id.is_empty() => id.to_owned(),
-        _ => client
-            .control_instance(&auth.org_id, instance_id, 0, 0)
-            .await
-            .ok()
-            .flatten()
+        _ => instance
+            .as_ref()
             .and_then(|ci| {
                 ci.image_name
                     .as_deref()
@@ -763,7 +771,7 @@ async fn build_answered_decision_fallback(
         runtara_dsl::ActionTimeoutBehavior::Remind => "remind",
         runtara_dsl::ActionTimeoutBehavior::Fail => "fail",
     };
-    project_decision_dto(
+    let mut decision = project_decision_dto(
         ctx,
         &workflow_id,
         instance_id,
@@ -780,7 +788,9 @@ async fn build_answered_decision_fallback(
             .map(str::to_owned)
             .or_else(|| Some(auth.user_id.clone())),
         Some(receipt.accepted_at),
-    )
+    );
+    decision.run_label = run_label;
+    decision
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -828,6 +838,26 @@ fn project_decision_dto(
 
     let mut facts = Vec::new();
     let mut fact_values = BTreeMap::new();
+    // The correlation says which record a decision is about: its values come first, unless
+    // the context has a fact of the same key.
+    let context_keys = metadata
+        .and_then(|m| m.get("context").and_then(Value::as_object))
+        .map(|c| c.keys().cloned().collect::<HashSet<_>>())
+        .unwrap_or_default();
+    if let Some(correlation) =
+        metadata.and_then(|m| m.get("correlation").and_then(Value::as_object))
+    {
+        for (key, val) in correlation {
+            if context_keys.contains(key) || val.is_null() {
+                continue;
+            }
+            facts.push(DecisionFactDto {
+                label: fact_label_for_key(key),
+                value: format_fact_value(val),
+            });
+            fact_values.insert(key.clone(), infer_fact_value(val));
+        }
+    }
     if let Some(context_obj) = metadata.and_then(|m| m.get("context").and_then(Value::as_object)) {
         let mut ordered_keys: Vec<String> = Vec::new();
         let mut seen_keys = HashSet::new();
@@ -952,6 +982,7 @@ fn project_decision_dto(
         asked_at,
         status: status.to_owned(),
         answered,
+        run_label: None,
     }
 }
 
@@ -1556,6 +1587,7 @@ mod tests {
                     by: "user_1".into(),
                     at: now,
                 }),
+                run_label: None,
             }),
         };
         let value = serde_json::to_value(&receipt).unwrap();
@@ -1655,6 +1687,7 @@ mod tests {
             answered_by: Some("usr_alice".into()),
             closure_reason: None,
             closed_at: None,
+            run_label: Some("Order 1042".into()),
         };
 
         let d = build_decision_from_source(&ctx, &row, None);
@@ -1689,11 +1722,60 @@ mod tests {
             })
         );
         assert_eq!(d.status, "answered");
-        let answered = d.answered.unwrap();
+        let answered = d.answered.clone().unwrap();
         assert_eq!(answered.value, json!("approve"));
         assert_eq!(answered.label, "Approve order");
         assert_eq!(answered.note.as_deref(), Some("Verified with VP"));
         assert_eq!(answered.by, "usr_alice");
+        assert_eq!(d.run_label.as_deref(), Some("Order 1042"));
+        assert_eq!(
+            serde_json::to_value(&d).unwrap()["runLabel"],
+            json!("Order 1042")
+        );
+    }
+
+    #[test]
+    fn a_decision_says_which_record_it_is_about() {
+        let spec = InputRequestSpec {
+            signal_id: "inst-1/root/wait".into(),
+            response_schema: None,
+            metadata: json!({
+                "action_key": "credit_limit",
+                "correlation": {"customer": "Kestrel Electrical", "requestedLimit": 1},
+                "context": {"currentLimit": 5000, "requestedLimit": 9000},
+            }),
+            deadline: None,
+            on_timeout: Default::default(),
+        };
+        let d = project_decision_dto(
+            &DecisionProjectionContext::default(),
+            "wf",
+            "inst-1",
+            "req_1",
+            None,
+            &spec,
+            Utc::now(),
+            None,
+            "fail",
+            "open",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            d.facts
+                .iter()
+                .map(|f| (f.label.as_str(), f.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Customer", "Kestrel Electrical"),
+                ("currentLimit", "5000"),
+                ("requestedLimit", "9000"),
+            ]
+        );
+        assert_eq!(d.fact_values["customer"], json!("Kestrel Electrical"));
+        assert_eq!(d.fact_values["requestedLimit"], json!(9000));
     }
 
     #[test]

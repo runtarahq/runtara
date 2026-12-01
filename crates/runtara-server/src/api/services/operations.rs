@@ -108,45 +108,7 @@ pub async fn discover_decision_questions(
             },
         };
 
-        let ctx_obj = metadata.and_then(|m| m.get("context").and_then(Value::as_object));
-        let mut fact_keys: Vec<String> = Vec::new();
-        let mut seen = HashSet::new();
-        if let Some(order) = metadata.and_then(|m| m.get("context_order").and_then(Value::as_array))
-        {
-            for k in order.iter().filter_map(Value::as_str) {
-                if seen.insert(k.to_owned()) {
-                    fact_keys.push(k.to_owned());
-                }
-            }
-        }
-        if let Some(live_ctx) =
-            live_step.and_then(|s| s.pointer("/action/context").and_then(Value::as_object))
-        {
-            for k in live_ctx.keys() {
-                if seen.insert(k.clone()) {
-                    fact_keys.push(k.clone());
-                }
-            }
-        }
-        if let Some(obj) = ctx_obj {
-            for k in obj.keys() {
-                if seen.insert(k.clone()) {
-                    fact_keys.push(k.clone());
-                }
-            }
-        }
-
-        let facts = fact_keys
-            .into_iter()
-            .map(|k| {
-                let raw_val = ctx_obj.and_then(|obj| obj.get(&k)).unwrap_or(&Value::Null);
-                DecisionFactSchemaDto {
-                    label: fact_label_for_key(&k),
-                    fact_type: infer_fact_type(raw_val).to_owned(),
-                    key: k,
-                }
-            })
-            .collect();
+        let facts = question_facts(metadata, live_step);
 
         items.push(DecisionQuestionDto {
             key,
@@ -170,6 +132,66 @@ pub async fn discover_decision_questions(
     });
 
     Ok(DecisionQuestionsResponseDto { items })
+}
+
+/// The fact columns of a question: its correlation's keys first (they say which record each
+/// decision is about), then its context's, in the order the wait step gives them. A key the
+/// context also has stays where the context puts it.
+fn question_facts(
+    metadata: Option<&serde_json::Map<String, Value>>,
+    live_step: Option<&Value>,
+) -> Vec<DecisionFactSchemaDto> {
+    let ctx_obj = metadata.and_then(|m| m.get("context").and_then(Value::as_object));
+    let corr_obj = metadata.and_then(|m| m.get("correlation").and_then(Value::as_object));
+    let live_ctx_obj =
+        live_step.and_then(|s| s.pointer("/action/context").and_then(Value::as_object));
+    let in_context = |k: &str| {
+        ctx_obj.is_some_and(|o| o.contains_key(k))
+            || live_ctx_obj.is_some_and(|o| o.contains_key(k))
+    };
+    let mut fact_keys: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for corr in [
+        live_step.and_then(|s| s.pointer("/action/correlation").and_then(Value::as_object)),
+        corr_obj,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for k in corr.keys() {
+            if !in_context(k) && seen.insert(k.clone()) {
+                fact_keys.push(k.clone());
+            }
+        }
+    }
+    if let Some(order) = metadata.and_then(|m| m.get("context_order").and_then(Value::as_array)) {
+        for k in order.iter().filter_map(Value::as_str) {
+            if seen.insert(k.to_owned()) {
+                fact_keys.push(k.to_owned());
+            }
+        }
+    }
+    for obj in [live_ctx_obj, ctx_obj].into_iter().flatten() {
+        for k in obj.keys() {
+            if seen.insert(k.clone()) {
+                fact_keys.push(k.clone());
+            }
+        }
+    }
+    fact_keys
+        .into_iter()
+        .map(|k| {
+            let raw_val = ctx_obj
+                .and_then(|obj| obj.get(&k))
+                .or_else(|| corr_obj.and_then(|obj| obj.get(&k)))
+                .unwrap_or(&Value::Null);
+            DecisionFactSchemaDto {
+                label: fact_label_for_key(&k),
+                fact_type: infer_fact_type(raw_val).to_owned(),
+                key: k,
+            }
+        })
+        .collect()
 }
 
 /// Query cross-workflow inbox decisions (`POST /api/runtime/operations/requests/query`).
@@ -861,6 +883,19 @@ pub fn validate_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_questions_correlation_keys_come_first_unless_the_context_has_them() {
+        let metadata = serde_json::json!({
+            "correlation": {"customer": "Kestrel Electrical", "currentLimit": 1},
+            "context": {"currentLimit": 5000, "requestedLimit": 9000},
+        });
+        let keys: Vec<String> = question_facts(metadata.as_object(), None)
+            .into_iter()
+            .map(|f| f.key)
+            .collect();
+        assert_eq!(keys, ["customer", "currentLimit", "requestedLimit"]);
+    }
     #[test]
     fn discovers_nested_graph_actions_without_reading_domain_data() {
         let graph = serde_json::json!({"steps": {
@@ -926,6 +961,7 @@ mod tests {
             asked_at: now,
             status: "open".into(),
             answered: None,
+            run_label: None,
         };
 
         let small = make_decision(150.0, "Alpha Supplies");
@@ -1086,6 +1122,7 @@ mod tests {
             asked_at: now,
             status: "open".into(),
             answered: None,
+            run_label: None,
         };
 
         let bad_max = BTreeMap::from([("f.amount.max".into(), json!("not_a_number"))]);

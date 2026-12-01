@@ -103,6 +103,20 @@ async fn an_open_decision_is_titled_and_carries_its_run_label() {
         ]
     );
 
+    // The decisions queue reads each decision's run label too.
+    let repo = InstanceRepository::new(pool.clone());
+    let sources = repo.list_decision_sources(tenant, false).await.unwrap();
+    let mut labels: Vec<Option<String>> = sources.iter().map(|r| r.run_label.clone()).collect();
+    labels.sort();
+    assert_eq!(labels, [None, Some("Order 1042".to_owned())]);
+    let one = sources.iter().find(|r| r.run_label.is_some()).unwrap();
+    let again = repo
+        .get_decision_source(tenant, &one.request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.run_label.as_deref(), Some("Order 1042"));
+
     pool.close().await;
     sqlx::query(&format!("DROP DATABASE {name}"))
         .execute(&admin)

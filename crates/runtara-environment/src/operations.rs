@@ -263,6 +263,10 @@ pub struct DecisionSourceRow {
     pub closure_reason: Option<String>,
     /// Persistence closure timestamp if closed.
     pub closed_at: Option<DateTime<Utc>>,
+    /// The owning run's label, where it has one.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub run_label: Option<String>,
 }
 
 impl DecisionSourceRow {
@@ -298,7 +302,7 @@ impl InstanceRepository {
                     r.request_id, r.signal_id, r.action_key, r.spec, r.created_at, \
                     r.deadline, r.on_timeout, r.reminded_at, r.state, \
                     r.receipt_id, r.operation_id, r.accepted_payload, r.acceptance_context, \
-                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at \
+                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at, i.run_label \
              FROM instance_input_requests r \
              JOIN instances i ON i.instance_id = r.instance_id \
              LEFT JOIN instance_images ii ON ii.instance_id = i.instance_id \
@@ -334,7 +338,7 @@ impl InstanceRepository {
                     r.request_id, r.signal_id, r.action_key, r.spec, r.created_at, \
                     r.deadline, r.on_timeout, r.reminded_at, r.state, \
                     r.receipt_id, r.operation_id, r.accepted_payload, r.acceptance_context, \
-                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at \
+                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at, i.run_label \
              FROM instance_input_requests r \
              JOIN instances i ON i.instance_id = r.instance_id \
              LEFT JOIN instance_images ii ON ii.instance_id = i.instance_id \

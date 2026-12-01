@@ -1779,6 +1779,7 @@ mod tests {
             asked_at: Utc::now(),
             status: "open".to_string(),
             answered: None,
+            run_label: None,
         }
     }
 
