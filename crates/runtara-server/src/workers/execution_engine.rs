@@ -2678,6 +2678,8 @@ impl ExecutionEngine {
         let order = match (filters.sort_by.as_str(), filters.sort_order.as_str()) {
             ("created_at", "ASC") => ListInstancesOrder::CreatedAtAsc,
             ("created_at", "DESC") => ListInstancesOrder::CreatedAtDesc,
+            ("started_at", "ASC") => ListInstancesOrder::StartedAtAsc,
+            ("started_at", "DESC") => ListInstancesOrder::StartedAtDesc,
             ("completed_at", "ASC") => ListInstancesOrder::FinishedAtAsc,
             ("completed_at", "DESC") => ListInstancesOrder::FinishedAtDesc,
             (_, "ASC") => ListInstancesOrder::FinishedAtAsc,

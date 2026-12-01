@@ -138,6 +138,11 @@ path = "tests/db_test.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
+name = "list_order_test"
+path = "tests/list_order_test.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
 name = "space_telemetry_test"
 path = "tests/space_telemetry_test.rs"
 required-features = ["db-integration-tests"]

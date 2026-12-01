@@ -346,8 +346,9 @@ pub async fn list_all_executions_handler(
     filters.workflow_ids = wf_ids;
     filters.display_statuses = display_statuses;
     filters.exclude_label_refused = exclude_label_refused;
+    // Activity reads newest first by when each run started, across workflows.
     if query.sort_by.is_none() {
-        filters.sort_by = "created_at".to_string();
+        filters.sort_by = "started_at".to_string();
     }
 
     let page = crate::api::utils::pagination::normalize_page(query.page);
@@ -587,7 +588,7 @@ pub async fn search_handler(
     let search_term: String = q_trim.chars().take(250).collect();
     let mut filters = ExecutionFilters {
         search: Some(search_term),
-        sort_by: "created_at".to_string(),
+        sort_by: "started_at".to_string(),
         sort_order: "DESC".to_string(),
         ..Default::default()
     };
@@ -670,12 +671,13 @@ pub(crate) fn parse_filters(query: &ListAllExecutionsQuery) -> Result<ExecutionF
     let sort_by = query.sort_by.as_deref().unwrap_or("completedAt");
     let sort_column = match sort_by {
         "createdAt" => "created_at",
+        "startedAt" => "started_at",
         "completedAt" => "completed_at",
         "status" => "status",
         "workflowId" => "workflow_id",
         _ => {
             return Err(format!(
-                "Invalid sortBy '{}'. Valid values: createdAt, completedAt, status, workflowId",
+                "Invalid sortBy '{}'. Valid values: createdAt, startedAt, completedAt, status, workflowId",
                 sort_by
             ));
         }
@@ -845,6 +847,15 @@ mod tests {
             .expect_err("bogus is not a status");
 
         assert!(error.contains("bogus"), "error should name the bad value");
+    }
+
+    #[test]
+    fn parse_filters_sorts_by_when_runs_started() {
+        let mut query = query_with_status(None);
+        query.sort_by = Some("startedAt".to_string());
+        let filters = parse_filters(&query).expect("valid");
+        assert_eq!(filters.sort_by, "started_at");
+        assert_eq!(filters.sort_order, "DESC");
     }
 
     #[test]
