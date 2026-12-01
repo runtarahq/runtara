@@ -3466,6 +3466,21 @@ fn compute_rollup_for_scope(
     }
 }
 
+/// What an open decision on an overview asks: what its request names it, or
+/// else its workflow and the run's label.
+fn attention_question(
+    dec: &runtara_environment::operations::RuntimeOpenDecision,
+    workflow_name: &str,
+) -> String {
+    if !dec.question.trim().is_empty() {
+        return dec.question.clone();
+    }
+    match dec.run_label.as_deref().map(str::trim) {
+        Some(label) if !label.is_empty() => format!("{workflow_name} · {label}"),
+        _ => workflow_name.to_owned(),
+    }
+}
+
 fn compute_attention_items(data: &TelemetryContext, scope: &Scope) -> Vec<AttentionItem> {
     let wf_in_scope: HashSet<&str> = data
         .workflows
@@ -3506,10 +3521,13 @@ fn compute_attention_items(data: &TelemetryContext, scope: &Scope) -> Vec<Attent
         items.push(AttentionItem::Decision {
             at: dec.asked_at,
             decision_id: dec.decision_id.clone(),
-            question: dec.question.clone(),
+            question: attention_question(dec, &wf.record.name),
             space_path: data
                 .tree
                 .path_below(&wf.effective_space_id, &scope.space_id),
+            run_id: dec.instance_id.clone(),
+            workflow_id: dec.workflow_id.clone(),
+            workflow_name: wf.record.name.clone(),
         });
     }
 
@@ -6078,6 +6096,29 @@ async fn apply_grouping_with_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unnamed_open_decision_is_named_by_its_workflow_and_run() {
+        let mut dec = runtara_environment::operations::RuntimeOpenDecision {
+            decision_id: "req".into(),
+            workflow_id: "wf".into(),
+            instance_id: "run".into(),
+            question: String::new(),
+            asked_at: Utc::now(),
+            run_label: Some("Order 1042".into()),
+        };
+        assert_eq!(
+            attention_question(&dec, "Order intake"),
+            "Order intake · Order 1042"
+        );
+        dec.run_label = None;
+        assert_eq!(attention_question(&dec, "Order intake"), "Order intake");
+        dec.question = "Large order approval".into();
+        assert_eq!(
+            attention_question(&dec, "Order intake"),
+            "Large order approval"
+        );
+    }
 
     fn mk_space(
         id: &str,

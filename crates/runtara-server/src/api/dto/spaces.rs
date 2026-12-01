@@ -268,6 +268,12 @@ pub enum AttentionItem {
         question: String,
         #[serde(rename = "spacePath")]
         space_path: String,
+        #[serde(rename = "runId", default)]
+        run_id: String,
+        #[serde(rename = "workflowId", default)]
+        workflow_id: String,
+        #[serde(rename = "workflowName", default)]
+        workflow_name: String,
     },
 }
 

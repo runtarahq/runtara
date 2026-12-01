@@ -281,7 +281,7 @@ pub async fn list_instance_actions(
 pub fn action_from_request(workflow_id: &str, request: &InputRequest) -> WorkflowRuntimeAction {
     let payload = &request.spec.metadata;
     let step_id = payload.get("step_id").and_then(Value::as_str);
-    let step_name = payload.get("step_name").and_then(Value::as_str);
+    let step_name = runtara_core::persistence::inputs::named_step(payload);
     let tool_name = payload.get("tool_name").and_then(Value::as_str);
     let input_schema = request.spec.response_schema.clone();
     WorkflowRuntimeAction {
@@ -301,15 +301,21 @@ pub fn action_from_request(workflow_id: &str, request: &InputRequest) -> Workflo
             .map(str::to_owned),
         label: tool_name
             .or(step_name)
-            .or_else(|| payload.get("message").and_then(Value::as_str))
-            .unwrap_or("Workflow action")
-            .into(),
+            .map(str::to_owned)
+            .or_else(|| runtara_core::persistence::inputs::action_title(payload))
+            .or_else(|| {
+                payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "Workflow action".to_owned()),
         message: payload
             .get("message")
-            .or_else(|| payload.get("step_name"))
             .and_then(Value::as_str)
-            .unwrap_or("External input requested")
-            .into(),
+            .map(str::to_owned)
+            .or_else(|| runtara_core::persistence::inputs::action_title(payload))
+            .unwrap_or_else(|| "External input requested".to_owned()),
         schema_format: schema_format(input_schema.as_ref()).into(),
         input_schema,
         status: "open".into(),
@@ -774,16 +780,17 @@ fn project_decision_dto(
     let space_path = wf.map(|w| w.space_path.clone()).unwrap_or_default();
 
     let metadata = spec.metadata.as_object();
-    let question = metadata
-        .and_then(|m| {
-            m.get("step_name")
-                .or_else(|| m.get("tool_name"))
-                .or_else(|| m.get("message"))
-                .and_then(Value::as_str)
+    // Titled by its step, tool or action key, then its message, then its
+    // workflow: never by the placeholder an unnamed step carries.
+    let question = runtara_core::persistence::inputs::action_title(&spec.metadata)
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("message").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
         })
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Workflow action")
-        .to_owned();
+        .unwrap_or_else(|| workflow_name.clone());
     let why = metadata
         .and_then(|m| m.get("message").and_then(Value::as_str))
         .map(str::trim)
@@ -1566,6 +1573,58 @@ mod tests {
         assert_eq!(answered.label, "Approve order");
         assert_eq!(answered.note.as_deref(), Some("Verified with VP"));
         assert_eq!(answered.by, "usr_alice");
+    }
+
+    #[test]
+    fn an_unnamed_wait_is_titled_by_its_action_key_or_its_workflow() {
+        let now = Utc::now();
+        let mut workflows = HashMap::new();
+        workflows.insert(
+            "wf_orders".to_owned(),
+            WorkflowEnrichment {
+                workflow_name: "Order intake".into(),
+                space_id: String::new(),
+                space_path: String::new(),
+                definition: None,
+            },
+        );
+        let ctx = DecisionProjectionContext {
+            workflows,
+            members: HashMap::new(),
+            spaces_by_id: HashMap::new(),
+            caller_team_ids: HashSet::new(),
+        };
+        let question = |metadata: Value| {
+            let spec = InputRequestSpec {
+                signal_id: "inst-1/root/wait".into(),
+                response_schema: None,
+                metadata,
+                deadline: None,
+                on_timeout: Default::default(),
+            };
+            project_decision_dto(
+                &ctx,
+                "wf_orders",
+                "inst-1",
+                "req_1",
+                None,
+                &spec,
+                now,
+                None,
+                "fail",
+                "open",
+                None,
+                None,
+                None,
+                None,
+            )
+            .question
+        };
+        assert_eq!(
+            question(json!({"step_name": "Unnamed", "action_key": "large_order_approval"})),
+            "Large order approval"
+        );
+        assert_eq!(question(json!({"step_name": "Unnamed"})), "Order intake");
     }
 
     #[test]
