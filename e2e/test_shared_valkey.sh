@@ -8,11 +8,11 @@
 #
 #   1. MEMBERSHIP — a user is refused until the tenant's members name them;
 #      a member of the other tenant is not one here.
-#   3. WORK — both tenants save, compile and run several workflows at once
+#   2. WORK — both tenants save, compile and run several workflows at once
 #      through the shared Valkey; every compile and run completes.
-#   4. KEYS — each tenant's compilation queue and admission counter live
+#   3. KEYS — each tenant's compilation queue and admission counter live
 #      under its own prefix, and the unprefixed ones are gone.
-#   5. TENANT FROM THE REQUEST (M6.2) — server A also serves A2. A token
+#   4. TENANT FROM THE REQUEST (M6.2) — server A also serves A2. A token
 #      acts for the tenant its path names (`/api/runtime/{t}/…`), authorized
 #      by membership there; `/api/runtime/me/tenants` lists where the user may
 #      act; each tenant shows only its own data; a non-member is refused; a
@@ -219,7 +219,7 @@ member B "${TENANT_B}" user-1 owner
 echo "  each tenant holds callers to its own members ✓"
 
 #-------------------------------------------------------------------------
-print_step "3. Both tenants compile and run several workflows at once..."
+print_step "2. Both tenants compile and run several workflows at once..."
 SOURCE=$(cat <<'LISP'
 (ns workflow.answer
   (:require [runtara.core :as wf]))
@@ -278,7 +278,7 @@ done
 echo "  eight workflows compiled and sixteen runs completed across both tenants; each lists only its own ✓"
 
 #-------------------------------------------------------------------------
-print_step "4. Each tenant's queue and counter live under its own prefix..."
+print_step "3. Each tenant's queue and counter live under its own prefix..."
 for tenant in "${TENANT_A}" "${TENANT_B}"; do
     [ "$(valkey EXISTS "${tenant}:admission:reserved")" = "1" ] \
         || { print_error "no admission counter for ${tenant}"; exit 1; }
@@ -292,7 +292,7 @@ LEFT=$(valkey --scan --pattern 'runtara:compilation:*' | grep -v '^runtara:compi
 echo "  per-tenant admission counters back at 0, no compilation pending, no unprefixed queue or counter keys ✓"
 
 #-------------------------------------------------------------------------
-print_step "5. A token naming no tenant acts for the tenant its path names..."
+print_step "4. A token naming no tenant acts for the tenant its path names..."
 A="http://127.0.0.1:17951/api/runtime"
 get() { curl -sS -H "Authorization: Bearer $1" "$2"; }
 code() { curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "$2"; }
