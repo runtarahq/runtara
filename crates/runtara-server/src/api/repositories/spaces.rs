@@ -627,7 +627,8 @@ impl SpaceRepository {
     pub async fn list_members(&self, org_id: &str) -> Result<Vec<MemberRow>, sqlx::Error> {
         let rows: Vec<MemberTuple> = sqlx::query_as(
             "SELECT org_id, user_id, email, name, role, space_ids, joined_at, updated_at \
-             FROM workspace_members WHERE org_id = $1 ORDER BY joined_at ASC, user_id ASC",
+             FROM workspace_members WHERE org_id = $1 AND removed_at IS NULL \
+             ORDER BY joined_at ASC, user_id ASC",
         )
         .bind(org_id)
         .fetch_all(&self.pool)
@@ -644,6 +645,45 @@ impl SpaceRepository {
                 space_ids: serde_json::from_value(r.5).unwrap_or_default(),
                 joined_at: r.6,
                 updated_at: r.7,
+            })
+            .collect())
+    }
+
+    /// The tenant's open invitations, newest first. Their tokens are not kept, so no link.
+    pub async fn list_invitations(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<crate::api::dto::people::Invitation>, sqlx::Error> {
+        type Row = (
+            String,
+            String,
+            String,
+            Option<String>,
+            DateTime<Utc>,
+            Option<String>,
+            DateTime<Utc>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT id, email, role, space_id, created_at, invited_by, expires_at \
+             FROM workspace_invitations \
+             WHERE org_id = $1 AND accepted_at IS NULL AND expires_at > now() \
+             ORDER BY created_at DESC, id ASC",
+        )
+        .bind(org_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| crate::api::dto::people::Invitation {
+                id: r.0,
+                email: r.1,
+                role: MemberRole::parse(&r.2).unwrap_or(MemberRole::Member),
+                space_id: r.3,
+                invited_at: r.4,
+                invited_by: r.5,
+                expires_at: r.6,
+                link: None,
+                emailed: None,
             })
             .collect())
     }

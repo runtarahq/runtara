@@ -273,6 +273,12 @@ impl<T> Unanswered for Option<T> {
     }
 }
 
+impl From<Away> for crate::members::MembersError {
+    fn from(away: Away) -> Self {
+        Self::Internal(away.to_string())
+    }
+}
+
 impl From<Away> for ExecutionError {
     fn from(away: Away) -> Self {
         Self::NotConnected(away.to_string())
@@ -1427,6 +1433,64 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn invite_people(
+        &self,
+        auth: crate::auth::AuthContext,
+        request: crate::api::dto::people::InviteRequest,
+    ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError> {
+        self.ask(wire::InvitePeople { auth, request }).await
+    }
+
+    async fn revoke_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::RevokeInvitation {
+            auth,
+            id: id.to_owned(),
+        })
+        .await
+    }
+
+    async fn set_member_role(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+        role: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::SetMemberRole {
+            auth,
+            user_id: user_id.to_owned(),
+            role: role.to_owned(),
+        })
+        .await
+    }
+
+    async fn remove_member(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::RemoveMember {
+            auth,
+            user_id: user_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn accept_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        token: &str,
+    ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError> {
+        self.ask(wire::AcceptInvitation {
+            auth,
+            token: token.to_owned(),
+        })
+        .await
+    }
+
     async fn my_tenants(
         &self,
         auth: crate::auth::AuthContext,
@@ -2378,7 +2442,8 @@ mod tests {
             .collect();
         // What the engine says of itself, whose a key is and what a
         // conversation token grants are no tenant's; agents are listed to
-        // every caller; a caller's own tenants are theirs to see.
+        // every caller; a caller's own tenants are theirs to see, and an
+        // invitation is accepted by someone not yet a member.
         assert_eq!(
             open,
             [
@@ -2390,6 +2455,7 @@ mod tests {
                 "AgentNamed",
                 "ComponentsStatusOf",
                 "ApiKeyByHash",
+                "AcceptInvitation",
                 "MyTenants",
                 "ConversationTokenByHash",
                 "RecordPendingTriggerSample"

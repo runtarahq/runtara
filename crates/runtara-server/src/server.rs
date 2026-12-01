@@ -225,6 +225,11 @@ use runtime_client::RuntimeClient;
         api::handlers::spaces::apply_grouping,
         api::handlers::spaces::dismiss_grouping,
         api::handlers::people::get_people,
+        api::handlers::people::create_invitations,
+        api::handlers::people::delete_invitation,
+        api::handlers::people::set_member_role,
+        api::handlers::people::remove_member,
+        api::handlers::people::accept_invitation,
         api::handlers::onboarding::get_setup,
         api::handlers::onboarding::patch_setup,
         api::handlers::onboarding::finish_setup,
@@ -597,6 +602,14 @@ use runtime_client::RuntimeClient;
             api::dto::people::MemberRole,
             api::dto::people::Member,
             api::dto::people::People,
+            api::dto::people::Invitation,
+            api::dto::people::InviteRequest,
+            api::dto::people::InviteResponse,
+            api::dto::people::SkippedInvite,
+            api::dto::people::SkippedReason,
+            api::dto::people::SetRoleRequest,
+            api::dto::people::AcceptInvitationRequest,
+            api::dto::people::AcceptedInvitation,
             api::dto::people::PlainErrorResponse,
             api::dto::onboarding::HelpArea,
             api::dto::onboarding::Structure,
@@ -642,7 +655,7 @@ use runtime_client::RuntimeClient;
         (name = "Event Capture", description = "Fast HTTP event capture API endpoints"),
         (name = "workspace-controller", description = "Workspace settings and identity API endpoints"),
         (name = "spaces-controller", description = "Spaces, dimensions, cuts, rollups, and table auto-grouping API endpoints"),
-        (name = "people-controller", description = "Workspace members API endpoints"),
+        (name = "people-controller", description = "Workspace members, roles and invitations API endpoints"),
         (name = "onboarding-controller", description = "Workspace onboarding and AI tool setup API endpoints"),
         (name = "live-controller", description = "Live SSE stream and client topic subscriptions API endpoints")
     ),
@@ -1583,6 +1596,19 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/people",
             get(api::handlers::people::get_people),
         )
+        .route(
+            "/api/runtime/people/invitations",
+            post(api::handlers::people::create_invitations),
+        )
+        .route(
+            "/api/runtime/people/invitations/{id}",
+            delete(api::handlers::people::delete_invitation),
+        )
+        .route(
+            "/api/runtime/people/{userId}",
+            patch(api::handlers::people::set_member_role)
+                .delete(api::handlers::people::remove_member),
+        )
         // Entitlement-gated sub-router: carries its own ENTITLEMENT_REQUIRED
         // layer (see `api_keys_router` above) so disabling `api`
         // short-circuits before the inner handlers run.
@@ -1920,6 +1946,17 @@ fn api_app(parts: ApiParts) -> Router {
     // `/me/tenants` — where the caller may act. Authenticated without the membership
     // check of the tenant the request resolves to: it checks every served tenant itself.
     let my_tenants_routes = Router::new()
+        // Accepting an invitation: the caller is not a member of the tenant yet.
+        .route(
+            "/api/runtime/invitations/accept",
+            post({
+                let engine = engine_api.clone();
+                move |auth: axum::Extension<crate::auth::AuthContext>,
+                      body: Json<crate::api::dto::people::AcceptInvitationRequest>| {
+                    api::handlers::people::accept_invitation(engine.clone(), auth, body)
+                }
+            }),
+        )
         .route(
             "/api/runtime/me/tenants",
             get({

@@ -487,6 +487,13 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workspace, spaces, dimensions, people & onboarding ────────────
         ("GET", "/api/runtime/workspace") => WorkflowRead,
         ("PATCH", "/api/runtime/workspace") => UserManagementAccess,
+        // Who belongs: invitations, roles and removal are an owner's or admin's. Accepting an
+        // invitation (`POST /api/runtime/invitations/accept`) is ungated: its caller is not a
+        // member yet, and the engine decides by what their identity provider vouches for.
+        ("POST", "/api/runtime/people/invitations") => UserManagementAccess,
+        ("DELETE", "/api/runtime/people/invitations/{id}") => UserManagementAccess,
+        ("PATCH", "/api/runtime/people/{userId}") => UserManagementAccess,
+        ("DELETE", "/api/runtime/people/{userId}") => UserManagementAccess,
         ("GET", "/api/runtime/spaces") => WorkflowRead,
         ("POST", "/api/runtime/spaces") => WorkflowFolderRename,
         ("PATCH", "/api/runtime/spaces/{spaceId}") => WorkflowFolderRename,
@@ -1754,6 +1761,10 @@ mod tests {
     #[test]
     fn known_mutating_routes_are_all_gated() {
         let mutating: &[(Method, &str)] = &[
+            (Method::POST, "/api/runtime/people/invitations"),
+            (Method::DELETE, "/api/runtime/people/invitations/{id}"),
+            (Method::PATCH, "/api/runtime/people/{userId}"),
+            (Method::DELETE, "/api/runtime/people/{userId}"),
             (Method::POST, "/api/runtime/workflows/create"),
             (Method::POST, "/api/runtime/workflows/{id}/update"),
             (

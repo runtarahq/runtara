@@ -858,6 +858,35 @@ operations! {
     needs [],
     |engine, op| for None => engine.api_key_by_hash(&op.key_hash).await;
 
+    // ---- Who belongs ---------------------------------------------------------------
+    // Each made by the caller, in the caller's tenant.
+    InvitePeople { auth: AuthContext, request: crate::api::dto::people::InviteRequest }
+        -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.invite_people(op.auth, op.request).await;
+
+    RevokeInvitation { auth: AuthContext, id: String } -> Result<(), crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.revoke_invitation(op.auth, &op.id).await;
+
+    SetMemberRole { auth: AuthContext, user_id: String, role: String }
+        -> Result<(), crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine
+        .set_member_role(op.auth, &op.user_id, &op.role)
+        .await;
+
+    RemoveMember { auth: AuthContext, user_id: String } -> Result<(), crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.remove_member(op.auth, &op.user_id).await;
+
+    // Asked by someone who is not a member yet: what their identity provider
+    // vouches for decides.
+    AcceptInvitation { auth: AuthContext, token: String }
+        -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError>,
+    needs [],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.accept_invitation(op.auth, &op.token).await;
+
     // The tenants the caller belongs to. Asked as of the tenant the request
     // resolved to, with no membership there required: it is the caller's own.
     MyTenants { auth: AuthContext } -> Result<Vec<crate::members::MyTenant>, String>,

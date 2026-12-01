@@ -73,6 +73,11 @@ path = "tests/workflow_trigger_cleanup.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
+name = "members"
+path = "tests/members.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
 name = "workspace_spaces_onboarding"
 path = "tests/workspace_spaces_onboarding.rs"
 required-features = ["db-integration-tests"]

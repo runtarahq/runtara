@@ -543,6 +543,43 @@ pub trait Engine: Send + Sync {
         key_hash: &str,
     ) -> Result<crate::api::handlers::api_keys::ApiKey, String>;
 
+    /// Invite people to the caller's tenant, as the caller.
+    async fn invite_people(
+        &self,
+        auth: crate::auth::AuthContext,
+        request: crate::api::dto::people::InviteRequest,
+    ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError>;
+
+    /// Withdraw an open invitation to the caller's tenant.
+    async fn revoke_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// Give a member of the caller's tenant another role.
+    async fn set_member_role(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+        role: &str,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// Remove a member of the caller's tenant.
+    async fn remove_member(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// Accept an invitation to the tenant the caller's request names. The caller need not be a
+    /// member yet: what their identity provider vouches for decides.
+    async fn accept_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        token: &str,
+    ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError>;
+
     /// The tenants `auth`, the caller, is a member of: the one read of the
     /// members across tenants, for the caller's own subject.
     async fn my_tenants(
@@ -1858,6 +1895,55 @@ impl Engine for LocalEngine {
         // Within a tenant already named, only that tenant's keys are found.
         runtara_store_postgres::tenant_scope::locating(
             crate::api::handlers::api_keys::validate_api_key_by_hash(&self.pool, key_hash),
+        )
+        .await
+    }
+
+    async fn invite_people(
+        &self,
+        auth: crate::auth::AuthContext,
+        request: crate::api::dto::people::InviteRequest,
+    ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError> {
+        let tenant = auth.org_id.clone();
+        let (response, _made) = crate::members::invite(&self.pool, &tenant, &auth, request).await?;
+        Ok(response)
+    }
+
+    async fn revoke_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::revoke_invitation(&self.pool, &auth.org_id.clone(), &auth, id).await
+    }
+
+    async fn set_member_role(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+        role: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::set_role(&self.pool, &auth.org_id.clone(), &auth, user_id, role).await
+    }
+
+    async fn remove_member(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::remove(&self.pool, &auth.org_id.clone(), &auth, user_id).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        token: &str,
+    ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError> {
+        let vouched = crate::members::vouched().await?;
+        let tenant = auth.org_id.clone();
+        runtara_store_postgres::tenant_scope::scoped(
+            tenant.clone(),
+            crate::members::accept(&self.pool, &tenant, &auth, &vouched, token),
         )
         .await
     }
