@@ -888,6 +888,9 @@ fn project_decision_dto(
             DecisionAnswerDto::Form { .. } => submitted_payload,
         };
         let answered_label = answer_label(&answer, &answered_value);
+        let note = note
+            .filter(|note| !note.trim().is_empty())
+            .or_else(|| answer_reason(&answered_value));
         Some(DecisionAnsweredDto {
             value: answered_value,
             label: answered_label,
@@ -1295,8 +1298,62 @@ pub(crate) fn answer_label(answer: &DecisionAnswerDto, value: &Value) -> String 
             .find(|opt| &opt.value == value)
             .map(|opt| opt.label.clone())
             .unwrap_or_else(|| humanise_value(value)),
-        DecisionAnswerDto::Form { .. } => "Answered".to_owned(),
+        DecisionAnswerDto::Form { schema } => {
+            form_answer_label(schema, value).unwrap_or_else(|| "Answered".to_owned())
+        }
     }
+}
+
+/// What a form's answer chose, by its choice field: `decision` first, then any
+/// field with a set of values or a yes/no, read as its option's label.
+fn form_answer_label(schema: &BTreeMap<String, Value>, value: &Value) -> Option<String> {
+    let fields = match schema.get("properties").and_then(Value::as_object) {
+        Some(properties) => properties
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        None => schema.clone(),
+    };
+    let is_choice = |field: &Value| {
+        field.get("enum").and_then(Value::as_array).is_some()
+            || field.get("type").and_then(Value::as_str) == Some("boolean")
+    };
+    let chosen = fields
+        .get("decision")
+        .map(|field| ("decision", field))
+        .into_iter()
+        .chain(
+            fields
+                .iter()
+                .filter(|(_, field)| is_choice(field))
+                .map(|(name, field)| (name.as_str(), field)),
+        )
+        .find_map(|(name, field)| {
+            let answered = value.get(name).filter(|v| !v.is_null())?;
+            Some((field, answered))
+        })?;
+    let (field, answered) = chosen;
+    let named = field
+        .get("enumOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|option| option.get("value") == Some(answered))
+        })
+        .and_then(|option| option.get("label").and_then(Value::as_str))
+        .map(str::to_owned);
+    Some(named.unwrap_or_else(|| humanise_value(answered)))
+}
+
+/// The reason given with a form's answer, where it has a field for one.
+fn answer_reason(value: &Value) -> Option<String> {
+    ["reason", "note", "comment", "comments"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
 }
 
 fn validate_instance_id(instance_id: &str) -> Result<(), WorkflowRuntimeError> {
@@ -1386,6 +1443,34 @@ mod tests {
         let bool_choice = answer_from_schema(Some(&bool_schema));
         assert_eq!(answer_label(&bool_choice, &json!(true)), "Yes");
         assert_eq!(answer_label(&bool_choice, &json!(false)), "No");
+
+        // A form is labelled by what its choice field chose, not "Answered".
+        let form = answer_from_schema(Some(&json!({
+            "decision": { "type": "string", "enum": ["approved", "rejected"] },
+            "reason": { "type": "string" }
+        })));
+        let answer = json!({ "decision": "rejected", "reason": "Over budget" });
+        assert_eq!(answer_label(&form, &answer), "Rejected");
+        assert_eq!(answer_reason(&answer).as_deref(), Some("Over budget"));
+        let json_schema_form = answer_from_schema(Some(&json!({
+            "type": "object",
+            "properties": {
+                "approved": { "type": "boolean" },
+                "comment": { "type": "string" }
+            }
+        })));
+        assert_eq!(
+            answer_label(&json_schema_form, &json!({ "approved": true })),
+            "Yes"
+        );
+        let free_text = answer_from_schema(Some(&json!({
+            "summary": { "type": "string" },
+            "reason": { "type": "string" }
+        })));
+        assert_eq!(
+            answer_label(&free_text, &json!({ "summary": "ok" })),
+            "Answered"
+        );
 
         let form_schema = json!({
             "a": { "type": "string" },
