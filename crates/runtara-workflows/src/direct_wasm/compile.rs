@@ -1594,9 +1594,6 @@ mod tests;
 mod retry_bounds_tests;
 
 #[cfg(test)]
-mod state_tests;
-
-#[cfg(test)]
 mod operation_scoped_tests;
 
 #[cfg(test)]

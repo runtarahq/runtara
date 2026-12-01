@@ -35,7 +35,6 @@ mod plan;
 #[cfg(feature = "compiler")]
 mod static_data;
 pub mod support;
-mod tool_schema;
 
 #[cfg(feature = "compiler")]
 pub use compile::{
@@ -67,8 +66,6 @@ pub use manifest::{
     DIRECT_WORKFLOW_MANIFEST_VERSION, DirectChildWorkflowGraphManifest, DirectConditionManifest,
     DirectEdgeManifest, DirectGraphManifest, DirectManifestChildWorkflowInput, DirectManifestError,
     DirectNestedGraphManifest, DirectStepManifest, DirectWorkflowManifest,
-    build_direct_workflow_manifest,
-    build_direct_workflow_manifest_with_child_workflows_and_agent_catalog,
 };
 pub use support::{
     DirectWorkflowSupportReport, UnsupportedWorkflowFeature, WorkflowAgentSafetyReport,
