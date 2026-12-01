@@ -75,7 +75,7 @@ pub fn validate_lisp_connections_with_candidates(
 ) -> Vec<ValidationIssue> {
     let existing: HashSet<&str> = tenant_connections.iter().map(|c| c.id.as_str()).collect();
     let mut issues = Vec::new();
-    for u in runtara_dsl::lisp_steps::summary::collect_static_connections(&workflow) {
+    for u in runtara_dsl::lisp_steps::summary::collect_static_connections(workflow) {
         if let Some(conn_id) = u.connection_id.as_deref() {
             if !existing.contains(conn_id) {
                 let integration_ids = catalog.integration_ids_for(&u.agent_id);

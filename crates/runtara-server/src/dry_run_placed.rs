@@ -338,7 +338,7 @@ pub async fn dry_run(
         .chain(
             parsed_children
                 .values()
-                .flat_map(|(_, c)| runtara_dsl::lisp_steps::summary::collect_agent_ids(&c)),
+                .flat_map(|(_, c)| runtara_dsl::lisp_steps::summary::collect_agent_ids(c)),
         )
         .any(|id| canonical_agent_id(&id) == CONTROL_AGENT_ID && real_agents.contains(&id));
     let guest_input = serde_json::to_vec(&json!({

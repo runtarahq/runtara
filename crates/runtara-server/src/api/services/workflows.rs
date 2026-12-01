@@ -183,9 +183,7 @@ pub(crate) fn validate_lisp_execution_timeout(
 ) -> Result<(), ServiceError> {
     use runtara_environment::execution_timeout::ExecutionTimeoutError;
     crate::config::execution_timeout_policy()
-        .timeout_from_definition(&runtara_dsl::lisp_steps::summary::metadata_summary_json(
-            &wf,
-        ))
+        .timeout_from_definition(&runtara_dsl::lisp_steps::summary::metadata_summary_json(wf))
         .map(|_| ())
         .map_err(|error| {
             let written = runtara_dsl::lisp_steps::settings::read_settings(wf)

@@ -204,7 +204,7 @@ pub fn walk_lisp_for_agents(
     wf: &runtara_lisp::ast::LispWorkflow,
     exempt_agents: &std::collections::HashSet<String>,
 ) -> Result<(), EntitlementDenial> {
-    for agent_id in runtara_dsl::lisp_steps::summary::collect_agent_ids(&wf) {
+    for agent_id in runtara_dsl::lisp_steps::summary::collect_agent_ids(wf) {
         if !snapshot.is_registered_agent(&agent_id) && exempt_agents.contains(&agent_id) {
             continue;
         }
