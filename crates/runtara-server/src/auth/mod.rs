@@ -178,43 +178,12 @@ pub enum MembershipPolicy {
 }
 
 impl MembershipPolicy {
-    /// Resolve the policy. An explicit `RUNTARA_AUTH_MEMBERSHIP_POLICY` always wins;
-    /// otherwise the default is `Disabled` in every mode: a deploy with no extra
-    /// configuration must stay quiet — no per-request Valkey lookups, no shadow-denial
-    /// logs — until an operator explicitly opts a tenant into the `logging` → `required`
-    /// rollout. Panics on an unrecognized explicit value — a typo'd security policy must
-    /// fail fast, not silently fall back.
-    pub fn from_env(kind: AuthProviderKind, valkey_configured: bool) -> Self {
-        match std::env::var("RUNTARA_AUTH_MEMBERSHIP_POLICY")
-            .ok()
-            .as_deref()
-        {
-            Some(explicit) => Self::parse(explicit).unwrap_or_else(|| {
-                panic!(
-                    "Unknown RUNTARA_AUTH_MEMBERSHIP_POLICY value: '{explicit}'. \
-                     Must be one of: disabled, logging, required"
-                )
-            }),
-            None => Self::default_for(kind, valkey_configured),
-        }
-    }
-
-    /// The default when `RUNTARA_AUTH_MEMBERSHIP_POLICY` is unset: `Disabled`, regardless of
-    /// mode or Valkey availability. The parameters are kept so the signature documents what
-    /// the default deliberately does NOT depend on (an earlier draft derived `Logging` from
-    /// `oidc`+Valkey, which made a config-free deploy emit a shadow-denial warn on every
-    /// request).
-    fn default_for(_kind: AuthProviderKind, _valkey_configured: bool) -> Self {
-        MembershipPolicy::Disabled
-    }
-
-    /// Parse an explicit policy string. `None` for an unrecognized value.
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "disabled" => Some(MembershipPolicy::Disabled),
-            "logging" => Some(MembershipPolicy::Logging),
-            "required" => Some(MembershipPolicy::Required),
-            _ => None,
+    /// Resolve the policy: a caller signed in through the identity provider is
+    /// always held to their membership; the other modes have none.
+    pub fn from_env(kind: AuthProviderKind, _valkey_configured: bool) -> Self {
+        match kind {
+            AuthProviderKind::Oidc => MembershipPolicy::Required,
+            _ => MembershipPolicy::Disabled,
         }
     }
 
@@ -266,7 +235,7 @@ pub struct AuthState {
 
 #[cfg(test)]
 mod tests {
-    use super::{AuthMethod, AuthProviderKind, MembershipPolicy};
+    use super::AuthMethod;
 
     #[test]
     fn auth_method_as_str_is_stable() {
@@ -275,48 +244,6 @@ mod tests {
         assert_eq!(AuthMethod::Jwt.as_str(), "jwt");
         assert_eq!(AuthMethod::ApiKey.as_str(), "api_key");
         assert_eq!(AuthMethod::Unauthenticated.as_str(), "unauthenticated");
-    }
-
-    #[test]
-    fn parse_explicit_policy() {
-        assert_eq!(
-            MembershipPolicy::parse("disabled"),
-            Some(MembershipPolicy::Disabled)
-        );
-        assert_eq!(
-            MembershipPolicy::parse("logging"),
-            Some(MembershipPolicy::Logging)
-        );
-        assert_eq!(
-            MembershipPolicy::parse("required"),
-            Some(MembershipPolicy::Required)
-        );
-        assert_eq!(MembershipPolicy::parse("Required"), None);
-        assert_eq!(MembershipPolicy::parse("on"), None);
-    }
-
-    #[test]
-    fn as_str_round_trips_parse() {
-        for policy in [
-            MembershipPolicy::Disabled,
-            MembershipPolicy::Logging,
-            MembershipPolicy::Required,
-        ] {
-            assert_eq!(MembershipPolicy::parse(policy.as_str()), Some(policy));
-        }
-    }
-
-    #[test]
-    fn default_policy_per_mode() {
-        use AuthProviderKind::{Local, Oidc, TrustProxy};
-        use MembershipPolicy::Disabled;
-
-        // A deploy with no explicit policy stays quiet in EVERY mode — enforcement (and
-        // its shadow-denial logging) is strictly opt-in via the env var.
-        for kind in [Oidc, Local, TrustProxy] {
-            assert_eq!(MembershipPolicy::default_for(kind, true), Disabled);
-            assert_eq!(MembershipPolicy::default_for(kind, false), Disabled);
-        }
     }
 }
 

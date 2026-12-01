@@ -26,6 +26,7 @@ pub mod entitlement_error;
 pub mod entitlements;
 pub mod environment_client;
 pub mod mcp;
+pub mod members;
 pub mod metrics;
 pub mod middleware;
 pub mod migrate_tenant;
