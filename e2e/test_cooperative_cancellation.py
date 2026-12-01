@@ -204,8 +204,9 @@ class TestServer:
         self.base, _ = self.launch_server("owner")
         # The tenant's members, once the server has made their table.
         for subject, role in [("cancel-owner", "owner"), ("cancel-viewer", "viewer")]:
-            self.sql("server", "INSERT INTO workspace_members (org_id, user_id, email, role) "
-                     f"VALUES ('{self.tenant}', '{subject}', '{subject}@example.test', '{role}')")
+            self.sql("server", "WITH seated AS (INSERT INTO workspace_members (org_id, user_id, email, role) "
+                     f"VALUES ('{self.tenant}', '{subject}', '{subject}@example.test', '{role}') RETURNING 1) "
+                     "SELECT to_json(count(*)) FROM seated")
 
     def launch_server(self, label):
         env = self.server_env.copy()
@@ -345,7 +346,8 @@ class TestServer:
             for label, token, expected in [
                 ("missing", False, 401),
                 ("invalid", "invalid", 401),
-                ("wrong tenant", self.fixture.token("another-tenant"), 403),
+                # A token names no tenant: who belongs is the tenant's own record.
+                ("not a member", self.fixture.token(self.tenant, "cancel-stranger"), 403),
                 ("viewer", self.fixture.token(self.tenant, "cancel-viewer"), 403),
             ]:
                 status, _ = self.request(path, {}, token, base=stop_base)
@@ -366,7 +368,7 @@ class TestServer:
             assert call["requests"] == 1, "cancellation retried the request"
             assert self.fixture.unexpected_calls == 0, "cancellation ran success or error continuation"
             status, _ = self.request(path, {}, base=stop_base)
-            assert status == 200, "duplicate Stop must remain idempotent"
+            assert status == 200, ("duplicate Stop must remain idempotent", status)
             assert self.state(ident)["launches"] == state["launches"], "duplicate Stop relaunched workflow"
             print(f"PASS authenticated {mode} cancellation cross_owner={cross_owner} ({time.monotonic()-started:.3f}s); auth rejection and duplicate Stop", flush=True)
             if peer:
