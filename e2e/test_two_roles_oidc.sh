@@ -12,8 +12,8 @@
 #                       again and answers.
 #   2. NOT ON THE API'S WORD  with the API's certificate and no API: nothing
 #                       presented, a token that is not one, one signed by
-#                       another key, an expired one and one whose tenant
-#                       this server does not serve are each refused.
+#                       another key, an expired one and a request naming a
+#                       tenant this server does not serve are each refused.
 #   3. MEMBERSHIP       the engine reads who is a member itself: a signed-in
 #                       user who is not one is refused, and a member who is
 #                       removed is refused from then on.
@@ -155,13 +155,14 @@ status_of() {  # status_of TOKEN METHOD PATH [BODY]
 }
 
 # What a caller presented, as the API sends it to the engine.
-# presented DOOR [TOKEN]
+# presented DOOR [TOKEN [TENANT THE PATH NAMED]]
 presented() {
     python3 - "$@" <<'PY'
 import base64, json, sys
 headers = [["authorization", f"Bearer {sys.argv[2]}"]] if len(sys.argv) > 2 else []
+requested = sys.argv[3] if len(sys.argv) > 3 else None
 print(base64.b64encode(json.dumps(
-    {"door": sys.argv[1], "headers": headers, "requested_tenant": None, "as_a_member": True}).encode()).decode())
+    {"door": sys.argv[1], "headers": headers, "requested_tenant": requested, "as_a_member": True}).encode()).decode())
 PY
 }
 # ask_engine OPERATION BODY [PRESENTED]: the status the engine answers to
@@ -389,8 +390,8 @@ for operation in ListExecutions Queue; do
     expect 401 "${operation}" "${BODY}" "$(presented api "$(token owner-1 jti-forged "${API_AUDIENCE}" "${TENANT}" 3600 "${WORK_DIR}/other-key.pem")")" \
         "a token signed by another key"
     expect 401 "${operation}" "${BODY}" "$(presented api "$(token owner-1 jti-old "${API_AUDIENCE}" "${TENANT}" -3600)")" "an expired token"
-    expect 403 "${operation}" "${BODY}" "$(presented api "$(token owner-1 jti-other "${API_AUDIENCE}" "another_tenant")")" \
-        "a token for a tenant this server does not serve"
+    expect 403 "${operation}" "${BODY}" "$(presented api "${OWNER}" another_tenant)" \
+        "a request naming a tenant this server does not serve"
 done
 [ "$(runs)" = "${RUNS_BEFORE}" ] || { print_error "a refused operation started a run"; exit 1; }
 echo "  nothing presented, a token that is not one, another key's, an expired one: 401; another tenant's: 403; no run started ✓"
