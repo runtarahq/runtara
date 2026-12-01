@@ -134,6 +134,18 @@ pub(crate) fn describe_schedule(expression: &str, timezone: &str) -> String {
     }
 }
 
+/// The app a pending start names: an app start must say which app starts it.
+fn start_app(source: &str, app: Option<&str>) -> Result<Option<String>, &'static str> {
+    let app = app
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if source == "app" && app.is_none() {
+        return Err("Say which app starts it.");
+    }
+    Ok(app)
+}
+
 fn default_pending_name(source: &str, app: Option<&str>) -> String {
     match source {
         "request" => "HTTP request start".to_string(),
@@ -429,24 +441,18 @@ pub async fn create_invocation_trigger(
         }
     };
 
-    let resolved_app = if issue.source == "app" {
-        Some(
-            issue
-                .app
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Stripe")
-                .to_string(),
+    let resolved_app = start_app(&issue.source, issue.app.as_deref()).map_err(|message| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
+                "message": message,
+                "data": Value::Null
+            })),
         )
-    } else {
-        issue
-            .app
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
+    })?;
 
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
     let (resolved_space, resolved_tags) = space_service
@@ -1240,6 +1246,20 @@ mod tests {
             sample_payload: sample_status.map(|_| json!({"ok": true})),
             received_via: received_via.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn an_app_start_says_which_app() {
+        assert_eq!(start_app("app", None), Err("Say which app starts it."));
+        assert_eq!(
+            start_app("app", Some("  ")),
+            Err("Say which app starts it.")
+        );
+        assert_eq!(
+            start_app("app", Some(" Acme ERP ")),
+            Ok(Some("Acme ERP".to_string()))
+        );
+        assert_eq!(start_app("request", None), Ok(None));
     }
 
     #[test]
