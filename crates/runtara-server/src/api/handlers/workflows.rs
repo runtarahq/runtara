@@ -353,6 +353,27 @@ pub async fn create_workflow_handler(
     }
 }
 
+/// What an update answers: the version it stored, as a number, as compiling and
+/// setting the current version take it.
+fn saved_version_response(
+    workflow_id: &str,
+    version: i32,
+    warnings: &[String],
+    compilation_status: &str,
+) -> Value {
+    json!({
+        "success": true,
+        "message": "Workflow saved successfully",
+        "workflowId": workflow_id,
+        "version": version,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "warnings": warnings,
+        "compilation": {
+            "status": compilation_status
+        }
+    })
+}
+
 /// Update a workflow by creating a new version
 #[utoipa::path(
     post,
@@ -504,17 +525,7 @@ pub async fn update_workflow_handler(
         "manual_required"
     };
 
-    let response = json!({
-        "success": true,
-        "message": "Workflow saved successfully",
-        "workflowId": workflow_id,
-        "version": version_num.to_string(),
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "warnings": warnings,
-        "compilation": {
-            "status": compilation_status
-        }
-    });
+    let response = saved_version_response(&workflow_id, version_num, &warnings, compilation_status);
     live_events::publish_workflow_changed(
         &pool,
         engine.as_ref(),
@@ -628,7 +639,7 @@ pub async fn patch_version_graph_handler(
         "success": true,
         "message": "Version graph updated in-place",
         "workflowId": workflow_id,
-        "version": version.to_string(),
+        "version": version,
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "warnings": warnings,
     });
@@ -1741,7 +1752,7 @@ pub async fn compile_workflow_handler(
                 "success": true,
                 "message": "Workflow compiled successfully",
                 "workflowId": result.workflow_id,
-                "version": result.version.to_string(),
+                "version": result.version,
                 "buildDir": result.build_dir,
                 "binarySize": result.binary_size,
                 "binaryChecksum": result.binary_checksum,
@@ -3885,6 +3896,12 @@ mod create_request_wire_tests {
         let request: CreateWorkflowRequest =
             serde_json::from_str(r#"{"name": "wf", "description": ""}"#).expect("deserialize");
         assert_eq!(request.path, None);
+    }
+
+    #[test]
+    fn an_update_answers_its_version_as_a_number() {
+        let response = super::saved_version_response("wf", 2, &[], "queued");
+        assert_eq!(response["version"], serde_json::json!(2));
     }
 
     #[test]
