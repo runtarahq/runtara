@@ -1,5 +1,5 @@
 use super::workflow_runtime::{
-    DecisionAnswerDto, DecisionAssigneeDto, DecisionDto, DecisionProjectionContext,
+    DecisionAnswerDto, DecisionAssigneeDto, DecisionDto, DecisionProjectionContext, QUEUES,
     WorkflowRuntimeError, answer_from_schema, build_decision_from_source, fact_label_for_key,
     find_wait_step_for_action, infer_fact_type, mask_question_template, validate_note, waits_on,
 };
@@ -29,16 +29,16 @@ use uuid::Uuid;
 
 pub const MAX_BATCH_DECISIONS: usize = 200;
 
-/// Discover decision queues for the `for=me|team` inbox (`GET /api/runtime/operations/queues?for=...`).
+/// Discover decision queues for the `for=me|team|all` inbox (`GET /api/runtime/operations/queues?for=...`).
 pub async fn discover_decision_questions(
     pool: &sqlx::PgPool,
     client: &RuntimeClient,
     auth: &AuthContext,
     for_whom: &str,
 ) -> Result<DecisionQuestionsResponseDto, WorkflowRuntimeError> {
-    if for_whom != "me" && for_whom != "team" {
+    if !QUEUES.contains(&for_whom) {
         return Err(WorkflowRuntimeError::InvalidRequest(
-            "Query parameter 'for' must be 'me' or 'team'".to_string(),
+            "Query parameter 'for' must be 'me', 'team' or 'all'".to_string(),
         ));
     }
     let rows = client
@@ -58,6 +58,7 @@ pub async fn discover_decision_questions(
         let decision = build_decision_from_source(&proj_ctx, row, None);
         if waits_on(
             decision.assignee.as_ref(),
+            &decision.space_id,
             &auth.user_id,
             &proj_ctx.caller_team_ids,
             for_whom,
@@ -179,9 +180,9 @@ pub async fn query_inbox_decisions(
     body: &QueryOperationRequests,
 ) -> Result<DecisionsResponseDto, WorkflowRuntimeError> {
     let for_whom = body.for_whom.as_deref().unwrap_or("me");
-    if for_whom != "me" && for_whom != "team" {
+    if !QUEUES.contains(&for_whom) {
         return Err(WorkflowRuntimeError::InvalidRequest(
-            "Field 'for' must be 'me' or 'team'".to_string(),
+            "Field 'for' must be 'me', 'team' or 'all'".to_string(),
         ));
     }
     let status = body.status.as_deref().unwrap_or("open");
@@ -227,37 +228,33 @@ pub async fn query_inbox_decisions(
 
     let mut me_count = 0i64;
     let mut team_count = 0i64;
+    let mut all_count = 0i64;
     let mut items = Vec::new();
 
     for row in &rows {
         let decision = build_decision_from_source(&proj_ctx, row, None);
-        if decision.status == "open" {
-            if waits_on(
+        let in_queue = |queue: &str| {
+            waits_on(
                 decision.assignee.as_ref(),
+                &decision.space_id,
                 &auth.user_id,
                 &proj_ctx.caller_team_ids,
-                "me",
-            ) {
+                queue,
+            )
+        };
+        if decision.status == "open" {
+            all_count += 1;
+            if in_queue("me") {
                 me_count += 1;
             }
-            if waits_on(
-                decision.assignee.as_ref(),
-                &auth.user_id,
-                &proj_ctx.caller_team_ids,
-                "team",
-            ) {
+            if in_queue("team") {
                 team_count += 1;
             }
         }
         if status == "open" && decision.status != "open" {
             continue;
         }
-        if !waits_on(
-            decision.assignee.as_ref(),
-            &auth.user_id,
-            &proj_ctx.caller_team_ids,
-            for_whom,
-        ) {
+        if !in_queue(for_whom) {
             continue;
         }
         if let Some(q) = body.question.as_deref().filter(|s| !s.is_empty())
@@ -290,6 +287,7 @@ pub async fn query_inbox_decisions(
         counts: InboxCountsDto {
             me: me_count,
             team: team_count,
+            all: all_count,
         },
     })
 }

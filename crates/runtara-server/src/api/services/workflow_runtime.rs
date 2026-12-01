@@ -607,10 +607,10 @@ impl DecisionProjectionContext {
 
         let raw_members = space_repo.list_members(tenant_id).await.unwrap_or_default();
         let mut members = HashMap::new();
-        let mut caller_team_ids = HashSet::new();
+        let mut works_in = HashSet::new();
         for member in raw_members {
             if member.user_id == caller_user_id {
-                caller_team_ids.extend(member.space_ids.iter().cloned());
+                works_in.extend(member.space_ids.iter().cloned());
             }
             let display = member
                 .name
@@ -619,6 +619,12 @@ impl DecisionProjectionContext {
             members.insert(member.user_id, display);
         }
 
+        let parents: HashMap<String, Option<String>> = space_parents
+            .iter()
+            .map(|(id, (_, parent))| (id.clone(), parent.clone()))
+            .collect();
+        let caller_team_ids = with_sub_spaces(&works_in, &parents);
+
         Self {
             workflows,
             members,
@@ -626,6 +632,29 @@ impl DecisionProjectionContext {
             caller_team_ids,
         }
     }
+}
+
+/// The spaces a member works in, and every space below them.
+pub(crate) fn with_sub_spaces(
+    works_in: &HashSet<String>,
+    parents: &HashMap<String, Option<String>>,
+) -> HashSet<String> {
+    let mut out = works_in.clone();
+    for id in parents.keys() {
+        let mut cur = Some(id.clone());
+        let mut seen = HashSet::new();
+        while let Some(space) = cur {
+            if !seen.insert(space.clone()) {
+                break;
+            }
+            if works_in.contains(&space) {
+                out.insert(id.clone());
+                break;
+            }
+            cur = parents.get(&space).cloned().flatten();
+        }
+    }
+    out
 }
 
 pub(crate) fn build_decision_from_source(
@@ -1175,25 +1204,32 @@ pub(crate) fn mask_question_template(raw: &str) -> String {
     out
 }
 
+/// Whether a decision is in the caller's queue: `me`, assigned to them;
+/// `team`, assigned to one of their teams, or to no one in a workflow of a
+/// space they work in (or one below it); `all`, every decision.
 pub(crate) fn waits_on(
     assignee: Option<&DecisionAssigneeDto>,
+    workflow_space_id: &str,
     caller_user_id: &str,
     caller_team_ids: &HashSet<String>,
     for_whom: &str,
 ) -> bool {
-    if for_whom == "me" {
-        matches!(
+    match for_whom {
+        "me" => matches!(
             assignee,
             Some(DecisionAssigneeDto::Person { person_id, .. }) if person_id == caller_user_id
-        )
-    } else {
-        assignee.is_none()
-            || matches!(
-                assignee,
-                Some(DecisionAssigneeDto::Team { team_id, .. }) if caller_team_ids.contains(team_id)
-            )
+        ),
+        "all" => true,
+        _ => match assignee {
+            None => caller_team_ids.contains(workflow_space_id),
+            Some(DecisionAssigneeDto::Team { team_id, .. }) => caller_team_ids.contains(team_id),
+            Some(DecisionAssigneeDto::Person { .. }) => false,
+        },
     }
 }
+
+/// The queues a caller may ask for.
+pub(crate) const QUEUES: [&str; 3] = ["me", "team", "all"];
 
 pub(crate) fn humanise_identifier(raw: &str) -> String {
     let replaced = raw.replace(['_', '-'], " ");
@@ -1734,15 +1770,39 @@ mod tests {
             team_name: "Ops".into(),
         };
 
-        assert!(waits_on(Some(&mine), "u1", &my_teams, "me"));
-        assert!(!waits_on(Some(&other_person), "u1", &my_teams, "me"));
-        assert!(!waits_on(None, "u1", &my_teams, "me"));
-        assert!(!waits_on(Some(&my_team), "u1", &my_teams, "me"));
+        let w = |assignee: Option<&DecisionAssigneeDto>, space: &str, queue: &str| {
+            waits_on(assignee, space, "u1", &my_teams, queue)
+        };
+        assert!(w(Some(&mine), "sp_x", "me"));
+        assert!(!w(Some(&other_person), "sp_x", "me"));
+        assert!(!w(None, "sp_x", "me"));
+        assert!(!w(Some(&my_team), "sp_x", "me"));
 
-        assert!(waits_on(None, "u1", &my_teams, "team"));
-        assert!(waits_on(Some(&my_team), "u1", &my_teams, "team"));
-        assert!(!waits_on(Some(&other_team), "u1", &my_teams, "team"));
-        assert!(!waits_on(Some(&mine), "u1", &my_teams, "team"));
+        // `team`: unassigned decisions only of the spaces the caller works in.
+        assert!(w(None, "team_fin", "team"));
+        assert!(!w(None, "team_ops", "team"));
+        assert!(w(Some(&my_team), "team_ops", "team"));
+        assert!(!w(Some(&other_team), "team_fin", "team"));
+        assert!(!w(Some(&mine), "team_fin", "team"));
+        assert!(!waits_on(None, "team_fin", "u1", &HashSet::new(), "team"));
+
+        // `all`: everyone's.
+        assert!(w(Some(&other_person), "team_ops", "all"));
+        assert!(w(None, "team_ops", "all"));
+
+        let parents: HashMap<String, Option<String>> = [
+            ("top", None),
+            ("team_fin", Some("top")),
+            ("fin_ap", Some("team_fin")),
+            ("fin_ap_eu", Some("fin_ap")),
+            ("team_ops", Some("top")),
+        ]
+        .into_iter()
+        .map(|(id, parent)| (id.to_owned(), parent.map(str::to_owned)))
+        .collect();
+        let mut expanded: Vec<_> = with_sub_spaces(&my_teams, &parents).into_iter().collect();
+        expanded.sort();
+        assert_eq!(expanded, ["fin_ap", "fin_ap_eu", "team_fin"]);
 
         assert_eq!(
             mask_question_template("Approve [amount] for [vendor name]"),
