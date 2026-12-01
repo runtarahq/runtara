@@ -49,6 +49,9 @@ members = [
     # The workflow compiler as a WASI command, for a VM with no filesystem
     "crates/runtara-compile-guest",
     "crates/runtara-workflow-api-run",
+    # Runtara's runtime module for a workflow compiled by the Runtara Lisp
+    # compiler (wasm32-unknown-unknown)
+    "crates/runtara-lisp-module",
     "crates/runtara-api-component",
     "crates/runtara-component-host",
     # An out-of-tree workflow runner delegating to the embedded one (M3.1).
@@ -105,6 +108,16 @@ runtara-http = { path = "crates/runtara-http", version = "12.0", default-feature
 wit-bindgen = "0.58"
 runtara-agent-macro = { path = "crates/runtara-agent-macro", version = "12.0" }
 runtara-dsl = { path = "crates/runtara-dsl", version = "12.0", default-features = false }
+# The Runtara Lisp language, its analysis, its compiler and its runtime, from
+# the sibling checkout of runtarahq/runtara-compiler. Local for now: once that
+# repository is pushed these become git dependencies pinned by revision, with a
+# `[patch]` to this path for work across both.
+runtara-lisp = { path = "../runtara-compiler/crates/runtara-lisp" }
+runtara-lisp-analysis = { path = "../runtara-compiler/crates/runtara-lisp-analysis" }
+runtara-lisp-forms = { path = "../runtara-compiler/crates/runtara-lisp-forms" }
+runtara-lisp-rt = { path = "../runtara-compiler/crates/runtara-lisp-rt" }
+runtara-plug-durable = { path = "../runtara-compiler/crates/runtara-plug-durable" }
+runtara-compiler = { path = "../runtara-compiler/crates/runtara-compiler" }
 serde = { version = "1.0", features = ["derive"] }
 # `float_roundtrip` makes float parsing correctly rounded. Without it serde_json's
 # fast path can move a value by one ULP on parse, and workflow values are

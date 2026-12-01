@@ -5920,6 +5920,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-lisp-module"
+version = "12.0.0"
+dependencies = [
+ "runtara-lisp-rt",
+ "runtara-plug-durable",
+ "serde_json",
+]
+
+[[package]]
+name = "runtara-lisp-rt"
+version = "0.0.0"
+dependencies = [
+ "indexmap 2.14.0",
+ "jiff",
+ "libm",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "serde_json",
+]
+
+[[package]]
 name = "runtara-object-model-core"
 version = "12.0.0"
 dependencies = [
@@ -5947,6 +5969,13 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "runtara-plug-durable"
+version = "0.0.0"
+dependencies = [
+ "runtara-lisp-rt",
 ]
 
 [[package]]
