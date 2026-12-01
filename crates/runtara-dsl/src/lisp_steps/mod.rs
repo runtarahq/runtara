@@ -22,6 +22,7 @@ pub mod kernel;
 pub mod model;
 pub mod pure_ir;
 pub mod read;
+pub mod settings;
 
 use runtara_lisp::Spanned;
 use runtara_lisp::ast::{EffectCallExpr, Expr};

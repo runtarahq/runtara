@@ -348,7 +348,10 @@ fn schema_field(value: &Value, at: Span) -> Result<LispSchemaField, Diagnostic> 
     })
 }
 
-fn schema_fields(value: &Value, at: Span) -> Result<BTreeMap<String, LispSchemaField>, Diagnostic> {
+pub(super) fn schema_fields(
+    value: &Value,
+    at: Span,
+) -> Result<BTreeMap<String, LispSchemaField>, Diagnostic> {
     let object = value
         .as_object()
         .ok_or_else(|| Diagnostic::error("L023", "a schema must be a map of fields", at))?;
