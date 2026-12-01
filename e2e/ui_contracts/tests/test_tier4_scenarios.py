@@ -14,7 +14,6 @@ from ui_contracts.tests._helpers_m4 import (
     build_template_b1_delay_source,
     build_template_c_retry_step2_source,
     build_template_d1_choice_decision_source,
-    cleanup_invitations_by_emails,
     cleanup_pending_app_connections,
     collect_sse_until,
     create_child_space,
@@ -40,7 +39,6 @@ from ui_contracts.tests._helpers_m4 import (
     poll_instance,
     poll_instance_status,
     require_readonly_client,
-    safe_delete_invitation,
     safe_delete_workflow,
     safe_stop_instance,
     set_sse_topics,
@@ -57,7 +55,7 @@ from ui_contracts.tests._helpers_m4 import (
     id="T4-01",
     tier=4,
     feature="T4",
-    description="Full First-Time Onboarding Journey: setup, company sync, structure suggestion, organisation, staged invites, getting-started [F01, F03, F08, F09, F10, F11]",
+    description="Full First-Time Onboarding Journey: setup, company sync, structure suggestion, organisation, finish, getting-started [F01, F03, F08, F09, F11]",
 )
 def test_t4_01_full_first_time_onboarding_journey(ctx: TestContext) -> None:
     snapshot_and_restore_workspace(ctx)
@@ -66,7 +64,7 @@ def test_t4_01_full_first_time_onboarding_journey(ctx: TestContext) -> None:
     setup_res = ctx.client.get(ctx.client.onboarding_path("/setup"))
     setup_res.assert_live_cursor()
     setup_data = setup_res.assert_envelope_ok(200)
-    for key in ("page", "areas", "somethingElse", "company", "structure", "invitations", "finished"):
+    for key in ("page", "areas", "somethingElse", "company", "structure", "finished"):
         assert key in setup_data, f"SetupState missing {key!r}"
 
     co_name = unique_name("OnboardCo")[:60]
@@ -123,24 +121,10 @@ def test_t4_01_full_first_time_onboarding_journey(ctx: TestContext) -> None:
             json_body={"structure": "clean", "dimensions": []},
         ).assert_error_shape(409, expected_code="already_organised", enveloped=True)
 
-    staged_email = f"{unique_name('t401-inv')}@example.com".lower()
-    cleanup_invitations_by_emails(ctx, [staged_email])
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={
-            "invitations": [{"email": staged_email, "role": "member", "spaceId": top_space_id}]
-        },
-    ).assert_envelope_ok(200)
-
     fin_res = ctx.client.post(ctx.client.onboarding_path("/setup/finish"), json_body={})
     fin_res.assert_live_cursor()
     fin = fin_res.assert_envelope_ok(200)
     assert fin["finished"] is True
-    assert fin["invited"] >= 1
-    assert fin["invitations"] == []
-
-    people = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-    assert any(i["email"] == staged_email for i in people.get("invitations", []))
 
     spaces_post = ctx.client.get(ctx.client.runtime_path("/spaces")).assert_envelope_ok(200)
     assert len(spaces_post["dimensions"]) == 2
@@ -1121,15 +1105,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     )
     req_id, _ = get_decision_for_run(ctx.client, wait_run_id)
 
-    inv_email = f"{unique_name('iso-inv')}@example.com".lower()
-    inv_res = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [inv_email], "role": "member", "spaceId": setup.primary_space_id},
-    )
-    inv_res.assert_status((200, 201))
-    inv_id = str(inv_res.json_body["invitations"][0]["id"])
-    ctx.add_cleanup(lambda iid=inv_id: safe_delete_invitation(ctx.client, iid))
-
     _, prim_cid, _ = open_sse(ctx)
 
     # 1. Read-only key: allowed GETs
@@ -1152,7 +1127,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     ro_mutations: list[tuple[str, str, dict[str, Any] | None]] = [
         ("PATCH", ro.runtime_path("/workspace"), {"name": "Blocked"}),
         ("POST", ro.runtime_path("/spaces"), {"name": "Blocked", "parentId": setup.top_space_id}),
-        ("POST", ro.runtime_path("/people/invitations"), {"emails": ["ro@example.com"], "role": "member"}),
         ("PATCH", ro.onboarding_path("/setup"), {"page": 2}),
         ("PUT", ro.onboarding_path("/ai-tool"), {"tool": "claude"}),
         (
@@ -1196,9 +1170,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     e_page = other.get(other.runtime_path("/executions"), query={"view": "summary", "size": 200}).assert_page_shape()
     assert not any(r.get("id") in (fail_run_id, wait_run_id) for r in e_page["content"])
 
-    other_people = other.get(other.runtime_path("/people")).assert_status(200).json_body
-    assert not any(i.get("id") == inv_id or i.get("email") == inv_email for i in other_people.get("invitations", []))
-
     other_q = other.get(other.runtime_path("/operations/queues"), query={"for": "team"}).assert_envelope_ok(200)["items"]
     assert not any(q.get("workflowId") == wf_wait_id for q in other_q)
 
@@ -1222,7 +1193,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     ):
         other.get(path).assert_status((403, 404))
 
-    other.delete(other.runtime_path(f"/people/invitations/{inv_id}")).assert_status((403, 404))
     other.post(
         other.runtime_path(f"/workflows/instances/{fail_run_id}/retry"), json_body={"fromStep": 1}
     ).assert_status((403, 404))

@@ -1,5 +1,5 @@
 //! DB integration tests for Milestone M2:
-//! Workspace, Spaces, Dimensions & Cuts, Rollup/Overview/Groups, People & Invitations,
+//! Workspace, Spaces, Dimensions & Cuts, Rollup/Overview/Groups, People,
 //! Onboarding, AI Tool, and Table Auto-Grouping.
 //!
 //! Requires `db-integration-tests` and `TEST_RUNTARA_SERVER_DATABASE_URL`.
@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use runtara_server::api::dto::onboarding::*;
-use runtara_server::api::dto::people::*;
 use runtara_server::api::dto::spaces::*;
 use runtara_server::api::dto::workspace::*;
 use runtara_server::api::repositories::spaces::SpaceRepository;
@@ -177,7 +176,7 @@ async fn spaces_organisation_people_and_grouping_flow() {
         })
     ));
 
-    // 2. Patch setup + finish dispatches staged invitations
+    // 2. Patch setup + finish
     let setup = scoped(
         tenant.clone(),
         onboarding_svc.patch_setup(
@@ -187,18 +186,6 @@ async fn spaces_organisation_people_and_grouping_flow() {
             SetupPatch {
                 page: Some(5),
                 areas: Some(vec![HelpArea::Orders, HelpArea::Approvals]),
-                invitations: Some(vec![
-                    SetupInvitePatch {
-                        email: Some("bob@acme.test".to_string()),
-                        role: Some("admin".to_string()),
-                        space_id: None,
-                    },
-                    SetupInvitePatch {
-                        email: Some("ada@acme.test".to_string()),
-                        role: Some("member".to_string()),
-                        space_id: None,
-                    },
-                ]),
                 ..Default::default()
             },
         ),
@@ -206,28 +193,17 @@ async fn spaces_organisation_people_and_grouping_flow() {
     .await
     .unwrap();
     assert_eq!(setup.page, 5);
-    assert_eq!(setup.invitations.len(), 2);
 
-    let finished = scoped(
-        tenant.clone(),
-        onboarding_svc.finish_setup(&tenant, &auth, MembershipPolicy::Required),
-    )
-    .await
-    .unwrap();
+    let finished = scoped(tenant.clone(), onboarding_svc.finish_setup(&tenant, &auth))
+        .await
+        .unwrap();
     assert!(finished.finished);
-    assert_eq!(finished.invited, Some(1));
-    assert_eq!(finished.skipped.as_ref().map(|s| s.len()), Some(1));
-    assert_eq!(
-        finished.skipped.as_ref().unwrap()[0].reason,
-        SkippedReason::Member
-    );
 
     let people = scoped(tenant.clone(), people_svc.get_people(&tenant, &auth))
         .await
         .unwrap();
     assert_eq!(people.members.len(), 1);
     assert!(people.members[0].you);
-    assert_eq!(people.invitations.len(), 1);
 
     // 3. Space overview, rollup, groups
     let ws = scoped(tenant.clone(), space_svc.get_workspace(&tenant, &auth))
@@ -327,7 +303,6 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
     let tenant = format!("m2-rbac-{}", Uuid::new_v4().simple());
     let repo = SpaceRepository::new(pool.clone());
     let space_svc = SpaceService::new(repo.clone());
-    let people_svc = PeopleService::new(repo.clone());
     let onboarding_svc = OnboardingService::new(repo.clone());
 
     let mut viewer = AuthContext::new(tenant.clone(), "u_viewer".into(), AuthMethod::Jwt);
@@ -335,7 +310,7 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
     let mut member = AuthContext::new(tenant.clone(), "u_member".into(), AuthMethod::Jwt);
     member.role = Some(Role::Member);
 
-    // 1. Viewer can advance page and finish onboarding with empty staged invitations.
+    // 1. Viewer can advance page and finish onboarding.
     let patched = scoped(
         tenant.clone(),
         onboarding_svc.patch_setup(
@@ -354,13 +329,13 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
 
     let finished = scoped(
         tenant.clone(),
-        onboarding_svc.finish_setup(&tenant, &viewer, MembershipPolicy::Required),
+        onboarding_svc.finish_setup(&tenant, &viewer),
     )
     .await
     .unwrap();
     assert!(finished.finished);
 
-    // 2. Member cannot stage invitations via patch_setup or call PeopleService::invite directly.
+    // 2. Member cannot set the company via patch_setup.
     let err = scoped(
         tenant.clone(),
         onboarding_svc.patch_setup(
@@ -368,11 +343,10 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
             &member,
             MembershipPolicy::Required,
             SetupPatch {
-                invitations: Some(vec![SetupInvitePatch {
-                    email: Some("attacker@evil.test".to_string()),
-                    role: Some("owner".to_string()),
-                    space_id: None,
-                }]),
+                company: Some(SetupCompanyPatch {
+                    name: Some("Acme".to_string()),
+                    description: None,
+                }),
                 ..Default::default()
             },
         ),
@@ -382,26 +356,6 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
     assert!(matches!(
         err,
         runtara_server::api::services::onboarding::OnboardingError::PermissionDenied(_)
-    ));
-
-    let err = scoped(
-        tenant.clone(),
-        people_svc.invite(
-            &tenant,
-            &member,
-            MembershipPolicy::Required,
-            InviteRequest {
-                emails: vec!["attacker@evil.test".to_string()],
-                role: "owner".to_string(),
-                space_id: None,
-            },
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        runtara_server::api::services::people::PeopleError::PermissionDenied(_)
     ));
 
     // 3. apply_grouping compensating cleanup removes auto-created dimension when assign fails.
@@ -659,16 +613,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(
-        "INSERT INTO workspace_invitations (id, org_id, email, role, space_id, expires_at) \
-         VALUES ($1, $2, 'kim@acme.test', 'member', $3, NOW() + interval '1 day')",
-    )
-    .bind(format!("inv-{tenant}"))
-    .bind(&tenant)
-    .bind(&sales_eu.id)
-    .execute(&pool)
-    .await
-    .unwrap();
 
     // ── Update ──
     let conflict = |result: Result<SpaceUpdated, SpaceError>, expected: &str| match result {
@@ -897,7 +841,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
             triggers: 1,
             connections: 1,
             tables: 1,
-            invitations: 1,
             members: 1,
         }
     );
@@ -981,13 +924,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
         placement(&pool, "object_schema_placements", "schema_id", &table).await,
         (sales.id.clone(), germany_only.clone())
     );
-    let (invited_to,): (Option<String>,) =
-        sqlx::query_as("SELECT space_id FROM workspace_invitations WHERE org_id = $1")
-            .bind(&tenant)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(invited_to.as_deref(), Some(sales.id.as_str()));
     let (teams,): (serde_json::Value,) = sqlx::query_as(
         "SELECT space_ids FROM workspace_members WHERE org_id = $1 AND user_id = 'u_sam'",
     )

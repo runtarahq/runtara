@@ -1,6 +1,6 @@
 //! Onboarding Service (§3.7, §3.9 AI Tool, §4 compat).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
@@ -11,15 +11,11 @@ use uuid::Uuid;
 
 use crate::api::dto::common::ErrorResponse;
 use crate::api::dto::onboarding::*;
-use crate::api::dto::people::{
-    InviteRequest, InviteResponse, MemberRole, SkippedInvite, SkippedReason,
-};
 use crate::api::dto::spaces::{Space, SpaceRef};
 use crate::api::dto::workspace::UpdateWorkspaceRequest;
 use crate::api::repositories::spaces::{
     DimensionRow, OnboardingSetupRow, SpaceRepository, SpaceRowRecord,
 };
-use crate::api::services::people::{PeopleError, PeopleService, is_valid_email};
 use crate::api::services::spaces::{
     SpaceError, SpaceService, slugify, unique_slug, workspace_host,
 };
@@ -116,12 +112,6 @@ trait OnboardingSetupStore: Send + Sync {
         tenant_id: &'a str,
     ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>>;
 
-    fn space_exists<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        space_id: &'a str,
-    ) -> BoxFuture<'a, Result<bool, OnboardingError>>;
-
     fn update_company<'a>(
         &'a self,
         tenant_id: &'a str,
@@ -140,21 +130,12 @@ trait OnboardingSetupStore: Send + Sync {
         company_name: &'a str,
         company_description: &'a str,
         structure: Option<Structure>,
-        staged_invitations: &'a [SetupInvite],
         finished: bool,
         getting_started_dismissed: bool,
         ai_tool: Option<AiTool>,
         ai_tool_status: AiToolStatus,
         ai_tool_connected_at: Option<DateTime<Utc>>,
     ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>>;
-
-    fn invite<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        auth: &'a AuthContext,
-        policy: MembershipPolicy,
-        req: InviteRequest,
-    ) -> BoxFuture<'a, Result<InviteResponse, PeopleError>>;
 }
 
 impl OnboardingSetupStore for OnboardingService {
@@ -176,14 +157,6 @@ impl OnboardingSetupStore for OnboardingService {
         tenant_id: &'a str,
     ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>> {
         Box::pin(async move { Ok(self.repo.get_onboarding_setup(tenant_id).await?) })
-    }
-
-    fn space_exists<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        space_id: &'a str,
-    ) -> BoxFuture<'a, Result<bool, OnboardingError>> {
-        Box::pin(async move { Ok(self.repo.space_exists(tenant_id, space_id).await?) })
     }
 
     fn update_company<'a>(
@@ -218,7 +191,6 @@ impl OnboardingSetupStore for OnboardingService {
         company_name: &'a str,
         company_description: &'a str,
         structure: Option<Structure>,
-        staged_invitations: &'a [SetupInvite],
         finished: bool,
         getting_started_dismissed: bool,
         ai_tool: Option<AiTool>,
@@ -236,7 +208,6 @@ impl OnboardingSetupStore for OnboardingService {
                     company_name,
                     company_description,
                     structure,
-                    staged_invitations,
                     finished,
                     getting_started_dismissed,
                     ai_tool,
@@ -246,37 +217,20 @@ impl OnboardingSetupStore for OnboardingService {
                 .await?)
         })
     }
-
-    fn invite<'a>(
-        &'a self,
-        tenant_id: &'a str,
-        auth: &'a AuthContext,
-        policy: MembershipPolicy,
-        req: InviteRequest,
-    ) -> BoxFuture<'a, Result<InviteResponse, PeopleError>> {
-        Box::pin(async move {
-            self.people_service
-                .invite(tenant_id, auth, policy, req)
-                .await
-        })
-    }
 }
 
 #[derive(Clone)]
 pub struct OnboardingService {
     repo: SpaceRepository,
     space_service: SpaceService,
-    people_service: PeopleService,
 }
 
 impl OnboardingService {
     pub fn new(repo: SpaceRepository) -> Self {
         let space_service = SpaceService::new(repo.clone());
-        let people_service = PeopleService::new(repo.clone());
         Self {
             repo,
             space_service,
-            people_service,
         }
     }
 
@@ -289,7 +243,7 @@ impl OnboardingService {
             .ensure_workspace_and_top_space(tenant_id, auth)
             .await?;
         let row = self.repo.get_onboarding_setup(tenant_id).await?;
-        Ok(setup_state_from_row(row, None, None))
+        Ok(setup_state_from_row(row))
     }
 
     pub async fn patch_setup(
@@ -306,9 +260,8 @@ impl OnboardingService {
         &self,
         tenant_id: &str,
         auth: &AuthContext,
-        policy: MembershipPolicy,
     ) -> Result<SetupState, OnboardingError> {
-        finish_setup_with_store(self, tenant_id, auth, policy).await
+        finish_setup_with_store(self, tenant_id, auth).await
     }
 
     pub fn organisation_suggestion(structure: &str) -> Result<OrganisationSuggestion, SpaceError> {
@@ -589,8 +542,6 @@ impl OnboardingService {
             .await?;
         let setup = self.repo.get_onboarding_setup(tenant_id).await?;
         let workflows = self.repo.list_workflow_records(tenant_id).await?;
-        let member_count = self.repo.count_members(tenant_id).await?;
-        let invitations = self.repo.list_invitations(tenant_id).await?;
 
         let first = workflows.first();
         let first_id = first.map(|w| w.workflow_id.clone());
@@ -600,28 +551,6 @@ impl OnboardingService {
             .and_then(Value::as_object)
             .map(|s| s.len())
             .unwrap_or(0);
-
-        let invite_detail = if invitations.is_empty() {
-            None
-        } else {
-            let shown: Vec<&str> = invitations
-                .iter()
-                .take(2)
-                .map(|i| i.email.as_str())
-                .collect();
-            let extra = invitations.len().saturating_sub(shown.len());
-            let count_label = if invitations.len() == 1 {
-                "1 invitation sent".to_string()
-            } else {
-                format!("{} invitations sent", invitations.len())
-            };
-            let suffix = if extra > 0 {
-                format!(" and {extra} more")
-            } else {
-                String::new()
-            };
-            Some(format!("{count_label} · {}{suffix}", shown.join(", ")))
-        };
 
         let ai_detail = if setup.ai_tool_status == AiToolStatus::Connected {
             setup
@@ -664,16 +593,6 @@ impl OnboardingService {
                         GettingStartedItemState::Open
                     },
                     detail: ai_detail,
-                    workflow_id: None,
-                },
-                GettingStartedItem {
-                    key: GettingStartedKey::Invite,
-                    state: if member_count > 1 || !invitations.is_empty() {
-                        GettingStartedItemState::Done
-                    } else {
-                        GettingStartedItemState::Open
-                    },
-                    detail: invite_detail,
                     workflow_id: None,
                 },
             ],
@@ -786,12 +705,7 @@ async fn patch_setup_with_store(
     policy: MembershipPolicy,
     patch: SetupPatch,
 ) -> Result<SetupState, OnboardingError> {
-    let needs_user_management = patch.company.is_some()
-        || patch
-            .invitations
-            .as_ref()
-            .is_some_and(|invs| !invs.is_empty());
-    if needs_user_management {
+    if patch.company.is_some() {
         require_user_management_access(auth, policy, &Method::PATCH)?;
     }
 
@@ -837,53 +751,6 @@ async fn patch_setup_with_store(
         None
     };
 
-    let invitations_next = if let Some(invs) = patch.invitations {
-        let mut seen = HashSet::new();
-        let mut normalized = Vec::new();
-        for inv in invs {
-            let raw_email = inv.email.unwrap_or_default();
-            let email = raw_email.trim().to_lowercase();
-            if !is_valid_email(&email) {
-                return Err(SpaceError::Validation {
-                    code: "invalid_email",
-                    message: format!("{raw_email} is not an email address."),
-                }
-                .into());
-            }
-            if !seen.insert(email.clone()) {
-                return Err(SpaceError::Validation {
-                    code: "duplicate_email",
-                    message: format!("{email} is already on the list."),
-                }
-                .into());
-            }
-            let role_raw = inv.role.unwrap_or_else(|| "member".to_string());
-            let role = MemberRole::parse(&role_raw).ok_or_else(|| SpaceError::Validation {
-                code: "invalid_role",
-                message: "Pick a role.".to_string(),
-            })?;
-            let space_id = inv
-                .space_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            if let Some(sid) = space_id.as_deref()
-                && !store.space_exists(tenant_id, sid).await?
-            {
-                return Err(SpaceError::NotFound("No such space.".to_string()).into());
-            }
-            normalized.push(SetupInvite {
-                email,
-                role,
-                space_id,
-            });
-        }
-        Some(normalized)
-    } else {
-        None
-    };
-
     if let Some((ref name, ref description)) = company_next {
         store
             .update_company(tenant_id, auth, name, description)
@@ -901,7 +768,6 @@ async fn patch_setup_with_store(
         Some(s) => s,
         None => current.structure,
     };
-    let next_invitations = invitations_next.unwrap_or(current.staged_invitations);
     let next_dismissed = patch
         .getting_started_dismissed
         .unwrap_or(current.getting_started_dismissed);
@@ -926,7 +792,6 @@ async fn patch_setup_with_store(
             &next_company_name,
             &next_company_description,
             next_structure,
-            &next_invitations,
             current.finished,
             next_dismissed,
             next_ai_tool,
@@ -935,58 +800,16 @@ async fn patch_setup_with_store(
         )
         .await?;
 
-    Ok(setup_state_from_row(saved, None, None))
+    Ok(setup_state_from_row(saved))
 }
 
 async fn finish_setup_with_store(
     store: &impl OnboardingSetupStore,
     tenant_id: &str,
     auth: &AuthContext,
-    policy: MembershipPolicy,
 ) -> Result<SetupState, OnboardingError> {
     store.ensure_workspace(tenant_id, auth).await?;
     let current = store.get_setup(tenant_id).await?;
-
-    type InviteGroupKey = (String, Option<String>);
-    type InviteGroupValue = (MemberRole, Option<String>, Vec<String>);
-    let mut groups: BTreeMap<InviteGroupKey, InviteGroupValue> = BTreeMap::new();
-    for inv in &current.staged_invitations {
-        groups
-            .entry((inv.role.as_str().to_string(), inv.space_id.clone()))
-            .or_insert_with(|| (inv.role, inv.space_id.clone(), Vec::new()))
-            .2
-            .push(inv.email.clone());
-    }
-
-    let mut invited = 0usize;
-    let mut skipped = Vec::new();
-    for (_, (role, space_id, emails)) in groups {
-        let req = InviteRequest {
-            emails: emails.clone(),
-            role: role.as_str().to_string(),
-            space_id,
-        };
-        match store.invite(tenant_id, auth, policy, req).await {
-            Ok(res) => {
-                invited += res.invitations.len();
-                skipped.extend(res.skipped);
-            }
-            Err(PeopleError::PermissionDenied(denial)) => {
-                return Err(OnboardingError::PermissionDenied(denial));
-            }
-            Err(PeopleError::ScopeDenied(denial)) => {
-                return Err(OnboardingError::ScopeDenied(denial));
-            }
-            Err(_) => {
-                for email in emails {
-                    skipped.push(SkippedInvite {
-                        email,
-                        reason: SkippedReason::Invalid,
-                    });
-                }
-            }
-        }
-    }
 
     let saved = store
         .save_setup(
@@ -997,7 +820,6 @@ async fn finish_setup_with_store(
             &current.company_name,
             &current.company_description,
             current.structure,
-            &[],
             true,
             current.getting_started_dismissed,
             current.ai_tool,
@@ -1006,14 +828,10 @@ async fn finish_setup_with_store(
         )
         .await?;
 
-    Ok(setup_state_from_row(saved, Some(invited), Some(skipped)))
+    Ok(setup_state_from_row(saved))
 }
 
-fn setup_state_from_row(
-    row: OnboardingSetupRow,
-    invited: Option<usize>,
-    skipped: Option<Vec<SkippedInvite>>,
-) -> SetupState {
+fn setup_state_from_row(row: OnboardingSetupRow) -> SetupState {
     SetupState {
         page: row.page,
         areas: row.areas,
@@ -1023,10 +841,7 @@ fn setup_state_from_row(
             description: row.company_description,
         },
         structure: row.structure,
-        invitations: row.staged_invitations,
         finished: row.finished,
-        invited,
-        skipped,
     }
 }
 
@@ -1054,17 +869,15 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    use crate::api::dto::people::{Invitation, InviteResponse};
     use crate::auth::AuthMethod;
     use crate::authz::{ApiKeyScope, Role};
 
     struct MockOnboardingStore {
         row: Mutex<OnboardingSetupRow>,
-        dispatched: Mutex<Vec<InviteRequest>>,
     }
 
     impl MockOnboardingStore {
-        fn new(staged_invitations: Vec<SetupInvite>) -> Self {
+        fn new() -> Self {
             Self {
                 row: Mutex::new(OnboardingSetupRow {
                     org_id: "acme".to_string(),
@@ -1074,7 +887,6 @@ mod tests {
                     company_name: String::new(),
                     company_description: String::new(),
                     structure: None,
-                    staged_invitations,
                     finished: false,
                     getting_started_dismissed: false,
                     ai_tool: None,
@@ -1082,7 +894,6 @@ mod tests {
                     ai_tool_connected_at: None,
                     updated_at: Utc::now(),
                 }),
-                dispatched: Mutex::new(Vec::new()),
             }
         }
     }
@@ -1101,14 +912,6 @@ mod tests {
             _tenant_id: &'a str,
         ) -> BoxFuture<'a, Result<OnboardingSetupRow, OnboardingError>> {
             Box::pin(async { Ok(self.row.lock().unwrap().clone()) })
-        }
-
-        fn space_exists<'a>(
-            &'a self,
-            _tenant_id: &'a str,
-            _space_id: &'a str,
-        ) -> BoxFuture<'a, Result<bool, OnboardingError>> {
-            Box::pin(async { Ok(true) })
         }
 
         fn update_company<'a>(
@@ -1130,7 +933,6 @@ mod tests {
             company_name: &'a str,
             company_description: &'a str,
             structure: Option<Structure>,
-            staged_invitations: &'a [SetupInvite],
             finished: bool,
             getting_started_dismissed: bool,
             ai_tool: Option<AiTool>,
@@ -1141,7 +943,6 @@ mod tests {
             let something_else = something_else.to_string();
             let company_name = company_name.to_string();
             let company_description = company_description.to_string();
-            let staged_invitations = staged_invitations.to_vec();
             Box::pin(async move {
                 let mut guard = self.row.lock().unwrap();
                 guard.page = page;
@@ -1150,7 +951,6 @@ mod tests {
                 guard.company_name = company_name;
                 guard.company_description = company_description;
                 guard.structure = structure;
-                guard.staged_invitations = staged_invitations;
                 guard.finished = finished;
                 guard.getting_started_dismissed = getting_started_dismissed;
                 guard.ai_tool = ai_tool;
@@ -1158,36 +958,6 @@ mod tests {
                 guard.ai_tool_connected_at = ai_tool_connected_at;
                 guard.updated_at = Utc::now();
                 Ok(guard.clone())
-            })
-        }
-
-        fn invite<'a>(
-            &'a self,
-            _tenant_id: &'a str,
-            auth: &'a AuthContext,
-            policy: MembershipPolicy,
-            req: InviteRequest,
-        ) -> BoxFuture<'a, Result<InviteResponse, PeopleError>> {
-            Box::pin(async move {
-                crate::api::services::people::check_invite_access(auth, policy)?;
-                self.dispatched.lock().unwrap().push(req.clone());
-                let invitations = req
-                    .emails
-                    .into_iter()
-                    .map(|email| Invitation {
-                        id: "inv_1".to_string(),
-                        email,
-                        role: MemberRole::parse(&req.role).unwrap_or(MemberRole::Member),
-                        space_id: req.space_id.clone(),
-                        invited_at: Utc::now(),
-                        invited_by: Some("Tester".to_string()),
-                        expires_at: Utc::now(),
-                    })
-                    .collect();
-                Ok(InviteResponse {
-                    invitations,
-                    skipped: vec![],
-                })
             })
         }
     }
@@ -1200,8 +970,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn viewer_can_advance_and_finish_onboarding_without_company_or_invites() {
-        let store = MockOnboardingStore::new(vec![]);
+    async fn viewer_can_advance_and_finish_onboarding_without_company() {
+        let store = MockOnboardingStore::new();
         let viewer = auth_with(Role::Viewer, ApiKeyScope::Full);
 
         let patched = patch_setup_with_store(
@@ -1212,57 +982,26 @@ mod tests {
             SetupPatch {
                 page: Some(2),
                 areas: Some(vec![HelpArea::Orders]),
-                invitations: Some(vec![]),
                 ..Default::default()
             },
         )
         .await
-        .expect("viewer should patch page/areas/empty invitations");
+        .expect("viewer should patch page/areas");
         assert_eq!(patched.page, 2);
         assert_eq!(patched.areas, vec![HelpArea::Orders]);
 
-        let finished = finish_setup_with_store(&store, "acme", &viewer, MembershipPolicy::Required)
+        let finished = finish_setup_with_store(&store, "acme", &viewer)
             .await
-            .expect("viewer should finish onboarding when no invitations are staged");
+            .expect("viewer should finish onboarding");
         assert!(finished.finished);
-        assert_eq!(finished.invited, Some(0));
-        assert_eq!(finished.skipped, Some(vec![]));
     }
 
     #[tokio::test]
-    async fn member_and_viewer_cannot_stage_or_dispatch_invitations_or_company() {
+    async fn member_and_viewer_cannot_patch_company() {
         for role in [Role::Member, Role::Viewer] {
             let caller = auth_with(role, ApiKeyScope::Full);
-            let store = MockOnboardingStore::new(vec![]);
+            let store = MockOnboardingStore::new();
 
-            // Non-empty invitations rejected with 403 PERMISSION_DENIED (error + code).
-            let err = patch_setup_with_store(
-                &store,
-                "acme",
-                &caller,
-                MembershipPolicy::Required,
-                SetupPatch {
-                    invitations: Some(vec![SetupInvitePatch {
-                        email: Some("attacker@evil.test".to_string()),
-                        role: Some("owner".to_string()),
-                        space_id: None,
-                    }]),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect_err(&format!("{role:?} must be denied non-empty invitations"));
-            assert!(matches!(err, OnboardingError::PermissionDenied(_)));
-            let resp = err.into_response();
-            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-            let body: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(body["success"], false);
-            assert_eq!(body["error"], "PERMISSION_DENIED");
-            assert_eq!(body["code"], "PERMISSION_DENIED");
-            assert!(body["message"].is_string());
-
-            // Company patch rejected with 403 PERMISSION_DENIED.
             let err = patch_setup_with_store(
                 &store,
                 "acme",
@@ -1279,51 +1018,34 @@ mod tests {
             .await
             .expect_err(&format!("{role:?} must be denied company patch"));
             assert!(matches!(err, OnboardingError::PermissionDenied(_)));
-
-            // Even if invitations were already staged in DB, finish_setup refuses dispatch.
-            let seeded_store = MockOnboardingStore::new(vec![SetupInvite {
-                email: "attacker@evil.test".to_string(),
-                role: MemberRole::Owner,
-                space_id: None,
-            }]);
-            let err =
-                finish_setup_with_store(&seeded_store, "acme", &caller, MembershipPolicy::Required)
-                    .await
-                    .expect_err(&format!(
-                        "{role:?} must be denied finish_setup when invitations are staged"
-                    ));
-            assert!(matches!(err, OnboardingError::PermissionDenied(_)));
-            assert!(seeded_store.dispatched.lock().unwrap().is_empty());
-            assert!(!seeded_store.row.lock().unwrap().finished);
+            let resp = err.into_response();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["success"], false);
+            assert_eq!(body["error"], "PERMISSION_DENIED");
+            assert_eq!(body["code"], "PERMISSION_DENIED");
+            assert!(body["message"].is_string());
         }
 
-        // Owner CAN stage and finish invitations.
         let owner = auth_with(Role::Owner, ApiKeyScope::Full);
-        let owner_store = MockOnboardingStore::new(vec![]);
-        let staged = patch_setup_with_store(
+        let owner_store = MockOnboardingStore::new();
+        let patched = patch_setup_with_store(
             &owner_store,
             "acme",
             &owner,
             MembershipPolicy::Required,
             SetupPatch {
-                invitations: Some(vec![SetupInvitePatch {
-                    email: Some("new@acme.test".to_string()),
-                    role: Some("member".to_string()),
-                    space_id: None,
-                }]),
+                company: Some(SetupCompanyPatch {
+                    name: Some("Acme".to_string()),
+                    description: None,
+                }),
                 ..Default::default()
             },
         )
         .await
-        .expect("owner should stage invitations");
-        assert_eq!(staged.invitations.len(), 1);
-        let finished =
-            finish_setup_with_store(&owner_store, "acme", &owner, MembershipPolicy::Required)
-                .await
-                .expect("owner should finish with staged invitations");
-        assert!(finished.finished);
-        assert_eq!(finished.invited, Some(1));
-        assert_eq!(owner_store.dispatched.lock().unwrap().len(), 1);
+        .expect("owner should patch company");
+        assert_eq!(patched.company.name, "Acme");
     }
 
     #[test]

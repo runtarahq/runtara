@@ -4,7 +4,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::dto::people::{MemberRole, SkippedInvite};
 use crate::api::dto::spaces::{Dimension, Space};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, ToSchema)]
@@ -127,25 +126,6 @@ impl AiToolStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SetupInvite {
-    pub email: String,
-    pub role: MemberRole,
-    pub space_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SetupInvitePatch {
-    #[serde(default)]
-    pub email: Option<String>,
-    #[serde(default)]
-    pub role: Option<String>,
-    #[serde(default)]
-    pub space_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct SetupCompany {
     pub name: String,
     pub description: String,
@@ -168,12 +148,7 @@ pub struct SetupState {
     pub something_else: String,
     pub company: SetupCompany,
     pub structure: Option<Structure>,
-    pub invitations: Vec<SetupInvite>,
     pub finished: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub invited: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub skipped: Option<Vec<SkippedInvite>>,
 }
 
 /// Reads a field that is present, `null` included, as `Some`, so that with
@@ -195,7 +170,6 @@ pub struct SetupPatch {
     pub company: Option<SetupCompanyPatch>,
     #[serde(default, deserialize_with = "deserialize_some")]
     pub structure: Option<Option<Structure>>,
-    pub invitations: Option<Vec<SetupInvitePatch>>,
     pub ai_tool: Option<String>,
     pub getting_started_dismissed: Option<bool>,
 }
@@ -267,7 +241,6 @@ pub enum GettingStartedKey {
     FirstWorkflow,
     DecideNext,
     AiTool,
-    Invite,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -326,7 +299,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setup_patch_distinguishes_absent_vs_null_structure_and_setup_state_skips_optional_fields() {
+    fn setup_patch_distinguishes_absent_vs_null_structure() {
         let absent: SetupPatch = serde_json::from_str(r#"{"page": 2}"#).unwrap();
         assert_eq!(absent.page, Some(2));
         assert!(absent.structure.is_none());
@@ -346,15 +319,10 @@ mod tests {
                 description: String::new(),
             },
             structure: None,
-            invitations: vec![],
             finished: false,
-            invited: None,
-            skipped: None,
         };
         let v = serde_json::to_value(&state).unwrap();
         let obj = v.as_object().unwrap();
-        assert!(!obj.contains_key("invited"));
-        assert!(!obj.contains_key("skipped"));
         assert_eq!(obj.get("structure"), Some(&serde_json::Value::Null));
     }
 }

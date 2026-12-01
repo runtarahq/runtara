@@ -79,7 +79,6 @@ __all__ = [
     "build_template_c_retry_step2_source",
     "build_template_d1_choice_decision_source",
     "build_template_d2_form_decision_source",
-    "cleanup_invitations_by_emails",
     "cleanup_pending_app_connections",
     "collect_sse_until",
     "create_app_workflow_needing_connection",
@@ -111,7 +110,6 @@ __all__ = [
     "require_readonly_client",
     "resolve_object_model_connection_id",
     "safe_delete_connection",
-    "safe_delete_invitation",
     "safe_delete_schema",
     "safe_delete_trigger",
     "safe_delete_workflow",
@@ -227,7 +225,6 @@ def snapshot_and_restore_setup(
     snap_page = orig.get("page", 1)
     snap_areas = copy.deepcopy(orig.get("areas", []))
     snap_other = orig.get("somethingElse", "")
-    snap_invs = copy.deepcopy(orig.get("invitations", []))
 
     def _restore() -> None:
         patch_res = active_client.patch(
@@ -236,45 +233,12 @@ def snapshot_and_restore_setup(
                 "page": snap_page,
                 "areas": snap_areas,
                 "somethingElse": snap_other,
-                "invitations": snap_invs,
             },
         )
         patch_res.assert_status(200)
 
     ctx.add_cleanup(_restore)
     return copy.deepcopy(orig)
-
-
-def safe_delete_invitation(client: ApiClient, invite_id: str) -> None:
-    """Best-effort revoke of a workspace invitation (`DELETE /people/invitations/{id}`)."""
-    try:
-        client.delete(client.runtime_path(f"/people/invitations/{invite_id}"))
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def cleanup_invitations_by_emails(
-    ctx: TestContext,
-    emails: list[str],
-    client: ApiClient | None = None,
-) -> None:
-    """Register LIFO cleanup that revokes any invitations matching `emails`."""
-    active_client = client or ctx.client
-    wanted = {e.strip().lower() for e in emails if e and e.strip()}
-
-    def _cleanup() -> None:
-        if not wanted:
-            return
-        res = active_client.get(active_client.runtime_path("/people"))
-        if res.status != 200 or not isinstance(res.json_body, dict):
-            return
-        for inv in res.json_body.get("invitations") or []:
-            if isinstance(inv, dict) and str(inv.get("email") or "").strip().lower() in wanted:
-                inv_id = str(inv.get("id") or "")
-                if inv_id:
-                    safe_delete_invitation(active_client, inv_id)
-
-    ctx.add_cleanup(_cleanup)
 
 
 def is_mcp_enabled(client: ApiClient) -> bool:

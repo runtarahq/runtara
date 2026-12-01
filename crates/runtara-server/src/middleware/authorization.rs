@@ -546,12 +546,10 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/spaces/{spaceId}/grouping-suggestion") => DatabaseRead,
         ("POST", "/api/runtime/spaces/{spaceId}/grouping:apply") => WorkflowFolderRename,
         ("POST", "/api/runtime/spaces/{spaceId}/grouping:dismiss") => WorkflowFolderRename,
-        ("POST", "/api/runtime/people/invitations") => UserManagementAccess,
-        ("DELETE", "/api/runtime/people/invitations/{id}") => UserManagementAccess,
         // `PATCH /api/onboarding/setup` and `POST /api/onboarding/setup/finish` are intentionally
         // open to any authenticated tenant member (including `Viewer`) so users can advance and
-        // finish onboarding; `OnboardingService` and `PeopleService` enforce `UserManagementAccess`
-        // when `company` or non-empty `invitations` are patched or dispatched, while
+        // finish onboarding; `OnboardingService` enforces `UserManagementAccess` when `company`
+        // is patched, while
         // `ApiKeyScope::ReadOnly` is still rejected at Gate 1 (`scope_decision_for`).
         ("POST", "/api/onboarding/organisation") => WorkflowFolderRename,
         ("PUT", "/api/onboarding/ai-tool") => WorkflowUpdate,
@@ -2335,8 +2333,6 @@ mod tests {
                 Method::POST,
                 "/api/runtime/spaces/{spaceId}/grouping:dismiss",
             ),
-            (Method::POST, "/api/runtime/people/invitations"),
-            (Method::DELETE, "/api/runtime/people/invitations/{id}"),
             (
                 Method::POST,
                 "/api/runtime/operations/requests/submit-batch",
@@ -2389,14 +2385,6 @@ mod tests {
             Some(Permission::WorkflowFolderRename)
         );
         assert_eq!(permission_for(&Method::GET, "/api/runtime/people"), None);
-        assert_eq!(
-            permission_for(&Method::POST, "/api/runtime/people/invitations"),
-            Some(Permission::UserManagementAccess)
-        );
-        assert_eq!(
-            permission_for(&Method::DELETE, "/api/runtime/people/invitations/{id}"),
-            Some(Permission::UserManagementAccess)
-        );
         assert_eq!(permission_for(&Method::GET, "/api/onboarding/setup"), None);
         assert_eq!(
             permission_for(&Method::PATCH, "/api/onboarding/setup"),

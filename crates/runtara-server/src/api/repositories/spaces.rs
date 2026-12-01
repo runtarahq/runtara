@@ -1,5 +1,5 @@
-//! Repository for workspaces, dimensions, spaces, members, invitations,
-//! onboarding setup, and table grouping dismissals.
+//! Repository for workspaces, dimensions, spaces, members, onboarding setup,
+//! and table grouping dismissals.
 //!
 //! All queries use runtime `sqlx::query*` so `SQLX_OFFLINE=true` builds cleanly.
 
@@ -8,7 +8,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::api::dto::onboarding::{AiTool, AiToolStatus, HelpArea, SetupInvite, Structure};
+use crate::api::dto::onboarding::{AiTool, AiToolStatus, HelpArea, Structure};
 use crate::api::dto::people::MemberRole;
 
 /// Rows whose home or tags name the space `$2`.
@@ -33,7 +33,6 @@ pub(crate) const VACATE_SPACE_SET: &str = "\
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpaceHoldings {
     pub workflows: i64,
-    pub invitations: i64,
     pub members: i64,
 }
 
@@ -67,16 +66,6 @@ type MemberTuple = (
     DateTime<Utc>,
     DateTime<Utc>,
 );
-type InvitationTuple = (
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    DateTime<Utc>,
-    DateTime<Utc>,
-);
 type OnboardingSetupTuple = (
     String,
     i32,
@@ -85,7 +74,6 @@ type OnboardingSetupTuple = (
     String,
     String,
     Option<String>,
-    Value,
     bool,
     bool,
     Option<String>,
@@ -165,18 +153,6 @@ pub struct MemberRow {
 }
 
 #[derive(Debug, Clone)]
-pub struct InvitationRow {
-    pub id: String,
-    pub org_id: String,
-    pub email: String,
-    pub role: MemberRole,
-    pub space_id: Option<String>,
-    pub invited_by: Option<String>,
-    pub invited_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone)]
 pub struct OnboardingSetupRow {
     pub org_id: String,
     pub page: i32,
@@ -185,7 +161,6 @@ pub struct OnboardingSetupRow {
     pub company_name: String,
     pub company_description: String,
     pub structure: Option<Structure>,
-    pub staged_invitations: Vec<SetupInvite>,
     pub finished: bool,
     pub getting_started_dismissed: bool,
     pub ai_tool: Option<AiTool>,
@@ -534,18 +509,16 @@ impl SpaceRepository {
     }
 
     /// Counts what the API's own records hold of a space: workflows placed in
-    /// it or tagged with it, invitations to it, and members whose teams name it.
+    /// it or tagged with it, and members whose teams name it.
     pub async fn space_holdings(
         &self,
         org_id: &str,
         space_id: &str,
     ) -> Result<SpaceHoldings, sqlx::Error> {
-        let (workflows, invitations, members): (i64, i64, i64) = sqlx::query_as(&format!(
+        let (workflows, members): (i64, i64) = sqlx::query_as(&format!(
             "SELECT \
                 (SELECT count(*) FROM workflows \
                   WHERE tenant_id = $1 AND deleted_at IS NULL AND {NAMES_SPACE}), \
-                (SELECT count(*) FROM workspace_invitations \
-                  WHERE org_id = $1 AND space_id = $2), \
                 (SELECT count(*) FROM workspace_members \
                   WHERE org_id = $1 AND space_ids ? $2)"
         ))
@@ -553,16 +526,12 @@ impl SpaceRepository {
         .bind(space_id)
         .fetch_one(&self.pool)
         .await?;
-        Ok(SpaceHoldings {
-            workflows,
-            invitations,
-            members,
-        })
+        Ok(SpaceHoldings { workflows, members })
     }
 
     /// Removes a space from the API's own records, in one transaction:
-    /// workflows move out of it as `VACATE_SPACE_SET` says, invitations to it
-    /// go to `home_to`, members' teams lose it, and the space row goes. A child
+    /// workflows move out of it as `VACATE_SPACE_SET` says, members' teams
+    /// lose it, and the space row goes. A child
     /// space added meanwhile makes the delete fail on its foreign key, and none
     /// of these rows change; what the engine moved before this stays moved, and
     /// removing the space again, once it is empty, finishes the removal.
@@ -594,14 +563,6 @@ impl SpaceRepository {
         .bind(space_id)
         .bind(home_to)
         .bind(tag_to)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE workspace_invitations SET space_id = $3 WHERE org_id = $1 AND space_id = $2",
-        )
-        .bind(org_id)
-        .bind(space_id)
-        .bind(home_to)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -725,72 +686,13 @@ impl SpaceRepository {
             .collect())
     }
 
-    pub async fn count_members(&self, org_id: &str) -> Result<i64, sqlx::Error> {
-        sqlx::query_scalar("SELECT COUNT(*) FROM workspace_members WHERE org_id = $1")
-            .bind(org_id)
-            .fetch_one(&self.pool)
-            .await
-    }
-
-    pub async fn list_invitations(&self, org_id: &str) -> Result<Vec<InvitationRow>, sqlx::Error> {
-        let rows: Vec<InvitationTuple> = sqlx::query_as(
-            "SELECT id, org_id, email, role, space_id, invited_by, invited_at, expires_at \
-             FROM workspace_invitations WHERE org_id = $1 ORDER BY invited_at DESC, id ASC",
-        )
-        .bind(org_id)
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(rows
-            .into_iter()
-            .map(|r| InvitationRow {
-                id: r.0,
-                org_id: r.1,
-                email: r.2,
-                role: MemberRole::parse(&r.3).unwrap_or(MemberRole::Member),
-                space_id: r.4,
-                invited_by: r.5,
-                invited_at: r.6,
-                expires_at: r.7,
-            })
-            .collect())
-    }
-
-    pub async fn insert_invitation(&self, inv: &InvitationRow) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO workspace_invitations \
-                 (id, org_id, email, role, space_id, invited_by, invited_at, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(&inv.id)
-        .bind(&inv.org_id)
-        .bind(&inv.email)
-        .bind(inv.role.as_str())
-        .bind(&inv.space_id)
-        .bind(&inv.invited_by)
-        .bind(inv.invited_at)
-        .bind(inv.expires_at)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn delete_invitation(&self, org_id: &str, id: &str) -> Result<bool, sqlx::Error> {
-        let res = sqlx::query("DELETE FROM workspace_invitations WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(res.rows_affected() > 0)
-    }
-
     pub async fn get_onboarding_setup(
         &self,
         org_id: &str,
     ) -> Result<OnboardingSetupRow, sqlx::Error> {
         let row: OnboardingSetupTuple = sqlx::query_as(
             "SELECT org_id, page, areas, something_else, company_name, company_description, \
-                    structure, staged_invitations, finished, getting_started_dismissed, \
+                    structure, finished, getting_started_dismissed, \
                     ai_tool, ai_tool_status, ai_tool_connected_at, updated_at \
              FROM onboarding_setup WHERE org_id = $1",
         )
@@ -806,13 +708,12 @@ impl SpaceRepository {
             company_name: row.4,
             company_description: row.5,
             structure: row.6.as_deref().and_then(Structure::parse),
-            staged_invitations: serde_json::from_value(row.7).unwrap_or_default(),
-            finished: row.8,
-            getting_started_dismissed: row.9,
-            ai_tool: row.10.as_deref().and_then(AiTool::parse),
-            ai_tool_status: AiToolStatus::parse(&row.11).unwrap_or(AiToolStatus::None),
-            ai_tool_connected_at: row.12,
-            updated_at: row.13,
+            finished: row.7,
+            getting_started_dismissed: row.8,
+            ai_tool: row.9.as_deref().and_then(AiTool::parse),
+            ai_tool_status: AiToolStatus::parse(&row.10).unwrap_or(AiToolStatus::None),
+            ai_tool_connected_at: row.11,
+            updated_at: row.12,
         })
     }
 
@@ -826,7 +727,6 @@ impl SpaceRepository {
         company_name: &str,
         company_description: &str,
         structure: Option<Structure>,
-        staged_invitations: &[SetupInvite],
         finished: bool,
         getting_started_dismissed: bool,
         ai_tool: Option<AiTool>,
@@ -834,14 +734,12 @@ impl SpaceRepository {
         ai_tool_connected_at: Option<DateTime<Utc>>,
     ) -> Result<OnboardingSetupRow, sqlx::Error> {
         let areas_val = serde_json::to_value(areas).unwrap_or_else(|_| Value::Array(vec![]));
-        let invites_val =
-            serde_json::to_value(staged_invitations).unwrap_or_else(|_| Value::Array(vec![]));
         sqlx::query(
             "UPDATE onboarding_setup \
              SET page = $2, areas = $3, something_else = $4, company_name = $5, \
-                 company_description = $6, structure = $7, staged_invitations = $8, \
-                 finished = $9, getting_started_dismissed = $10, ai_tool = $11, \
-                 ai_tool_status = $12, ai_tool_connected_at = $13, updated_at = NOW() \
+                 company_description = $6, structure = $7, finished = $8, \
+                 getting_started_dismissed = $9, ai_tool = $10, ai_tool_status = $11, \
+                 ai_tool_connected_at = $12, updated_at = NOW() \
              WHERE org_id = $1",
         )
         .bind(org_id)
@@ -851,7 +749,6 @@ impl SpaceRepository {
         .bind(company_name)
         .bind(company_description)
         .bind(structure.map(|s| s.as_str()))
-        .bind(invites_val)
         .bind(finished)
         .bind(getting_started_dismissed)
         .bind(ai_tool.map(|t| t.as_str()))

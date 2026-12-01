@@ -134,7 +134,6 @@ pub struct SpaceRemoval {
     pub triggers: i64,
     pub connections: i64,
     pub tables: i64,
-    pub invitations: i64,
     pub members: i64,
 }
 

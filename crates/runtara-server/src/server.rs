@@ -225,8 +225,6 @@ use runtime_client::RuntimeClient;
         api::handlers::spaces::apply_grouping,
         api::handlers::spaces::dismiss_grouping,
         api::handlers::people::get_people,
-        api::handlers::people::create_invitations,
-        api::handlers::people::delete_invitation,
         api::handlers::onboarding::get_setup,
         api::handlers::onboarding::patch_setup,
         api::handlers::onboarding::finish_setup,
@@ -598,19 +596,12 @@ use runtime_client::RuntimeClient;
             api::dto::spaces::ApplyGroupingResponse,
             api::dto::people::MemberRole,
             api::dto::people::Member,
-            api::dto::people::Invitation,
             api::dto::people::People,
-            api::dto::people::InviteRequest,
-            api::dto::people::SkippedReason,
-            api::dto::people::SkippedInvite,
-            api::dto::people::InviteResponse,
             api::dto::people::PlainErrorResponse,
             api::dto::onboarding::HelpArea,
             api::dto::onboarding::Structure,
             api::dto::onboarding::AiTool,
             api::dto::onboarding::AiToolStatus,
-            api::dto::onboarding::SetupInvite,
-            api::dto::onboarding::SetupInvitePatch,
             api::dto::onboarding::SetupCompany,
             api::dto::onboarding::SetupCompanyPatch,
             api::dto::onboarding::SetupState,
@@ -651,7 +642,7 @@ use runtime_client::RuntimeClient;
         (name = "Event Capture", description = "Fast HTTP event capture API endpoints"),
         (name = "workspace-controller", description = "Workspace settings and identity API endpoints"),
         (name = "spaces-controller", description = "Spaces, dimensions, cuts, rollups, and table auto-grouping API endpoints"),
-        (name = "people-controller", description = "Workspace members and invitations API endpoints"),
+        (name = "people-controller", description = "Workspace members API endpoints"),
         (name = "onboarding-controller", description = "Workspace onboarding and AI tool setup API endpoints"),
         (name = "live-controller", description = "Live SSE stream and client topic subscriptions API endpoints")
     ),
@@ -1597,14 +1588,6 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/people",
             get(api::handlers::people::get_people),
-        )
-        .route(
-            "/api/runtime/people/invitations",
-            post(api::handlers::people::create_invitations),
-        )
-        .route(
-            "/api/runtime/people/invitations/{id}",
-            delete(api::handlers::people::delete_invitation),
         )
         // Entitlement-gated sub-router: carries its own ENTITLEMENT_REQUIRED
         // layer (see `api_keys_router` above) so disabling `api`
@@ -5624,7 +5607,6 @@ mod openapi_doc_tests {
             "GroupsResponse",
             "GroupRow",
             "People",
-            "InviteResponse",
             "PlainErrorResponse",
             "SetupState",
             "OrganisationSuggestion",
@@ -5655,8 +5637,6 @@ mod openapi_doc_tests {
             "/api/runtime/spaces/{spaceId}/grouping:apply",
             "/api/runtime/spaces/{spaceId}/grouping:dismiss",
             "/api/runtime/people",
-            "/api/runtime/people/invitations",
-            "/api/runtime/people/invitations/{id}",
             "/api/onboarding/setup",
             "/api/onboarding/setup/finish",
             "/api/onboarding/structures/{structure}/suggestion",
@@ -5724,10 +5704,6 @@ mod openapi_doc_tests {
                     post(api::handlers::onboarding::create_organisation),
                 )
                 .route(
-                    "/api/runtime/people/invitations",
-                    post(api::handlers::people::create_invitations),
-                )
-                .route(
                     "/api/runtime/spaces/{spaceId}/grouping:dismiss",
                     post(api::handlers::spaces::dismiss_grouping),
                 )
@@ -5784,15 +5760,11 @@ mod openapi_doc_tests {
         assert_eq!(err_json["code"], "not_found");
         assert!(err_json["message"].is_string());
 
-        // 3. Member is denied 403 PERMISSION_DENIED on organisation, invitations, and grouping:dismiss
+        // 3. Member is denied 403 PERMISSION_DENIED on organisation and grouping:dismiss
         for (path, body) in [
             (
                 "/api/onboarding/organisation",
                 r#"{"structure":"clean","dimensions":[]}"#,
-            ),
-            (
-                "/api/runtime/people/invitations",
-                r#"{"emails":["a@b.com"],"role":"member"}"#,
             ),
             ("/api/runtime/spaces/sp_1/grouping:dismiss", "{}"),
         ] {
@@ -5819,12 +5791,9 @@ mod openapi_doc_tests {
         }
 
         // 4. Member and Viewer are denied 403 PERMISSION_DENIED (with both error & code) when
-        // patching company or non-empty invitations on PATCH /api/onboarding/setup.
+        // patching company on PATCH /api/onboarding/setup.
         for role in [crate::authz::Role::Member, crate::authz::Role::Viewer] {
-            for body in [
-                r#"{"company":{"name":"Acme"}}"#,
-                r#"{"invitations":[{"email":"attacker@evil.test","role":"owner"}]}"#,
-            ] {
+            for body in [r#"{"company":{"name":"Acme"}}"#] {
                 let res = build_router(role)
                     .oneshot(
                         Request::patch("/api/onboarding/setup")
@@ -5850,8 +5819,8 @@ mod openapi_doc_tests {
             }
         }
 
-        // 5. Viewer clears the authorize gate (200) on PATCH /api/onboarding/setup (no company /
-        // no non-empty invitations) and POST /api/onboarding/setup/finish, while ReadOnly key
+        // 5. Viewer clears the authorize gate (200) on PATCH /api/onboarding/setup (no company)
+        // and POST /api/onboarding/setup/finish, while ReadOnly key
         // is still blocked 403 API_KEY_SCOPE_DENIED.
         let gate_app = |role: crate::authz::Role, scope: crate::authz::ApiKeyScope| {
             Router::new()

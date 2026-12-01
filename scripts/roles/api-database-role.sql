@@ -38,7 +38,7 @@ GRANT USAGE ON SCHEMA public TO :"api_role";
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON workflows, workflow_definitions, operations_views, api_keys,
        workspaces, dimensions, spaces, workspace_members,
-       workspace_invitations, onboarding_setup, space_grouping_dismissals
+       onboarding_setup, space_grouping_dismissals
     TO :"api_role";
 GRANT SELECT, INSERT ON audit_events TO :"api_role";
 

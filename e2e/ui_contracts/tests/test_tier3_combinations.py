@@ -18,7 +18,6 @@ from ui_contracts.tests._helpers_m4 import (
     build_template_c_retry_step2_source,
     build_template_d1_choice_decision_source,
     build_template_d2_form_decision_source,
-    cleanup_invitations_by_emails,
     collect_sse_until,
     create_app_workflow_needing_connection,
     create_child_space,
@@ -48,7 +47,6 @@ from ui_contracts.tests._helpers_m4 import (
     safe_delete_workflow,
     safe_stop_instance,
     set_sse_topics,
-    snapshot_and_restore_setup,
     snapshot_and_restore_workspace,
     submit_decision,
     uid,
@@ -379,49 +377,6 @@ def test_t3_07_onboarding_structure_spaces_groups_and_rollup(ctx: TestContext) -
         query={"cut": setup.tag_space_id} if setup.tag_space_id else None,
     ).assert_envelope_ok(200)
     assert ro["self"] == ov["rollup"]
-
-
-@test(
-    id="T3-08",
-    tier=3,
-    feature="T3",
-    description="Onboarding setup staged invitations dispatch into /people on setup/finish with skipped existing invite [F10, F11]",
-)
-def test_t3_08_onboarding_staged_invitations_dispatch_to_people(ctx: TestContext) -> None:
-    snapshot_and_restore_setup(ctx)
-    setup = ensure_org_dimensions_and_spaces(ctx)
-
-    pre_email = f"{unique_name('t308-pre')}@example.com".lower()
-    new_email = f"{unique_name('t308-new')}@example.com".lower()
-    cleanup_invitations_by_emails(ctx, [pre_email, new_email])
-
-    pre_res = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [pre_email], "role": "member", "spaceId": setup.primary_space_id},
-    )
-    pre_res.assert_status((200, 201))
-
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={
-            "invitations": [
-                {"email": new_email, "role": "member", "spaceId": setup.primary_space_id},
-                {"email": pre_email, "role": "member", "spaceId": setup.primary_space_id},
-            ]
-        },
-    ).assert_envelope_ok(200)
-
-    fin_res = ctx.client.post(ctx.client.onboarding_path("/setup/finish"), json_body={})
-    fin_res.assert_live_cursor()
-    fin = fin_res.assert_envelope_ok(200)
-    assert fin["finished"] is True
-    assert fin["invited"] == 1
-    assert fin["invitations"] == []
-    assert any(s.get("email") == pre_email and s.get("reason") == "invited" for s in fin["skipped"])
-
-    people = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-    inv_emails = {i["email"] for i in people.get("invitations", [])}
-    assert new_email in inv_emails and pre_email in inv_emails
 
 
 @test(

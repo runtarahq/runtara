@@ -1,4 +1,4 @@
-//! People & Invitations DTOs (§3.3).
+//! People DTOs (§3.3).
 //!
 //! NOTE: `/api/runtime/people*` endpoints use PLAIN JSON (no `{ success, data }`
 //! envelope) and plain `{ error, code, message }` error bodies.
@@ -51,60 +51,8 @@ pub struct Member {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct Invitation {
-    pub id: String,
-    pub email: String,
-    pub role: MemberRole,
-    pub space_id: Option<String>,
-    #[schema(value_type = String)]
-    pub invited_at: DateTime<Utc>,
-    pub invited_by: Option<String>,
-    #[schema(value_type = String)]
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct People {
     pub members: Vec<Member>,
-    pub invitations: Vec<Invitation>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InviteRequest {
-    #[serde(default)]
-    pub emails: Vec<String>,
-    #[serde(default = "default_member_role")]
-    pub role: String,
-    #[serde(default)]
-    pub space_id: Option<String>,
-}
-
-fn default_member_role() -> String {
-    "member".to_string()
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum SkippedReason {
-    Member,
-    Invited,
-    Invalid,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SkippedInvite {
-    pub email: String,
-    pub reason: SkippedReason,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InviteResponse {
-    pub invitations: Vec<Invitation>,
-    pub skipped: Vec<SkippedInvite>,
 }
 
 /// Plain JSON error body for `/api/runtime/people*` routes.

@@ -1390,8 +1390,7 @@ impl SpaceService {
 
     /// Removes a space. Each item placed in it moves to its parent; a tag of
     /// it becomes its parent, unless that is the top space, which is no tag,
-    /// and then the tag is dropped. Invitations to it go to its parent, and
-    /// members' teams lose it.
+    /// and then the tag is dropped. Members' teams lose it.
     ///
     /// Refused for the top space and for a space with spaces inside it: a
     /// subtree is emptied on purpose, not by a cascade. With `dry_run`, only
@@ -1480,7 +1479,6 @@ impl SpaceService {
                 triggers: vacated.triggers,
                 connections: vacated.connections.len() as i64,
                 tables: vacated.tables.len() as i64,
-                invitations: held.invitations,
                 members: held.members,
             },
             parent_ancestors,
@@ -6445,7 +6443,6 @@ mod tests {
         assert_eq!(local_name, "Local User");
         assert_eq!(local_initials, "LU");
         assert_eq!(local_email, "local@local.invalid");
-        assert!(crate::api::services::people::is_valid_email(&local_email));
         assert_eq!(local_role, MemberRole::Owner);
 
         let def = serde_json::json!({

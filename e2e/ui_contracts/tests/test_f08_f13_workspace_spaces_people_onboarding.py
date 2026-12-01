@@ -677,26 +677,15 @@ def test_f09_t2_05_spaces_scope_and_tenant_isolation(ctx: TestContext) -> None:
 
 
 # ============================================================================
-# F10 — People & Invitations (`GET /people`, `POST/DELETE /people/invitations`)
+# F10 — People (`GET /people`)
 # ============================================================================
-
-
-def _add_invite_cleanup(ctx: TestContext, invite_id: str) -> None:
-    def _cleanup() -> None:
-        resp = ctx.client.delete(ctx.client.runtime_path(f"/people/invitations/{invite_id}"))
-        if resp.status not in (200, 204, 404):
-            raise AssertionError(
-                f"Cleanup delete invitation {invite_id} failed: {resp.status} {resp.text[:200]}"
-            )
-
-    ctx.add_cleanup(_cleanup)
 
 
 @test(
     id="F10-T1-01",
     tier=1,
     feature="F10",
-    description="GET /api/runtime/people returns plain JSON members and invitations",
+    description="GET /api/runtime/people returns plain JSON members",
 )
 def test_f10_t1_01_get_people_plain_json(ctx: TestContext) -> None:
     resp = ctx.client.get(ctx.client.runtime_path("/people"))
@@ -705,7 +694,6 @@ def test_f10_t1_01_get_people_plain_json(ctx: TestContext) -> None:
     assert isinstance(body, dict)
     assert "success" not in body, f"GET /people must be plain JSON, not enveloped: {body!r}"
     assert isinstance(body.get("members"), list) and len(body["members"]) >= 1
-    assert isinstance(body.get("invitations"), list)
 
     you_members = [m for m in body["members"] if m.get("you") is True]
     assert len(you_members) == 1, f"Expected exactly one member with you=True: {body['members']!r}"
@@ -714,87 +702,10 @@ def test_f10_t1_01_get_people_plain_json(ctx: TestContext) -> None:
 
 
 @test(
-    id="F10-T1-02",
-    tier=1,
-    feature="F10",
-    description="POST /api/runtime/people/invitations creates invitations for all 4 roles and valid spaceId",
-)
-def test_f10_t1_02_create_invitations_all_roles(ctx: TestContext) -> None:
-    ws = ctx.client.get(ctx.client.runtime_path("/workspace")).assert_envelope_ok(200)
-    top_id = ws["topSpaceId"]
-
-    for idx, role in enumerate(("owner", "admin", "member", "viewer")):
-        email = f"{unique_name('inv-' + role)}@example.com"
-        payload: dict[str, Any] = {"emails": [email], "role": role}
-        if idx == 0:
-            payload["spaceId"] = top_id
-        resp = ctx.client.post(ctx.client.runtime_path("/people/invitations"), json_body=payload)
-        resp.assert_status((200, 201))
-        body = resp.json_body
-        assert isinstance(body, dict) and "success" not in body
-        assert body.get("skipped") == []
-        invs = body.get("invitations", [])
-        assert len(invs) == 1
-        inv = invs[0]
-        _add_invite_cleanup(ctx, inv["id"])
-        assert inv["email"] == email.lower()
-        assert inv["role"] == role
-        if idx == 0:
-            assert inv.get("spaceId") == top_id
-        for key in ("id", "email", "role", "invitedAt", "expiresAt"):
-            assert key in inv
-
-
-@test(
-    id="F10-T1-03",
-    tier=1,
-    feature="F10",
-    description="Invitation lifecycle: POST -> visible in GET /people -> DELETE 204 -> absent in GET /people",
-)
-def test_f10_t1_03_invitation_create_list_revoke(ctx: TestContext) -> None:
-    email = f"{unique_name('inv-life')}@example.com"
-    created = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [email], "role": "member"},
-    )
-    created.assert_status((200, 201))
-    inv_id = created.json_body["invitations"][0]["id"]
-    _add_invite_cleanup(ctx, inv_id)
-
-    listed = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-    assert any(i["id"] == inv_id for i in listed["invitations"])
-
-    revoked = ctx.client.delete(ctx.client.runtime_path(f"/people/invitations/{inv_id}"))
-    revoked.assert_status(204)
-
-    listed_after = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-    assert all(i["id"] != inv_id for i in listed_after["invitations"])
-
-
-@test(
-    id="F10-T1-04",
-    tier=1,
-    feature="F10",
-    description="POST /api/runtime/people/invitations trims and lowercases email addresses",
-)
-def test_f10_t1_04_invitation_email_normalization(ctx: TestContext) -> None:
-    tag = uuid.uuid4().hex[:8]
-    raw_email = f"  Upper.Case+{tag}@Example.COM  "
-    resp = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [raw_email], "role": "viewer"},
-    )
-    resp.assert_status((200, 201))
-    inv = resp.json_body["invitations"][0]
-    _add_invite_cleanup(ctx, inv["id"])
-    assert inv["email"] == f"upper.case+{tag}@example.com"
-
-
-@test(
     id="F10-T1-05",
     tier=1,
     feature="F10",
-    description="Tenant-prefixed /api/runtime/{tenant}/people* routes work with CORS headers",
+    description="Tenant-prefixed /api/runtime/{tenant}/people works with CORS headers",
 )
 def test_f10_t1_05_people_tenant_prefix_and_cors(ctx: TestContext) -> None:
     get_resp = ctx.client.get(
@@ -804,193 +715,16 @@ def test_f10_t1_05_people_tenant_prefix_and_cors(ctx: TestContext) -> None:
     get_resp.assert_status(200)
     get_resp.assert_cors_exposed(expected_origin=ctx.config.origin)
 
-    email = f"{unique_name('inv-cors')}@example.com"
-    post_resp = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations", tenant_prefix=True),
-        json_body={"emails": [email], "role": "member"},
-        headers={"Origin": ctx.config.origin},
-    )
-    post_resp.assert_status((200, 201))
-    inv_id = post_resp.json_body["invitations"][0]["id"]
-    _add_invite_cleanup(ctx, inv_id)
-
-    del_resp = ctx.client.delete(
-        ctx.client.runtime_path(f"/people/invitations/{inv_id}", tenant_prefix=True),
-        headers={"Origin": ctx.config.origin},
-    )
-    del_resp.assert_status(204)
-
-
-@test(
-    id="F10-T2-01",
-    tier=2,
-    feature="F10",
-    description="POST /api/runtime/people/invitations mixed batch reports invalid, invited, and member skips",
-)
-def test_f10_t2_01_invitation_mixed_batch_skips(ctx: TestContext) -> None:
-    people = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-    member_email = people["members"][0]["email"]
-
-    tag = uuid.uuid4().hex[:8]
-    e1 = f"batch_{tag}@example.com"
-    e1_upper = f"BATCH_{tag}@EXAMPLE.COM"
-    emails = [e1, "bad-email", e1_upper]
-    if isinstance(member_email, str) and "@" in member_email:
-        emails.append(member_email)
-
-    r1 = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": emails, "role": "member"},
-    )
-    r1.assert_status((200, 201))
-    body1 = r1.json_body
-    assert len(body1["invitations"]) == 1
-    _add_invite_cleanup(ctx, body1["invitations"][0]["id"])
-
-    skipped_map = {s["email"].lower(): s["reason"] for s in body1["skipped"]}
-    assert skipped_map.get("bad-email") == "invalid"
-    assert skipped_map.get(e1.lower()) == "invited"
-    if isinstance(member_email, str) and "@" in member_email:
-        assert skipped_map.get(member_email.lower()) == "member"
-
-    # Re-inviting e1 skips as already invited
-    r2 = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [e1], "role": "member"},
-    )
-    r2.assert_status((200, 201))
-    assert r2.json_body["invitations"] == []
-    assert r2.json_body["skipped"] == [{"email": e1, "reason": "invited"}]
-
-
-@test(
-    id="F10-T2-02",
-    tier=2,
-    feature="F10",
-    description="POST /api/runtime/people/invitations rejects invalid_role (422) and unknown spaceId (404)",
-)
-def test_f10_t2_02_invitation_invalid_role_and_unknown_space(ctx: TestContext) -> None:
-    for bad_role in ("superadmin", ""):
-        resp = ctx.client.post(
-            ctx.client.runtime_path("/people/invitations"),
-            json_body={"emails": [f"{unique_name('r')}@example.com"], "role": bad_role},
-        )
-        resp.assert_error_shape(
-            422, expected_code="invalid_role", enveloped=False, check_both_error_and_code=True
-        )
-
-    bad_space = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={
-            "emails": [f"{unique_name('s')}@example.com"],
-            "role": "member",
-            "spaceId": "sp_nonexistent_f10",
-        },
-    )
-    bad_space.assert_error_shape(
-        404, expected_code="not_found", enveloped=False, check_both_error_and_code=True
-    )
-
-
-@test(
-    id="F10-T2-03",
-    tier=2,
-    feature="F10",
-    description="DELETE /api/runtime/people/invitations/{id} returns 404 not_found for missing or already-deleted id",
-)
-def test_f10_t2_03_revoke_missing_invitation_404(ctx: TestContext) -> None:
-    ctx.client.delete(
-        ctx.client.runtime_path(f"/people/invitations/{uuid.uuid4()}")
-    ).assert_error_shape(
-        404, expected_code="not_found", enveloped=False, check_both_error_and_code=True
-    )
-
-    email = f"{unique_name('inv-del2')}@example.com"
-    inv_id = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [email], "role": "member"},
-    ).json_body["invitations"][0]["id"]
-    ctx.client.delete(ctx.client.runtime_path(f"/people/invitations/{inv_id}")).assert_status(204)
-    ctx.client.delete(
-        ctx.client.runtime_path(f"/people/invitations/{inv_id}")
-    ).assert_error_shape(
-        404, expected_code="not_found", enveloped=False, check_both_error_and_code=True
-    )
-
 
 @test(
     id="F10-T2-04",
     tier=2,
     feature="F10",
-    description="People auth/scope enforcement: readonly key 403 API_KEY_SCOPE_DENIED on mutations",
+    description="People scope enforcement: readonly API key can read GET /people",
 )
 def test_f10_t2_04_people_scope_and_role_enforcement(ctx: TestContext) -> None:
     assert ctx.readonly_client is not None
     ctx.readonly_client.get(ctx.readonly_client.runtime_path("/people")).assert_status(200)
-
-    ctx.readonly_client.post(
-        ctx.readonly_client.runtime_path("/people/invitations"),
-        json_body={"emails": [f"{unique_name('ro')}@example.com"], "role": "member"},
-    ).assert_error_shape(
-        403, expected_code="API_KEY_SCOPE_DENIED", enveloped=False, check_both_error_and_code=False
-    )
-    ctx.readonly_client.delete(
-        ctx.readonly_client.runtime_path(f"/people/invitations/{uuid.uuid4()}")
-    ).assert_error_shape(
-        403, expected_code="API_KEY_SCOPE_DENIED", enveloped=False, check_both_error_and_code=False
-    )
-
-    for role_client in (ctx.member_client, ctx.viewer_client):
-        if role_client is not None:
-            role_client.post(
-                role_client.runtime_path("/people/invitations"),
-                json_body={"emails": [f"{unique_name('rc')}@example.com"], "role": "member"},
-            ).assert_error_shape(
-                403,
-                expected_code="PERMISSION_DENIED",
-                enveloped=False,
-                check_both_error_and_code=False,
-            )
-
-
-@test(
-    id="F10-T2-05",
-    tier=2,
-    feature="F10",
-    description="People invitations are strictly tenant-isolated",
-)
-def test_f10_t2_05_people_tenant_isolation(ctx: TestContext) -> None:
-    email = f"{unique_name('inv-iso')}@example.com"
-    inv_id = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [email], "role": "member"},
-    ).json_body["invitations"][0]["id"]
-    _add_invite_cleanup(ctx, inv_id)
-
-    other_people = ctx.other_tenant_client.get(
-        ctx.other_tenant_client.runtime_path("/people")
-    ).assert_status(200).json_body
-    assert all(i["id"] != inv_id for i in other_people["invitations"])
-
-    ctx.other_tenant_client.delete(
-        ctx.other_tenant_client.runtime_path(f"/people/invitations/{inv_id}")
-    ).assert_error_shape(
-        404, expected_code="not_found", enveloped=False, check_both_error_and_code=True
-    )
-
-    other_ws = ctx.other_tenant_client.get(
-        ctx.other_tenant_client.runtime_path("/workspace")
-    ).assert_envelope_ok(200)
-    ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={
-            "emails": [f"{unique_name('xsp')}@example.com"],
-            "role": "member",
-            "spaceId": other_ws["topSpaceId"],
-        },
-    ).assert_error_shape(
-        404, expected_code="not_found", enveloped=False, check_both_error_and_code=True
-    )
 
 
 # ============================================================================
@@ -1013,13 +747,12 @@ def test_f11_t1_01_get_onboarding_setup(ctx: TestContext) -> None:
     assert other_data["page"] == 1
     assert other_data["areas"] == []
     assert other_data["somethingElse"] == ""
-    assert other_data["invitations"] == []
     assert other_data["finished"] is False
 
     prim_resp = ctx.client.get(ctx.client.onboarding_path("/setup", tenant_prefix=False))
     prim_data = prim_resp.assert_envelope_ok(200)
     prim_resp.assert_live_cursor()
-    for key in ("page", "areas", "somethingElse", "company", "structure", "invitations", "finished"):
+    for key in ("page", "areas", "somethingElse", "company", "structure", "finished"):
         assert key in prim_data
 
 
@@ -1027,7 +760,7 @@ def test_f11_t1_01_get_onboarding_setup(ctx: TestContext) -> None:
     id="F11-T1-02",
     tier=1,
     feature="F11",
-    description="PATCH /api/onboarding/setup updates wizard fields, staged invitations, and syncs company to workspace/topSpace",
+    description="PATCH /api/onboarding/setup updates wizard fields and syncs company to workspace/topSpace",
 )
 def test_f11_t1_02_patch_onboarding_setup(ctx: TestContext) -> None:
     snapshot_and_restore_workspace(ctx)
@@ -1040,14 +773,12 @@ def test_f11_t1_02_patch_onboarding_setup(ctx: TestContext) -> None:
                 "page": orig_setup.get("page", 1),
                 "areas": orig_setup.get("areas", []),
                 "somethingElse": orig_setup.get("somethingElse", ""),
-                "invitations": orig_setup.get("invitations", []),
             },
         ).assert_status(200)
 
     ctx.add_cleanup(_restore_setup)
 
     company_name = unique_name("OnbCo")
-    staged_email = f"{unique_name('staged')}@example.com"
     patch_resp = ctx.client.patch(
         ctx.client.onboarding_path("/setup"),
         json_body={
@@ -1055,7 +786,6 @@ def test_f11_t1_02_patch_onboarding_setup(ctx: TestContext) -> None:
             "areas": ["orders", "approvals"],
             "somethingElse": "ERP",
             "structure": "team_region",
-            "invitations": [{"email": staged_email, "role": "member", "spaceId": None}],
             "company": {"name": company_name, "description": "OnbDesc"},
         },
     )
@@ -1065,7 +795,6 @@ def test_f11_t1_02_patch_onboarding_setup(ctx: TestContext) -> None:
     assert updated["areas"] == ["orders", "approvals"]
     assert updated["somethingElse"] == "ERP"
     assert updated["company"]["name"] == company_name
-    assert len(updated["invitations"]) == 1
 
     ws = ctx.client.get(ctx.client.runtime_path("/workspace")).assert_envelope_ok(200)
     assert ws["name"] == company_name
@@ -1078,35 +807,13 @@ def test_f11_t1_02_patch_onboarding_setup(ctx: TestContext) -> None:
     id="F11-T1-03",
     tier=1,
     feature="F11",
-    description="POST /api/onboarding/setup/finish dispatches staged invitations and marks finished=True",
+    description="POST /api/onboarding/setup/finish marks finished=True",
 )
 def test_f11_t1_03_finish_onboarding_setup(ctx: TestContext) -> None:
-    email = f"{unique_name('fin-inv')}@example.com"
-
-    def _cleanup_dispatched() -> None:
-        people = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-        for inv in people.get("invitations", []):
-            if inv.get("email") == email.lower():
-                ctx.client.delete(
-                    ctx.client.runtime_path(f"/people/invitations/{inv['id']}")
-                ).assert_status((200, 204, 404))
-
-    ctx.add_cleanup(_cleanup_dispatched)
-
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={"invitations": [{"email": email, "role": "member", "spaceId": None}]},
-    ).assert_envelope_ok(200)
-
     fin_resp = ctx.client.post(ctx.client.onboarding_path("/setup/finish"), json_body={})
     fin = fin_resp.assert_envelope_ok(200)
     fin_resp.assert_live_cursor()
     assert fin["finished"] is True
-    assert fin["invited"] >= 1
-    assert fin["invitations"] == []
-
-    people = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-    assert any(inv["email"] == email.lower() for inv in people["invitations"])
 
 
 @test(
@@ -1287,7 +994,7 @@ def test_f11_t2_02_organisation_validation_422(ctx: TestContext) -> None:
     id="F11-T2-03",
     tier=2,
     feature="F11",
-    description="PATCH /api/onboarding/setup validates company.name and staged invitations",
+    description="PATCH /api/onboarding/setup validates company.name",
 )
 def test_f11_t2_03_patch_setup_validation(ctx: TestContext) -> None:
     for bad_name in ("", "x" * 61):
@@ -1298,86 +1005,16 @@ def test_f11_t2_03_patch_setup_validation(ctx: TestContext) -> None:
             422, expected_code="invalid_name", enveloped=True, check_both_error_and_code=True
         )
 
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={"invitations": [{"email": "bad-email", "role": "member", "spaceId": None}]},
-    ).assert_error_shape(
-        422, expected_code="invalid_email", enveloped=True, check_both_error_and_code=True
-    )
-
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={
-            "invitations": [
-                {"email": "Dup@Example.com", "role": "member", "spaceId": None},
-                {"email": "dup@example.com", "role": "member", "spaceId": None},
-            ]
-        },
-    ).assert_error_shape(
-        422, expected_code="duplicate_email", enveloped=True, check_both_error_and_code=True
-    )
-
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={"invitations": [{"email": "a@example.com", "role": "bogus", "spaceId": None}]},
-    ).assert_error_shape(
-        422, expected_code="invalid_role", enveloped=True, check_both_error_and_code=True
-    )
-
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={
-            "invitations": [
-                {"email": "a@example.com", "role": "member", "spaceId": "sp_missing_f11"}
-            ]
-        },
-    ).assert_error_shape(
-        404, expected_code="not_found", enveloped=True, check_both_error_and_code=True
-    )
-
 
 @test(
     id="F11-T2-04",
     tier=2,
     feature="F11",
-    description="POST /onboarding/setup/finish handles partial skips and structures/{clean,unknown}/suggestion return 404",
+    description="POST /onboarding/setup/finish is repeatable and structures/{clean,unknown}/suggestion return 404",
 )
-def test_f11_t2_04_finish_partial_skips_and_structure_404(ctx: TestContext) -> None:
-    existing_email = f"{unique_name('pre-inv')}@example.com"
-    new_email = f"{unique_name('new-inv')}@example.com"
-
-    pre_inv_id = ctx.client.post(
-        ctx.client.runtime_path("/people/invitations"),
-        json_body={"emails": [existing_email], "role": "member"},
-    ).json_body["invitations"][0]["id"]
-
-    def _cleanup() -> None:
-        ctx.client.delete(
-            ctx.client.runtime_path(f"/people/invitations/{pre_inv_id}")
-        ).assert_status((200, 204, 404))
-        people = ctx.client.get(ctx.client.runtime_path("/people")).assert_status(200).json_body
-        for inv in people.get("invitations", []):
-            if inv.get("email") in (existing_email.lower(), new_email.lower()):
-                ctx.client.delete(
-                    ctx.client.runtime_path(f"/people/invitations/{inv['id']}")
-                ).assert_status((200, 204, 404))
-
-    ctx.add_cleanup(_cleanup)
-
-    ctx.client.patch(
-        ctx.client.onboarding_path("/setup"),
-        json_body={
-            "invitations": [
-                {"email": new_email, "role": "member", "spaceId": None},
-                {"email": existing_email, "role": "member", "spaceId": None},
-            ]
-        },
-    ).assert_envelope_ok(200)
-
+def test_f11_t2_04_finish_and_structure_404(ctx: TestContext) -> None:
     fin = ctx.client.post(ctx.client.onboarding_path("/setup/finish"), json_body={}).assert_envelope_ok(200)
     assert fin["finished"] is True
-    assert fin["invited"] == 1
-    assert len(fin["skipped"]) >= 1
 
     for struct_name in ("clean", "unknown_structure_f11"):
         ctx.client.get(

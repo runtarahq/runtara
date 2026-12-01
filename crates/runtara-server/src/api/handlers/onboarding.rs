@@ -83,7 +83,6 @@ pub async fn patch_setup(
     path = "/api/onboarding/setup/finish",
     responses(
         (status = 200, description = "Onboarding setup finished", body = ApiResponse<SetupState>),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     ),
     tag = "onboarding-controller",
@@ -92,14 +91,10 @@ pub async fn patch_setup(
 pub async fn finish_setup(
     OrgId(tenant_id): OrgId,
     Extension(auth): Extension<AuthContext>,
-    policy: Option<Extension<MembershipPolicy>>,
     State(pool): State<PgPool>,
 ) -> Response {
     let service = OnboardingService::new(SpaceRepository::new(pool));
-    let policy = policy
-        .map(|Extension(p)| p)
-        .unwrap_or_else(crate::auth::membership_policy);
-    match service.finish_setup(&tenant_id, &auth, policy).await {
+    match service.finish_setup(&tenant_id, &auth).await {
         Ok(state) => (StatusCode::OK, Json(ApiResponse::success(state))).into_response(),
         Err(err) => err.into_response(),
     }

@@ -1025,7 +1025,6 @@ def test_f04_t2_06_core_paths_registered(ctx: TestContext) -> None:
         "/api/runtime/spaces/{param}/overview",
         "/api/runtime/spaces/{param}/groups",
         "/api/runtime/people",
-        "/api/runtime/people/invitations",
         "/api/runtime/operations/requests/{param}",
         "/api/runtime/triggers/{param}/sample",
         "/api/runtime/workflows/instances/{param}/retry",

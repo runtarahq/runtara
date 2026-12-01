@@ -310,10 +310,7 @@ mod tests {
             )
             .route("/api/live/clients/c1/topics", put(|| async { "ok" }))
             .route("/api/onboarding/organisation", post(|| async { "ok" }))
-            .route(
-                "/api/runtime/people/invitations/inv_1",
-                delete(|| async { "ok" }),
-            )
+            .route("/api/runtime/spaces/sp_1", delete(|| async { "ok" }))
             .layer(from_fn_with_state(
                 bus.clone(),
                 live_cursor_middleware_with_bus,
@@ -357,7 +354,7 @@ mod tests {
         for (method, uri) in [
             (Method::PUT, "/api/live/clients/c1/topics"),
             (Method::POST, "/api/onboarding/organisation"),
-            (Method::DELETE, "/api/runtime/people/invitations/inv_1"),
+            (Method::DELETE, "/api/runtime/spaces/sp_1"),
         ] {
             let res = runtara_store_postgres::tenant_scope::scoped(
                 "acme",
