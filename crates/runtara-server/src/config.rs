@@ -52,11 +52,6 @@ pub struct Config {
     /// The most database pools one tenant's connections may hold open at once
     /// (`OBJECT_MODEL_TENANT_POOL_MAX`).
     pub object_model_tenant_pool_max: usize,
-    /// Whether the contract version 1 `member:{uid}` record still answers for
-    /// the primary tenant (`RUNTARA_AUTH_LEGACY_MEMBER_KEYS`, default true).
-    /// A Valkey shared by several processes must turn it off: that record
-    /// names no tenant, so it would answer for every process's primary.
-    pub legacy_member_keys: bool,
     /// Whether this process shares its Valkey with other tenants' processes,
     /// each confined by Valkey access rules to its own tenants' keys
     /// (`RUNTARA_VALKEY_TENANT_SCOPED`, default false). It then keeps every
@@ -198,7 +193,6 @@ impl Config {
         };
         let object_model_tenant_pool_max: usize =
             parse_usize_or("OBJECT_MODEL_TENANT_POOL_MAX", 16)?;
-        let legacy_member_keys = parse_bool_or("RUNTARA_AUTH_LEGACY_MEMBER_KEYS", true)?;
         let valkey_tenant_scoped = parse_bool_or("RUNTARA_VALKEY_TENANT_SCOPED", false)?;
         let oauth_tenantless_callback = parse_bool_or("RUNTARA_OAUTH_TENANTLESS_CALLBACK", true)?;
         let oauth_browser_binding = parse_bool_or("RUNTARA_OAUTH_BROWSER_BINDING", true)?;
@@ -351,7 +345,6 @@ impl Config {
             max_retry_delay_ms,
             database_connection_guard,
             object_model_tenant_pool_max,
-            legacy_member_keys,
             valkey_tenant_scoped,
             oauth_tenantless_callback,
             oauth_browser_binding,
@@ -819,12 +812,6 @@ pub fn max_retry_delay_ms() -> u64 {
 /// metadata addresses.
 pub fn database_connection_guard() -> bool {
     get().database_connection_guard
-}
-
-/// Whether the version 1 `member:{uid}` record answers for the primary tenant.
-/// True before config is initialised (unit tests).
-pub fn legacy_member_keys() -> bool {
-    try_get().is_none_or(|config| config.legacy_member_keys && !config.valkey_tenant_scoped)
 }
 
 /// Whether every Valkey key this process uses stays under a served tenant

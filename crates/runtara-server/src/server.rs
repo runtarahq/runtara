@@ -1015,14 +1015,12 @@ async fn me_handler(
     }))
 }
 
-/// The tenants this process serves that the caller may act in, with their role in each.
-///
-/// A JWT under membership enforcement is listed in every served tenant whose
-/// `{tenant}:member:{sub}` names it and whose denylist does not revoke the token; the SPA
-/// uses this to pick and switch tenants. Every other credential (an API key, the
-/// self-hosted modes, membership off) is bound to the one tenant it authenticated for.
+/// The tenants the caller may act in, with their name and role in each: their memberships,
+/// read by the engine. The console picks and switches tenants by this. Without an identity
+/// provider a caller has one tenant, the one it authenticated for.
 async fn my_tenants_handler(
     auth_state: crate::auth::AuthState,
+    engine: Arc<dyn crate::engine::Engine>,
     auth: crate::auth::AuthContext,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -1031,42 +1029,41 @@ async fn my_tenants_handler(
         && auth_state.provider.kind() == crate::auth::AuthProviderKind::Oidc;
     if !by_membership {
         return Json(serde_json::json!({
-            "tenants": [{ "id": auth.org_id, "role": auth.role.map(|r| r.as_str()) }],
+            "tenants": [{ "id": auth.org_id, "name": null, "role": auth.role.map(|r| r.as_str()) }],
         }))
         .into_response();
     }
-    let Some(manager) = auth_state.valkey.as_ref() else {
-        return (
+    let unavailable = || {
+        (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": "Membership unavailable" })),
         )
-            .into_response();
+            .into_response()
     };
-
-    let mut tenants = Vec::new();
-    for tenant in config::served_tenants() {
-        let lookup = async {
-            if let Some(jti) = auth.jti.as_deref()
-                && crate::valkey::auth::token_is_revoked(manager, tenant, jti).await?
-            {
-                return Ok(None);
-            }
-            crate::valkey::auth::get_member_role(manager, tenant, &auth.user_id).await
+    let mut tenants = match engine.my_tenants(auth).await {
+        Ok(tenants) => tenants,
+        Err(error) => {
+            tracing::warn!(%error, "listing the caller's tenants failed");
+            return unavailable();
+        }
+    };
+    // Where a provisioning plane says which tenants are ready, only those are offered.
+    if config::tenant_status_required() {
+        let Some(manager) = auth_state.valkey.as_ref() else {
+            return unavailable();
         };
-        match lookup.await {
-            Ok(Some(role)) => {
-                tenants.push(serde_json::json!({ "id": tenant, "role": role.as_str() }));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(tenant_id = %tenant, %error, "membership lookup failed");
-                return (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({ "error": "Membership unavailable" })),
-                )
-                    .into_response();
+        let mut ready = Vec::with_capacity(tenants.len());
+        for tenant in tenants {
+            match crate::valkey::auth::tenant_is_ready(manager, &tenant.id).await {
+                Ok(true) => ready.push(tenant),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(tenant_id = %tenant.id, %error, "tenant status lookup failed");
+                    return unavailable();
+                }
             }
         }
+        tenants = ready;
     }
     Json(serde_json::json!({ "tenants": tenants })).into_response()
 }
@@ -1927,8 +1924,9 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/me/tenants",
             get({
                 let auth_state = auth_state.clone();
+                let engine = engine_api.clone();
                 move |axum::Extension(auth): axum::Extension<crate::auth::AuthContext>| {
-                    my_tenants_handler(auth_state.clone(), auth)
+                    my_tenants_handler(auth_state.clone(), engine.clone(), auth)
                 }
             }),
         )

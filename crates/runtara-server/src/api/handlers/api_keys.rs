@@ -379,7 +379,6 @@ pub async fn revoke_api_key(
     OrgId(tenant_id): OrgId,
     CallerId(user_id): CallerId,
     State(pool): State<PgPool>,
-    State(valkey): State<Option<redis::aio::ConnectionManager>>,
     State(events): State<ProductEventSink>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
@@ -404,18 +403,7 @@ pub async fn revoke_api_key(
 
     match revoked {
         Ok(None) => revoke_api_key_not_found(),
-        Ok(Some((jti, expires_at))) => {
-            // Propagate the revocation to the tenant's Valkey denylist so it takes effect
-            // immediately across the contract. The DB `is_revoked` flag is the authoritative
-            // block for `rt_*` keys, so a Valkey failure here is logged, not fatal.
-            if let (Some(jti), Some(manager)) = (jti.as_deref(), valkey.as_ref()) {
-                let ttl = expires_at.map(|exp| (exp - Utc::now()).num_seconds().max(0) as u64);
-                if let Err(e) =
-                    crate::valkey::auth::revoke_token(manager, &tenant_id, jti, ttl).await
-                {
-                    tracing::warn!(error = %e, "failed to write token revocation to Valkey");
-                }
-            }
+        Ok(Some(_)) => {
             crate::audit::emit(
                 &pool,
                 &tenant_id,
@@ -470,7 +458,6 @@ pub async fn revoke_user_keys(
     OrgId(tenant_id): OrgId,
     CallerId(caller_id): CallerId,
     State(pool): State<PgPool>,
-    State(valkey): State<Option<redis::aio::ConnectionManager>>,
     Extension(ctx): Extension<AuthContext>,
     Path(user_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
@@ -485,7 +472,7 @@ pub async fn revoke_user_keys(
         );
     }
 
-    match revoke_user_keys_before(&pool, valkey.as_ref(), &tenant_id, &user_id, None).await {
+    match revoke_keys_of(&pool, &tenant_id, &user_id).await {
         Ok(count) => {
             crate::audit::emit(
                 &pool,
@@ -504,52 +491,25 @@ pub async fn revoke_user_keys(
     }
 }
 
-/// Terminally revoke every not-yet-revoked API key a user issued in `tenant_id` — flipping
-/// `is_revoked` and writing each key's `jti` to the Valkey denylist.
-///
-/// `before` optionally bounds the set to keys created at or before that instant: the
-/// member-removed stream consumer passes the removal timestamp (so a fast remove → re-add → new
-/// key does NOT catch the new key — only keys that existed at removal are revoked), while the
-/// admin endpoint passes `None` (every current key). Idempotent and terminal: reprocessing
-/// revokes the same closed set — a no-op the second time — and nothing is ever un-revoked. A
-/// Valkey denylist failure is logged, not fatal: the DB `is_revoked` flag is the authoritative
-/// block (mirrors `revoke_api_key`). Shared by [`revoke_user_keys`] and the control-event consumer.
-pub(crate) async fn revoke_user_keys_before(
+/// Terminally revoke every not-yet-revoked API key a user issued in `tenant_id`. Idempotent:
+/// nothing is ever un-revoked. Shared by [`revoke_user_keys`] and the removal of a member.
+pub(crate) async fn revoke_keys_of(
     pool: &PgPool,
-    valkey: Option<&redis::aio::ConnectionManager>,
     tenant_id: &str,
     user_id: &str,
-    before: Option<DateTime<Utc>>,
 ) -> Result<usize, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (Option<String>, Option<DateTime<Utc>>)>(
+    let revoked = sqlx::query(
         r#"
         UPDATE public.api_keys
         SET is_revoked = TRUE
-        WHERE org_id = $1 AND issuing_user_id = $2
-          AND ($3::timestamptz IS NULL OR created_at <= $3)
-          AND is_revoked = FALSE
-        RETURNING jti, expires_at
+        WHERE org_id = $1 AND issuing_user_id = $2 AND is_revoked = FALSE
         "#,
     )
     .bind(tenant_id)
     .bind(user_id)
-    .bind(before)
-    .fetch_all(pool)
+    .execute(pool)
     .await?;
-    let count = rows.len();
-    if let Some(manager) = valkey {
-        for (jti, expires_at) in rows {
-            if let Some(jti) = jti.as_deref() {
-                let ttl = expires_at.map(|exp| (exp - Utc::now()).num_seconds().max(0) as u64);
-                if let Err(e) =
-                    crate::valkey::auth::revoke_token(manager, tenant_id, jti, ttl).await
-                {
-                    tracing::warn!(error = %e, "failed to write token revocation to Valkey");
-                }
-            }
-        }
-    }
-    Ok(count)
+    Ok(revoked.rows_affected() as usize)
 }
 
 /// Validate an API key by hash. Returns the ApiKey if valid.
@@ -798,7 +758,6 @@ mod tests {
             OrgId("org-1".to_string()),
             CallerId("user-1".to_string()),
             State(pool.clone()),
-            State(None),
             State(events),
             Extension(test_auth_ctx(Some(Role::Owner))),
             Source(crate::product_events::EventSource::Api),
@@ -815,7 +774,6 @@ mod tests {
             OrgId("org-1".to_string()),
             CallerId("user-1".to_string()),
             State(pool),
-            State(None),
             Extension(test_auth_ctx(Some(Role::Viewer))),
             Path("user-2".to_string()),
         )

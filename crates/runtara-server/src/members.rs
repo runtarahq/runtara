@@ -32,3 +32,38 @@ pub async fn role_of(
         .await?;
     Ok(role.as_deref().and_then(Role::from_wire))
 }
+
+/// A tenant the caller belongs to, as the tenant picker shows it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MyTenant {
+    pub id: String,
+    pub name: Option<String>,
+    pub role: Role,
+}
+
+/// Every tenant `user_id` is a member of, with their role and the tenant's
+/// name. The one read across tenants, for the caller's own subject: it runs
+/// in the platform's scope, so only the engine asks it.
+pub async fn tenants_of(pool: &PgPool, user_id: &str) -> Result<Vec<MyTenant>, sqlx::Error> {
+    let user_id = user_id.to_owned();
+    let pool = pool.clone();
+    let rows: Vec<(String, String, Option<String>)> =
+        runtara_store_postgres::tenant_scope::system(async move {
+            sqlx::query_as(
+                "SELECT m.org_id, m.role, w.name FROM workspace_members m \
+                 LEFT JOIN workspaces w ON w.org_id = m.org_id \
+                 WHERE m.user_id = $1 AND m.removed_at IS NULL \
+                 ORDER BY COALESCE(w.name, m.org_id), m.org_id",
+            )
+            .bind(&user_id)
+            .fetch_all(&pool)
+            .await
+        })
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, role, name)| {
+            Role::from_wire(&role).map(|role| MyTenant { id, name, role })
+        })
+        .collect())
+}

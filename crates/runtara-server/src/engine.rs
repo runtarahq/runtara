@@ -543,6 +543,13 @@ pub trait Engine: Send + Sync {
         key_hash: &str,
     ) -> Result<crate::api::handlers::api_keys::ApiKey, String>;
 
+    /// The tenants `auth`, the caller, is a member of: the one read of the
+    /// members across tenants, for the caller's own subject.
+    async fn my_tenants(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<Vec<crate::members::MyTenant>, String>;
+
     /// What the conversation token whose hash is `token_hash` grants,
     /// whichever tenant's it is, if it has not expired. Looked for across
     /// tenants, as an API key is.
@@ -1853,6 +1860,15 @@ impl Engine for LocalEngine {
             crate::api::handlers::api_keys::validate_api_key_by_hash(&self.pool, key_hash),
         )
         .await
+    }
+
+    async fn my_tenants(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<Vec<crate::members::MyTenant>, String> {
+        crate::members::tenants_of(&self.pool, &auth.user_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn conversation_token_by_hash(

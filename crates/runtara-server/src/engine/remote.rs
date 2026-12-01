@@ -1427,6 +1427,13 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn my_tenants(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<Vec<crate::members::MyTenant>, String> {
+        self.ask(wire::MyTenants { auth }).await
+    }
+
     async fn conversation_token_by_hash(
         &self,
         token_hash: &str,
@@ -2371,7 +2378,7 @@ mod tests {
             .collect();
         // What the engine says of itself, whose a key is and what a
         // conversation token grants are no tenant's; agents are listed to
-        // every caller.
+        // every caller; a caller's own tenants are theirs to see.
         assert_eq!(
             open,
             [
@@ -2383,6 +2390,7 @@ mod tests {
                 "AgentNamed",
                 "ComponentsStatusOf",
                 "ApiKeyByHash",
+                "MyTenants",
                 "ConversationTokenByHash",
                 "RecordPendingTriggerSample"
             ]

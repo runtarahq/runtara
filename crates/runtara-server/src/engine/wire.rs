@@ -858,6 +858,12 @@ operations! {
     needs [],
     |engine, op| for None => engine.api_key_by_hash(&op.key_hash).await;
 
+    // The tenants the caller belongs to. Asked as of the tenant the request
+    // resolved to, with no membership there required: it is the caller's own.
+    MyTenants { auth: AuthContext } -> Result<Vec<crate::members::MyTenant>, String>,
+    needs [],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.my_tenants(op.auth).await;
+
     ConversationTokenByHash { token_hash: String }
         -> Result<crate::api::services::conversation_tokens::TokenGrant, String>,
     needs [],
