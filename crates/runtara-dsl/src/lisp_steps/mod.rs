@@ -14,6 +14,8 @@
 //! Nothing is copied and nothing is checked here: an option that is missing
 //! is `None`, and one that is written wrongly is whatever was written.
 
+pub mod model;
+
 use runtara_lisp::Spanned;
 use runtara_lisp::ast::{EffectCallExpr, Expr};
 
