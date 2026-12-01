@@ -78,6 +78,11 @@ path = "tests/members.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
+name = "api_keys"
+path = "tests/api_keys.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
 name = "workspace_spaces_onboarding"
 path = "tests/workspace_spaces_onboarding.rs"
 required-features = ["db-integration-tests"]

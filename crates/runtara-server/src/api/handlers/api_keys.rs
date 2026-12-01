@@ -95,6 +95,19 @@ fn org_id_embeddable(org_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// What a key's list shows of it: its real leading characters. A structured key
+/// (`rt_<org_id>_<random>`) shows its tenant and the start of its random part, which is what
+/// tells a tenant's keys apart; a legacy key its first twelve characters.
+fn display_prefix(key: &str) -> String {
+    match parse_org_segment(key) {
+        Some(org) => {
+            let lead = "rt_".len() + org.len() + 1 + 9;
+            key[..lead.min(key.len())].to_string()
+        }
+        None => key[..12.min(key.len())].to_string(),
+    }
+}
+
 /// Recover the embedded org id from a structured API key (SYN-524).
 ///
 /// New-format keys are `rt_<org_id>_<random>` where `<random>` is strictly
@@ -236,6 +249,44 @@ pub async fn create_api_key(
         }
     }
 
+    // A caller tells their keys apart by name: one of their live keys has it already.
+    let name = request.name.trim();
+    if name.is_empty() {
+        return api_key_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_name",
+            "Give the key a name.",
+        );
+    }
+    match sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM public.api_keys \
+         WHERE org_id = $1 AND issuing_user_id = $2 AND is_revoked = false \
+           AND (expires_at IS NULL OR expires_at > now()) \
+           AND lower(btrim(name)) = lower($3))",
+    )
+    .bind(&tenant_id)
+    .bind(&user_id)
+    .bind(name)
+    .fetch_one(&pool)
+    .await
+    {
+        Ok(false) => {}
+        Ok(true) => {
+            return api_key_error(
+                StatusCode::CONFLICT,
+                "name_taken",
+                format!("You already have an active key named \"{name}\". Pick another name."),
+            );
+        }
+        Err(e) => {
+            return api_key_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("Failed to check API key names: {e}"),
+            );
+        }
+    }
+
     // The key inherits the creating user's identity: `issuing_user_id` drives the Valkey
     // role lookup at validation time, and `jti` is its revocation-denylist key. `created_by`
     // moves off the legacy hard-coded "jwt-user" to the real caller.
@@ -258,15 +309,7 @@ pub async fn create_api_key(
         // keep the legacy opaque shape.
         format!("rt_{random_hex}")
     };
-    // Display prefix (VARCHAR(12) column). For structured keys the first 12
-    // chars would be `rt_` + org id — identical for every key of the tenant —
-    // so show the start of the random segment instead, which is what actually
-    // disambiguates keys in a list. Legacy-format keys keep the old behavior.
-    let key_prefix = if parse_org_segment(&plaintext_key).is_some() {
-        format!("rt_{}", &random_hex[..9])
-    } else {
-        plaintext_key[..12].to_string()
-    };
+    let key_prefix = display_prefix(&plaintext_key);
     let key_hash = sha256_hex(&plaintext_key);
 
     match sqlx::query_as::<_, ApiKey>(
@@ -277,7 +320,7 @@ pub async fn create_api_key(
         "#,
     )
     .bind(&tenant_id)
-    .bind(&request.name)
+    .bind(name)
     .bind(key_prefix)
     .bind(&key_hash)
     .bind(&created_by)
@@ -639,6 +682,15 @@ mod tests {
         assert!(!org_id_embeddable("org/slash"));
         assert!(!org_id_embeddable("org.dot"));
         assert!(!org_id_embeddable("orgé"));
+    }
+
+    #[test]
+    fn a_keys_listed_prefix_is_its_real_leading_characters() {
+        let key = format!("rt_acme_{}", "b66d4a4be".repeat(5));
+        assert_eq!(display_prefix(&key), "rt_acme_b66d4a4be");
+        assert!(key.starts_with(&display_prefix(&key)));
+        let legacy = format!("rt_{}", "0123456789abcdef".repeat(3));
+        assert_eq!(display_prefix(&legacy), "rt_012345678");
     }
 
     #[test]
