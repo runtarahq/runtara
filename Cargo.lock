@@ -6262,7 +6262,6 @@ dependencies = [
 name = "runtara-workflow-stdlib"
 version = "12.0.0"
 dependencies = [
- "minijinja",
  "runtara-agent-suspension",
  "runtara-dsl",
  "serde",

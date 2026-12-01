@@ -49,7 +49,6 @@ pub use serde;
 pub use serde_json;
 
 // Template rendering for MappingValue::Template.
-pub mod template;
 
 // The manifest itself: parsing, the value store, and every guest
 // function exported over the WIT interface.

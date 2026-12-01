@@ -20,7 +20,6 @@ use crate::agent_input_validation::{
     AgentInputMissingReason, AgentInputValidationError, MissingAgentInput,
 };
 use crate::reference_path::{self, array_index, is_array_index_token};
-use crate::template::{CompiledTemplate, render_template};
 use runtara_dsl::condition_eval::{
     contains, is_empty, is_truthy, length, ordering, value_in, values_equal,
 };
@@ -1747,8 +1746,10 @@ impl DirectJsonManifest {
             .and_then(Value::as_object)
             .map(|obj| obj.keys().cloned().collect())
             .unwrap_or_default();
-        let warning = eval_wait_action_warning(action, &context, &source)?;
-        let assignee = eval_wait_action_assignee(action, &source)?;
+        // A wait written in Runtara Lisp names a key, a correlation and a
+        // context. A warning, an assignee and a message were a graph's.
+        let warning = Value::Null;
+        let assignee = Value::Null;
         let on_timeout = match action
             .and_then(|a| a.get("onTimeout"))
             .and_then(Value::as_str)
@@ -1768,7 +1769,7 @@ impl DirectJsonManifest {
             },
             None => Value::Null,
         };
-        let message = eval_wait_message(step, action, &source)?;
+        let message = Value::Null;
 
         let mut event = Map::new();
         event.insert(
@@ -6804,254 +6805,6 @@ fn wait_action_mapping(
     apply_input_mapping(mapping, source)
 }
 
-fn eval_wait_action_warning(
-    action: Option<&Map<String, Value>>,
-    context: &Value,
-    source: &Value,
-) -> Result<Value, String> {
-    let Some(warning) = action.and_then(|action| action.get("warning")) else {
-        return Ok(Value::Null);
-    };
-    if warning.is_null() {
-        return Ok(Value::Null);
-    }
-    if let Some(obj) = warning.as_object() {
-        if obj.contains_key("valueType") {
-            let evaluated = apply_mapping_value(warning, source)?;
-            return Ok(match evaluated {
-                Value::String(text) if !text.trim().is_empty() => Value::String(text),
-                Value::Number(num) => Value::String(num.to_string()),
-                Value::Bool(true) => Value::String("true".to_string()),
-                _ => Value::Null,
-            });
-        }
-        if let (Some(fact), Some(op), Some(text)) = (
-            obj.get("fact").and_then(Value::as_str),
-            obj.get("op").and_then(Value::as_str),
-            obj.get("text").and_then(Value::as_str),
-        ) {
-            if text.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            let fact_value = context
-                .get(fact)
-                .or_else(|| resolve_dotted_value(context, fact));
-            let target = obj.get("value");
-            if eval_warning_rule(fact_value, op, target) {
-                return Ok(Value::String(text.to_string()));
-            }
-            return Ok(Value::Null);
-        }
-    }
-    if let Some(text) = warning.as_str()
-        && !text.trim().is_empty()
-    {
-        return Ok(Value::String(text.to_string()));
-    }
-    Ok(Value::Null)
-}
-
-fn resolve_dotted_value<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
-    let mut current = root;
-    for segment in path.split('.') {
-        current = current.get(segment)?;
-    }
-    Some(current)
-}
-
-fn value_as_f64(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(num) => num.as_f64().filter(|n| n.is_finite()),
-        Value::String(text) => {
-            let trimmed = text.trim();
-            if let Ok(parsed) = trimmed.parse::<f64>() {
-                return parsed.is_finite().then_some(parsed);
-            }
-            let cleaned: String = trimmed
-                .chars()
-                .filter(|c| !matches!(c, '$' | '€' | '£' | ','))
-                .collect();
-            let cleaned = cleaned.trim();
-            if cleaned.is_empty() {
-                None
-            } else {
-                cleaned.parse::<f64>().ok().filter(|n| n.is_finite())
-            }
-        }
-        _ => None,
-    }
-}
-
-fn eval_warning_rule(fact_value: Option<&Value>, op: &str, target: Option<&Value>) -> bool {
-    let op_lower = op.to_ascii_lowercase();
-    match op_lower.as_str() {
-        "exists" | "is_defined" => fact_value.is_some_and(|value| {
-            !value.is_null() && value.as_str().is_none_or(|s| !s.trim().is_empty())
-        }),
-        "is_empty" => fact_value.is_none_or(is_empty),
-        "is_not_empty" => fact_value.is_some_and(|value| !is_empty(value)),
-        "gt" | "gte" | "lt" | "lte" => {
-            let Some(left) = fact_value.and_then(value_as_f64) else {
-                return false;
-            };
-            let Some(right) = target.and_then(value_as_f64) else {
-                return false;
-            };
-            match op_lower.as_str() {
-                "gt" => left > right,
-                "gte" => left >= right,
-                "lt" => left < right,
-                "lte" => left <= right,
-                _ => false,
-            }
-        }
-        "eq" | "neq" | "ne" => {
-            let matched = match (fact_value, target) {
-                (Some(left), Some(right)) => match (value_as_f64(left), value_as_f64(right)) {
-                    (Some(l), Some(r)) => (l - r).abs() < f64::EPSILON,
-                    _ => values_equal(left, right),
-                },
-                (None, None) | (Some(Value::Null), None) | (None, Some(Value::Null)) => true,
-                _ => false,
-            };
-            if op_lower == "eq" { matched } else { !matched }
-        }
-        "contains" => {
-            let (Some(left), Some(right)) = (fact_value, target) else {
-                return false;
-            };
-            match (left, right) {
-                (Value::String(hay), Value::String(needle)) => {
-                    !needle.is_empty() && hay.to_lowercase().contains(&needle.to_lowercase())
-                }
-                (Value::Array(items), Value::String(needle)) => {
-                    !needle.is_empty()
-                        && items.iter().any(|item| match item {
-                            Value::String(s) => s.eq_ignore_ascii_case(needle),
-                            other => values_equal(other, right),
-                        })
-                }
-                _ => contains(left, right),
-            }
-        }
-        _ => false,
-    }
-}
-
-fn eval_wait_action_assignee(
-    action: Option<&Map<String, Value>>,
-    source: &Value,
-) -> Result<Value, String> {
-    let Some(assignee) = action
-        .and_then(|action| action.get("assignee"))
-        .and_then(Value::as_object)
-    else {
-        return Ok(Value::Null);
-    };
-
-    let kind = assignee
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("person");
-
-    if let Some(id_mapping) = assignee.get("id") {
-        let evaluated = if id_mapping.get("valueType").is_some() {
-            apply_mapping_value(id_mapping, source)?
-        } else {
-            id_mapping.clone()
-        };
-        let id = match evaluated {
-            Value::String(text) if !text.trim().is_empty() => text.trim().to_string(),
-            Value::Number(num) => num.to_string(),
-            _ => return Ok(Value::Null),
-        };
-        return Ok(if kind == "team" {
-            serde_json::json!({ "kind": "team", "teamId": id })
-        } else {
-            serde_json::json!({ "kind": "person", "personId": id })
-        });
-    }
-
-    match kind {
-        "team" => {
-            let Some(team_id) = assignee
-                .get("teamId")
-                .or_else(|| assignee.get("team_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-            else {
-                return Ok(Value::Null);
-            };
-            let mut out = Map::new();
-            out.insert("kind".to_string(), Value::String("team".to_string()));
-            out.insert("teamId".to_string(), Value::String(team_id.to_string()));
-            if let Some(team_name) = assignee
-                .get("teamName")
-                .or_else(|| assignee.get("team_name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                out.insert("teamName".to_string(), Value::String(team_name.to_string()));
-            }
-            Ok(Value::Object(out))
-        }
-        _ => {
-            let Some(person_id) = assignee
-                .get("personId")
-                .or_else(|| assignee.get("person_id"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|id| !id.is_empty())
-            else {
-                return Ok(Value::Null);
-            };
-            let mut out = Map::new();
-            out.insert("kind".to_string(), Value::String("person".to_string()));
-            out.insert("personId".to_string(), Value::String(person_id.to_string()));
-            if let Some(name) = assignee
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                out.insert("name".to_string(), Value::String(name.to_string()));
-            }
-            Ok(Value::Object(out))
-        }
-    }
-}
-
-fn eval_wait_message(
-    step: &DirectJsonStep,
-    action: Option<&Map<String, Value>>,
-    source: &Value,
-) -> Result<Value, String> {
-    let Some(message) = step
-        .body
-        .get("message")
-        .or_else(|| action.and_then(|action| action.get("message")))
-    else {
-        return Ok(Value::Null);
-    };
-    if message.is_null() {
-        return Ok(Value::Null);
-    }
-    if message.get("valueType").is_some() {
-        let evaluated = apply_mapping_value(message, source)?;
-        return Ok(match evaluated {
-            Value::String(text) if !text.trim().is_empty() => Value::String(text),
-            Value::Number(num) => Value::String(num.to_string()),
-            _ => Value::Null,
-        });
-    }
-    Ok(match message.as_str() {
-        Some(text) if !text.trim().is_empty() => Value::String(text.to_string()),
-        _ => Value::Null,
-    })
-}
-
 fn wait_step_value(step: &DirectJsonStep, signal_id: &str, signal_payload: Value) -> Value {
     serde_json::json!({
         "stepId": step.id,
@@ -7307,22 +7060,6 @@ fn apply_mapping_value(value: &Value, source: &Value) -> Result<Value, String> {
         "reference" => apply_reference(map, source),
         "immediate" => Ok(map.get("value").cloned().unwrap_or(Value::Null)),
         "composite" => apply_composite(map.get("value").unwrap_or(&Value::Null), source),
-        "template" => {
-            let template = map
-                .get("value")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "template mapping value must be a string".to_string())?;
-            // minijinja cannot resolve `$wfref` interning handles: a template
-            // reaching into a large, interned scope value (e.g.
-            // `loop.outputs.next_page` once the accumulated outputs cross the
-            // intern threshold) would otherwise see the bare handle object and
-            // raise "undefined value". References go through `lookup_source_path`,
-            // which derefs handles as it traverses; rendering a template is the
-            // same kind of boundary, so hand minijinja a fully materialized,
-            // handle-free view of the source. `materialize` is a no-op when
-            // nothing was interned.
-            render_template(template, &plain(materialize(source.clone()))).map(Value::String)
-        }
         "expr" => {
             let expr_val = map
                 .get("expr")
@@ -8051,12 +7788,6 @@ enum CompiledMapping {
     Reference(CompiledReference),
     Immediate(Value),
     Composite(Box<CompiledComposite>),
-    /// Template lexed and parsed once at compile time, then rendered per
-    /// evaluation with no re-parse (see `CompiledTemplate`). Boxed because a
-    /// `CompiledTemplate` owns a minijinja `Environment` (~200 bytes); boxing
-    /// keeps `CompiledMapping` (held in every `Vec<CompiledMapping>` and
-    /// condition node) small for the common non-template variants.
-    Template(Box<CompiledTemplate>),
     /// Pure expression IR deserialized once at manifest init and evaluated
     /// directly via `runtara_dsl::pure_expr::eval_pure_ir`.
     Expr(Box<PureExprIr>),
@@ -8222,15 +7953,6 @@ fn compile_mapping(value: &Value) -> CompiledMapping {
         },
         "immediate" => CompiledMapping::Immediate(map.get("value").cloned().unwrap_or(Value::Null)),
         "composite" => compile_composite(map.get("value").unwrap_or(&Value::Null)),
-        "template" => match map.get("value").and_then(Value::as_str) {
-            // Parse once here; a syntax error is deferred as an `Error` node
-            // carrying the same message the interpreter raises at eval time.
-            Some(template) => match CompiledTemplate::parse(template) {
-                Ok(compiled) => CompiledMapping::Template(Box::new(compiled)),
-                Err(err) => CompiledMapping::Error(err),
-            },
-            None => CompiledMapping::Error("template mapping value must be a string".to_string()),
-        },
         "expr" => match map.get("expr") {
             Some(expr_val) => match serde_json::from_value::<PureExprIr>(expr_val.clone()) {
                 Ok(ir) => CompiledMapping::Expr(Box::new(ir)),
@@ -8378,15 +8100,6 @@ impl CompiledMapping {
             CompiledMapping::Reference(reference) => reference.resolve(source).map(for_reader),
             CompiledMapping::Immediate(value) => Ok(value.clone()),
             CompiledMapping::Composite(composite) => composite.eval(source),
-            CompiledMapping::Template(template) => {
-                // Reuse the pre-parsed template; only `materialize` + render run
-                // per evaluation. `materialize` hands minijinja a handle-free
-                // view of the source (see the interpreter arm in
-                // `apply_mapping_value` for why).
-                template
-                    .render(&plain(materialize(source.clone())))
-                    .map(Value::String)
-            }
             CompiledMapping::Expr(ir) => eval_pure_expr_ir(ir, source),
             CompiledMapping::Error(message) => Err(message.clone()),
         }
@@ -8958,62 +8671,6 @@ mod tests {
             compile_mapping(&reference).eval(&source).unwrap(),
             json!("c"),
             "compiled reference must resolve -1 to the last element"
-        );
-    }
-
-    /// A `template` mapping is parsed once by `compile_mapping` and rendered per
-    /// eval with no re-parse. It must match the interpreter (`apply_mapping_value`)
-    /// and stay correct across repeated evals with different sources — the
-    /// Split/While/Filter per-element shape the compiled node exists to serve.
-    #[test]
-    fn template_mapping_compiled_once_matches_interpreter() {
-        reset_value_store();
-        let mapping = json!({
-            "valueType": "template",
-            "value": "Hi {{ data.name | upper }}",
-        });
-        // Compiled once, reused for every element below.
-        let compiled = compile_mapping(&mapping);
-
-        for name in ["ada", "grace"] {
-            let source = json!({ "data": { "name": name } });
-            let expected = json!(format!("Hi {}", name.to_uppercase()));
-            // Interpreter path.
-            assert_eq!(
-                apply_mapping_value(&mapping, &source).unwrap(),
-                expected,
-                "interpreter template render mismatch"
-            );
-            // Compiled path, reusing the pre-parsed template.
-            assert_eq!(
-                compiled.eval(&source).unwrap(),
-                expected,
-                "compiled template render mismatch"
-            );
-        }
-    }
-
-    /// A malformed template keeps compilation infallible: `compile_mapping`
-    /// produces an `Error` node, and eval re-raises the exact `Template parse
-    /// error` message the interpreter raises at eval time.
-    #[test]
-    fn template_mapping_parse_error_deferred_to_error_node() {
-        reset_value_store();
-        let mapping = json!({
-            "valueType": "template",
-            "value": "{{ unclosed",
-        });
-        let source = json!({});
-
-        let interpreter_err = apply_mapping_value(&mapping, &source).unwrap_err();
-        let compiled_err = compile_mapping(&mapping).eval(&source).unwrap_err();
-        assert!(
-            interpreter_err.contains("Template parse error"),
-            "{interpreter_err}"
-        );
-        assert_eq!(
-            compiled_err, interpreter_err,
-            "compiled path must re-raise the identical parse-error message"
         );
     }
 
@@ -10097,63 +9754,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_mapping_handles_defaults_templates_and_composites() {
-        let manifest = DirectJsonManifest::parse(&manifest(json!({
-            "fallback": {
-                "valueType": "reference",
-                "value": "data.missing",
-                "type": "string",
-                "default": 42
-            },
-            "nullFallback": {
-                "valueType": "reference",
-                "value": "data.nullish",
-                "default": "defaulted"
-            },
-            "message": {
-                "valueType": "template",
-                "value": "hello {{ data.name }}"
-            },
-            "nested": {
-                "valueType": "composite",
-                "value": {
-                    "first": { "valueType": "reference", "value": "steps.prev.outputs.first" },
-                    "items": {
-                        "valueType": "composite",
-                        "value": [
-                            { "valueType": "reference", "value": "workflow.inputs.data.name" },
-                            { "valueType": "immediate", "value": true }
-                        ]
-                    }
-                }
-            }
-        })))
-        .expect("manifest");
-        let source = build_source(
-            br#"{"name":"Ada","nullish":null}"#,
-            b"{}",
-            br#"{"prev":{"outputs":{"first":"alpha"}}}"#,
-        )
-        .expect("source");
-
-        let output = manifest.apply_mapping(0, &source).expect("mapping output");
-        let output: Value = serde_json::from_slice(&output).expect("output json");
-
-        assert_eq!(
-            output,
-            json!({
-                "fallback": "42",
-                "nullFallback": "defaulted",
-                "message": "hello Ada",
-                "nested": {
-                    "first": "alpha",
-                    "items": ["Ada", true]
-                }
-            })
-        );
-    }
-
-    #[test]
     fn resolve_connection_id_prefers_ref_then_literal_then_none() {
         // Three agents: one bound via a resolvable `connection_ref` to a
         // caller-supplied `connection` input, one with a literal id, one with
@@ -10211,80 +9811,6 @@ mod tests {
                 .expect("resolve absent")
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn template_resolves_through_interned_loop_outputs() {
-        // Regression (interning stage 1, 8.0.19): a While iteration's accumulated
-        // `loop.outputs` grows past the 16 KiB intern threshold, so build_source
-        // carries `variables._loop` — and thus `source.loop` — as a `$wfref`
-        // handle. References see through handles (lookup_source_path), but a
-        // template reading *into* the handle (`loop.outputs.next_page`) saw the
-        // bare handle object instead of the value: `loop.outputs` resolved to
-        // undefined and minijinja raised "undefined value" on iteration 1+.
-        reset_value_store();
-        let big_pages = json!(vec![json!({ "sku": "S" }); 4000]); // > 16 KiB
-        let loop_ctx = json!({
-            "index": 1,
-            "outputs": { "next_page": 2, "pages": big_pages }
-        });
-        let variables = serde_json::to_vec(&json!({ "_loop": loop_ctx })).unwrap();
-        let source = build_source(b"{}", &variables, b"{}").expect("source");
-
-        // Precondition: the large loop context is carried as a handle.
-        let parsed: Value = serde_json::from_slice(&source).unwrap();
-        assert!(
-            wfref_id(&parsed["loop"]).is_some(),
-            "precondition: large loop context should be interned to a handle"
-        );
-
-        let manifest = DirectJsonManifest::parse(&manifest(json!({
-            "page": {
-                "valueType": "template",
-                "value": "{% if loop.outputs.next_page %}{{ loop.outputs.next_page }}{% else %}1{% endif %}"
-            }
-        })))
-        .expect("manifest");
-
-        let output = manifest
-            .apply_mapping(0, &source)
-            .expect("template must render through the interned loop context");
-        let output: Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(output["page"], json!("2"));
-    }
-
-    #[test]
-    fn template_resolves_nested_access_into_interned_scope_value() {
-        // The same handle-opacity affects any template that reaches *into* a
-        // large top-level scope entry (`data.*`, `variables.*`, `steps.*`), not
-        // just `loop.outputs`. Here `data.big` is interned to a handle.
-        reset_value_store();
-        let big = json!({
-            "marker": "found",
-            "rows": vec!["x".repeat(100); 500] // > 16 KiB
-        });
-        let data = serde_json::to_vec(&json!({ "big": big })).unwrap();
-        let source = build_source(&data, b"{}", b"{}").expect("source");
-
-        let parsed: Value = serde_json::from_slice(&source).unwrap();
-        assert!(
-            wfref_id(&parsed["data"]["big"]).is_some(),
-            "precondition: large data entry should be interned to a handle"
-        );
-
-        let manifest = DirectJsonManifest::parse(&manifest(json!({
-            "msg": {
-                "valueType": "template",
-                "value": "{{ data.big.marker }}"
-            }
-        })))
-        .expect("manifest");
-
-        let output = manifest
-            .apply_mapping(0, &source)
-            .expect("template must render through the interned data entry");
-        let output: Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(output["msg"], json!("found"));
     }
 
     #[test]
@@ -12492,187 +12018,6 @@ mod tests {
         assert_eq!(
             event["response_schema"]["approved"]["type"],
             json!("boolean")
-        );
-    }
-
-    #[test]
-    fn wait_event_evaluates_warning_assignee_and_timeout_metadata() {
-        let manifest = DirectJsonManifest::parse(&wait_manifest(json!({
-            "id": "wait",
-            "stepType": "WaitForSignal",
-            "name": "Review Invoice",
-            "timeoutMs": { "valueType": "immediate", "value": 3600000 },
-            "responseSchema": {
-                "decision": { "type": "string", "required": true, "enum": ["approve", "reject"] }
-            },
-            "action": {
-                "key": "invoice_approval",
-                "correlation": {
-                    "invoice_id": { "valueType": "reference", "value": "data.invoice_id" }
-                },
-                "context": {
-                    "amount": { "valueType": "reference", "value": "data.amount" },
-                    "vendor": { "valueType": "reference", "value": "data.vendor" }
-                },
-                "warning": {
-                    "fact": "amount",
-                    "op": "gt",
-                    "value": 5000,
-                    "text": "High-value invoice over $5,000"
-                },
-                "assignee": {
-                    "kind": "person",
-                    "id": { "valueType": "reference", "value": "data.reviewer_id" }
-                },
-                "onTimeout": "remind"
-            }
-        })))
-        .expect("manifest");
-        let source = build_source(
-            br#"{"invoice_id":"inv-1","amount":7500,"vendor":"Acme","reviewer_id":"usr-9"}"#,
-            b"{}",
-            b"{}",
-        )
-        .expect("source");
-
-        let event = manifest
-            .wait_event("wait", "inst-1/root/wait", &source)
-            .expect("wait event");
-        let event: Value = serde_json::from_slice(&event).expect("event json");
-
-        assert_eq!(event["warning"], json!("High-value invoice over $5,000"));
-        assert_eq!(
-            event["assignee"],
-            json!({ "kind": "person", "personId": "usr-9" })
-        );
-        assert_eq!(event["on_timeout"], json!("remind"));
-        assert_eq!(event["timeout_ms"], json!(3600000));
-        assert!(event["context_order"].is_array());
-
-        // Dynamic mapping warning + static team assignee + rule non-match case
-        let manifest_mapping = DirectJsonManifest::parse(&wait_manifest(json!({
-            "id": "wait",
-            "stepType": "WaitForSignal",
-            "name": "Review Invoice",
-            "action": {
-                "key": "invoice_approval",
-                "context": {
-                    "amount": { "valueType": "reference", "value": "data.amount" }
-                },
-                "warning": {
-                    "valueType": "template",
-                    "value": "Vendor {{data.vendor}} requires review"
-                },
-                "assignee": {
-                    "kind": "team",
-                    "teamId": "space-finance",
-                    "teamName": "Finance"
-                }
-            }
-        })))
-        .expect("manifest_mapping");
-        let event_mapping = manifest_mapping
-            .wait_event("wait", "inst-1/root/wait", &source)
-            .expect("wait event mapping");
-        let event_mapping: Value = serde_json::from_slice(&event_mapping).expect("event json");
-
-        assert_eq!(
-            event_mapping["warning"],
-            json!("Vendor Acme requires review")
-        );
-        assert_eq!(
-            event_mapping["assignee"],
-            json!({ "kind": "team", "teamId": "space-finance", "teamName": "Finance" })
-        );
-        assert_eq!(event_mapping["on_timeout"], json!("fail"));
-    }
-
-    #[test]
-    fn wait_event_warning_rule_parity_for_currency_exists_and_contains() {
-        let eval_rule_event = |rule: Value, data: &str| -> Value {
-            let manifest = DirectJsonManifest::parse(&wait_manifest(json!({
-                "id": "wait",
-                "stepType": "WaitForSignal",
-                "name": "Review Invoice",
-                "action": {
-                    "key": "invoice_approval",
-                    "context": {
-                        "amount": { "valueType": "reference", "value": "data.amount" },
-                        "vendor": { "valueType": "reference", "value": "data.vendor" },
-                        "notes": { "valueType": "reference", "value": "data.notes" }
-                    },
-                    "warning": rule
-                }
-            })))
-            .expect("manifest");
-            let source = build_source(data.as_bytes(), b"{}", b"{}").expect("source");
-            let bytes = manifest
-                .wait_event("wait", "inst-1/root/wait", &source)
-                .expect("wait_event");
-            let event: Value = serde_json::from_slice(&bytes).expect("event json");
-            event["warning"].clone()
-        };
-
-        // Currency-prefixed & comma-grouped strings parse numerically
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "amount", "op": "gt", "value": 1000, "text": "Over limit" }),
-                r#"{"amount":"$7,500","vendor":"Acme Corp","notes":""}"#,
-            ),
-            json!("Over limit")
-        );
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "amount", "op": "gte", "value": 1200.5, "text": "Euro threshold" }),
-                r#"{"amount":"€1,200.50","vendor":"Acme Corp","notes":""}"#,
-            ),
-            json!("Euro threshold")
-        );
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "amount", "op": "lt", "value": 100, "text": "Under 100 GBP" }),
-                r#"{"amount":"£99","vendor":"Acme Corp","notes":""}"#,
-            ),
-            json!("Under 100 GBP")
-        );
-
-        // `exists` ignores empty and whitespace-only strings
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "notes", "op": "exists", "text": "Has notes" }),
-                r#"{"amount":"$10","vendor":"Acme Corp","notes":""}"#,
-            ),
-            Value::Null
-        );
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "notes", "op": "exists", "text": "Has notes" }),
-                r#"{"amount":"$10","vendor":"Acme Corp","notes":"   "}"#,
-            ),
-            Value::Null
-        );
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "notes", "op": "exists", "text": "Has notes" }),
-                r#"{"amount":"$10","vendor":"Acme Corp","notes":"Rush"}"#,
-            ),
-            json!("Has notes")
-        );
-
-        // `contains` is case-insensitive and ignores empty needle
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "vendor", "op": "contains", "value": "acme", "text": "Acme vendor" }),
-                r#"{"amount":"$10","vendor":"Acme Corp","notes":""}"#,
-            ),
-            json!("Acme vendor")
-        );
-        assert_eq!(
-            eval_rule_event(
-                json!({ "fact": "vendor", "op": "contains", "value": "", "text": "Empty needle" }),
-                r#"{"amount":"$10","vendor":"Acme Corp","notes":""}"#,
-            ),
-            Value::Null
         );
     }
 
