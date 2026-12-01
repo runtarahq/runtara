@@ -1198,7 +1198,10 @@ impl HttpConnectionExtractor for XeroOAuthExtractor {
 /// account in particular.
 ///
 /// FreshBooks issues a new refresh token with every access token and keeps
-/// one alive per user and app, so the refresh token rotates.
+/// one alive per user and app, so the refresh token rotates, and authorizing
+/// a second connection with the same login and app ends the first one's
+/// authorization: a connection per business takes a FreshBooks app per
+/// business.
 #[derive(Debug, Deserialize, ConnectionParams)]
 #[connection(
     integration_id = "freshbooks_oauth",
@@ -1242,7 +1245,10 @@ pub struct FreshBooksOAuthParams {
         display_name = "Account ID",
         description = "Leave empty if your FreshBooks login belongs to one business: it is set \
                        after authorization. If it belongs to several, authorizing lists their \
-                       account IDs; enter the one this connection is for and authorize again.",
+                       account IDs; enter the one this connection is for and authorize again. \
+                       FreshBooks keeps one authorization per login and app, so a connection \
+                       for another business needs another FreshBooks app: authorizing it with \
+                       this one ends this connection's authorization.",
         requires_reauthorization,
         trim
     )]
@@ -3562,6 +3568,21 @@ mod form_condition_tests {
                 .behavior
                 .clearable
         );
+    }
+
+    #[test]
+    fn freshbooks_default_scopes_are_written_alike() {
+        // The descriptor's, the form's and serde's defaults are three copies:
+        // the attributes take literals only.
+        let meta = &__CONNECTION_META_FreshBooksOAuthParams;
+        let scopes = meta
+            .fields
+            .iter()
+            .find(|field| field.name == "scopes")
+            .unwrap();
+        let descriptor = meta.oauth_config.unwrap().default_scopes;
+        assert_eq!(scopes.default_value, Some(descriptor));
+        assert_eq!(default_freshbooks_scopes(), descriptor);
     }
 
     #[test]

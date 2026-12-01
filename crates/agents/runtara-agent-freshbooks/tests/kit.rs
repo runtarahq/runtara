@@ -208,3 +208,49 @@ fn freshbooks_errors_are_read_from_its_envelope_only() {
     assert_eq!(errors[0].field, None);
     assert_eq!(errors[0].to_string(), "Gone. (errno 1012)");
 }
+
+#[test]
+fn a_connection_without_an_account_sends_nothing_and_says_so() {
+    // The host's proxy refuses a connection with no base URL: no account.
+    let body = r#"{"error":"CONNECTION_BASE_URL_REQUIRED","message":"Connection 'c' has no base URL","connection_id":"c"}"#;
+    for method in ["POST", "GET"] {
+        let err = decode::<Value>(method, response(502, body, &[])).unwrap_err();
+        assert_eq!(err.code, "FRESHBOOKS_ACCOUNT_REQUIRED", "{method}");
+        assert_eq!(err.category, "permanent", "{method}");
+        assert!(err.message.contains("Nothing was sent"), "{}", err.message);
+    }
+}
+
+#[test]
+fn a_refused_authorization_sends_nothing() {
+    let permanent = r#"{"error":"Credential resolution failed","code":"CREDENTIAL_RESOLUTION_FAILED","permanent":true}"#;
+    let err = decode::<Value>("POST", response(401, permanent, &[])).unwrap_err();
+    assert_eq!(err.code, "FRESHBOOKS_UNAUTHORIZED");
+    assert!(
+        err.message.contains("authorize the connection again"),
+        "{}",
+        err.message
+    );
+    // No token could be had: nothing was sent, so a write is worth trying again.
+    let transient = r#"{"error":"Credential resolution failed","code":"CREDENTIAL_RESOLUTION_FAILED","permanent":false}"#;
+    let err = decode::<Value>("POST", response(502, transient, &[])).unwrap_err();
+    assert_eq!(err.code, "FRESHBOOKS_AUTH_UNAVAILABLE");
+    assert_eq!(err.category, "transient");
+}
+
+#[test]
+fn an_answer_too_large_to_hand_over_was_still_carried_out() {
+    let body = r#"{"error":"Upstream response exceeds byte limit","code":"RESPONSE_TOO_LARGE"}"#;
+    let err = decode::<Value>("POST", response(413, body, &[])).unwrap_err();
+    assert_eq!(err.code, "FRESHBOOKS_OUTCOME_UNKNOWN");
+    let err = decode::<Value>("GET", response(413, body, &[])).unwrap_err();
+    assert_eq!(err.code, "FRESHBOOKS_RESPONSE_TOO_LARGE");
+    assert!(err.message.contains("per_page"), "{}", err.message);
+}
+
+#[test]
+fn a_missing_connection_is_named() {
+    let body = r#"{"error":"Connection 'c' not found","code":"CONNECTION_NOT_FOUND"}"#;
+    let err = decode::<Value>("GET", response(404, body, &[])).unwrap_err();
+    assert_eq!(err.code, "FRESHBOOKS_MISSING_CONNECTION");
+}

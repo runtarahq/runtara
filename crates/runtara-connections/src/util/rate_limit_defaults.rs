@@ -137,8 +137,11 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
         }),
         // FreshBooks publishes no numbers, but answers its limits in
         // `x-ratelimit-*` headers: 600 reads and 250 writes a minute, counted
-        // apart. The limiter counts both together, so 4 req/s with a burst of
-        // 8 keeps a minute of writes (at most 248) under 250; a 429 is retried.
+        // apart, most likely per login or app rather than per connection.
+        // This limiter counts one connection's reads and writes together:
+        // 4 req/s with a burst of 8 lets one connection make at most 248 a
+        // minute, under the write limit. Connections that share a login can
+        // go over it together; FreshBooks' 429s are retried.
         "freshbooks_oauth" => Some(RateLimitConfigDto {
             requests_per_second: 4,
             burst_size: 8,
@@ -393,10 +396,11 @@ mod tests {
     }
 
     #[test]
-    fn test_freshbooks_defaults_stay_under_the_write_limit() {
+    fn test_freshbooks_defaults_keep_one_connection_under_the_write_limit() {
         let config = get_default_rate_limit_config("freshbooks_oauth").unwrap();
-        // At most burst + rate × 60 requests in any minute; FreshBooks allows
-        // 250 writes a minute (and 600 reads), and the limiter counts both.
+        // At most burst + rate × 60 requests in any minute from one
+        // connection; FreshBooks allows 250 writes a minute (and 600 reads),
+        // and the limiter counts both.
         assert!(config.burst_size + config.requests_per_second * 60 <= 250);
         assert!(config.retry_on_limit);
     }

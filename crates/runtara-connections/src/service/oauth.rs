@@ -1168,13 +1168,23 @@ const FRESHBOOKS_ME_URL: &str = "https://api.freshbooks.com/auth/api/v1/users/me
 /// accounting API names the business's account in its paths. The identity
 /// API lists the login's businesses; the connection takes the account it
 /// names, or else the only one there is.
+///
+/// FreshBooks keeps one authorization per login and app: the code exchange
+/// has already ended any earlier one, so a connection whose lookup fails
+/// here no longer works with its earlier tokens either. Every failure says
+/// so, and that it takes authorizing again.
 async fn add_freshbooks_account(
     lookup: &AccountLookup<'_>,
     granted: &mut serde_json::Map<String, Value>,
     params: &Value,
 ) -> Result<(), OAuthError> {
-    let unresolved =
-        |cause: String| OAuthError::AccountUnresolved(format!("FreshBooks business: {cause}"));
+    let unresolved = |cause: String| {
+        OAuthError::AccountUnresolved(format!(
+            "FreshBooks business: {cause}. FreshBooks keeps only the latest authorization of a \
+             login and app, so an earlier one of this connection no longer works: authorize \
+             again once this is fixed"
+        ))
+    };
     let (status, body) = lookup
         .get(granted, params, FRESHBOOKS_ME_URL)
         .await
@@ -1193,8 +1203,7 @@ async fn add_freshbooks_account(
         .as_str()
         .map(str::trim)
         .filter(|account| !account.is_empty());
-    let fields =
-        freshbooks_account_fields(&me, configured).map_err(OAuthError::AccountUnresolved)?;
+    let fields = freshbooks_account_fields(&me, configured).map_err(unresolved)?;
     granted.extend(fields);
     Ok(())
 }
@@ -1207,6 +1216,10 @@ async fn add_freshbooks_account(
 /// kept from an earlier authorization: it must be one of the login's, so a
 /// connection never moves to another business. Without one the connection
 /// takes the login's only business; a login with several must name one.
+///
+/// Only a business the login works in counts: a `client` membership is
+/// another business's, which bills the login and whose books it cannot
+/// reach. Each account counts once, however many memberships name it.
 fn freshbooks_account_fields(
     me: &Value,
     configured: Option<&str>,
@@ -1215,16 +1228,22 @@ fn freshbooks_account_fields(
     let memberships = me["response"]["business_memberships"]
         .as_array()
         .ok_or("FreshBooks named no businesses for this login")?;
-    let businesses: Vec<(&str, Option<&str>)> = memberships
-        .iter()
-        .filter_map(|membership| {
-            let business = &membership["business"];
-            let account = business["account_id"]
-                .as_str()
-                .filter(|account| is_freshbooks_account_id(account))?;
-            Some((account, business["name"].as_str()))
-        })
-        .collect();
+    let mut businesses: Vec<(&str, Option<&str>)> = Vec::new();
+    for membership in memberships {
+        if membership["role"].as_str() == Some("client") {
+            continue;
+        }
+        let business = &membership["business"];
+        let Some(account) = business["account_id"]
+            .as_str()
+            .filter(|account| is_freshbooks_account_id(account))
+        else {
+            continue;
+        };
+        if !businesses.iter().any(|(listed, _)| *listed == account) {
+            businesses.push((account, business["name"].as_str()));
+        }
+    }
     let listing = || {
         businesses
             .iter()
@@ -1254,8 +1273,8 @@ fn freshbooks_account_fields(
         (None, [only]) => *only,
         (None, []) => {
             return Err(
-                "this FreshBooks login belongs to no business with an account (a client's \
-                 login has none); authorize as the business's owner or a member of its team"
+                "this FreshBooks login belongs to no business it works in (it is only a \
+                 client of some); authorize as the business's owner or a member of its team"
                     .to_string(),
             );
         }
@@ -1263,7 +1282,8 @@ fn freshbooks_account_fields(
             return Err(format!(
                 "this FreshBooks login belongs to {} businesses: {}; enter the account ID of \
                  the one this connection is for in the connection's Account ID and authorize \
-                 again",
+                 again. A connection for another of them needs another FreshBooks app: \
+                 authorizing it with this app would end this connection's authorization",
                 several.len(),
                 listing()
             ));
@@ -1835,6 +1855,29 @@ mod tests {
     }
 
     #[test]
+    fn freshbooks_counts_the_businesses_a_login_works_in_once_each() {
+        // A client of another business is listed with that business's
+        // account; it is no business of the login's.
+        let me = json!({ "response": { "business_memberships": [
+            { "role": "client", "business": { "id": 5, "name": "Supplier", "account_id": "k9Pq2" } },
+            { "role": "owner", "business": { "id": 7, "name": "Mine", "account_id": "e6Wmk" } },
+            { "role": "business_manager", "business": { "id": 7, "name": "Mine", "account_id": "e6Wmk" } },
+        ] } });
+        let fields = freshbooks_account_fields(&me, None).unwrap();
+        assert_eq!(fields["account_id"], json!("e6Wmk"));
+        assert_eq!(fields["business_name"], json!("Mine"));
+        // Nor can a connection name a business the login is only a client of.
+        let err = freshbooks_account_fields(&me, Some("k9Pq2")).unwrap_err();
+        assert!(err.contains("Mine (e6Wmk)"), "{err}");
+        // A login that is only a client somewhere has no business of its own.
+        let client = json!({ "response": { "business_memberships": [
+            { "role": "client", "business": { "id": 5, "name": "Supplier", "account_id": "k9Pq2" } },
+        ] } });
+        let err = freshbooks_account_fields(&client, None).unwrap_err();
+        assert!(err.contains("no business it works in"), "{err}");
+    }
+
+    #[test]
     fn freshbooks_connection_with_several_businesses_needs_one_named() {
         let me = freshbooks_me(&[("zDmNq", Some("BillSpring")), ("e6Wmk", Some("Side Shop"))]);
         let err = freshbooks_account_fields(&me, None).unwrap_err();
@@ -1844,6 +1887,8 @@ mod tests {
             "{err}"
         );
         assert!(err.contains("Account ID"), "{err}");
+        // A connection per business takes an app per business.
+        assert!(err.contains("another FreshBooks app"), "{err}");
         let fields = freshbooks_account_fields(&me, Some("e6Wmk")).unwrap();
         assert_eq!(fields["account_id"], json!("e6Wmk"));
         assert_eq!(fields["business_name"], json!("Side Shop"));

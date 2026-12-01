@@ -491,8 +491,93 @@ pub fn freshbooks_errors(body: &Value) -> Vec<FreshBooksError> {
 /// 1011 (deleted, and so not to be used).
 const NOT_FOUND_ERRNOS: [i64; 2] = [1012, 1011];
 
+/// An error the host's proxy answered itself, which FreshBooks never saw (but
+/// for an answer too large to hand over): its code in `code`, or as `error`
+/// (`{"error": "CONNECTION_BASE_URL_REQUIRED", …}`). `None` for anything
+/// else, FreshBooks' own errors included.
+fn proxy_error(
+    response: &runtara_http::HttpResponse,
+    method: &str,
+    path: &str,
+    prefix: &str,
+) -> Option<AgentError> {
+    let body: Value = serde_json::from_slice(&response.body).ok()?;
+    if body.get("response").is_some() {
+        return None;
+    }
+    let code = body.get("code").and_then(Value::as_str).or_else(|| {
+        body.get("error")
+            .and_then(Value::as_str)
+            .filter(|code| code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'))
+    })?;
+    let status = response.status;
+    let message = format!("{prefix} HTTP {status} at {path}: {code}");
+    let err = match code {
+        // The connection has no business account (it was never authorized,
+        // or its account lookup failed), so it has nowhere to send to.
+        "CONNECTION_BASE_URL_REQUIRED"
+        | "CONNECTION_BASE_URL_INVALID"
+        | "CONNECTION_BASE_URL_NOT_HTTPS" => AgentError::permanent(
+            format!("{prefix}_ACCOUNT_REQUIRED"),
+            format!(
+                "{message}. Nothing was sent to FreshBooks: the connection has no business \
+                 account to send it to. Authorize the connection in the console (again, if it \
+                 was authorized before)"
+            ),
+        ),
+        // No access token, so nothing was sent: FreshBooks refused the
+        // connection's authorization (permanent), or could not be asked
+        // (worth trying again, a write too).
+        "CREDENTIAL_RESOLUTION_FAILED" => {
+            if body
+                .get("permanent")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+            {
+                AgentError::permanent(
+                    format!("{prefix}_UNAUTHORIZED"),
+                    format!(
+                        "{message}. FreshBooks no longer takes the connection's authorization \
+                         (it was revoked, or the login and app were authorized again for another \
+                         connection): authorize the connection again"
+                    ),
+                )
+            } else {
+                AgentError::transient(
+                    format!("{prefix}_AUTH_UNAVAILABLE"),
+                    format!(
+                        "{message}. No access token could be had, so nothing was sent to \
+                         FreshBooks"
+                    ),
+                )
+            }
+        }
+        "CONNECTION_NOT_FOUND" => AgentError::permanent(
+            format!("{prefix}_MISSING_CONNECTION"),
+            format!("{message}. The step's connection does not exist"),
+        ),
+        "PATH_OUTSIDE_BASE" | "INVALID_REQUEST_URL" => AgentError::permanent(
+            format!("{prefix}_INVALID_REQUEST"),
+            format!("{message}. Nothing was sent to FreshBooks"),
+        ),
+        // FreshBooks answered, so a write was carried out.
+        "RESPONSE_TOO_LARGE" if !is_read(method) => outcome_unknown(prefix, message),
+        "RESPONSE_TOO_LARGE" => AgentError::permanent(
+            format!("{prefix}_RESPONSE_TOO_LARGE"),
+            format!("{message}. Ask for less: a lower `per_page`"),
+        ),
+        _ => return None,
+    };
+    Some(
+        err.with_attr("status_code", status.to_string())
+            .with_attr("path", path),
+    )
+}
+
 /// Turns a response into the capability's output.
 ///
+/// - An error the host's proxy answered itself ([`proxy_error`]) is told
+///   apart from FreshBooks' first: mostly, nothing was sent to FreshBooks.
 /// - A non-2xx status is an error, its message FreshBooks' errors
 ///   ([`freshbooks_errors`]) when the body lists them:
 ///   - 404, or an unknown or deleted record's errno, is `<PREFIX>_NOT_FOUND`;
@@ -517,6 +602,11 @@ pub fn decode<T: DeserializeOwned>(
     prefix: &str,
 ) -> Result<T, AgentError> {
     let status = response.status;
+    if !(200..300).contains(&status)
+        && let Some(err) = proxy_error(response, method, path, prefix)
+    {
+        return Err(err);
+    }
     let parsed = serde_json::from_slice::<Value>(&response.body).ok();
     let errors = parsed.as_ref().map(freshbooks_errors).unwrap_or_default();
     if !(200..300).contains(&status) || !errors.is_empty() {
