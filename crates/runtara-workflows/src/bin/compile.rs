@@ -318,10 +318,10 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
     })?;
     let catalog = catalog_with_workflow_agents(catalog, &args.extra_components_dirs)?;
 
-    let root_wf = runtara_dsl::lisp::parse_workflow(&root_source)
+    let root_wf = runtara_lisp::parse_workflow(&root_source)
         .map_err(|d| format!("Workflow Lisp parse error: {d}"))?;
     let mut child_sources: HashMap<String, String> = HashMap::new();
-    let mut child_asts: HashMap<String, runtara_dsl::lisp::LispWorkflow> = HashMap::new();
+    let mut child_asts: HashMap<String, runtara_lisp::ast::LispWorkflow> = HashMap::new();
     for (id, path) in &args.children {
         let src = fs::read_to_string(path).map_err(|e| {
             format!(
@@ -329,7 +329,7 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
                 path.display()
             )
         })?;
-        let ast = runtara_dsl::lisp::parse_workflow(&src)
+        let ast = runtara_lisp::parse_workflow(&src)
             .map_err(|d| format!("Child workflow '{id}' Lisp parse error: {d}"))?;
         child_sources.insert(id.clone(), src);
         child_asts.insert(id.clone(), ast);

@@ -54,7 +54,7 @@ pub(crate) fn compile_lisp_published_agent_in_process(
     source_checksum: Option<String>,
     stdlib: DirectStdlibMode,
 ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
-    let root_wf = runtara_dsl::lisp::parse_workflow(&input.lisp_source).map_err(|d| {
+    let root_wf = runtara_lisp::parse_workflow(&input.lisp_source).map_err(|d| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("Lisp parse error: {d}"),
@@ -62,7 +62,7 @@ pub(crate) fn compile_lisp_published_agent_in_process(
     })?;
     let mut parsed_children = Vec::with_capacity(input.child_workflows.len());
     for child in &input.child_workflows {
-        let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+        let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!(

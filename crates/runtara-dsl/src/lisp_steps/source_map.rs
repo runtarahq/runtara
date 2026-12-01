@@ -1,0 +1,84 @@
+// Copyright (C) 2025 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Runtime step id → source position.
+//!
+//! Built from the flow projection, whose `runtime_step_id`s come from the
+//! same assignment the lowering uses, so the map cannot drift from the step
+//! ids a run reports.
+
+use std::collections::BTreeMap;
+
+use super::flow_projection::{FlowProjectionOptions, project_flow_graph_with_options};
+use runtara_lisp::ast::LispWorkflow;
+use runtara_lisp::span::SourceSpanView;
+
+/// Map every runtime step id of `wf` (parsed from `source`) to the span of
+/// the construct it runs, with 1-based start and end lines and columns.
+/// Alternate ids a construct may run under map to the same span.
+pub fn step_source_map(source: &str, wf: &LispWorkflow) -> BTreeMap<String, SourceSpanView> {
+    let view =
+        project_flow_graph_with_options(wf, Some(source), None, &FlowProjectionOptions::default());
+    let mut map = BTreeMap::new();
+    for node in view.nodes {
+        if node.span.start == node.span.end {
+            continue;
+        }
+        if let Some(id) = node.runtime_step_id {
+            map.entry(id).or_insert(node.span);
+        }
+        for id in node.alt_runtime_step_ids {
+            map.entry(id).or_insert(node.span);
+        }
+    }
+    map
+}
+
+/// The author's note (the comment above it) of every runtime step id of
+/// `wf` that has one.
+pub fn step_notes(source: &str, wf: &LispWorkflow) -> BTreeMap<String, String> {
+    let view =
+        project_flow_graph_with_options(wf, Some(source), None, &FlowProjectionOptions::default());
+    let mut map = BTreeMap::new();
+    for node in view.nodes {
+        let Some(note) = node.note else { continue };
+        if let Some(id) = node.runtime_step_id {
+            map.entry(id).or_insert_with(|| note.clone());
+        }
+        for id in node.alt_runtime_step_ids {
+            map.entry(id).or_insert_with(|| note.clone());
+        }
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtara_lisp_analysis::parse_workflow;
+
+    #[test]
+    fn steps_map_to_the_lines_of_their_bindings() {
+        let src = "(ns demo.map\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [a (wf/delay 10)\n        b (wf/delay 20)]\n    {:ok true}))\n";
+        let wf = parse_workflow(src).expect("parses");
+        let map = step_source_map(src, &wf);
+        assert!(!map.is_empty(), "{map:?}");
+        let lines: Vec<usize> = map.values().map(|s| s.start_line).collect();
+        assert!(lines.contains(&5), "{map:?}");
+        assert!(lines.contains(&6), "{map:?}");
+        for span in map.values() {
+            assert!(span.end_line >= span.start_line);
+        }
+    }
+
+    #[test]
+    fn a_step_s_note_is_the_comment_above_it() {
+        let src = "(ns demo.notes\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (let [;; Give the upstream a moment.\n        a (wf/delay 10)]\n    {:ok true}))\n";
+        let wf = parse_workflow(src).expect("parses");
+        let notes = step_notes(src, &wf);
+        assert_eq!(
+            notes.get("a").map(String::as_str),
+            Some("Give the upstream a moment."),
+            "{notes:?}"
+        );
+    }
+}

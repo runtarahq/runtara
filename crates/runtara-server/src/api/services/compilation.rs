@@ -1714,7 +1714,7 @@ impl CompilationService {
             let mut parsed_children = Vec::with_capacity(loaded_children.len());
             let mut req_children = Vec::with_capacity(loaded_children.len());
             for child in loaded_children {
-                let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+                let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
                     ServiceError::CompilationError(format!(
                         "Failed to parse child workflow '{}': {d}",
                         child.workflow_ref.workflow_id
@@ -1737,8 +1737,12 @@ impl CompilationService {
                     lisp_source: child.lisp_source,
                 });
             }
+            // The compiler reads the language's own tree.
+            let root_tree = runtara_lisp::parse_workflow(&src).map_err(|d| {
+                ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
+            })?;
             let safety = runtara_workflows::direct_wasm::analyze_lisp_workflow_agent_safety(
-                &root_wf,
+                &root_tree,
                 &parsed_children,
                 &std::collections::HashMap::new(),
                 agent_catalog.as_deref(),

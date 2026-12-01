@@ -1279,6 +1279,60 @@ pub fn read_fail<E: StepExpr>(argument: &Spanned<E>, at: Span) -> Result<ErrorEx
     Ok(error)
 }
 
+/// [`step_of_expr`], for an expression whose place in the source is not at
+/// hand: nothing is reported, so nothing needs one.
+pub fn step_of_node(expr: &Expr) -> Option<StepNode<Expr>> {
+    let nowhere = Span {
+        start: 0,
+        end: 0,
+        line: 0,
+        col: 0,
+    };
+    step_of_expr(&Spanned::new(expr.clone(), nowhere))
+}
+
+/// A wait's `:on-wait (fn [request] body)`, as it stands in the call: the
+/// name and the body are the tree's own, not copies. It is among the call's
+/// options, or among the keys of the one map the wait is written with.
+pub fn on_wait_of<E: StepExpr>(
+    call: &EffectCallExpr<E>,
+) -> Option<(&Spanned<String>, &Spanned<E>)> {
+    let among_options = call
+        .options
+        .iter()
+        .find(|(key, _)| key == "on-wait")
+        .map(|(_, value)| value);
+    let in_the_map = || {
+        let [map] = call.args.as_slice() else {
+            return None;
+        };
+        map.node
+            .as_map()?
+            .into_iter()
+            .find(|(key, _)| *key == "on-wait")
+            .map(|(_, value)| value)
+    };
+    match among_options.or_else(in_the_map)?.node.as_function()? {
+        ([request], body) => Some((request, body)),
+        _ => None,
+    }
+}
+
+/// The step a surface expression is, when it is one Runtara can read: a call,
+/// or `fail`. What cannot be read is no step here; a workflow's check says why.
+pub fn step_of_expr(expr: &Spanned<Expr>) -> Option<StepNode<Expr>> {
+    match &expr.node {
+        Expr::Call(call) => read_step(call, expr.span).ok(),
+        Expr::PureCall {
+            op: runtara_lisp::ast::PureOp::Fail,
+            args,
+        } if args.len() == 1 => read_fail(&args[0], expr.span)
+            .ok()
+            .map(|error| StepNode::Effect(Effect::Fail(error))),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

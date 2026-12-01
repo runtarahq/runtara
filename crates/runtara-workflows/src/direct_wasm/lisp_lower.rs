@@ -18,16 +18,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use runtara_dsl::agent_meta::{AgentCatalog, canonical_agent_id};
-use runtara_dsl::lisp::ast::{
-    JournalKind, LetBinding, LispAiTool, LispCompactionStrategy, ParallelBinding,
+use runtara_dsl::lisp_steps::WORKFLOW_NAMESPACE_PREFIX;
+use runtara_dsl::lisp_steps::kernel::{Await, Control, Effect, KExpr, Lit, expand, render};
+use runtara_dsl::lisp_steps::model::{
+    JournalKind, LispAiTool, LispChildVersion, LispCompactionStrategy, LispLogLevel,
 };
-use runtara_dsl::lisp::kernel::{Await, Control, Effect, KExpr, Lit, expand, render};
-use runtara_dsl::lisp::{
-    CtxParam, DataParam, LetPattern, LispChildVersion, LispLogLevel, LispSchemaField, LispWorkflow,
-    Parallelism, PathExpr, RequireKind,
-};
-use runtara_dsl::pure_expr::{PureExprIr, PureExprOp};
+use runtara_dsl::lisp_steps::settings::read_settings;
 use runtara_dsl::{ErrorCategory, ErrorSeverity};
+use runtara_lisp::ast::{
+    CtxParam, DataParam, LetBinding, LetPattern, LispSchemaField, LispWorkflow, ParallelBinding,
+    Parallelism, PathExpr,
+};
+use runtara_lisp::pure_expr::{PureExprIr, PureExprOp};
 use serde_json::{Map, Value, json};
 
 use crate::compile::TEMPLATE_MAJOR_VERSION;
@@ -101,6 +103,13 @@ pub struct DirectLispCompilationInput {
     pub agent_slug: Option<String>,
 }
 
+/// Runtara's settings of a workflow, or why its header cannot be read.
+fn settings_of(
+    wf: &LispWorkflow,
+) -> Result<runtara_dsl::lisp_steps::settings::WorkflowSettings, DirectCompileError> {
+    read_settings(wf).map_err(|refusal| DirectCompileError::Component(refusal.to_string()))
+}
+
 /// Lower a parsed [`LispWorkflow`] (and its preloaded child Lisp workflows) directly
 /// into [`DirectWorkflowManifest`] + [`DirectRunPlan`] + metadata reports.
 pub(super) fn lower_lisp_workflow(
@@ -119,7 +128,8 @@ pub(super) fn lower_lisp_workflow(
     let requires_agent_runtime =
         lisp_workflow_agent_requires_runtime(wf, child_workflows, agent_id_map, track_events);
 
-    let root_durable = wf.durable.unwrap_or(true);
+    let root_settings = settings_of(wf)?;
+    let root_durable = root_settings.durable.unwrap_or(true);
 
     // Lower root workflow + transitively any embedded child workflows.
     let mut lowered_children: Vec<DirectChildWorkflowGraphManifest> = Vec::new();
@@ -129,7 +139,7 @@ pub(super) fn lower_lisp_workflow(
     let (root_graph, mut root_plan) = lower_workflow_graph(
         wf,
         root_durable,
-        wf.rate_limit_budget_ms,
+        root_settings.rate_limit_budget_ms,
         agent_id_map,
         agent_catalog,
         child_workflows,
@@ -258,8 +268,9 @@ fn collect_required_children(
 ) -> Result<(), String> {
     let mut refs: Vec<(String, LispChildVersion)> = Vec::new();
     for req in &wf.requires {
-        if let RequireKind::Workflow { version } = req.kind {
-            refs.push((req.child_workflow_id().to_string(), version));
+        // A required workflow is a child whether or not it is called.
+        if let Some(child) = req.namespace.strip_prefix(WORKFLOW_NAMESPACE_PREFIX) {
+            refs.push((child.to_string(), LispChildVersion::Latest));
         }
     }
     collect_embed_refs_in_expr(&expand(&wf.body).node, &mut refs);
@@ -784,7 +795,10 @@ fn lower_workflow_graph(
         Value::Object(vars_obj),
         serialize_schema_map(&wf.inputs),
         serialize_schema_map(&wf.outputs),
-        (!wf.state.is_empty()).then(|| serialize_schema_map(&wf.state)),
+        {
+            let state = settings_of(wf)?.state;
+            (!state.is_empty()).then(|| serialize_schema_map(&state))
+        },
     );
 
     Ok((manifest, plan))
@@ -1025,7 +1039,7 @@ fn lower_let_chain(
     }) = rhs
     {
         let bind_step_id = b.unique_step_id(
-            runtara_dsl::lisp::kernel::try_value_name(&first.pattern, &error_var.node),
+            runtara_dsl::lisp_steps::kernel::try_value_name(&first.pattern, &error_var.node),
             "try_val",
         );
         b.reserve_bind_step(&bind_step_id);
@@ -1042,7 +1056,8 @@ fn lower_let_chain(
         };
         // A body that takes the binding's name (a wait's `:on-timeout`) is lowered first, so
         // the name is its own and not taken by the handler's binding.
-        let body_name = runtara_dsl::lisp::kernel::try_body_name(&first.pattern, &error_var.node);
+        let body_name =
+            runtara_dsl::lisp_steps::kernel::try_body_name(&first.pattern, &error_var.node);
         let early_try_plan = match body_name {
             Some(_) => Some(lower_expr_to_target(
                 b,
@@ -1432,14 +1447,14 @@ fn lower_parallel_block(
         if !br.value.node.is_effectful() {
             let ir = expr_to_pure_ir(&br.value.node, env, &HashSet::new())?;
             entries.insert(name, ir);
-        } else if let Some(step) = runtara_dsl::lisp::kernel::single_step_future(br) {
+        } else if let Some(step) = runtara_dsl::lisp_steps::kernel::single_step_future(br) {
             // A future that calls one step: the step is the branch, so the branch runs with
             // the others; its error is kept as the future's value by a route of its own.
             let failed = b.unique_step_id(None, "future_error");
             b.reserve_bind_step(&failed);
             let mut keep = BTreeMap::new();
             keep.insert(
-                runtara_dsl::lisp::kernel::FUTURE_ERROR_KEY.to_string(),
+                runtara_dsl::lisp_steps::kernel::FUTURE_ERROR_KEY.to_string(),
                 PureExprIr::Ref {
                     path: "steps.__error".to_string(),
                 },
@@ -1484,7 +1499,10 @@ fn lower_parallel_block(
             branch_plans.push(plan);
             entries.insert(name, captured);
         } else {
-            let bind_id = b.unique_step_id(runtara_dsl::lisp::kernel::branch_value_name(br), "par");
+            let bind_id = b.unique_step_id(
+                runtara_dsl::lisp_steps::kernel::branch_value_name(br),
+                "par",
+            );
             b.reserve_bind_step(&bind_id);
             let plan = lower_expr_to_target(
                 b,
@@ -1623,7 +1641,7 @@ fn lower_catch_route(
 fn lower_catch_route_with_cont(
     b: &mut GraphBuilder<'_>,
     error_var: &str,
-    handler: &runtara_dsl::lisp::Spanned<KExpr>,
+    handler: &runtara_lisp::Spanned<KExpr>,
     env: &LispLowerEnv,
     pattern: &LetPattern<KExpr>,
     rest_bindings: &[LetBinding<KExpr>],
@@ -1939,11 +1957,12 @@ where
                 )));
             }
             b.child_stack.push(child_input.workflow_id.clone());
-            let child_durable = child_input.workflow.durable.unwrap_or(true);
+            let child_settings = settings_of(&child_input.workflow)?;
+            let child_durable = child_settings.durable.unwrap_or(true);
             let (child_graph, child_plan) = lower_workflow_graph(
                 &child_input.workflow,
                 child_durable,
-                child_input.workflow.rate_limit_budget_ms,
+                child_settings.rate_limit_budget_ms,
                 b.agent_id_map,
                 b.agent_catalog,
                 b.child_workflows,
@@ -2548,7 +2567,7 @@ where
 
 fn lower_error_step(
     b: &mut GraphBuilder<'_>,
-    e: &runtara_dsl::lisp::ast::ErrorExpr<KExpr>,
+    e: &runtara_dsl::lisp_steps::model::ErrorExpr<KExpr>,
     binding_name: Option<&str>,
     env: &LispLowerEnv,
 ) -> Result<DirectRunPlan, DirectCompileError> {
@@ -2568,7 +2587,7 @@ fn lower_error_step(
     // `wf/fail` in it goes to the outer `wf/try`.
     // A future's error re-raised at its deref (`kernel::RETHROW_CODE`): the error map is the
     // one the future failed with.
-    let rethrown = if e.code == runtara_dsl::lisp::kernel::RETHROW_CODE {
+    let rethrown = if e.code == runtara_dsl::lisp_steps::kernel::RETHROW_CODE {
         let error = e.context.get("error").ok_or_else(|| {
             DirectCompileError::Component(
                 "a re-raised future error names the error it re-raises".to_string(),
@@ -2626,7 +2645,7 @@ fn lower_error_step(
 
 fn lower_ai_agent_step<F>(
     b: &mut GraphBuilder<'_>,
-    a: &runtara_dsl::lisp::ast::AiAgentExpr<KExpr>,
+    a: &runtara_dsl::lisp_steps::model::AiAgentExpr<KExpr>,
     binding_name: Option<&str>,
     env: &LispLowerEnv,
     cont: F,
@@ -2812,10 +2831,11 @@ where
                         LispChildVersion::Latest => "latest".to_string(),
                         LispChildVersion::Specific(v) => v.get().to_string(),
                     };
+                    let child_settings = settings_of(&child_input.workflow)?;
                     let (child_graph, child_plan) = lower_workflow_graph(
                         &child_input.workflow,
-                        child_input.workflow.durable.unwrap_or(true),
-                        child_input.workflow.rate_limit_budget_ms,
+                        child_settings.durable.unwrap_or(true),
+                        child_settings.rate_limit_budget_ms,
                         b.agent_id_map,
                         b.agent_catalog,
                         b.child_workflows,
@@ -3183,7 +3203,7 @@ fn pure_expr_condition_json(ir: &PureExprIr) -> Value {
 }
 
 fn lower_connection_expr(
-    conn: Option<&runtara_dsl::lisp::Spanned<KExpr>>,
+    conn: Option<&runtara_lisp::Spanned<KExpr>>,
     env: &LispLowerEnv,
 ) -> Result<(Option<String>, Option<Value>), DirectCompileError> {
     let Some(expr) = conn else {
@@ -3197,7 +3217,7 @@ fn lower_connection_expr(
 }
 
 fn lower_expr_map_to_json(
-    map: &BTreeMap<String, runtara_dsl::lisp::Spanned<KExpr>>,
+    map: &BTreeMap<String, runtara_lisp::Spanned<KExpr>>,
     env: &LispLowerEnv,
 ) -> Result<Value, DirectCompileError> {
     let mut out = Map::new();
@@ -3209,7 +3229,7 @@ fn lower_expr_map_to_json(
 }
 
 fn lower_wait_action_json(
-    act: &runtara_dsl::lisp::ast::LispWaitForSignalAction<KExpr>,
+    act: &runtara_dsl::lisp_steps::model::LispWaitForSignalAction<KExpr>,
     env: &LispLowerEnv,
 ) -> Result<Value, DirectCompileError> {
     let mut out = Map::new();
@@ -3315,10 +3335,13 @@ fn expr_to_pure_ir(
     locals: &HashSet<String>,
 ) -> Result<PureExprIr, DirectCompileError> {
     let resolve = |p: &PathExpr| resolve_free_path(p, env);
-    runtara_dsl::lisp::pure_ir::kernel_to_pure_ir(expr, &resolve, locals).map_err(effectful_in_pure)
+    runtara_dsl::lisp_steps::pure_ir::kernel_to_pure_ir(expr, &resolve, locals)
+        .map_err(effectful_in_pure)
 }
 
-fn effectful_in_pure(e: runtara_dsl::lisp::pure_ir::EffectfulInPureContext) -> DirectCompileError {
+fn effectful_in_pure(
+    e: runtara_dsl::lisp_steps::pure_ir::EffectfulInPureContext,
+) -> DirectCompileError {
     DirectCompileError::Component(format!(
         "effectful expression `{}` cannot appear inside a pure expression",
         e.form
@@ -3353,7 +3376,7 @@ fn resolve_free_path(p: &PathExpr, env: &LispLowerEnv) -> PureExprIr {
         }
         return PureExprIr::Ref { path: full };
     }
-    runtara_dsl::lisp::pure_ir::get_chain(base, &p.segments)
+    runtara_dsl::lisp_steps::pure_ir::get_chain(base, &p.segments)
 }
 
 // ============================================================================
@@ -3494,7 +3517,11 @@ pub fn analyze_lisp_workflow_features(
     wf: &LispWorkflow,
     agent_id_map: &HashMap<String, String>,
 ) -> WorkflowFeatureSummary {
-    let root_durable = wf.durable.unwrap_or(true);
+    // A setting that cannot be read is refused where the workflow is lowered.
+    let root_durable = read_settings(wf)
+        .ok()
+        .and_then(|settings| settings.durable)
+        .unwrap_or(true);
     let mut summary = WorkflowFeatureSummary {
         total_steps: 0,
         graph_count: 1,
@@ -4377,10 +4404,10 @@ fn patch_run_plan_state_modes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtara_dsl::lisp::{
-        FlowNodeKind, FlowProjectionOptions, format_workflow, parse_workflow,
-        project_flow_graph_with_options,
+    use runtara_dsl::lisp_steps::flow_projection::{
+        FlowNodeKind, FlowProjectionOptions, project_flow_graph_with_options,
     };
+    use runtara_lisp_analysis::{format_workflow, parse_workflow};
 
     fn lower_source(src: &str) -> DirectLispLowered {
         let wf = parse_workflow(src).unwrap_or_else(|d| panic!("{d}"));
@@ -4403,7 +4430,7 @@ mod tests {
         let lowered = lower_source(
             r#"(ns workflow.t (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
-  (wf/try (fn [] (http/http-request {:url "x"} {:id "call"}))
+  (try (fn [] (http/http-request {:url "x"} {:id "call"}))
           (fn [err] (cond (= (:code err) "X") (wf/log :info "x")))))"#,
         );
         let manifest = serde_json::to_string(&lowered.manifest).unwrap();
@@ -4411,12 +4438,12 @@ mod tests {
         let plan = format!("{:?}", lowered.run_plan);
         assert!(plan.contains("default_plan: Some"), "{plan}");
 
-        // `wf/fail` in the body is an Error step routed to the handler, as a failed
+        // `fail` in the body is an Error step routed to the handler, as a failed
         // agent is: no catch-arm steps.
         let lowered = lower_source(
             r#"(ns workflow.t (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try (fn [] (wf/fail {:category :permanent :code "X" :message "boom"}))
+  (try (fn [] (fail {:category :permanent :code "X" :message "boom"}))
           (fn [err] (cond (= (:code err) "Y") (wf/log :info "y")))))"#,
         );
         let manifest = serde_json::to_string(&lowered.manifest).unwrap();
@@ -4455,8 +4482,8 @@ mod tests {
     }
 
     fn enclosing_subgraph_owner<'a>(
-        node: &'a runtara_dsl::lisp::FlowNode,
-        by_id: &HashMap<&'a str, &'a runtara_dsl::lisp::FlowNode>,
+        node: &'a runtara_dsl::lisp_steps::flow_projection::FlowNode,
+        by_id: &HashMap<&'a str, &'a runtara_dsl::lisp_steps::flow_projection::FlowNode>,
     ) -> &'a str {
         let mut cur = node.parent_id.as_deref();
         while let Some(pid) = cur {
@@ -4518,7 +4545,7 @@ mod tests {
             &mut manifest_steps_by_owner,
         );
 
-        let by_id: HashMap<&str, &runtara_dsl::lisp::FlowNode> =
+        let by_id: HashMap<&str, &runtara_dsl::lisp_steps::flow_projection::FlowNode> =
             view.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
         let mut projected_by_owner: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut canonical_owner_map: HashMap<String, String> = HashMap::new();
@@ -4640,7 +4667,7 @@ mod tests {
     (case (:status data)
       "paid" (if (= tier "enterprise") {:tier tier :discount 0.2} {:tier tier :discount 0.05})
       "pending" {:tier tier :discount 0.0}
-      (wf/fail {:category :permanent :code "INVALID_STATUS" :message (str "Unknown status: " (:status data)) :id "bad-status"}))))"#,
+      (fail {:category :permanent :code "INVALID_STATUS" :message (str "Unknown status: " (:status data)) :id "bad-status"}))))"#,
             ),
             (
                 "03_parallel_fanout_join",
@@ -4655,7 +4682,7 @@ mod tests {
                 r#"(ns corpus.batch-reserve (:require [runtara.core :as wf] [warehouse :as warehouse]))
 (def config {:name "Batch Reserve" :inputs {:orders {:type :array :required true}}})
 (defn run [data]
-  (let [batches ^{:parallelism 4 :batch-size 2} (map-indexed (fn [i order] ^{:id "reserve-lines"} (map-indexed (fn [j line] (warehouse/reserve {:sku (:sku line) :orderIdx i :lineIdx j} {:id "reserve-sku"})) (:lines order))) (:orders data))]
+  (let [batches ^{:parallelism 4} (map-indexed (fn [i order] ^{:id "reserve-lines"} (map-indexed (fn [j line] (warehouse/reserve {:sku (:sku line) :orderIdx i :lineIdx j} {:id "reserve-sku"})) (:lines order))) (:orders data))]
     {:results (:items batches) :hasFailures (:hasFailures batches)}))"#,
             ),
             (
@@ -4683,9 +4710,9 @@ mod tests {
   (let [decision (wf/wait-for-signal
                    {:timeout-ms 86400000
                     :response-schema {:decision {:type :string :required true :enum ["approve" "reject"]}
-                                      :reason {:type :string :required-when (fn [form] (= (:decision form) "reject"))}}
-                    :action {:key "case_review" :correlation {:caseId (:caseId data)} :context {:instanceId (:instanceId run)}}
-                    :on-wait (fn [sig]
+                                      :reason {:type :string}}
+                    :action {:key "case_review" :correlation {:caseId (:caseId data)} :context {:instanceId (:instanceId run)}}}
+                   {:on-wait (fn [sig]
                                (http/http-request {:url (:webhookUrl data) :body {:signalId sig :caseId (:caseId data)}} {:id "notify-approver"}))})]
     decision))"#,
             ),
@@ -4702,7 +4729,7 @@ mod tests {
                 r#"(ns corpus.resilient-fetch (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "Resilient Fetch" :inputs {:url {:type :string :required true}}})
 (defn run [data]
-  (wf/try
+  (try
     (fn []
       (let [resp (http/http-request {:url (:url data)} {:max-retries 3 :retry-delay-ms 500})]
         {:ok true :body (:body resp)}))
@@ -4712,7 +4739,7 @@ mod tests {
         (do (wf/log :warning (str "Transient error: " (:message err)) {:id "warn-transient"})
             {:ok false :retryable true :code (:code err)})
         :else
-        (wf/fail {:category :permanent :code "FATAL" :message (:message err) :severity :critical :id "fatal-err"})))))"#,
+        (fail {:category :permanent :code "FATAL" :message (:message err) :severity :critical :id "fatal-err"})))))"#,
             ),
             (
                 "10_ai_agent_full",
@@ -4748,13 +4775,13 @@ mod tests {
         child (child-sync/run {:orderId (:orderId data)} {:timeout-ms 30000})]
     (if (:ok child)
       child
-      (wf/fail {:category :permanent :code "CHILD_FAILED" :message "Child sync returned failure" :id "err-child"}))))"#,
+      (fail {:category :permanent :code "CHILD_FAILED" :message "Child sync returned failure" :id "err-child"}))))"#,
             ),
             (
                 "edge_try_in_let",
                 r#"(ns edge.try-in-let (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
-  (let [res (wf/try
+  (let [res (try
               (fn [] (http/http-request {:url (:url data)}))
               (fn [err] (wf/log :warning (:code err) {:id "warn-catch"}) {:fallback true}))
         after (http/http-request {:url (:next data)})]
@@ -4764,7 +4791,7 @@ mod tests {
                 "edge_try_in_let_with_split",
                 r#"(ns edge.try-in-let-split (:require [runtara.core :as wf] [http :as http]))
 (defn run [data]
-  (let [a (wf/try
+  (let [a (try
             (fn [] (http/http-request {:url "https://a"}))
             (fn [err] (wf/log :warning "c" {:id "catch-log"}) {:fb true}))
         b (map-indexed (fn [idx item] (wf/log :info (str item) {:id "in-split"})) (:items data))]
@@ -4805,7 +4832,7 @@ mod tests {
         }
 
         // Explicitly assert Finish.runtime_step_id maps to the primary normal-path Finish step
-        // (not a cloned catch-arm continuation Finish) for `let`-bound `wf/try`.
+        // (not a cloned catch-arm continuation Finish) for `let`-bound `try`.
         let try_let_wf = parse_workflow(corpus_sources[12].1).unwrap();
         let try_let_view = project_flow_graph_with_options(
             &try_let_wf,

@@ -20,5 +20,7 @@ serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
 [dev-dependencies]
+# The language, whose tree the compiler takes.
+runtara-lisp = { workspace = true }
 runtara-core = { path = "../runtara-core", features = ["test-support"] }
 tempfile = "3"

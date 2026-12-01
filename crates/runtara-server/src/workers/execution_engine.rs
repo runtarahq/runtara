@@ -5061,7 +5061,7 @@ mod tests {
         use crate::runtime_types::{StepStatus, StepSummary};
 
         let compile_steps = |src: &str, id: &str| -> std::collections::HashSet<String> {
-            let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
+            let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
             let tmp = tempfile::tempdir().expect("tempdir");
             let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
                 runtara_workflows::direct_wasm::DirectLispCompilationInput {
@@ -5233,7 +5233,7 @@ mod tests {
         let try_fail = r#"
 (ns wf.try-fail (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
+  (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
 "#;
         let m = compile_steps(try_fail, "try_fail");
         let ord = ordered_workflow_steps(None, Some(try_fail));
@@ -5279,7 +5279,7 @@ mod tests {
   (:require [runtara.core :as wf]))
 (defn run [data]
   (do
-    (wf/try
+    (try
       (fn [] (wf/log :info "try"))
       (fn [err] (wf/log :error "catch")))
     (wf/set-state {:after true})))

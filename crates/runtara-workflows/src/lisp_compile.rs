@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use runtara_dsl::agent_meta::{AgentCatalog, AgentInfo, canonical_agent_id};
-use runtara_dsl::lisp::{DiagnosticSeverity, parse_workflow, validate_workflow};
 use sha2::{Digest, Sha256};
 
 use crate::compile::{ChildDependency, NativeCompilationResult, WorkflowCompilerMode};
@@ -186,14 +185,9 @@ pub fn compile_lisp_workflow(
         .map(|a| (a.namespace.clone(), a.component_id.clone()))
         .collect();
 
-    // Parse & validate root workflow.
-    let root_wf = parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
-    let root_diags = validate_workflow(&root_wf, Some(&lisp_catalog));
-    let root_errors: Vec<String> = root_diags
-        .iter()
-        .filter(|d| d.severity == DiagnosticSeverity::Error)
-        .map(ToString::to_string)
-        .collect();
+    // Parse and check the root workflow.
+    let root_wf = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
+    let root_errors = crate::lisp_check::lisp_workflow_errors(&root_wf, &lisp_catalog);
     if !root_errors.is_empty() {
         return Err(format!(
             "workflow validation failed:\n{}",
@@ -201,17 +195,12 @@ pub fn compile_lisp_workflow(
         ));
     }
 
-    // Parse and validate any provided child `.rt` workflows directly (zero DSL 3.9).
+    // Parse and check any provided child `.rt` workflows.
     let mut provided_children = HashMap::new();
     for (child_id, child_src) in child_lisp_sources {
-        let cwf = parse_workflow(child_src)
+        let cwf = runtara_lisp::parse_workflow(child_src)
             .map_err(|d| format!("child workflow `{child_id}` parse error: {d}"))?;
-        let cdiags = validate_workflow(&cwf, Some(&lisp_catalog));
-        let cerrors: Vec<String> = cdiags
-            .iter()
-            .filter(|d| d.severity == DiagnosticSeverity::Error)
-            .map(ToString::to_string)
-            .collect();
+        let cerrors = crate::lisp_check::lisp_workflow_errors(&cwf, &lisp_catalog);
         if !cerrors.is_empty() {
             return Err(format!(
                 "child workflow `{child_id}` validation failed:\n{}",

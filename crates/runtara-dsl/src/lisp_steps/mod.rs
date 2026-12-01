@@ -18,11 +18,14 @@
 // the language returns it.
 #![allow(clippy::result_large_err)]
 
+pub mod flow_projection;
 pub mod kernel;
 pub mod model;
 pub mod pure_ir;
 pub mod read;
 pub mod settings;
+pub mod source_map;
+pub mod summary;
 
 use runtara_lisp::Spanned;
 use runtara_lisp::ast::{EffectCallExpr, Expr};

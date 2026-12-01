@@ -106,6 +106,13 @@ pub mod paths;
 /// Validation for editable workflow schema field rows.
 pub mod schema_fields_validation;
 
+/// The check of a workflow in Runtara Lisp before it is compiled.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_check;
+
 /// Runtara's forms for the Runtara Lisp compiler: retries, and the rest as
 /// each kind is adopted.
 #[cfg(all(

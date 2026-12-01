@@ -414,7 +414,7 @@ pub fn compile_lisp_workflow_direct(
         compose_direct_workflow_with_extra_dirs, default_lisp_variables, trusted_artifact_pins,
     };
 
-    let root_wf = runtara_dsl::lisp::parse_workflow(&input.lisp_source).map_err(|d| {
+    let root_wf = runtara_lisp::parse_workflow(&input.lisp_source).map_err(|d| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("Lisp parse error: {d}"),
@@ -422,7 +422,7 @@ pub fn compile_lisp_workflow_direct(
     })?;
     let mut parsed_children = Vec::with_capacity(input.child_workflows.len());
     for child in &input.child_workflows {
-        let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+        let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -660,7 +660,7 @@ fn compile_published_agent(
         compose_direct_workflow_with_extra_dirs,
     };
     if let Some(lisp_source) = request.lisp_source {
-        let root_wf = runtara_dsl::lisp::parse_workflow(&lisp_source).map_err(|d| {
+        let root_wf = runtara_lisp::parse_workflow(&lisp_source).map_err(|d| {
             failure(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("Lisp parse error: {d}"),
@@ -668,7 +668,7 @@ fn compile_published_agent(
         })?;
         let mut parsed_children = Vec::with_capacity(request.lisp_child_workflows.len());
         for child in request.lisp_child_workflows {
-            let cwf = runtara_dsl::lisp::parse_workflow(&child.lisp_source).map_err(|d| {
+            let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
                 failure(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(

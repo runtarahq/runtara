@@ -2112,7 +2112,7 @@ mod tests {
             }
         };
         let assert_manifest_has = |src: &str, id: &str, expected: &[&str]| {
-            let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
+            let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
             let tmp = tempfile::tempdir().expect("tempdir");
             let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
                 runtara_workflows::direct_wasm::DirectLispCompilationInput {
@@ -2287,7 +2287,7 @@ mod tests {
         let try_fail = r#"
 (ns wf.try-fail (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
+  (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
 "#;
         assert_manifest_has(try_fail, "try_fail", &["log_4", "log_2"]);
         let steps = assemble_run_steps_from_parts(
@@ -2346,7 +2346,7 @@ mod tests {
   (:require [runtara.core :as wf]))
 (defn run [data]
   (do
-    (wf/try
+    (try
       (fn [] (wf/log :info "try"))
       (fn [err] (wf/log :error "catch")))
     (wf/set-state {:after true})))

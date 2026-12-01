@@ -26,6 +26,7 @@ compiler = [
     # The Runtara Lisp compiler, for the module lowering.
     "dep:runtara-lisp",
     "dep:runtara-lisp-forms",
+    "dep:runtara-lisp-analysis",
     "dep:runtara-compiler",
     # A compile request's and outcome's bytes, carried as JSON.
     "dep:base64",
@@ -53,6 +54,7 @@ runtara-dsl = { path = "../runtara-dsl", version = "12.0" }
 # The Runtara Lisp compiler, for the module lowering (`lisp_module`).
 runtara-lisp = { workspace = true, optional = true }
 runtara-lisp-forms = { workspace = true, optional = true }
+runtara-lisp-analysis = { workspace = true, optional = true }
 runtara-compiler = { workspace = true, optional = true }
 # Reference-path tokenization (`reference_path`), so validation splits a path
 # into exactly the segments the runtime will resolve. `default-features = false`

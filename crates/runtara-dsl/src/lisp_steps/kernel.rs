@@ -682,6 +682,68 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
     }
 }
 
+/// The code of the error step a call Runtara cannot make a step of becomes.
+pub const INVALID_STEP_CODE: &str = "INVALID_STEP";
+
+/// The calls in `e` that Runtara could not make a step of, each with why and where:
+/// what a workflow's check reports before the workflow is compiled.
+pub fn invalid_steps(e: &Spanned<KExpr>, out: &mut Vec<(String, Span)>) {
+    let mut each = |items: &mut dyn Iterator<Item = &Spanned<KExpr>>| {
+        for item in items {
+            invalid_steps(item, out);
+        }
+    };
+    match &e.node {
+        KExpr::Effect(Effect::Fail(err)) if err.code == INVALID_STEP_CODE => {
+            if let KExpr::Lit(Lit::Str(why)) = &err.message.node {
+                out.push((why.clone(), e.span));
+            }
+        }
+        KExpr::Effect(Effect::Fail(err)) => each(&mut err.context.values()),
+        KExpr::Effect(Effect::Agent(a)) => each(&mut a.input.values()),
+        KExpr::Effect(Effect::EmbedWorkflow(w)) => each(&mut w.input.values()),
+        KExpr::Effect(Effect::SetState(s)) => each(&mut s.values.values()),
+        KExpr::Effect(Effect::Log(l)) => each(&mut l.context.values()),
+        KExpr::Await(Await::WaitForSignal(w)) => {
+            if let Some(on_wait) = &w.on_wait {
+                invalid_steps(&on_wait.body, out);
+            }
+        }
+        KExpr::Vector(items) | KExpr::Set(items) => each(&mut items.iter()),
+        KExpr::Map(entries) => each(&mut entries.iter().map(|(_, value)| value)),
+        KExpr::Let { bindings, body } => {
+            each(&mut bindings.iter().map(|b| &b.value));
+            invalid_steps(body, out);
+        }
+        KExpr::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            invalid_steps(cond, out);
+            invalid_steps(then_branch, out);
+            if let Some(else_branch) = else_branch {
+                invalid_steps(else_branch, out);
+            }
+        }
+        KExpr::Pure { args, .. } => each(&mut args.iter()),
+        KExpr::Control(Control::Parallel(branches)) => each(&mut branches.iter().map(|b| &b.value)),
+        KExpr::Control(Control::Try { body, handler, .. }) => {
+            invalid_steps(body, out);
+            invalid_steps(handler, out);
+        }
+        KExpr::Control(Control::Split(s)) => {
+            invalid_steps(&s.collection, out);
+            invalid_steps(&s.body, out);
+        }
+        KExpr::Control(Control::While(w)) => {
+            invalid_steps(&w.condition, out);
+            invalid_steps(&w.body, out);
+        }
+        _ => {}
+    }
+}
+
 /// A step that fails where it stands: what a call Runtara cannot make a step of becomes,
 /// so that a tree is always a tree. A workflow's check reads its calls with
 /// [`super::read::read_step`] and reports the same refusal before it is compiled.
@@ -690,7 +752,7 @@ fn invalid_step(message: String, span: Span) -> KExpr {
         id: None,
         name: None,
         category: crate::ErrorCategory::Permanent,
-        code: "INVALID_STEP".to_string(),
+        code: INVALID_STEP_CODE.to_string(),
         message: Box::new(Spanned::new(KExpr::Lit(Lit::Str(message)), span)),
         severity: None,
         context: BTreeMap::new(),

@@ -5829,6 +5829,7 @@ dependencies = [
  "num-traits",
  "regex",
  "runtara-lisp",
+ "runtara-lisp-analysis",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -5929,8 +5930,21 @@ dependencies = [
  "num-integer",
  "num-traits",
  "runtara-lisp-rt",
+ "schemars 1.2.1",
  "serde",
  "serde_json",
+ "utoipa",
+]
+
+[[package]]
+name = "runtara-lisp-analysis"
+version = "0.0.0"
+dependencies = [
+ "runtara-lisp",
+ "schemars 1.2.1",
+ "serde",
+ "serde_json",
+ "utoipa",
 ]
 
 [[package]]
@@ -5941,6 +5955,7 @@ dependencies = [
  "runtara-component-host",
  "runtara-core",
  "runtara-dsl",
+ "runtara-lisp",
  "runtara-workflows",
  "serde_json",
  "tempfile",
@@ -6122,6 +6137,7 @@ dependencies = [
  "runtara-dsl",
  "runtara-environment",
  "runtara-executor",
+ "runtara-lisp",
  "runtara-object-store",
  "runtara-runner-executor",
  "runtara-store-postgres",
@@ -6288,6 +6304,7 @@ dependencies = [
  "runtara-database-contract",
  "runtara-dsl",
  "runtara-lisp",
+ "runtara-lisp-analysis",
  "runtara-lisp-forms",
  "runtara-wit",
  "runtara-workflow-stdlib",
