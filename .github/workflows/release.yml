@@ -14,6 +14,12 @@ on:
   # branch and (re)publishes the rolling `dev` pre-release + `:dev` image —
   # exactly what a push to main used to do before releases went tag-only.
   workflow_call:
+    inputs:
+      # Build, bundle and smoke-test, and publish nothing: no GitHub release,
+      # no image. For measuring or checking the pipeline itself from a branch.
+      dry_run:
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -37,6 +43,9 @@ jobs:
   frontend-inputs:
     name: Frontend Inputs
     uses: ./.github/workflows/frontend-inputs.yml
+    with:
+      # The linux-x86_64 binaries job dumps it from the server it built.
+      skip_openapi: true
 
   # The agent/workflow components target wasm32-wasip2, so one build serves all
   # three platforms. Previously this ran *after* the server build inside each
@@ -62,6 +71,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-components
+          # Read-only, for the reason given at the binaries jobs' cache.
+          save-if: false
 
       - name: Build agent components + emit sidecar meta.json
         env:
@@ -87,12 +98,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  bundle:
-    name: Build Bundle (${{ matrix.os }}-${{ matrix.arch }})
+  # The binaries and the components depend on nothing of each other's: the
+  # server's build reads no .wasm, the bundle only carries them. They used to
+  # run one after the other (components, then the bundle job's cargo build),
+  # which put two ~13 minute compiles in series. Now they build side by side
+  # and `bundle` puts them together.
+  #
+  # linux-x86_64 is a job of its own so the smoke test, which runs that bundle
+  # only, does not wait for the other platforms.
+  binaries-x86:
+    name: Build Binaries (${{ matrix.os }}-${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: [components]
     strategy:
-      fail-fast: false
       matrix:
         include:
           - {
@@ -101,20 +118,8 @@ jobs:
               os: linux,
               arch: x86_64,
             }
-          - {
-              target: aarch64-unknown-linux-gnu,
-              runner: ubuntu-22.04-arm,
-              os: linux,
-              arch: aarch64,
-            }
-          - {
-              target: aarch64-apple-darwin,
-              runner: macos-14,
-              os: darwin,
-              arch: aarch64,
-            }
 
-    steps:
+    steps: &binaries_steps
       - name: Checkout code
         uses: actions/checkout@v4
 
@@ -132,17 +137,112 @@ jobs:
         with:
           cache: false
 
-      # Replaces sccache, which was contributing nothing. It was wired as
-      # CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER — that only wraps the 52 workspace
-      # crates, never the 761 dependencies where 388s of this build goes — and the
-      # few entries it did write were evicted by the repo's over-budget Actions
-      # cache before the next release could read them. Its own post-step
-      # --show-stats reported "Cache hits 0 ... hit rate 0.00 %" on every release,
-      # having spent 17.5s writing them. rust-cache is the mechanism ci.yml already
-      # uses, is predictable in size, and covers exactly that dependency phase.
+      # Read-only. A cache saved by a tag's run can be read by that tag alone,
+      # so saving here only spent the repo's cache budget (and evicted CI's
+      # caches) on entries no later release could restore.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-bundle-${{ matrix.os }}-${{ matrix.arch }}
+          save-if: false
+
+      - name: Build binaries
+        run: |
+          ./scripts/build-bundle.sh \
+            --binaries-only \
+            --version "${{ steps.get_version.outputs.version }}"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            target/release/runtara-server
+            target/release/runtara-executor
+            target/release/runtara-run
+          if-no-files-found: error
+          retention-days: 1
+
+      # The build above already made dump_openapi (a binary of runtara-server),
+      # so the OpenAPI document costs one run of it here rather than a second
+      # build of the server in the frontend-inputs job.
+      - name: Dump the runtime API's OpenAPI document
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        run: |
+          mkdir -p target/openapi
+          ./target/release/dump_openapi > target/openapi/openapi.json
+          jq -e '.openapi and .paths' target/openapi/openapi.json >/dev/null
+
+      - name: Upload OpenAPI document
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: openapi
+          path: target/openapi/openapi.json
+          if-no-files-found: error
+          retention-days: 1
+
+  binaries:
+    name: Build Binaries (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              target: aarch64-unknown-linux-gnu,
+              runner: ubuntu-22.04-arm,
+              os: linux,
+              arch: aarch64,
+            }
+          - {
+              target: aarch64-apple-darwin,
+              runner: macos-15,
+              os: darwin,
+              arch: aarch64,
+            }
+
+    steps: *binaries_steps
+
+  # Puts a platform's binaries and the components into its bundle. It runs on
+  # the platform it bundles, since the bundle's binaries are stripped there.
+  bundle-x86:
+    name: Build Bundle (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [components, binaries-x86]
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, os: linux, arch: x86_64 }
+
+    steps: &bundle_steps
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        id: get_version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+              echo "version=dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Nothing is compiled here; the bundle's manifest names the rustc that
+      # built it, which is the pinned one.
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries-${{ matrix.os }}-${{ matrix.arch }}
+          path: target/release
+
+      # An artifact does not keep the executable bit.
+      - name: Mark binaries executable
+        run: chmod +x target/release/runtara-server target/release/runtara-executor target/release/runtara-run
 
       - name: Download WASM components
         uses: actions/download-artifact@v4
@@ -150,22 +250,18 @@ jobs:
           name: release-components
           path: target/wasm32-wasip2/release
 
-      - name: Build bundle
+      # --skip-build fails if a binary or the components are missing, so a
+      # hole in either download fails here rather than shipping. The
+      # downstream `smoke:` job extracts the resulting tarball and runs the
+      # full server end-to-end (with RUNTARA_AGENT_COMPONENTS_DIR pointing
+      # into the bundled tarball) — which exercises the actual server compile
+      # path (in-process direct emitter) against the bundled components.
+      - name: Assemble bundle
         run: |
           ./scripts/build-bundle.sh \
-            --skip-components \
+            --skip-build \
             --output-dir target/bundle \
             --version "${{ steps.get_version.outputs.version }}"
-
-      # The bundle's agent-component gate lives in
-      # scripts/build-bundle.sh, which invokes scripts/build-agent-components.sh
-      # to drive `cargo build --target wasm32-wasip2` and emit the sidecar meta.json for all
-      # agent crates. Any breakage there fails the bundle build itself before
-      # this step would run. The downstream `smoke:` job extracts the resulting
-      # tarball and runs the full server end-to-end (with
-      # RUNTARA_AGENT_COMPONENTS_DIR pointing into the bundled tarball) — which
-      # exercises the actual server compile path (in-process direct emitter)
-      # against the bundled components.
 
       - name: Upload bundle artifact
         uses: actions/upload-artifact@v4
@@ -174,11 +270,25 @@ jobs:
           path: |
             target/bundle/runtara-*.tar.gz
             target/bundle/runtara-*.tar.gz.sha256
+          if-no-files-found: error
+
+  bundle:
+    name: Build Bundle (${{ matrix.os }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: [components, binaries]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04-arm, os: linux, arch: aarch64 }
+          - { runner: macos-15, os: darwin, arch: aarch64 }
+
+    steps: *bundle_steps
 
   smoke:
     name: Smoke Bundle
     runs-on: ubuntu-latest
-    needs: bundle
+    needs: bundle-x86
     timeout-minutes: 20
     env:
       # The console release whose image and smoke suite run against the
@@ -427,7 +537,8 @@ jobs:
   release:
     name: Create Release
     runs-on: ubuntu-latest
-    needs: [smoke, frontend-inputs]
+    needs: [smoke, bundle, frontend-inputs]
+    if: ${{ !inputs.dry_run }}
 
     steps:
       - name: Checkout code
@@ -467,6 +578,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: frontend-inputs
+          path: artifacts
+
+      - name: Download the OpenAPI document
+        uses: actions/download-artifact@v4
+        with:
+          name: openapi
           path: artifacts
 
       - name: List artifacts
@@ -574,7 +691,8 @@ jobs:
   docker:
     name: Build Docker Image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: smoke
+    needs: [smoke, bundle]
+    if: ${{ !inputs.dry_run }}
     strategy:
       fail-fast: false
       matrix:

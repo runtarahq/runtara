@@ -5,10 +5,17 @@ name: Publish Dev Snapshot
 # pipeline that used to run automatically on every push to main. It replaces the
 # existing `dev` release and retags `dev` at the current HEAD.
 #
-# There are deliberately no inputs: pick the branch in the "Run workflow"
-# dropdown (leave it on main for a main-based snapshot) and press the button.
+# Pick the branch in the "Run workflow" dropdown (leave it on main for a
+# main-based snapshot) and press the button. The one input is for trying the
+# pipeline itself: a dry run builds, bundles and smoke-tests, and publishes
+# nothing.
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and smoke-test only; publish no release or image"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,4 +27,6 @@ jobs:
     # Reuse the real release pipeline (bundle → smoke → release → docker). With
     # no tag ref, its jobs resolve version=dev and publish the dev snapshot.
     uses: ./.github/workflows/release.yml
+    with:
+      dry_run: ${{ inputs.dry_run }}
     secrets: inherit

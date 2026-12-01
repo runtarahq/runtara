@@ -12,6 +12,12 @@ name: Frontend Inputs
 
 on:
   workflow_call:
+    inputs:
+      # release.yml takes openapi.json from the server its bundle job built,
+      # rather than have this job build the server a second time to dump it.
+      skip_openapi:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       tag:
@@ -76,6 +82,7 @@ jobs:
           (cd "$out/pkg" && npm pack --pack-destination "$out")
 
       - name: Dump the runtime API's OpenAPI document
+        if: ${{ !inputs.skip_openapi }}
         run: |
           cargo run -q -p runtara-server --bin dump_openapi \
               > target/frontend-inputs/openapi.json

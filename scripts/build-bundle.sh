@@ -19,6 +19,7 @@
 #   ./scripts/build-bundle.sh                   # build for the current host
 #   ./scripts/build-bundle.sh --skip-build      # assemble from existing target/release
 #   ./scripts/build-bundle.sh --skip-components # wasm32-wasip2 components built elsewhere
+#   ./scripts/build-bundle.sh --binaries-only   # build the binaries, assemble nothing
 #   ./scripts/build-bundle.sh --output-dir /tmp # write bundle to custom dir
 #
 # Prerequisites (BUILD-time only — used to build the agent/shared components):
@@ -41,6 +42,9 @@ SKIP_BUILD=0
 # runs the same existence check --skip-build does, so a missing input fails
 # loudly here rather than producing a bundle with a hole in it.
 SKIP_COMPONENTS=0
+# Build the binaries, stamped as the bundle's are, and stop: CI builds them
+# and the components in separate jobs and assembles with --skip-build.
+BINARIES_ONLY=0
 OUTPUT_DIR="${ROOT_DIR}/target/bundle"
 DOWNLOAD_CACHE="${HOME}/.cache/runtara-bundle-build"
 
@@ -50,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-build)      SKIP_BUILD=1; shift ;;
         --skip-components) SKIP_COMPONENTS=1; shift ;;
+        --binaries-only)   BINARIES_ONLY=1; shift ;;
         --output-dir)      OUTPUT_DIR="$2"; shift 2 ;;
         --output-dir=*)    OUTPUT_DIR="${1#*=}"; shift ;;
         --version)         RUNTARA_VERSION_OVERRIDE="$2"; shift 2 ;;
@@ -265,6 +270,10 @@ main() {
     detect_platform
     resolve_versions
     build_server
+    if [ "$BINARIES_ONLY" = "1" ]; then
+        info "Binaries built (--binaries-only); no bundle assembled"
+        return
+    fi
     build_agent_components
     assemble_bundle
     create_tarball
