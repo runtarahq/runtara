@@ -712,6 +712,22 @@ pub fn compute_timezone_window(
     (today_start_utc, buckets)
 }
 
+/// The longest a workspace's name may be, in characters.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 60;
+
+/// What is wrong with a (trimmed) workspace name, if anything.
+fn workspace_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        Some("Give the workspace a name.".to_string())
+    } else if name.chars().count() > MAX_WORKSPACE_NAME_CHARS {
+        Some(format!(
+            "Keep the name to {MAX_WORKSPACE_NAME_CHARS} characters or fewer."
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn workspace_host() -> String {
     if let Ok(url) = std::env::var("PUBLIC_BASE_URL") {
         let trimmed = url.trim().trim_end_matches('/');
@@ -1034,10 +1050,10 @@ impl SpaceService {
         let trimmed_name = match req.name {
             Some(raw) => {
                 let s = raw.trim().to_string();
-                if s.is_empty() || s.chars().count() > 60 {
+                if let Some(message) = workspace_name_problem(&s) {
                     return Err(SpaceError::Validation {
                         code: "invalid_name",
-                        message: "Give the workspace a name.".to_string(),
+                        message,
                     });
                 }
                 Some(s)
@@ -6096,6 +6112,19 @@ async fn apply_grouping_with_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_workspace_name_too_long_says_so() {
+        assert_eq!(
+            workspace_name_problem("").as_deref(),
+            Some("Give the workspace a name.")
+        );
+        assert_eq!(
+            workspace_name_problem(&"a".repeat(300)).as_deref(),
+            Some("Keep the name to 60 characters or fewer.")
+        );
+        assert_eq!(workspace_name_problem(&"a".repeat(60)), None);
+    }
 
     #[test]
     fn an_unnamed_open_decision_is_named_by_its_workflow_and_run() {
