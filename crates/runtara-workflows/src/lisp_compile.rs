@@ -165,6 +165,9 @@ pub fn compile_lisp_workflow(
     options: LispCompileOptions,
 ) -> Result<NativeCompilationResult, String> {
     let discovered = discover_lisp_agents(&options.agents_dirs)?;
+    if crate::lisp_module::LispLowering::current() == crate::lisp_module::LispLowering::Module {
+        return compile_as_module(source, child_lisp_sources, &discovered, options);
+    }
 
     let lisp_catalog = AgentCatalog::from_agents(
         discovered
@@ -338,5 +341,68 @@ fn stage_file(src: &Path, dst: &Path) -> Result<(), String> {
             src.display(),
             dst.display()
         )
+    })
+}
+
+/// Compile a workflow with the Runtara Lisp compiler to a core module
+/// (`crate::lisp_module`), written as the build directory's `workflow.wasm`.
+fn compile_as_module(
+    source: &str,
+    child_lisp_sources: &HashMap<String, String>,
+    discovered: &[DiscoveredLispAgent],
+    options: LispCompileOptions,
+) -> Result<NativeCompilationResult, String> {
+    use crate::lisp_module::{RUNTIME_MODULE_FILE, compile_lisp_module};
+
+    let catalog = AgentCatalog::from_agents(
+        discovered
+            .iter()
+            .map(|a| a.namespace_info.clone())
+            .collect(),
+    );
+    let runtime_path = options.runtime_components_dir.join(RUNTIME_MODULE_FILE);
+    let runtime_module = fs::read(&runtime_path).map_err(|e| {
+        format!(
+            "Runtara's runtime module {} is not readable ({e}): run scripts/build-agent-components.sh",
+            runtime_path.display()
+        )
+    })?;
+    let compiled = compile_lisp_module(source, child_lisp_sources, &catalog, &runtime_module)
+        .map_err(|e| format!("compilation failed: {e}"))?;
+    let build_dir = options.output_dir.join(format!(
+        "{}-v{}-module",
+        options.workflow_id, options.version
+    ));
+    fs::create_dir_all(&build_dir)
+        .map_err(|e| format!("failed to create {}: {e}", build_dir.display()))?;
+    let binary_path = build_dir.join("workflow.wasm");
+    fs::write(&binary_path, &compiled.module)
+        .map_err(|e| format!("failed to write {}: {e}", binary_path.display()))?;
+    let description_path = build_dir.join("description.json");
+    fs::write(&description_path, compiled.description.to_string())
+        .map_err(|e| format!("failed to write {}: {e}", description_path.display()))?;
+    let default_variables = runtara_lisp::parse_workflow(source)
+        .map(|workflow| {
+            serde_json::Value::Object(
+                workflow
+                    .variables
+                    .iter()
+                    .map(|(name, variable)| (name.clone(), variable.value.clone()))
+                    .collect(),
+            )
+        })
+        .map_err(|d| format!("parse error: {d}"))?;
+    Ok(NativeCompilationResult {
+        binary_size: compiled.module.len(),
+        binary_checksum: format!("{:x}", Sha256::digest(&compiled.module)),
+        package_size: compiled.module.len(),
+        binary_path,
+        build_dir,
+        // A child is compiled into the module: nothing depends on it once
+        // the module is made.
+        child_dependencies: Vec::new(),
+        default_variables,
+        compiler_mode: WorkflowCompilerMode::DirectWasm,
+        trusted_pins: Vec::new(),
     })
 }

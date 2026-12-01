@@ -283,8 +283,9 @@ fn module_reports(
         let mut sizes = Value::Null;
         for _ in 0..3 {
             let start = Instant::now();
-            let compiled = compile_lisp_module(&case.source, &catalog, &runtime_module)
-                .unwrap_or_else(|e| panic!("{}: {e}\n{}", case.name, case.source));
+            let compiled =
+                compile_lisp_module(&case.source, &HashMap::new(), &catalog, &runtime_module)
+                    .unwrap_or_else(|e| panic!("{}: {e}\n{}", case.name, case.source));
             build_times.push(micros(start));
             let start = Instant::now();
             let module = wasmtime::Module::new(engine, &compiled.module).unwrap();

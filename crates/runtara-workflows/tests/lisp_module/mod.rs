@@ -121,7 +121,7 @@ impl Harness {
     }
 
     fn compile(&self, source: &str) -> Vec<u8> {
-        compile_lisp_module(source, &self.catalog, &self.runtime_module)
+        compile_lisp_module(source, &HashMap::new(), &self.catalog, &self.runtime_module)
             .unwrap_or_else(|error| panic!("{error}\n{source}"))
             .module
     }
@@ -509,5 +509,59 @@ fn a_retry_s_delay_parks_the_run_and_the_failed_attempt_is_not_made_again() {
     *host.clock_offset_ms.lock().unwrap() = 1_001;
     let output = completed(harness.launch(&module, host, input(json!({}))));
     assert!(!output["echo"].is_null(), "{output}");
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_child_workflow_runs_in_place_and_the_lowering_is_chosen_where_lisp_is_compiled() {
+    let harness = Harness::new();
+    let parent = r#"(ns demo.parent (:require [workflow.pricing :as pricing]))
+(def config {:name "parent" :variables {:rate {:type :integer :value 2}}})
+(defn run [data]
+  (let [first (pricing/run {:n (:n data)})
+        second (pricing/run {:n 10})]
+    [(:doubled first) (:doubled second)]))"#;
+    let child = r#"(ns workflow.pricing (:require [testkit :as tk]))
+(def config {:name "pricing"})
+(defn run [data]
+  (let [echo (tk/return-input {:value (:n data)})]
+    {:doubled (* 2 (:n data)) :echo echo}))"#;
+    let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
+    let temp = tempfile::tempdir().unwrap();
+    // A directory of agents holds agents only.
+    let agents = temp.path().join("agents");
+    fs::create_dir_all(&agents).unwrap();
+    for file in [
+        "runtara_agent_testkit.wasm",
+        "runtara_agent_testkit.meta.json",
+    ] {
+        fs::copy(shared_components_dir().join(file), agents.join(file)).unwrap();
+    }
+    let options = || runtara_workflows::lisp_compile::LispCompileOptions {
+        output_dir: temp.path().join("build"),
+        runtime_components_dir: shared_components_dir(),
+        agents_dirs: vec![agents.clone()],
+        workflow_id: "parent".to_string(),
+        tenant_id: "lisp-module".to_string(),
+        version: 1,
+        track_events: false,
+        stdlib: None,
+    };
+    // The same entry that makes a component makes a module when asked to.
+    let compiled = runtara_workflows::lisp_module::LispLowering::Module
+        .scope(|| {
+            runtara_workflows::lisp_compile::compile_lisp_workflow(parent, &children, options())
+        })
+        .expect("the parent compiles to a module");
+    let module = fs::read(&compiled.binary_path).unwrap();
+    assert!(is_lisp_module(&module));
+    assert_eq!(compiled.default_variables, json!({"rate": 2}));
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({"n": 4})))),
+        json!([8, 20])
+    );
+    // Each copy of the child made its own call.
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
 }

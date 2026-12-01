@@ -13,15 +13,23 @@
 //!   `:max-retries` more times. With no options a call is retried 3 times,
 //!   1 s apart at first; a rate-limited capability 5 times, from 2 s.
 //!
+//! - **A child workflow runs in place.** `(child/run input)`, where `child`
+//!   is required as `workflow.<id>`, is the child's own body with `input`
+//!   where the child reads its own. Its steps keep their ids, under the
+//!   call's.
+//!
 //! Every attempt is a pass of a loop, so it has its own place in the run's
 //! record: a relaunch does not repeat an attempt that failed, and waits out
 //! only what is left of a delay.
 
+use std::collections::HashMap;
+
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_lisp::EffectName;
 use runtara_lisp::pure_expr::PureExprOp;
+use runtara_lisp::{EffectDeclarations, EffectName, parse_workflow};
 use runtara_lisp_forms::{
     Arg, EffectCall, FormCall, Forms, GBinding, GExpr, GPattern, Handler, LowerError,
+    lower_workflow_with,
 };
 use serde_json::json;
 
@@ -49,6 +57,10 @@ const RETRY: &str = "__runtara_retry";
 pub struct RuntaraForms<'a> {
     /// The agents, for what a capability says of itself.
     pub catalog: &'a AgentCatalog,
+    /// The effects, which a child workflow's own calls are lowered against.
+    pub effects: &'a EffectDeclarations,
+    /// The source of each workflow that may be run in place, by its id.
+    pub children: &'a HashMap<String, String>,
 }
 
 fn local(name: &str) -> GExpr {
@@ -221,8 +233,62 @@ impl RuntaraForms<'_> {
     }
 }
 
+/// The prefix of the namespace a child workflow is required under:
+/// `[workflow.<id> :as child]`.
+pub const WORKFLOW_NAMESPACE_PREFIX: &str = "workflow.";
+
+impl RuntaraForms<'_> {
+    /// A child workflow run in place: its body, with the call's input where
+    /// the child reads its own.
+    fn embedded(&self, call: &FormCall<'_>, id: &str, source: &str) -> Result<GExpr, LowerError> {
+        let refused = |what: String| LowerError::Arguments {
+            effect: call.effect.clone(),
+            what,
+            at: call.at,
+        };
+        let input = match call.args.as_slice() {
+            [] => GExpr::map([]),
+            [Arg::Value(input)] => input.clone(),
+            _ => return Err(refused("takes one map: the child's input".to_string())),
+        };
+        let child = parse_workflow(source).map_err(|diagnostic| {
+            refused(format!(
+                "names the workflow `{id}`, which does not parse: {diagnostic}"
+            ))
+        })?;
+        let mut body = lower_workflow_with(&child, self.effects, self)?;
+        let prefix = call.step.id.clone();
+        body.rename_steps(&|step| format!("{prefix}/{step}"));
+        body.replace_refs(&|path| (path == "data").then(|| local("__child_input")));
+        Ok(call.as_step(GExpr::Let {
+            bindings: vec![GBinding {
+                pattern: GPattern::Ident {
+                    name: "__child_input".to_string(),
+                },
+                value: input,
+            }],
+            body: Box::new(body),
+        }))
+    }
+}
+
 impl Forms for RuntaraForms<'_> {
     fn expand(&self, call: &FormCall<'_>) -> Option<Result<GExpr, LowerError>> {
+        if let Some(id) = call
+            .effect
+            .namespace()
+            .strip_prefix(WORKFLOW_NAMESPACE_PREFIX)
+            && call.effect.member() == "run"
+        {
+            return Some(match self.children.get(id) {
+                Some(source) => self.embedded(call, id, source),
+                None => Err(LowerError::Arguments {
+                    effect: call.effect.clone(),
+                    what: format!("names the workflow `{id}`, whose source was not given"),
+                    at: call.at,
+                }),
+            });
+        }
         // An effect nobody declared is refused where it is lowered.
         call.declared?;
         if call.effect.namespace() == CORE_NAMESPACE {

@@ -22,6 +22,8 @@
 //! Which way a workflow is compiled is chosen by [`LispLowering`]. Not yet
 //! stable: the compiler's interface is not frozen.
 
+use std::collections::HashMap;
+
 use runtara_compiler::workflow::{CompileError, compile_with};
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::ast::DataType;
@@ -53,7 +55,26 @@ pub enum LispLowering {
     Module,
 }
 
+thread_local! {
+    /// The lowering this thread's compiles use, over the environment's.
+    static LOWERING: std::cell::Cell<Option<LispLowering>> = const { std::cell::Cell::new(None) };
+}
+
 impl LispLowering {
+    /// The lowering a compile on this thread uses: the one [`Self::scope`]
+    /// set, else the environment's.
+    pub fn current() -> Self {
+        LOWERING.get().unwrap_or_else(Self::from_env)
+    }
+
+    /// Run `f` with this lowering for every compile it makes on this thread.
+    pub fn scope<T>(self, f: impl FnOnce() -> T) -> T {
+        let before = LOWERING.replace(Some(self));
+        let result = f();
+        LOWERING.set(before);
+        result
+    }
+
     /// What the process's environment asks for: `RUNTARA_LISP_LOWERING` is
     /// `module` or `manifest`. Anything else, or nothing, is the manifest.
     pub fn from_env() -> Self {
@@ -210,13 +231,19 @@ pub struct CompiledLispModule {
 }
 
 /// Compile `source` against `catalog`'s agents and Runtara's runtime module.
+/// `children` is the source of each workflow it may run in place, by id.
 pub fn compile_lisp_module(
     source: &str,
+    children: &HashMap<String, String>,
     catalog: &AgentCatalog,
     runtime_module: &[u8],
 ) -> Result<CompiledLispModule, CompileError> {
     let declarations = effect_declarations(catalog, true);
-    let forms = crate::lisp_forms::RuntaraForms { catalog };
+    let forms = crate::lisp_forms::RuntaraForms {
+        catalog,
+        effects: &declarations,
+        children,
+    };
     let compiled = compile_with(source, &declarations, &forms, runtime_module)?;
     let description = compiled.description.to_json();
     let mut module = compiled.module;
