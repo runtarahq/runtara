@@ -3966,7 +3966,7 @@ fn flow_steps(src: &str) -> Option<Vec<WorkflowStepSummary>> {
         .enumerate()
         .map(|(i, node)| WorkflowStepSummary {
             number: i + 1,
-            name: node.label.clone(),
+            name: flow_step_name(node),
             kind_label: match node.kind {
                 K::Binding => "Value".to_string(),
                 K::AiAgent => "AI Agent".to_string(),
@@ -3977,6 +3977,60 @@ fn flow_steps(src: &str) -> Option<Vec<WorkflowStepSummary>> {
         })
         .collect();
     Some(steps)
+}
+
+/// The longest a step's name is shown, in characters.
+const STEP_NAME_CHARS: usize = 40;
+
+/// A flow step's name: the author's (`:name`, a `let` binding), or else words for what it
+/// does, never its internal `kind:N` id. Cut to [`STEP_NAME_CHARS`].
+fn flow_step_name(node: &runtara_dsl::lisp::flow_projection::FlowNode) -> String {
+    use runtara_dsl::lisp::flow_projection::{FlowNodeDetail, FlowNodeKind as K};
+    let label = node.label.trim();
+    // A binding's node is named after it; any other node's id is no name.
+    let internal = label.is_empty()
+        || (!matches!(node.kind, K::Binding) && label == node.id)
+        || node.runtime_step_id.as_deref() == Some(label)
+        || label
+            .split_once(':')
+            .is_some_and(|(kind, n)| !kind.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let name = if !internal {
+        label.to_string()
+    } else {
+        match (&node.kind, &node.detail) {
+            (K::Error, FlowNodeDetail::Error { code, .. }) if !code.trim().is_empty() => {
+                format!("Fail · {}", code.trim())
+            }
+            (K::Error, _) => "Stop with an error".to_string(),
+            (K::Log, _) => "Log a message".to_string(),
+            (K::SetState, _) => "Save the run's state".to_string(),
+            (K::GetState, _) => "Read the run's state".to_string(),
+            (K::Delay, _) => "Wait".to_string(),
+            (K::WaitForSignal, _) => "Ask a person".to_string(),
+            (K::WaitForInstances, _) => "Wait for other runs".to_string(),
+            (K::EmbedWorkflow, _) => "Run another workflow".to_string(),
+            (K::AiAgent, _) => "Ask the AI agent".to_string(),
+            (K::Split, _) => "For each item".to_string(),
+            (K::Loop, _) => "Repeat".to_string(),
+            (K::Parallel, _) => "Do these at once".to_string(),
+            (K::Try, _) => "Try, and handle a failure".to_string(),
+            _ => node
+                .subtitle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{:?}", node.kind)),
+        }
+    };
+    let one_line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= STEP_NAME_CHARS {
+        one_line
+    } else {
+        let mut cut: String = one_line.chars().take(STEP_NAME_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    }
 }
 
 fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
@@ -6178,11 +6232,43 @@ mod tests {
             inspected.steps
         );
         assert!(steps.iter().any(|s| s.kind_label == "Value"), "{steps:?}");
+        // A let binding keeps its name.
+        assert!(steps.iter().any(|s| s.name == "total"), "{steps:?}");
         assert!(steps.iter().any(|s| s.kind_label == "Log"), "{steps:?}");
         assert_eq!(
             steps.iter().map(|s| s.number).collect::<Vec<_>>(),
             (1..=steps.len()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn an_unnamed_flow_step_is_worded_not_its_internal_id() {
+        let src = r#"
+(ns wf.words (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [unmatched (:unmatched data)]
+    (if (> (count unmatched) (+ 2 (count (:expected data)) (count (:extra data))))
+      (wf/fail {:category :permanent :code "TOO_MANY" :message "Too many unmatched"})
+      (do (wf/log :info "fine") {:ok true}))))
+"#;
+        let steps = flow_steps(src).expect("valid lisp");
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Fail · TOO_MANY"), "{names:?}");
+        assert!(names.contains(&"Log a message"), "{names:?}");
+        assert!(names.contains(&"unmatched"), "{names:?}");
+        let cond = names
+            .iter()
+            .find(|n| n.starts_with("If "))
+            .unwrap_or_else(|| panic!("an If in {names:?}"));
+        assert!(cond.chars().count() <= STEP_NAME_CHARS, "{cond}");
+        for name in &names {
+            assert!(
+                !name
+                    .split_once(':')
+                    .is_some_and(|(_, n)| n.bytes().all(|b| b.is_ascii_digit())),
+                "{name} is an internal id"
+            );
+        }
     }
 
     #[test]
