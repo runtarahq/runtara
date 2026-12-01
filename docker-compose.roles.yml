@@ -365,12 +365,16 @@ configs:
       GRANT USAGE ON SCHEMA public TO :"api_role";
 
       -- Its own records: definitions, saved views, API keys, workspaces/spaces,
-      -- onboarding, people, and the audit trail it adds to.
+      -- onboarding, and the audit trail it adds to.
       GRANT SELECT, INSERT, UPDATE, DELETE
           ON workflows, workflow_definitions, operations_views, api_keys,
-             workspaces, dimensions, spaces, workspace_members,
+             workspaces, dimensions, spaces,
              onboarding_setup, space_grouping_dismissals
           TO :"api_role";
+      -- Who belongs and who is invited: the engine writes them; the API reads
+      -- them, and places members in spaces.
+      GRANT SELECT ON workspace_members, workspace_invitations TO :"api_role";
+      GRANT UPDATE (space_ids, updated_at) ON workspace_members TO :"api_role";
       GRANT SELECT, INSERT ON audit_events TO :"api_role";
 
       -- A deleted workflow's triggers are switched off with it. Triggers are
