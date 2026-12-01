@@ -494,6 +494,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("DELETE", "/api/runtime/people/invitations/{id}") => UserManagementAccess,
         ("PATCH", "/api/runtime/people/{userId}") => UserManagementAccess,
         ("DELETE", "/api/runtime/people/{userId}") => UserManagementAccess,
+        // Leaving (`POST /api/runtime/people/leave`) is ungated: any member may leave, and
+        // the engine keeps a workspace's last owner.
         ("GET", "/api/runtime/spaces") => WorkflowRead,
         ("POST", "/api/runtime/spaces") => WorkflowFolderRename,
         ("PATCH", "/api/runtime/spaces/{spaceId}") => WorkflowFolderRename,
@@ -1164,6 +1166,7 @@ mod tests {
             (Method::GET, "/api/runtime/api-keys"),
             (Method::POST, "/api/runtime/api-keys"),
             (Method::DELETE, "/api/runtime/api-keys/{id}"),
+            (Method::POST, "/api/runtime/people/leave"),
         ] {
             assert_eq!(permission_for(&method, path), None, "{method} {path}");
         }

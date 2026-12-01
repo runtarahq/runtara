@@ -572,6 +572,12 @@ pub trait Engine: Send + Sync {
         user_id: &str,
     ) -> Result<(), crate::members::MembersError>;
 
+    /// The caller leaves their tenant, whatever their role, unless they are its last owner.
+    async fn leave_workspace(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<(), crate::members::MembersError>;
+
     /// Accept an invitation to the tenant the caller's request names. The caller need not be a
     /// member yet: what their identity provider vouches for decides.
     async fn accept_invitation(
@@ -1937,6 +1943,13 @@ impl Engine for LocalEngine {
         user_id: &str,
     ) -> Result<(), crate::members::MembersError> {
         crate::members::remove(&self.pool, &auth.org_id.clone(), &auth, user_id).await
+    }
+
+    async fn leave_workspace(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::leave(&self.pool, &auth.org_id.clone(), &auth).await
     }
 
     async fn accept_invitation(

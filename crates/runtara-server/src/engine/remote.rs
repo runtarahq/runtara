@@ -1479,6 +1479,13 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn leave_workspace(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::LeaveWorkspace { auth }).await
+    }
+
     async fn accept_invitation(
         &self,
         auth: crate::auth::AuthContext,
@@ -2442,8 +2449,8 @@ mod tests {
             .collect();
         // What the engine says of itself, whose a key is and what a
         // conversation token grants are no tenant's; agents are listed to
-        // every caller; a caller's own tenants are theirs to see, and an
-        // invitation is accepted by someone not yet a member.
+        // every caller; a caller's own tenants are theirs to see, any member
+        // may leave, and an invitation is accepted by someone not yet a member.
         assert_eq!(
             open,
             [
@@ -2455,6 +2462,7 @@ mod tests {
                 "AgentNamed",
                 "ComponentsStatusOf",
                 "ApiKeyByHash",
+                "LeaveWorkspace",
                 "AcceptInvitation",
                 "MyTenants",
                 "ConversationTokenByHash",

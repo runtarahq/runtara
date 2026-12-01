@@ -880,6 +880,11 @@ operations! {
     needs [UserManagementAccess],
     |engine, op| for Some(&op.auth.org_id), as auth => engine.remove_member(op.auth, &op.user_id).await;
 
+    // Any member may leave; the engine keeps the last owner.
+    LeaveWorkspace { auth: AuthContext } -> Result<(), crate::members::MembersError>,
+    needs [],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.leave_workspace(op.auth).await;
+
     // Asked by someone who is not a member yet: what their identity provider
     // vouches for decides.
     AcceptInvitation { auth: AuthContext, token: String }

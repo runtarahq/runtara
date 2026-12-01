@@ -84,7 +84,12 @@ The rules for these routes:
 - A tenant always keeps at least one owner.
 - Every change is recorded in `audit_events`. The event types are
   `invitation.create`, `invitation.revoke`, `member.add`,
-  `member.role_change` and `member.remove`.
+  `member.role_change`, `member.remove` and `member.leave`.
+
+Any member may leave a tenant with `POST /api/runtime/{t}/people/leave`, which
+needs no permission. Leaving works like removal: the row is kept, marked
+removed, and the member's keys are revoked. The tenant's last owner cannot
+leave.
 
 `GET /api/runtime/{t}/people` lists a tenant's members and open invitations,
 and any member may read it. `GET /api/runtime/me/tenants` lists the tenants

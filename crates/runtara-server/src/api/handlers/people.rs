@@ -146,6 +146,27 @@ pub async fn remove_member(
 
 #[utoipa::path(
     post,
+    path = "/api/runtime/people/leave",
+    responses(
+        (status = 204, description = "The caller left the workspace"),
+        (status = 404, description = "The caller is not a member", body = PlainErrorResponse),
+        (status = 409, description = "The caller is the workspace's last owner", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn leave_workspace(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+) -> Response {
+    match engine.leave_workspace(auth).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
+    post,
     path = "/api/runtime/invitations/accept",
     request_body = AcceptInvitationRequest,
     responses(

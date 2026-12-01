@@ -600,6 +600,47 @@ pub async fn remove(
     Ok(())
 }
 
+/// The caller leaves `tenant`, whatever their role, unless they are its last owner. As a
+/// removal, their row stays marked removed and the keys they issued are revoked.
+pub async fn leave(pool: &PgPool, tenant: &str, caller: &AuthContext) -> Result<(), MembersError> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, tenant).await?;
+    let current = role_in(&mut tx, tenant, &caller.user_id)
+        .await?
+        .ok_or_else(|| MembersError::NotFound("You are not a member of this workspace.".into()))?;
+    if current == Role::Owner && owners(&mut tx, tenant).await? <= 1 {
+        return Err(MembersError::conflict(
+            "last_owner",
+            "You are this workspace's only owner: make someone else an owner before you leave.",
+        ));
+    }
+    sqlx::query(
+        "UPDATE workspace_members SET removed_at = now(), updated_at = now() \
+         WHERE org_id = $1 AND user_id = $2",
+    )
+    .bind(tenant)
+    .bind(&caller.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE api_keys SET is_revoked = TRUE \
+         WHERE org_id = $1 AND issuing_user_id = $2 AND is_revoked = FALSE",
+    )
+    .bind(tenant)
+    .bind(&caller.user_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    crate::audit::emit(
+        pool,
+        tenant,
+        Some(&caller.user_id),
+        crate::audit::AuditEvent::new("member.leave").resource("member", caller.user_id.clone()),
+    )
+    .await;
+    Ok(())
+}
+
 /// Who the caller is, as their identity provider vouches: a verified email, and a name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Vouched {

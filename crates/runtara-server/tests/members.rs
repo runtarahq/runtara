@@ -375,3 +375,43 @@ async fn a_member_and_their_invitations_are_named_by_the_member_record() {
     assert_eq!(listed[0].invited_by.as_deref(), Some("u_owner"));
     assert_eq!(listed[0].invited_by_name.as_deref(), Some("Olga Owner"));
 }
+
+#[tokio::test]
+async fn any_member_may_leave_but_the_last_owner() {
+    let pool = setup_pool().await;
+    let tenant = format!("mem-l-{}", Uuid::new_v4().simple());
+    for (user, role) in [("u_owner", Role::Owner), ("u_viewer", Role::Viewer)] {
+        scoped(
+            tenant.clone(),
+            members::seat(
+                &pool,
+                &tenant,
+                user,
+                &format!("{user}@acme.test"),
+                None,
+                role,
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    scoped(
+        tenant.clone(),
+        members::leave(&pool, &tenant, &caller(&tenant, "u_viewer")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(role(&pool, &tenant, "u_viewer").await, None);
+    assert!(matches!(
+        scoped(
+            tenant.clone(),
+            members::leave(&pool, &tenant, &caller(&tenant, "u_viewer"))
+        )
+        .await,
+        Err(MembersError::NotFound(_))
+    ));
+    assert!(matches!(
+        scoped(tenant.clone(), members::leave(&pool, &tenant, &caller(&tenant, "u_owner"))).await,
+        Err(MembersError::Conflict { ref code, .. }) if code == "last_owner"
+    ));
+}
