@@ -23,6 +23,10 @@ compiler = [
     "dep:wac-resolver",
     "dep:wac-graph",
     "dep:wasmparser",
+    # The Runtara Lisp compiler, for the module lowering.
+    "dep:runtara-lisp",
+    "dep:runtara-lisp-forms",
+    "dep:runtara-compiler",
     # A compile request's and outcome's bytes, carried as JSON.
     "dep:base64",
     # AgentCatalog::from_meta_dir for the runtara-compile CLI.
@@ -51,6 +55,10 @@ required-features = ["compiler"]
 [dependencies]
 runtara-agent-suspension = { path = "../runtara-agent-suspension", version = "12.0", optional = true }
 runtara-dsl = { path = "../runtara-dsl", version = "12.0" }
+# The Runtara Lisp compiler, for the module lowering (`lisp_module`).
+runtara-lisp = { workspace = true, optional = true }
+runtara-lisp-forms = { workspace = true, optional = true }
+runtara-compiler = { workspace = true, optional = true }
 # Reference-path tokenization (`reference_path`), so validation splits a path
 # into exactly the segments the runtime will resolve. `default-features = false`
 # drops the SDK/HTTP runtime, leaving serde + serde_json + minijinja — all of

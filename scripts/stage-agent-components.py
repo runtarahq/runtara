@@ -45,6 +45,9 @@ TOOLS = [
     "runtara-compile-guest.wasm",
     # The save-time validator, placed on an executor as the compiler is.
     "runtara-validate-placed.wasm",
+    # Runtara's runtime module, which the Runtara Lisp compiler links into
+    # every workflow it compiles to a core module.
+    "runtara_lisp_module.wasm",
 ]
 
 

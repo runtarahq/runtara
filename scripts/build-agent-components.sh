@@ -181,6 +181,14 @@ emit_workflow_component_meta \
     "$out_dir/runtara_workflow_stdlib.wasm" \
     "$out_dir/runtara_workflow_stdlib.meta.json"
 
+# Runtara's runtime module for workflows the Runtara Lisp compiler compiles to
+# a core module (runtara_workflows::lisp_module). It is a core module itself,
+# built for wasm32-unknown-unknown with a profile of its own, and kept beside
+# the components.
+echo "==> runtara-lisp-module"
+cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-module
+cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_module.wasm" "$out_dir/runtara_lisp_module.wasm"
+
 # Test fixture for the workflow API entry (runtara-component-host's
 # workflow_api_entry tests). Built here so CI has it before the component
 # tests; never staged as an agent.

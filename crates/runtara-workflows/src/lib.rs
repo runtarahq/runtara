@@ -106,6 +106,13 @@ pub mod paths;
 /// Validation for editable workflow schema field rows.
 pub mod schema_fields_validation;
 
+/// A workflow compiled by the Runtara Lisp compiler to a core module.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_module;
+
 /// Standalone Lisp workflow compilation against hierarchical agent directories.
 #[cfg(all(
     feature = "compiler",

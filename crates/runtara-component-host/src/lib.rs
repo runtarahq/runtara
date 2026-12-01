@@ -31,6 +31,8 @@ pub mod run_channel;
 pub mod run_state_host;
 pub use run_state_host::RunStateHost;
 pub mod lifecycle;
+pub mod lisp_effects;
+pub mod lisp_module;
 pub mod operation_scope_host;
 pub mod precompile;
 pub mod registry;

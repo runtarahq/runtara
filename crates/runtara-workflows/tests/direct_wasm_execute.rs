@@ -34,12 +34,13 @@ mod cooperative_measurement;
 mod cooperative_workflow_cancellation;
 #[path = "support/managed_inputs.rs"]
 mod direct_managed_inputs;
+mod lisp_baseline;
+mod lisp_module;
 #[path = "../../runtara-component-host/tests/support/object_model.rs"]
 mod sql_fixture;
 #[path = "support/test_components.rs"]
 mod test_components;
 mod wait_for_instances;
-mod lisp_baseline;
 mod wasm_performance_baseline;
 
 /// Store a new result checkpoint the way the durable stores do: recording a

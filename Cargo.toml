@@ -140,5 +140,16 @@ chardetng = "1.0"
 # composition — both dependency crates — for every case; left unoptimized they
 # dominate test wall-clock. Optimizing only dependencies keeps first-party crate
 # rebuilds fast for incremental dev; the one-time dep build is cached in CI.
+# Runtara's runtime module for compiled Lisp workflows is linked into every
+# one of them: one codegen unit, no unwinding, stripped.
+#   cargo build -p runtara-lisp-module --target wasm32-unknown-unknown --profile lisp-module
+[profile.lisp-module]
+inherits = "release"
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 [profile.dev.package."*"]
 opt-level = 2

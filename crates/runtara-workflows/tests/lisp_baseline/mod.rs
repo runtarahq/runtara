@@ -215,17 +215,145 @@ fn lisp_performance_baseline() {
                 peaks.push(peak);
             }
         }
-        reports.push(json!({"name":case.name,"steps":case.steps,"input_bytes":input.len(),
+        reports.push(
+            json!({"name":case.name,"steps":case.steps,"input_bytes":input.len(),
             "sizes":sizes,"source_to_wasm":stats(build_times),"native_compile":stats(native_times),
             "run":stats(warm),"largest_guest_memory_bytes":peaks.into_iter().max(),
-            "checkpoint_count":checkpoints}));
+            "checkpoint_count":checkpoints}),
+        );
     }
+    // The same cases compiled by the Runtara Lisp compiler to a core module
+    // and run by the module host. Every effect is recorded there: there is
+    // no run that is not durable.
+    let module_reports = module_reports(&runtime, &engine, &components);
     ticker.abort();
     let _ = runtime.block_on(ticker);
+    println!(
+        "LISP_MODULE_JSON={}",
+        json!({"format_version":1,"backend":"runtara-compiler core module","profile":"release",
+        "os":std::env::consts::OS,"arch":std::env::consts::ARCH,"reports":module_reports})
+    );
     println!(
         "LISP_BASELINE_JSON={}",
         json!({"format_version":1,"backend":"direct-wasm, stdlib as the environment decides","profile":"release",
         "os":std::env::consts::OS,"arch":std::env::consts::ARCH,"workers":4,"disk_cache":false,
         "runtime":"in-memory CapturingRuntimeHost; no database, network or queue","reports":reports})
     );
+}
+
+/// No agent: the baseline's cases call none.
+struct NoAgents;
+
+#[async_trait::async_trait]
+impl runtara_component_host::lisp_effects::AgentCalls for NoAgents {
+    fn has_agent(&self, _: &str) -> bool {
+        false
+    }
+
+    async fn call(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Value,
+        _: Option<String>,
+        _: Duration,
+    ) -> Result<runtara_component_host::dispatcher::AgentEnded, String> {
+        Err("the baseline has no agents".into())
+    }
+}
+
+fn module_reports(
+    runtime: &tokio::runtime::Runtime,
+    engine: &Arc<wasmtime::Engine>,
+    components: &Path,
+) -> Vec<Value> {
+    use runtara_component_host::lisp_effects::RuntaraEffects;
+    use runtara_component_host::lisp_module::{LispModuleExecutor, LispModuleRun};
+    use runtara_workflows::lisp_module::{RUNTIME_MODULE_FILE, compile_lisp_module};
+
+    let built = workspace_root()
+        .join("target/wasm32-unknown-unknown/lisp-module")
+        .join(RUNTIME_MODULE_FILE);
+    let runtime_module = [components.join(RUNTIME_MODULE_FILE), built]
+        .iter()
+        .find_map(|path| fs::read(path).ok())
+        .expect("Runtara's runtime module is built");
+    let catalog = runtara_dsl::agent_meta::AgentCatalog::new();
+    let executor = LispModuleExecutor::new(engine.clone());
+    let mut reports = Vec::new();
+    for case in cases() {
+        let input = serde_json::to_vec(&case.input).unwrap();
+        let mut build_times = Vec::new();
+        let mut native_times = Vec::new();
+        let mut prepared = None;
+        let mut sizes = Value::Null;
+        for _ in 0..3 {
+            let start = Instant::now();
+            let compiled = compile_lisp_module(&case.source, &catalog, &runtime_module)
+                .unwrap_or_else(|e| panic!("{}: {e}\n{}", case.name, case.source));
+            build_times.push(micros(start));
+            let start = Instant::now();
+            let module = wasmtime::Module::new(engine, &compiled.module).unwrap();
+            native_times.push(micros(start));
+            let temp = tempfile::NamedTempFile::new().unwrap();
+            fs::write(temp.path(), &compiled.module).unwrap();
+            let gzip = Command::new("gzip")
+                .args(["-n", "-c"])
+                .arg(temp.path())
+                .output()
+                .expect("gzip installed");
+            sizes = json!({"workflow_wasm_bytes":compiled.module.len(),
+                "workflow_wasm_gzip_bytes":gzip.stdout.len(),
+                "serialized_native_bytes":module.serialize().unwrap().len()});
+            prepared = Some(executor.prepare(&compiled.module).unwrap());
+        }
+        let prepared = prepared.unwrap();
+        let mut warm = Vec::new();
+        let mut peaks = Vec::new();
+        let n = if case.steps >= 100 || input.len() > 65536 {
+            30
+        } else {
+            100
+        };
+        let mut checkpoints = 0;
+        for i in 0..n + 5 {
+            let (host, _rx) = wasm_performance_baseline::host();
+            let start = Instant::now();
+            let result = runtime.block_on(executor.execute(
+                &prepared,
+                LispModuleRun {
+                    effects: Arc::new(RuntaraEffects {
+                        runtime: host.clone(),
+                        agents: Arc::new(NoAgents),
+                        tenant_id: "baseline".into(),
+                        default_agent_timeout: Duration::from_secs(30),
+                    }),
+                    runtime: host.clone(),
+                    input: input.clone(),
+                    timeout: Duration::from_secs(60),
+                    memory_max_bytes: 1 << 30,
+                },
+            ));
+            let elapsed = micros(start);
+            assert!(
+                matches!(result.exit, InvokeExit::Completed(_)),
+                "{}: {:?}",
+                case.name,
+                result.exit
+            );
+            checkpoints = host.state.checkpoints.lock().unwrap().len();
+            if i >= 5 {
+                warm.push(elapsed);
+                peaks.push(result.memory_peak_bytes);
+            }
+        }
+        reports.push(
+            json!({"name":case.name,"steps":case.steps,"input_bytes":input.len(),
+            "sizes":sizes,"source_to_wasm":stats(build_times),"native_compile":stats(native_times),
+            "run":stats(warm),"largest_guest_memory_bytes":peaks.into_iter().max(),
+            "checkpoint_count":checkpoints}),
+        );
+    }
+    reports
 }

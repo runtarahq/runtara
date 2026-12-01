@@ -5666,6 +5666,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-compiler"
+version = "0.0.0"
+dependencies = [
+ "runtara-lisp",
+ "runtara-lisp-forms",
+ "runtara-lisp-rt",
+ "serde_json",
+ "sha2 0.10.9",
+ "wasm-encoder 0.247.0",
+ "wasmparser 0.247.0",
+]
+
+[[package]]
 name = "runtara-component-host"
 version = "12.0.0"
 dependencies = [
@@ -5906,6 +5919,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-lisp"
+version = "0.0.0"
+dependencies = [
+ "indexmap 2.14.0",
+ "jiff",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "runtara-lisp-rt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "runtara-lisp-cli"
 version = "12.0.0"
 dependencies = [
@@ -5917,6 +5944,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "runtara-lisp-forms"
+version = "0.0.0"
+dependencies = [
+ "runtara-lisp",
+ "serde_json",
 ]
 
 [[package]]
@@ -6247,10 +6282,13 @@ dependencies = [
  "reqwest 0.12.28",
  "runtara-agent-suspension",
  "runtara-agent-trusted",
+ "runtara-compiler",
  "runtara-component-host",
  "runtara-core",
  "runtara-database-contract",
  "runtara-dsl",
+ "runtara-lisp",
+ "runtara-lisp-forms",
  "runtara-wit",
  "runtara-workflow-stdlib",
  "serde",
