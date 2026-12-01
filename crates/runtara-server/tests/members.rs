@@ -114,7 +114,8 @@ async fn invitations_make_members_and_every_change_is_checked_on_the_next_reques
         .await
         .unwrap_err();
     assert!(
-        matches!(refused, MembersError::Forbidden { ref code, .. } if code == "email_mismatch")
+        matches!(refused, MembersError::Forbidden { ref code, ref message } if code == "email_mismatch"
+            && message.contains("eve@acme.test") && !message.contains("bob"))
     );
     let unverified = scoped(
         tenant.clone(),
@@ -138,10 +139,23 @@ async fn invitations_make_members_and_every_change_is_checked_on_the_next_reques
         MemberRole::Admin
     );
     assert_eq!(role(&pool, &tenant, "u_bob").await, Some(Role::Admin));
-    let again = accept(&pool, &tenant, "u_bob", "bob@acme.test", &token)
+    // Reopening one's own link answers where it took them; anyone else's is refused.
+    assert_eq!(
+        accept(&pool, &tenant, "u_bob", "bob@acme.test", &token)
+            .await
+            .unwrap(),
+        MemberRole::Admin
+    );
+    let again = accept(&pool, &tenant, "u_eve", "bob@acme.test", &token)
         .await
         .unwrap_err();
     assert!(matches!(again, MembersError::Conflict { ref code, .. } if code == "already_accepted"));
+    let withdrawn = accept(&pool, &tenant, "u_bob", "bob@acme.test", "no-such-token")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(withdrawn, MembersError::NotFound(ref message) if message.contains("withdrawn"))
+    );
 
     // A member is skipped; a viewer invites no one; an admin makes no owner.
     let (answer, _) = scoped(

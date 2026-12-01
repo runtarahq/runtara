@@ -267,10 +267,13 @@ def main():
                    what="an unverified email")
         bob = issuer.token("bob-1", "bob@acme.test")
         run.expect(200, "POST", "/invitations/accept", bob, {"token": token_of(bob_link)}, what="bob accepts")
-        run.expect(409, "POST", "/invitations/accept", bob, {"token": token_of(bob_link)}, what="accepted again")
+        again = run.expect(200, "POST", "/invitations/accept", bob, {"token": token_of(bob_link)},
+                           what="bob reopens his link")
+        assert again["role"] == "member", again
+        run.expect(409, "POST", "/invitations/accept", eve, {"token": token_of(bob_link)}, what="accepted again")
         people = run.expect(200, "GET", "/people", owner, what="people")
         assert sorted(m["email"] for m in people["members"]) == ["bob@acme.test", "owner@acme.test"], people
-        print("   another email: 403; unverified: 403; accepted once ✓")
+        print("   another email: 403; unverified: 403; accepted once, reopened by its invitee ✓")
 
         print("3. Roles are enforced on the next request...")
         run.expect(200, "POST", "/workflows/create", bob, {"name": "Bob's", "description": "x"}, what="a member writes")

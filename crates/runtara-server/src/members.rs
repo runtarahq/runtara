@@ -113,7 +113,8 @@ use crate::api::dto::people::{
 };
 use crate::auth::AuthContext;
 
-/// An invitation as accepting it reads it: id, email, role, space, inviter, expiry, acceptance.
+/// An invitation as accepting it reads it: id, email, role, space, inviter, expiry, acceptance,
+/// and who accepted it.
 type InvitationRow = (
     String,
     String,
@@ -122,7 +123,13 @@ type InvitationRow = (
     Option<String>,
     chrono::DateTime<Utc>,
     Option<chrono::DateTime<Utc>>,
+    Option<String>,
 );
+
+/// What an invitation link that finds no invitation is answered: a withdrawn invitation is
+/// deleted, so it cannot be told from one that never was.
+const NO_SUCH_INVITATION: &str =
+    "This invitation link is no longer valid \u{2014} it may have been withdrawn.";
 
 /// How long an invitation may be accepted.
 pub const INVITATION_DAYS: i64 = 7;
@@ -672,19 +679,36 @@ pub async fn accept(
     let mut tx = pool.begin().await?;
     lock(&mut tx, tenant).await?;
     let found: Option<InvitationRow> = sqlx::query_as(
-        "SELECT id, email, role, space_id, invited_by, expires_at, accepted_at \
+        "SELECT id, email, role, space_id, invited_by, expires_at, accepted_at, accepted_by \
              FROM workspace_invitations WHERE org_id = $1 AND token_sha256 = $2 FOR UPDATE",
     )
     .bind(tenant)
     .bind(token_hash(token.trim()))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((id, invited_email, invited_role, space_id, invited_by, expires_at, accepted_at)) =
-        found
+    let Some((
+        id,
+        invited_email,
+        invited_role,
+        space_id,
+        invited_by,
+        expires_at,
+        accepted_at,
+        accepted_by,
+    )) = found
     else {
-        return Err(MembersError::NotFound("No such invitation.".into()));
+        return Err(MembersError::NotFound(NO_SUCH_INVITATION.into()));
     };
     if accepted_at.is_some() {
+        // Whoever accepted it, opening their link again, is where it took them.
+        if accepted_by.as_deref() == Some(caller.user_id.as_str())
+            && let Some(role) = role_in(&mut tx, tenant, &caller.user_id).await?
+        {
+            return Ok(AcceptedInvitation {
+                tenant: tenant.to_owned(),
+                role: member_role(role),
+            });
+        }
         return Err(MembersError::conflict(
             "already_accepted",
             "This invitation was already accepted.",
@@ -697,9 +721,10 @@ pub async fn accept(
         ));
     }
     if invited_email.to_lowercase() != email {
+        // Name the caller's own address, never the one invited.
         return Err(MembersError::forbidden(
             "email_mismatch",
-            "This invitation was sent to another email.",
+            format!("You're signed in as {email}; this invitation was sent to another address."),
         ));
     }
     let invited = Role::from_wire(&invited_role).unwrap_or(Role::Member);
