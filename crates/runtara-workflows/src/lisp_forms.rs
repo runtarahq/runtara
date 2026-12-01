@@ -18,6 +18,11 @@
 //!   where the child reads its own. Its steps keep their ids, under the
 //!   call's.
 //!
+//! - **A wait for a signal has handlers.** `:on-wait (fn [request] ..)` runs
+//!   once the request is made and before the run suspends, with how the
+//!   request is answered; `:on-timeout (fn [] ..)` gives the wait's value
+//!   when nobody answered in time.
+//!
 //! Every attempt is a pass of a loop, so it has its own place in the run's
 //! record: a relaunch does not repeat an attempt that failed, and waits out
 //! only what is left of a delay.
@@ -272,8 +277,90 @@ impl RuntaraForms<'_> {
     }
 }
 
+/// The options a wait's form acts on itself.
+const WAIT_OPTIONS: [&str; 2] = ["on-wait", "on-timeout"];
+
+impl RuntaraForms<'_> {
+    /// A wait for a signal with `:on-wait` or `:on-timeout`.
+    ///
+    /// ```text
+    /// step, on error e: if e is the wait's timeout, the timeout's body; else fail e
+    ///   let request = the request, made
+    ///       _ = on-wait's body, given the request
+    ///   the wait
+    /// ```
+    fn wait(&self, call: &FormCall<'_>) -> Result<GExpr, LowerError> {
+        let refused = |what: &str| LowerError::Arguments {
+            effect: call.effect.clone(),
+            what: what.to_string(),
+            at: call.at,
+        };
+        let waited = call.call(&WAIT_OPTIONS)?;
+        let mut body = waited.clone();
+        if let Some(on_wait) = call.option("on-wait") {
+            let Arg::Function { params, body: told } = on_wait else {
+                return Err(refused("`:on-wait` takes `(fn [request] ...)`"));
+            };
+            let [request] = params.as_slice() else {
+                return Err(refused("`:on-wait` takes `(fn [request] ...)`"));
+            };
+            // The same call, of the effect that makes the request and does
+            // not wait: it is in the same step, so it is the same request.
+            let GExpr::Effect(wait) = &waited else {
+                return Err(refused("is not a call of an effect"));
+            };
+            let opened = GExpr::Effect(EffectCall {
+                effect: EffectName::new(CORE_NAMESPACE, "wait-request"),
+                input: wait.input.clone(),
+                options: None,
+            });
+            body = GExpr::Let {
+                bindings: vec![
+                    GBinding {
+                        pattern: GPattern::Ident {
+                            name: request.clone(),
+                        },
+                        value: opened,
+                    },
+                    GBinding {
+                        pattern: GPattern::Wildcard,
+                        value: told.clone(),
+                    },
+                ],
+                body: Box::new(body),
+            };
+        }
+        let handler = match call.option("on-timeout") {
+            None => None,
+            Some(Arg::Function { params, body }) if params.is_empty() => Some(Handler {
+                error: "__failure".to_string(),
+                body: Box::new(when(
+                    op(
+                        PureExprOp::Eq,
+                        vec![field("__failure", "code"), GExpr::string("WAIT_TIMEOUT")],
+                    ),
+                    body.clone(),
+                    op(PureExprOp::Fail, vec![local("__failure")]),
+                )),
+            }),
+            Some(_) => return Err(refused("`:on-timeout` takes `(fn [] ...)`")),
+        };
+        Ok(GExpr::Group {
+            step: Some(call.step.clone()),
+            handler,
+            body: Box::new(body),
+        })
+    }
+}
+
 impl Forms for RuntaraForms<'_> {
     fn expand(&self, call: &FormCall<'_>) -> Option<Result<GExpr, LowerError>> {
+        if call.effect.namespace() == CORE_NAMESPACE
+            && call.effect.member() == "wait-for-signal"
+            && WAIT_OPTIONS.iter().any(|name| call.option(name).is_some())
+        {
+            return Some(self.wait(call));
+        }
         if let Some(id) = call
             .effect
             .namespace()

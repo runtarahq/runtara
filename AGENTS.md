@@ -25,6 +25,16 @@ scoped README files, examples.
 - `crates/runtara-dsl` defines workflow schemas and static step metadata.
 - `crates/runtara-workflows` validates and compiles workflow graphs.
 - `crates/runtara-workflow-stdlib` provides guest-side workflow execution.
+- A workflow in Runtara Lisp can also be compiled to a plain wasm module by
+  the Runtara Lisp compiler, a repository of its own taken by path from the
+  sibling checkout `../runtara-compiler` (`docs/lisp-module.md`). It is
+  behind a switch (`RUNTARA_LISP_LOWERING=module`) and no production run
+  uses it. `runtara-workflows`' `lisp_module` declares the effects and
+  `lisp_forms` Runtara's forms; `crates/runtara-lisp-module` is the runtime
+  module; `runtara-component-host`'s `lisp_module` runs one and
+  `lisp_effects` answers its effects with the run's own services. An effect
+  there is answered by the workflow API's backend: do not give it a second
+  implementation of a checkpoint, a signal or the run's state.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.

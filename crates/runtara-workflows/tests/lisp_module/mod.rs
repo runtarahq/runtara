@@ -604,3 +604,40 @@ fn a_wait_for_a_signal_suspends_the_run_until_someone_answers() {
     );
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.handlers (:require [runtara.core :as wf] [testkit :as tk]))
+(def config {:name "handlers"})
+(defn run [data]
+  (let [decision (wf/wait-for-signal
+                   {:timeout-ms 60000 :action {:key "review"}}
+                   {:id "approval"
+                    :on-wait (fn [request] (tk/return-input {:value (:signalId request)} {:id "tell"}))
+                    :on-timeout (fn [] {:decision "nobody"})})]
+    {:decision (:decision decision)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match harness.launch(&module, host.clone(), input(json!({}))) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [runtara_component_host::lifecycle::WorkflowWake::OnSignal(wait)] => {
+                wait.checkpoint_id.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not wait: {other:?}"),
+    };
+    // Someone was told, once, before the run suspended.
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+    assert!(signal.contains("approval"), "{signal}");
+
+    // Nobody answers before the wait ends: the timeout's value is the wait's.
+    *host.clock_offset_ms.lock().unwrap() = 60_001;
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({})))),
+        json!({"decision": "nobody"})
+    );
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+}

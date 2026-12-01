@@ -132,6 +132,8 @@ const CORE: &[CoreEffect] = &[
     core("random-uuid", &[], &[], "Journal", false),
     core("set-state", &["patch"], &["patch"], "SetState", false),
     core("get-state", &[], &[], "GetState", false),
+    // What a wait's `:on-wait` is given: the request, made and not waited on.
+    core("wait-request", &[], &[], "WaitForSignal", false),
     core("wait-for-signal", &[], &[], "WaitForSignal", true),
     core(
         "wait-for-instances",

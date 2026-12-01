@@ -410,23 +410,18 @@ impl RuntaraModuleHost {
         }
     }
 
-    /// `(wf/wait-for-signal {:timeout-ms .. :response-schema .. :action ..})`:
-    /// the response someone gives to this request, once it is given. Until
-    /// then the run suspends on the request.
-    async fn wait_for_signal(&self, call: &EffectCall) -> EffectAnswer {
+    /// Make a wait's request, once: the id someone answers it under, and
+    /// when it ends. A relaunch finds the request made.
+    async fn wait_request(&self, call: &EffectCall) -> Result<(String, Option<u64>), EffectAnswer> {
         let signal_id = self.wait_key("wait", call, true);
-        let (deadline, first) = match self.wait_deadline(call, &call.input["timeout-ms"]).await {
-            Ok(deadline) => deadline,
-            Err(answer) => return answer,
-        };
-        let step = call.step.as_ref();
-        let step_id = step.map(|s| s.step_id.as_str()).unwrap_or("wait");
+        let (deadline, first) = self.wait_deadline(call, &call.input["timeout-ms"]).await?;
         if first {
+            let step = call.step.as_ref();
             let action = &call.input["action"];
             let descriptor = json!({
                 "type": "external_input_requested",
                 "signal_id": signal_id,
-                "step_id": step_id,
+                "step_id": step.map(|s| s.step_id.as_str()).unwrap_or("wait"),
                 "step_name": step.and_then(|s| s.name.as_deref()).unwrap_or("Unnamed"),
                 "response_schema": call.input["response-schema"],
                 "action_key": action["key"],
@@ -437,41 +432,88 @@ impl RuntaraModuleHost {
                 "on_timeout": "fail",
                 "timeout_ms": call.input["timeout-ms"],
             });
-            if let Err(refused) = self
-                .api
+            self.api
                 .register_input(
                     self.binding(),
                     descriptor.to_string().into_bytes(),
                     deadline,
                 )
                 .await
-            {
-                return error("WAIT_REFUSED", refused.to_string(), "permanent");
-            }
+                .map_err(|refused| error("WAIT_REFUSED", refused.to_string(), "permanent"))?;
         }
+        Ok((signal_id, deadline))
+    }
+
+    /// `runtara.core/wait-request`: make a wait's request without waiting
+    /// for its answer, and say how it is answered. A wait's `:on-wait` is
+    /// given this before the run suspends.
+    async fn open_wait(&self, call: &EffectCall) -> EffectAnswer {
+        match self.wait_request(call).await {
+            Ok((signal_id, deadline)) => EffectAnswer::Value(json!({
+                "signalId": signal_id,
+                "instanceId": self.binding().instance_id,
+                "deadlineMs": deadline,
+            })),
+            Err(answer) => answer,
+        }
+    }
+
+    /// `(wf/wait-for-signal {:timeout-ms .. :response-schema .. :action ..})`:
+    /// the response someone gives to this request, once it is given. Until
+    /// then the run suspends on the request.
+    async fn wait_for_signal(&self, call: &EffectCall) -> EffectAnswer {
+        let (signal_id, deadline) = match self.wait_request(call).await {
+            Ok(request) => request,
+            Err(answer) => return answer,
+        };
+        let step_id = call
+            .step
+            .as_ref()
+            .map(|s| s.step_id.as_str())
+            .unwrap_or("wait");
+        let closed = |reason: &str, timed_out: bool| {
+            let (code, category) = match reason {
+                _ if timed_out => ("WAIT_TIMEOUT", "timeout"),
+                "expired" => ("WAIT_TIMEOUT", "timeout"),
+                "abandoned" => ("WAIT_ABANDONED", "permanent"),
+                _ => ("WAIT_CLOSED", "permanent"),
+            };
+            EffectAnswer::Error(json!({
+                "code": code,
+                "message": format!("the wait `{step_id}` for `{signal_id}` closed: {reason}"),
+                "category": category,
+                "severity": "error",
+                "retryable": false,
+            }))
+        };
+        use runtara_workflow_api::InputRead;
         match self.api.poll_input(self.binding(), &signal_id).await {
-            Ok(runtara_workflow_api::InputRead::Accepted { value }) => EffectAnswer::Value(value),
-            Ok(runtara_workflow_api::InputRead::Open) => {
-                EffectAnswer::NotYet(vec![WorkflowWake::OnSignal(crate::lifecycle::SignalWait {
-                    checkpoint_id: signal_id,
-                    deadline_ms: deadline,
-                })])
-            }
-            Ok(runtara_workflow_api::InputRead::Closed { reason }) => {
-                let (code, category) = match reason.as_str() {
-                    "expired" => ("WAIT_TIMEOUT", "timeout"),
-                    "abandoned" => ("WAIT_ABANDONED", "permanent"),
-                    _ => ("WAIT_CLOSED", "permanent"),
+            Ok(InputRead::Accepted { value }) => EffectAnswer::Value(value),
+            Ok(InputRead::Closed { reason }) => closed(&reason, false),
+            Ok(InputRead::Open) => {
+                // Still open past its deadline: the run closes it. An answer
+                // that arrived first wins, and is the wait's value.
+                let overdue = match deadline {
+                    Some(deadline) => match self.now().await {
+                        Ok(now) => now >= deadline,
+                        Err(answer) => return answer,
+                    },
+                    None => false,
                 };
-                EffectAnswer::Error(json!({
-                    "code": code,
-                    "message": format!(
-                        "the wait `{step_id}` for `{signal_id}` closed: {reason}"
-                    ),
-                    "category": category,
-                    "severity": "error",
-                    "retryable": false,
-                }))
+                if !overdue {
+                    return EffectAnswer::NotYet(vec![WorkflowWake::OnSignal(
+                        crate::lifecycle::SignalWait {
+                            checkpoint_id: signal_id,
+                            deadline_ms: deadline,
+                        },
+                    )]);
+                }
+                match self.api.close_input(self.binding(), &signal_id).await {
+                    Ok(InputRead::Accepted { value }) => EffectAnswer::Value(value),
+                    Ok(InputRead::Closed { reason }) => closed(&reason, true),
+                    Ok(InputRead::Open) => closed("expired", true),
+                    Err(refused) => host_failure("a wait could not be closed", refused),
+                }
             }
             Err(refused) => host_failure("a wait could not be read", refused),
         }
@@ -518,6 +560,7 @@ impl RuntaraModuleHost {
             "now" | "rand" | "rand-int" | "random-uuid" => self.recorded_value(member, call).await,
             "set-state" => self.set_state(call).await,
             "get-state" => self.get_state(call).await,
+            "wait-request" => self.open_wait(call).await,
             "wait-for-signal" => self.wait_for_signal(call).await,
             "wait-for-instances" => self.wait_for_instances(call).await,
             other => error(
