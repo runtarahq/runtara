@@ -262,13 +262,14 @@ async fn manager(
     }
 }
 
-/// Invite `request.emails` to `tenant` as `request.role`. Already a member, already invited and
-/// not an email are skipped, each with its reason. The answer carries each new invitation's link,
-/// the only time it is shown.
+/// Invite `request.emails` to `tenant` as `request.role`, by `caller`, or by the platform itself
+/// (`runtara-server invite`) when there is none. Already a member, already invited and not an
+/// email are skipped, each with its reason. The answer carries each new invitation's link, the
+/// only time it is shown.
 pub async fn invite(
     pool: &PgPool,
     tenant: &str,
-    caller: &AuthContext,
+    caller: Option<&AuthContext>,
     request: InviteRequest,
 ) -> Result<(InviteResponse, Vec<(Invitation, String)>), MembersError> {
     let role = parse_role(&request.role)?;
@@ -281,13 +282,17 @@ pub async fn invite(
 
     let mut tx = pool.begin().await?;
     lock(&mut tx, tenant).await?;
-    let by = manager(&mut tx, tenant, caller).await?;
+    let by = match caller {
+        Some(caller) => manager(&mut tx, tenant, caller).await?,
+        None => Role::Owner,
+    };
     if role == Role::Owner && by != Role::Owner {
         return Err(MembersError::forbidden(
             "PERMISSION_DENIED",
             "Only an owner may invite an owner.",
         ));
     }
+    let invited_by = caller.map(|caller| caller.user_id.clone());
     if let Some(space) = space_id.as_deref() {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM spaces WHERE org_id = $1 AND id = $2)",
@@ -362,7 +367,7 @@ pub async fn invite(
         .bind(role.as_str())
         .bind(&space_id)
         .bind(token_hash(&token))
-        .bind(&caller.user_id)
+        .bind(&invited_by)
         .bind(now)
         .bind(expires_at)
         .execute(&mut *tx)
@@ -380,7 +385,7 @@ pub async fn invite(
             role: member_role(role),
             space_id: space_id.clone(),
             invited_at: now,
-            invited_by: Some(caller.user_id.clone()),
+            invited_by: invited_by.clone(),
             expires_at,
             link: Some(accept_link(tenant, &token)),
             emailed: None,
@@ -392,7 +397,7 @@ pub async fn invite(
         crate::audit::emit(
             pool,
             tenant,
-            Some(&caller.user_id),
+            invited_by.as_deref(),
             crate::audit::AuditEvent::new("invitation.create")
                 .resource("invitation", invitation.id.clone())
                 .payload(serde_json::json!({ "email": invitation.email, "role": invitation.role })),

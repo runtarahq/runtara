@@ -50,7 +50,7 @@ async fn invite(
         members::invite(
             pool,
             tenant,
-            &caller(tenant, by),
+            Some(&caller(tenant, by)),
             InviteRequest {
                 emails: vec![email.to_owned()],
                 role: role.to_owned(),
@@ -149,7 +149,7 @@ async fn invitations_make_members_and_every_change_is_checked_on_the_next_reques
         members::invite(
             &pool,
             &tenant,
-            &caller(&tenant, "u_owner"),
+            Some(&caller(&tenant, "u_owner")),
             InviteRequest {
                 emails: vec![
                     "bob@acme.test".into(),
