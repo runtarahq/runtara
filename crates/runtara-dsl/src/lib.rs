@@ -46,12 +46,19 @@ pub mod run_label;
 // Path utilities
 pub mod paths;
 
-pub mod pure_eval;
-/// Clean-room pure expression IR and evaluator shared by the Lisp frontend
-/// (`runtara-dsl`) and compiled `workflow.wasm` components (`runtara-workflow-stdlib`).
-pub mod pure_expr;
-mod pure_time;
-pub mod pure_value;
+/// The pure expression tree and its evaluator: the Runtara Lisp language's,
+/// under the names Runtara's crates have always used.
+pub mod pure_expr {
+    pub use runtara_lisp::pure_expr::*;
+}
+/// The language's operators, one function each.
+pub mod pure_eval {
+    pub use runtara_lisp::pure_eval::*;
+}
+/// The language's values.
+pub mod pure_value {
+    pub use runtara_lisp::pure_value::*;
+}
 
 /// Variable names the runtime binds itself: identity, iteration and scope
 /// bookkeeping. Authored variables (declared or Split/While
@@ -156,7 +163,6 @@ pub mod form;
 pub mod state;
 
 // Runtara DSL 4.0: the Runtara Lisp workflow language.
-pub mod lisp;
 pub mod lisp_steps;
 
 // Step type metadata registry. Gated behind `json-schema` because it

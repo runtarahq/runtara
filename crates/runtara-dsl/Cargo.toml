@@ -51,5 +51,3 @@ utoipa = { version = "5.3", optional = true }
 [dev-dependencies]
 tempfile = "3"
 
-[[example]]
-name = "lisp_check"
