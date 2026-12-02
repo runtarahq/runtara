@@ -14,15 +14,11 @@ fn main() {
     let workspace_root = crate_dir.parent().unwrap().parent().unwrap();
 
     // Sibling crates (relative to this crate)
-    let stdlib_src = crate_dir.join("../runtara-workflow-stdlib/src");
     let agents_src = crate_dir.join("../runtara-agents/src/agents");
     let ai_src = crate_dir.join("../runtara-ai/src");
     let http_src = crate_dir.join("../runtara-http/src");
 
-    // Rerun if stdlib or agents source changes
-    if stdlib_src.exists() {
-        println!("cargo:rerun-if-changed={}", stdlib_src.display());
-    }
+    // Rerun if agents source changes
     if agents_src.exists() {
         println!("cargo:rerun-if-changed={}", agents_src.display());
     }

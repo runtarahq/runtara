@@ -1,5 +1,5 @@
 use rmcp::model::{CallToolResult, ContentBlock};
-use runtara_workflow_stdlib::reference_path::{
+use runtara_dsl::reference_path::{
     array_index, is_array_index_token, is_workflow_reference, reference_segments,
 };
 use schemars::JsonSchema;

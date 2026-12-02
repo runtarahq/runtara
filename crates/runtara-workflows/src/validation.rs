@@ -102,10 +102,10 @@ use crate::dependency_analysis::{DependencyGraph, WorkflowReference};
 use runtara_dsl::{
     CompositeInner, ExecutionGraph, InputMapping, MappingValue, SchemaField, SchemaFieldType, Step,
 };
-// The runtime's own path tokenizer, so validation splits a reference into
-// exactly the segments a lookup will walk — in particular treating a
-// bracket-quoted body like `data["a.b"]` as one opaque key, not a nested path.
-use runtara_workflow_stdlib::reference_path::{
+// The one path tokenizer, so validation splits a reference into exactly the
+// segments a lookup will walk — in particular treating a bracket-quoted body
+// like `data["a.b"]` as one opaque key, not a nested path.
+use runtara_dsl::reference_path::{
     PathDefect, WORKFLOW_REFERENCE_ROOTS, array_index, is_array_index_token, reference_root,
     reference_segments, tokenize_reference,
 };
@@ -15319,7 +15319,7 @@ mod tests {
     /// A bracket-quoted body is one opaque key, so `data.nested["a.b"]`
     /// addresses the literal field `a.b` under `nested` rather than descending
     /// `a` then `b`. Validation and the runtime resolver share one tokenizer
-    /// (`runtara_workflow_stdlib::reference_path`), so what validates here is
+    /// (`runtara_dsl::reference_path`), so what validates here is
     /// what resolves at run time — previously the runtime split this path and
     /// silently produced null for a reference the validator had accepted.
     ///

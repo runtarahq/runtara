@@ -6158,7 +6158,6 @@ dependencies = [
  "runtara-store-postgres",
  "runtara-text-parser",
  "runtara-workflow-api",
- "runtara-workflow-stdlib",
  "runtara-workflows",
  "schemars 1.2.1",
  "serde",
@@ -6292,17 +6291,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-workflow-stdlib"
-version = "12.0.0"
-dependencies = [
- "runtara-agent-suspension",
- "runtara-dsl",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
 name = "runtara-workflows"
 version = "12.0.0"
 dependencies = [
@@ -6320,7 +6308,6 @@ dependencies = [
  "runtara-lisp-analysis",
  "runtara-lisp-forms",
  "runtara-wit",
- "runtara-workflow-stdlib",
  "serde",
  "serde_ignored",
  "serde_json",

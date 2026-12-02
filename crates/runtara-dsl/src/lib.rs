@@ -129,6 +129,9 @@ pub mod derived_connection;
 // `{param}` templates filled from connection parameters
 pub mod url_template;
 
+// How a reference path splits into lookup segments.
+pub mod reference_path;
+
 // Where operation-scoped (suspending or control) Agent steps may appear.
 pub mod step_context_rules;
 

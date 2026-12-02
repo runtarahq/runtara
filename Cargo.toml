@@ -15,7 +15,6 @@ members = [
     "crates/runtara-agents",
     "crates/runtara-ai",
     "crates/runtara-http",
-    "crates/runtara-workflow-stdlib",
     "crates/runtara-agent-macro",
     # Shared character-encoding vocabulary + detection/decoding for WASM agents
     "crates/runtara-agent-encoding",

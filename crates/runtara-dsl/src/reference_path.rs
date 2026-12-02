@@ -4,16 +4,10 @@
 //! (`data.order.id`, `steps.fetch.outputs[0]`, `variables["a.b"]`) splits into
 //! lookup segments.
 //!
-//! The runtime resolver ([`crate::direct_json`]) and the authoring-time
-//! validator in `runtara-workflows` both tokenize through here, so a path that
-//! validates against a schema key resolves to that same key at runtime.
-//!
-//! They used to scan independently and disagreed on bracket bodies: the
-//! validator read `foo["a.b"]` as the single key `a.b`, while the runtime
-//! rewrote brackets to dots and split it into `a` then `b`. A reference to a
-//! literal dotted key therefore passed validation and then silently resolved to
-//! null, and a genuinely-nested path written in bracket form was rejected even
-//! though the runtime would have descended it.
+//! The authoring-time validator in `runtara-workflows` and the server's tools
+//! that read a run's recorded values both tokenize through here, so a path
+//! that validates against a schema key names that same key wherever it is
+//! read: a bracket-quoted body like `foo["a.b"]` is the single key `a.b`.
 
 /// Something [`tokenize_reference`] dropped or read past while splitting a
 /// path. The segments are unaffected — the runtime resolves the path exactly as
