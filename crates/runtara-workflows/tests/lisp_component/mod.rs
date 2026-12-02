@@ -18,7 +18,6 @@ use runtara_component_host::outbound_http::{
 use runtara_component_host::{InvokeExit, InvokeRunResult, WorkflowExecutor, WorkflowRunSpec};
 use runtara_workflows::compile::NativeCompilationResult;
 use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
-use runtara_workflows::lisp_module::LispLowering;
 use serde_json::json;
 
 /// An executor of this module's own, with a state service: the run's state
@@ -74,7 +73,7 @@ fn compile_tracking(
         track_events,
         stdlib: None,
     };
-    LispLowering::Module.scope(|| compile_lisp_workflow(source, &HashMap::new(), options))
+    compile_lisp_workflow(source, &HashMap::new(), options)
 }
 
 /// A compiled workflow and where it was built.
@@ -634,8 +633,7 @@ impl Harness {
             track_events,
             stdlib: None,
         };
-        let compiled = LispLowering::Module
-            .scope(|| compile_lisp_workflow(source, children, options))
+        let compiled = compile_lisp_workflow(source, children, options)
             .unwrap_or_else(|error| panic!("{error}\n{source}"));
         Built {
             _temp: temp,
@@ -2333,8 +2331,7 @@ fn metadata_of(compiled: &NativeCompilationResult) -> Value {
 fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
     use runtara_workflows::compile_request::compile_lisp_workflow_direct;
     let temp = tempfile::tempdir().expect("tempdir");
-    let compiled = LispLowering::Module
-        .scope(|| compile_lisp_workflow_direct(request_input(), request_options(temp.path())))
+    let compiled = compile_lisp_workflow_direct(request_input(), request_options(temp.path()))
         .expect("compiles under the module lowering");
 
     // The build is where the way in use puts its own, with what the server
@@ -2421,42 +2418,19 @@ fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
     assert!(reported.contains(&"price".to_string()), "{reported:?}");
     assert_eq!(completed(harness.launch(&built, &host, input)), output);
     assert_eq!(harness.service.sent(), 0);
-
-    // The way in use, asked for the same, makes another artifact.
-    let other = tempfile::tempdir().expect("tempdir");
-    let manifest = LispLowering::Manifest
-        .scope(|| compile_lisp_workflow_direct(request_input(), request_options(other.path())))
-        .expect("compiles the way in use");
-    assert_ne!(manifest.binary_checksum, built.compiled.binary_checksum);
-    assert!(manifest.build_dir.join("manifest.json").exists());
 }
 
 #[test]
-fn a_compile_request_carries_the_lowering_to_a_compiler_elsewhere() {
+fn a_compile_request_is_compiled_by_a_compiler_elsewhere() {
     use runtara_workflows::compile_request::{
         CompileRequest, apply, compile, compile_lisp_workflow_direct, request_lisp,
     };
     let here = tempfile::tempdir().expect("tempdir");
     let options = request_options(here.path());
 
-    // A request made the way in use says nothing of a lowering: it is what
-    // it was before there was another.
-    let (plain, _) = LispLowering::Manifest
-        .scope(|| request_lisp(&request_input(), &options))
-        .expect("a request");
-    assert_eq!(plain.lisp_lowering, None);
-    assert!(
-        !serde_json::to_string(&plain)
-            .unwrap()
-            .contains("lisp_lowering")
-    );
-
-    // One made under the switch carries it, and the runtime module with the
-    // other components the compile may read.
-    let (request, by_digest) = LispLowering::Module
-        .scope(|| request_lisp(&request_input(), &options))
-        .expect("a request");
-    assert_eq!(request.lisp_lowering, Some(LispLowering::Module));
+    // A request carries the runtime module with the other components the
+    // compile may read.
+    let (request, by_digest) = request_lisp(&request_input(), &options).expect("a request");
     assert!(
         request
             .components
@@ -2464,26 +2438,22 @@ fn a_compile_request_carries_the_lowering_to_a_compiler_elsewhere() {
     );
     let wire: CompileRequest =
         serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
-    assert_eq!(wire.lisp_lowering, Some(LispLowering::Module));
 
-    // The compiler elsewhere has no switch of its own: it is this thread
-    // with the way in use asked for, and no filesystem but what it fetches.
+    // The compiler elsewhere is this thread, with no filesystem but what it
+    // fetches.
     let fetched = Arc::new(Mutex::new(Vec::new()));
     let seen = fetched.clone();
     let paths = by_digest.clone();
-    let (outcome, wasm) = LispLowering::Manifest
-        .scope(|| {
-            compile(wire, move |digest| {
-                let path = paths
-                    .get(digest)
-                    .ok_or_else(|| std::io::Error::other(digest.to_owned()))?;
-                seen.lock()
-                    .unwrap()
-                    .push(path.file_name().unwrap().to_string_lossy().into_owned());
-                fs::read(path)
-            })
-        })
-        .unwrap_or_else(|failure| panic!("{failure:?}"));
+    let (outcome, wasm) = compile(wire, move |digest| {
+        let path = paths
+            .get(digest)
+            .ok_or_else(|| std::io::Error::other(digest.to_owned()))?;
+        seen.lock()
+            .unwrap()
+            .push(path.file_name().unwrap().to_string_lossy().into_owned());
+        fs::read(path)
+    })
+    .unwrap_or_else(|failure| panic!("{failure:?}"));
     // It read the runtime module, and no stdlib.
     let fetched = fetched.lock().unwrap().clone();
     assert!(
@@ -2507,8 +2477,7 @@ fn a_compile_request_carries_the_lowering_to_a_compiler_elsewhere() {
     // What it made is what a compile in this process makes, and the host
     // writes it as it writes any build.
     let native_dir = tempfile::tempdir().expect("tempdir");
-    let native = LispLowering::Module
-        .scope(|| compile_lisp_workflow_direct(request_input(), request_options(native_dir.path())))
+    let native = compile_lisp_workflow_direct(request_input(), request_options(native_dir.path()))
         .expect("compiles in this process");
     assert_eq!(outcome.binary_checksum, native.binary_checksum);
     let applied = apply(outcome, &wasm, "parent", 3, &options).expect("the build is written");
@@ -2540,16 +2509,14 @@ fn what_does_not_compile_fails_a_compile_request_and_says_why() {
     // A source that does not compile is the author's to fix.
     let mut broken = request_input();
     broken.lisp_source = "(ns broken)\n(defn run [_] (no-such-form 1))\n".into();
-    let error = LispLowering::Module
-        .scope(|| compile_lisp_workflow_direct(broken, request_options(temp.path())))
+    let error = compile_lisp_workflow_direct(broken, request_options(temp.path()))
         .expect_err("the source does not compile");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 
     // A components directory without the runtime module says what is missing.
     let mut nowhere = request_options(temp.path());
     nowhere.components_dir = temp.path().join("no-components");
-    let error = LispLowering::Module
-        .scope(|| compile_lisp_workflow_direct(request_input(), nowhere))
+    let error = compile_lisp_workflow_direct(request_input(), nowhere)
         .expect_err("there is no runtime module");
     assert!(
         error.to_string().contains("runtara_lisp_component.wasm"),
@@ -2793,22 +2760,20 @@ fn publish_compile(
     use runtara_workflows::compile_request::{
         LispCompilationInput, compile_lisp_published_agent_as_component,
     };
-    LispLowering::Module.scope(|| {
-        compile_lisp_published_agent_as_component(
-            LispCompilationInput {
-                tenant_id: "lisp-component".into(),
-                workflow_id: workflow_id.into(),
-                version,
-                lisp_source: source.into(),
-                track_events: false,
-                child_workflows: Vec::new(),
-                agent_catalog: Some(Arc::new(catalog)),
-                agent_slug: Some(slug.into()),
-                dry_run: None,
-            },
-            options,
-        )
-    })
+    compile_lisp_published_agent_as_component(
+        LispCompilationInput {
+            tenant_id: "lisp-component".into(),
+            workflow_id: workflow_id.into(),
+            version,
+            lisp_source: source.into(),
+            track_events: false,
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(catalog)),
+            agent_slug: Some(slug.into()),
+            dry_run: None,
+        },
+        options,
+    )
 }
 
 impl Harness {
@@ -3154,28 +3119,24 @@ fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refus
     assert!(!artifact.windows(marker.len()).any(|w| w == marker));
 
     // A compiler elsewhere, sent the publish request, makes the same.
-    let (request, by_digest) = LispLowering::Module
-        .scope(|| {
-            request_lisp_published_agent(
-                &LispCompilationInput {
-                    tenant_id: "lisp-component".into(),
-                    workflow_id: "wf-signer".into(),
-                    version: 2,
-                    lisp_source: SIGNER.into(),
-                    track_events: false,
-                    child_workflows: Vec::new(),
-                    agent_catalog: Some(Arc::new(catalog())),
-                    agent_slug: Some("signer".into()),
-                    dry_run: None,
-                },
-                &bundle,
-                &[],
-                Some("the-source".into()),
-                runtara_workflows::direct_wasm::DirectStdlibMode::current(),
-            )
-        })
-        .expect("a publish request");
-    assert_eq!(request.lisp_lowering, Some(LispLowering::Module));
+    let (request, by_digest) = request_lisp_published_agent(
+        &LispCompilationInput {
+            tenant_id: "lisp-component".into(),
+            workflow_id: "wf-signer".into(),
+            version: 2,
+            lisp_source: SIGNER.into(),
+            track_events: false,
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(catalog())),
+            agent_slug: Some("signer".into()),
+            dry_run: None,
+        },
+        &bundle,
+        &[],
+        Some("the-source".into()),
+        runtara_workflows::direct_wasm::DirectStdlibMode::current(),
+    )
+    .expect("a publish request");
     let wire: CompileRequest =
         serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
     let (outcome, wasm) = compile(wire, move |digest| {
@@ -3207,22 +3168,20 @@ fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refus
         let mut options = request_options(temp.path());
         options.components_dir = components.to_path_buf();
         options.extra_component_dirs = vec![staging.path().to_path_buf()];
-        let compiled = LispLowering::Module.scope(|| {
-            compile_lisp_workflow_direct(
-                LispCompilationInput {
-                    tenant_id: "lisp-component".into(),
-                    workflow_id: "caller".into(),
-                    version: 1,
-                    lisp_source: CALLER.into(),
-                    track_events: true,
-                    child_workflows: Vec::new(),
-                    agent_catalog: Some(Arc::new(AgentCatalog::from_agents(agents))),
-                    agent_slug: None,
-                    dry_run: None,
-                },
-                options,
-            )
-        });
+        let compiled = compile_lisp_workflow_direct(
+            LispCompilationInput {
+                tenant_id: "lisp-component".into(),
+                workflow_id: "caller".into(),
+                version: 1,
+                lisp_source: CALLER.into(),
+                track_events: true,
+                child_workflows: Vec::new(),
+                agent_catalog: Some(Arc::new(AgentCatalog::from_agents(agents))),
+                agent_slug: None,
+                dry_run: None,
+            },
+            options,
+        );
         compiled.map(|compiled| (metadata_of(&compiled), compiled.trusted_pins))
     };
 
@@ -3379,35 +3338,32 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut options = request_options(temp.path());
         options.extra_component_dirs = vec![harness.agents.path().to_path_buf()];
-        let compiled = LispLowering::Module
-            .scope(|| {
-                compile_lisp_workflow_direct(
-                    LispCompilationInput {
-                        tenant_id: "lisp-component".into(),
-                        workflow_id: "dry".into(),
-                        version: 1,
-                        lisp_source: SOURCE.into(),
-                        // A dry-run build reports its steps whatever is asked.
-                        track_events: false,
-                        child_workflows: vec![RequestLispChild {
-                            step_id: "first".into(),
-                            workflow_id: "pricing".into(),
-                            version_requested: "latest".into(),
-                            version_resolved: 1,
-                            lisp_source: CHILD.into(),
-                        }],
-                        agent_catalog: Some(Arc::new(AgentCatalog::from_agents(
-                            staged.agents().to_vec(),
-                        ))),
-                        agent_slug: None,
-                        dry_run: Some(DryRunCompile {
-                            real_agents: real.iter().map(|agent| agent.to_string()).collect(),
-                        }),
-                    },
-                    options,
-                )
-            })
-            .unwrap_or_else(|error| panic!("{error}"));
+        let compiled = compile_lisp_workflow_direct(
+            LispCompilationInput {
+                tenant_id: "lisp-component".into(),
+                workflow_id: "dry".into(),
+                version: 1,
+                lisp_source: SOURCE.into(),
+                // A dry-run build reports its steps whatever is asked.
+                track_events: false,
+                child_workflows: vec![RequestLispChild {
+                    step_id: "first".into(),
+                    workflow_id: "pricing".into(),
+                    version_requested: "latest".into(),
+                    version_resolved: 1,
+                    lisp_source: CHILD.into(),
+                }],
+                agent_catalog: Some(Arc::new(AgentCatalog::from_agents(
+                    staged.agents().to_vec(),
+                ))),
+                agent_slug: None,
+                dry_run: Some(DryRunCompile {
+                    real_agents: real.iter().map(|agent| agent.to_string()).collect(),
+                }),
+            },
+            options,
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
         let metadata = metadata_of(&compiled);
         (
             fs::read(&compiled.binary_path).expect("the dry-run build"),
@@ -3559,34 +3515,31 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
     let temp = tempfile::tempdir().expect("tempdir");
     let mut options = request_options(temp.path());
     options.extra_component_dirs = vec![harness.agents.path().to_path_buf()];
-    let refused = LispLowering::Module
-        .scope(|| {
-            compile_lisp_workflow_direct(
-                LispCompilationInput {
-                    tenant_id: "lisp-component".into(),
-                    workflow_id: "dry".into(),
-                    version: 1,
-                    lisp_source: SOURCE.into(),
-                    track_events: false,
-                    child_workflows: vec![RequestLispChild {
-                        step_id: "first".into(),
-                        workflow_id: "pricing".into(),
-                        version_requested: "latest".into(),
-                        version_resolved: 1,
-                        lisp_source: CHILD.into(),
-                    }],
-                    agent_catalog: Some(Arc::new(AgentCatalog::from_agents(
-                        staged.agents().to_vec(),
-                    ))),
-                    agent_slug: None,
-                    dry_run: Some(DryRunCompile {
-                        real_agents: ["nap".to_string()].into(),
-                    }),
-                },
-                options,
-            )
-        })
-        .expect_err("a published workflow is not kept real");
+    let refused = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            tenant_id: "lisp-component".into(),
+            workflow_id: "dry".into(),
+            version: 1,
+            lisp_source: SOURCE.into(),
+            track_events: false,
+            child_workflows: vec![RequestLispChild {
+                step_id: "first".into(),
+                workflow_id: "pricing".into(),
+                version_requested: "latest".into(),
+                version_resolved: 1,
+                lisp_source: CHILD.into(),
+            }],
+            agent_catalog: Some(Arc::new(AgentCatalog::from_agents(
+                staged.agents().to_vec(),
+            ))),
+            agent_slug: None,
+            dry_run: Some(DryRunCompile {
+                real_agents: ["nap".to_string()].into(),
+            }),
+        },
+        options,
+    )
+    .expect_err("a published workflow is not kept real");
     assert!(
         refused
             .to_string()

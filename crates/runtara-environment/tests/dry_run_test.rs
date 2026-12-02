@@ -62,11 +62,10 @@ fn harness() -> Harness {
 }
 
 impl Harness {
-    /// Compile `source` for a dry run keeping `real` agents real, in the
-    /// lowering the process is set to (`RUNTARA_LISP_LOWERING`,
-    /// `docs/lisp-module.md`), and store it. A mock is keyed by the id of the
-    /// step it answers, which both lowerings give a call bound by a `let` or
-    /// given an `:id`: the name it is bound to, or that id.
+    /// Compile `source` for a dry run keeping `real` agents real
+    /// (`docs/lisp-module.md`), and store it. A mock is keyed by the id of the
+    /// step it answers: for a call bound by a `let` or given an `:id`, the
+    /// name it is bound to, or that id.
     async fn build(&self, source: &str, real: &[&str]) -> runtara_artifact_store::Digest {
         let dry_run = DryRunCompile {
             real_agents: real.iter().map(|agent| agent.to_string()).collect(),
@@ -77,8 +76,7 @@ impl Harness {
         self.store(&built).await
     }
 
-    /// Compile `source` as deploy compiles it, in the lowering the process
-    /// is set to, and store it.
+    /// Compile `source` as deploy compiles it, and store it.
     async fn build_for_a_run(&self, source: &str) -> runtara_artifact_store::Digest {
         let built = self.compile(source, None).expect("the workflow compiles");
         self.store(&built).await
@@ -215,9 +213,8 @@ async fn a_value_mock_answers_the_agent_call() {
     );
 }
 
-/// A workflow that is no dry run, compiled in the lowering the process is
-/// set to, runs on the embedded runner: under `RUNTARA_LISP_LOWERING=module`
-/// that is an artifact of the Runtara Lisp compiler, run unchanged.
+/// A workflow that is no dry run runs on the embedded runner: an artifact of
+/// the Runtara Lisp compiler, run unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_embedded_runner() {
     let h = harness();

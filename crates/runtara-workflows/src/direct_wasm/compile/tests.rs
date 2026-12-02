@@ -112,13 +112,9 @@ fn abi_is_part_of_the_lowering_tag() {
 /// in use is asked for, nor the other way round. The way in use adds nothing
 /// to the tag, so turning the switch off again finds the images it had.
 #[test]
-fn the_lisp_lowering_is_part_of_the_lowering_tag() {
-    use crate::lisp_module::LispLowering;
-    let manifest = LispLowering::Manifest.scope(super::direct_lowering_tag);
-    let module = LispLowering::Module.scope(super::direct_lowering_tag);
-    assert_ne!(manifest, module);
-    assert!(!manifest.contains("lisp-lowering"), "{manifest}");
-    assert_eq!(module, format!("{manifest},lisp-lowering=module-v8"));
+fn the_runtime_module_s_epoch_is_part_of_the_lowering_tag() {
+    let tag = super::direct_lowering_tag();
+    assert!(tag.ends_with(",lisp-lowering=module-v8"), "{tag}");
 }
 
 /// The runtime-omit lever is opt-in, and stays that way now that the

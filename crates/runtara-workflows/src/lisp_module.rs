@@ -3,12 +3,11 @@
 //! Compiles a workflow with the Runtara Lisp compiler
 //! (`runtarahq/runtara-compiler`) into a plain wasm module.
 //!
-//! This is the second way a workflow in Runtara Lisp becomes wasm. The first
-//! (`lisp_compile`, `direct_wasm`) lowers it to a manifest that guest code
-//! interprets, and composes a component. This one compiles it: the result is
-//! a core module that calls one imported function for each effect, linked
-//! with Runtara's runtime module (`runtara-lisp-module`). The host that runs
-//! it is `runtara_component_host::lisp_module`.
+//! The result is a core module that calls one imported function for each
+//! effect, linked with Runtara's runtime module (`runtara-lisp-module`). The
+//! host that runs it is `runtara_component_host::lisp_module`. A workflow
+//! that runs is a component (`lisp_component`); a bare module is how the
+//! kinds a workflow has are tested against a host that answers its imports.
 //!
 //! What Runtara tells the compiler:
 //!
@@ -19,8 +18,7 @@
 //!   than one call of an effect: retries, a wait with a handler, a child
 //!   workflow run in place, the AI agent.
 //!
-//! Which way a workflow is compiled is chosen by [`LispLowering`]. Not yet
-//! stable: the compiler's interface is not frozen.
+//! Not yet stable: the compiler's interface is not frozen.
 
 use std::collections::HashMap;
 
@@ -35,56 +33,6 @@ pub const DESCRIPTION_SECTION: &str = "runtara.lisp_module.description";
 
 /// The file name of Runtara's runtime module among the staged components.
 pub const RUNTIME_MODULE_FILE: &str = "runtara_lisp_module.wasm";
-
-/// How a workflow in Runtara Lisp becomes wasm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LispLowering {
-    /// Lowered to a manifest that the stdlib interprets, in a component.
-    #[default]
-    Manifest,
-    /// Compiled by the Runtara Lisp compiler to a core module.
-    Module,
-}
-
-thread_local! {
-    /// The lowering this thread's compiles use, over the environment's.
-    static LOWERING: std::cell::Cell<Option<LispLowering>> = const { std::cell::Cell::new(None) };
-}
-
-impl LispLowering {
-    /// The lowering a compile on this thread uses: the one [`Self::scope`]
-    /// set, else the environment's.
-    pub fn current() -> Self {
-        LOWERING.get().unwrap_or_else(Self::from_env)
-    }
-
-    /// Run `f` with this lowering for every compile it makes on this thread.
-    pub fn scope<T>(self, f: impl FnOnce() -> T) -> T {
-        let before = LOWERING.replace(Some(self));
-        let result = f();
-        LOWERING.set(before);
-        result
-    }
-
-    /// What the process's environment asks for: `RUNTARA_LISP_LOWERING` is
-    /// `module` or `manifest`. Anything else, or nothing, is the manifest.
-    pub fn from_env() -> Self {
-        match std::env::var("RUNTARA_LISP_LOWERING").as_deref() {
-            Ok("module") => Self::Module,
-            _ => Self::Manifest,
-        }
-    }
-
-    /// The name that goes into what identifies a compiled artifact, so that
-    /// one made one way is never taken for one made the other.
-    pub const fn tag(self) -> &'static str {
-        match self {
-            Self::Manifest => "manifest",
-            Self::Module => "module",
-        }
-    }
-}
 
 /// A workflow compiled to a module.
 #[derive(Debug, Clone)]

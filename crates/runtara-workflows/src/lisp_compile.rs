@@ -6,17 +6,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use runtara_dsl::agent_meta::{AgentCatalog, AgentInfo, canonical_agent_id};
 use sha2::{Digest, Sha256};
 
-use crate::compile::{ChildDependency, NativeCompilationResult, WorkflowCompilerMode};
-use crate::direct_wasm::{
-    DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DirectLispCompilationInput, DirectStdlibMode,
-    WorkflowRole, compile_direct_lisp_workflow, compose_direct_workflow_with_extra_dirs,
-    default_lisp_variables, resolve_lisp_child_workflows, trusted_artifact_pins,
-};
+use crate::compile::{NativeCompilationResult, WorkflowCompilerMode};
+use crate::direct_wasm::{DirectStdlibMode, default_lisp_variables};
 
 /// One discovered agent component under a hierarchical agents directory.
 #[derive(Debug, Clone)]
@@ -167,137 +162,7 @@ pub fn compile_lisp_workflow(
     options: LispCompileOptions,
 ) -> Result<NativeCompilationResult, String> {
     let discovered = discover_lisp_agents(&options.agents_dirs)?;
-    if crate::lisp_module::LispLowering::current() == crate::lisp_module::LispLowering::Module {
-        return compile_as_component(source, child_lisp_sources, &discovered, options);
-    }
-
-    let lisp_catalog = AgentCatalog::from_agents(
-        discovered
-            .iter()
-            .map(|a| a.namespace_info.clone())
-            .collect(),
-    );
-    let compiler_catalog = Arc::new(AgentCatalog::from_agents(
-        discovered
-            .iter()
-            .map(|a| a.component_info.clone())
-            .collect(),
-    ));
-    let agent_id_map: HashMap<String, String> = discovered
-        .iter()
-        .map(|a| (a.namespace.clone(), a.component_id.clone()))
-        .collect();
-
-    // Parse and check the root workflow.
-    let root_wf = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
-    let root_errors = crate::lisp_check::lisp_workflow_errors(&root_wf, &lisp_catalog);
-    if !root_errors.is_empty() {
-        return Err(format!(
-            "workflow validation failed:\n{}",
-            root_errors.join("\n")
-        ));
-    }
-
-    // Parse and check any provided child `.rt` workflows.
-    let mut provided_children = HashMap::new();
-    for (child_id, child_src) in child_lisp_sources {
-        let cwf = runtara_lisp::parse_workflow(child_src)
-            .map_err(|d| format!("child workflow `{child_id}` parse error: {d}"))?;
-        let cerrors = crate::lisp_check::lisp_workflow_errors(&cwf, &lisp_catalog);
-        if !cerrors.is_empty() {
-            return Err(format!(
-                "child workflow `{child_id}` validation failed:\n{}",
-                cerrors.join("\n")
-            ));
-        }
-        provided_children.insert(child_id.clone(), cwf);
-    }
-
-    let child_workflows = resolve_lisp_child_workflows(&root_wf, &provided_children)?;
-
-    // Stage shared runtime components + discovered hierarchical agents using the
-    // `runtara_agent_<snake>.wasm` naming expected by `direct_wasm` composition.
-    let stage_dir = options.output_dir.join("_lisp_component_stage");
-    fs::create_dir_all(&stage_dir)
-        .map_err(|e| format!("failed to create stage dir {}: {e}", stage_dir.display()))?;
-
-    stage_shared_runtime(&options.runtime_components_dir, &stage_dir)?;
-    for agent in &discovered {
-        let snake = agent.component_id.replace('-', "_");
-        let staged_wasm = stage_dir.join(format!("runtara_agent_{snake}.wasm"));
-        let staged_meta = stage_dir.join(format!("runtara_agent_{snake}.meta.json"));
-        stage_file(&agent.wasm_path, &staged_wasm)?;
-        stage_file(&agent.meta_path, &staged_meta)?;
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(source.as_bytes());
-    let checksum = format!("{:x}", hasher.finalize());
-
-    let default_variables = default_lisp_variables(&root_wf);
-    let stdlib_mode = options.stdlib.unwrap_or_else(DirectStdlibMode::current);
-    let direct_input = DirectLispCompilationInput {
-        workflow_id: options.workflow_id,
-        version: options.version,
-        source_checksum: Some(checksum),
-        workflow: root_wf,
-        child_workflows,
-        agent_id_map,
-        output_dir: options.output_dir,
-        track_events: options.track_events,
-        agent_catalog: Some(compiler_catalog),
-        agent_slug: None,
-    };
-
-    stdlib_mode.scope(|| {
-        let mut direct_result =
-            compile_direct_lisp_workflow(direct_input, WorkflowRole::Root, false)
-                .map_err(|e| format!("compilation failed: {e}"))?;
-        compose_direct_workflow_with_extra_dirs(&mut direct_result, &stage_dir, &[])
-            .map_err(|e| format!("composition failed: {e}"))?;
-
-        let child_dependencies = direct_result
-            .artifact_metadata
-            .child_workflows
-            .iter()
-            .map(|c| ChildDependency {
-                step_id: c.step_id.clone(),
-                child_workflow_id: c.workflow_id.clone(),
-                child_version_requested: c.version_requested.clone(),
-                child_version_resolved: c.version_resolved,
-            })
-            .collect();
-        let package_size = [
-            "workflow-logic.wasm",
-            "manifest.json",
-            "support-report.json",
-            DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME,
-            "wit/world.wit",
-            "workflow.wac",
-        ]
-        .iter()
-        .filter_map(|rel| fs::metadata(direct_result.build_dir.join(rel)).ok())
-        .map(|m| m.len() as usize)
-        .sum();
-        let wasm_bytes = fs::read(&direct_result.wasm_path)
-            .map_err(|e| format!("failed to read composed wasm: {e}"))?;
-        let trusted_pins = trusted_artifact_pins(&wasm_bytes)
-            .map_err(|e| format!("failed to inspect trusted pins: {e}"))?
-            .into_iter()
-            .collect();
-
-        Ok(NativeCompilationResult {
-            binary_path: direct_result.wasm_path,
-            binary_size: direct_result.wasm_size,
-            binary_checksum: direct_result.wasm_checksum,
-            build_dir: direct_result.build_dir,
-            package_size,
-            child_dependencies,
-            default_variables,
-            compiler_mode: WorkflowCompilerMode::DirectWasm,
-            trusted_pins,
-        })
-    })
+    compile_as_component(source, child_lisp_sources, &discovered, options)
 }
 
 fn stage_shared_runtime(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {

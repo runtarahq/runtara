@@ -313,8 +313,8 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
 /// sites ([`ModuleRecord::retry`]). An image recorded before its sites were
 /// kept cannot name them: left in place, the run would be launched again,
 /// replay every outcome it recorded and end where it failed.
-pub(crate) const RETRY_REFUSED: &str = "This run's workflow was compiled to a module \
-     (RUNTARA_LISP_LOWERING=module) by a build whose images do not record what a retry \
+pub(crate) const RETRY_REFUSED: &str = "This run's workflow was compiled \
+     by a build whose images do not record what a retry \
      clears, and such a run cannot be retried from a step: it would replay what it \
      recorded to the same failure. Start a new run instead.";
 

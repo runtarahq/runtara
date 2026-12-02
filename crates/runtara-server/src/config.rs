@@ -654,17 +654,10 @@ pub fn workflow_lowering_tag() -> String {
     lowering_tag(crate::compile_executor::workflow_stdlib())
 }
 
-/// The ids a dry run's effects are keyed by: the step ids of the lowering a
-/// dry run is compiled with (`RUNTARA_LISP_LOWERING`, `docs/lisp-module.md`).
-/// What names the effects for a caller and what runs the dry run read the
-/// same switch, so both roles of a server are given it.
+/// The ids a dry run's effects are keyed by: the step ids the Runtara Lisp
+/// compiler gives a workflow's steps (`docs/lisp-module.md`).
 pub fn dry_run_step_naming() -> runtara_dsl::lisp_steps::flow_projection::StepNaming {
-    use runtara_dsl::lisp_steps::flow_projection::StepNaming;
-    use runtara_workflows::lisp_module::LispLowering;
-    match LispLowering::current() {
-        LispLowering::Module => StepNaming::Module,
-        LispLowering::Manifest => StepNaming::Manifest,
-    }
+    runtara_dsl::lisp_steps::flow_projection::StepNaming::Module
 }
 
 fn lowering_tag(stdlib: runtara_workflows::direct_wasm::DirectStdlibMode) -> String {

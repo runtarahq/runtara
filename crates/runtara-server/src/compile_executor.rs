@@ -54,82 +54,18 @@ pub(crate) fn compile_lisp_published_agent_in_process(
     source_checksum: Option<String>,
     stdlib: DirectStdlibMode,
 ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
-    // Under the module lowering what is published is the artifact a run of
-    // the workflow has: a caller runs it as a child run.
-    if runtara_workflows::lisp_module::LispLowering::current()
-        == runtara_workflows::lisp_module::LispLowering::Module
-    {
-        return runtara_workflows::compile_request::compile_lisp_published_agent_as_component(
-            input,
-            DirectWorkflowCompileOptions {
-                output_dir: output_dir.to_path_buf(),
-                components_dir: components_dir.to_path_buf(),
-                extra_component_dirs: extra_component_dirs.to_vec(),
-                source_checksum,
-                stdlib: Some(stdlib),
-            },
-        );
-    }
-    let root_wf = runtara_lisp::parse_workflow(&input.lisp_source).map_err(|d| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("Lisp parse error: {d}"),
-        )
-    })?;
-    let mut parsed_children = Vec::with_capacity(input.child_workflows.len());
-    for child in &input.child_workflows {
-        let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "child workflow '{}' Lisp parse error: {d}",
-                    child.workflow_id
-                ),
-            )
-        })?;
-        parsed_children.push(
-            runtara_workflows::direct_wasm::DirectLispChildWorkflowInput {
-                step_id: Some(child.step_id.clone()),
-                workflow_id: child.workflow_id.clone(),
-                version_requested: child.version_requested.clone(),
-                version_resolved: child.version_resolved,
-                workflow: cwf,
-            },
-        );
-    }
-    let direct_input = runtara_workflows::direct_wasm::DirectLispCompilationInput {
-        workflow_id: input.workflow_id,
-        version: input.version,
-        source_checksum,
-        workflow: root_wf,
-        child_workflows: parsed_children,
-        agent_id_map: std::collections::HashMap::new(),
-        output_dir: output_dir.to_path_buf(),
-        track_events: false,
-        agent_catalog: input.agent_catalog,
-        agent_slug: input.agent_slug,
-    };
-    stdlib
-        .scope(|| {
-            let mut result = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-                direct_input,
-                runtara_workflows::direct_wasm::WorkflowRole::PublishedAgent,
-                true,
-            )?;
-            runtara_workflows::direct_wasm::compose_direct_workflow_with_extra_dirs(
-                &mut result,
-                components_dir,
-                extra_component_dirs,
-            )?;
-            Ok::<_, runtara_workflows::direct_wasm::DirectCompileError>(
-                runtara_workflows::compile_request::PublishedAgent {
-                    wasm_path: result.wasm_path,
-                    wasm_size: result.wasm_size,
-                    artifact_metadata: result.artifact_metadata,
-                },
-            )
-        })
-        .map_err(|e| std::io::Error::other(e.to_string()))
+    // What is published is the artifact a run of the workflow has: a caller
+    // runs it as a child run.
+    runtara_workflows::compile_request::compile_lisp_published_agent_as_component(
+        input,
+        DirectWorkflowCompileOptions {
+            output_dir: output_dir.to_path_buf(),
+            components_dir: components_dir.to_path_buf(),
+            extra_component_dirs: extra_component_dirs.to_vec(),
+            source_checksum,
+            stdlib: Some(stdlib),
+        },
+    )
 }
 
 /// What a compiler outside this process's trust is shown: the files a

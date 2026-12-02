@@ -12,8 +12,6 @@
 //! composed `workflow.wasm`. The host writes them into its build directory
 //! with [`apply`], answering as [`compile_workflow_direct`] would have.
 
-use crate::direct_wasm::compile::compile_direct_lisp_workflow;
-use crate::direct_wasm::compile::compile_direct_lisp_workflow_with;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,7 +29,6 @@ use crate::compile::{
 };
 use crate::compile_fs::{MemoryFs, in_memory};
 use crate::direct_wasm::{DirectCompileError, DirectStdlibMode};
-use crate::lisp_module::LispLowering;
 
 /// Where the compiler sees the shared and agent components.
 const COMPONENTS: &str = "/components";
@@ -147,19 +144,6 @@ pub struct CompileRequest {
     /// A dry-run build of a Lisp workflow ([`LispCompilationInput::dry_run`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dry_run: Option<DryRunCompile>,
-    /// How the workflow becomes wasm, where it is not the way in use: the
-    /// lowering of the process that made the request
-    /// ([`LispLowering::current`]). A compiler elsewhere has no environment
-    /// to read the switch from. A request without one compiles in the
-    /// compiler's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lisp_lowering: Option<LispLowering>,
-}
-
-/// The lowering a request carries: none for the way in use, so that a
-/// request for it is what it was before there was another.
-fn requested_lowering() -> Option<LispLowering> {
-    Some(LispLowering::current()).filter(|lowering| *lowering != LispLowering::Manifest)
 }
 
 /// A child dependency the compile recorded.
@@ -349,7 +333,6 @@ pub fn request_lisp(
             agent_catalog_sha256: None,
             files_in_artifact: false,
             dry_run: input.dry_run.clone(),
-            lisp_lowering: requested_lowering(),
         },
         paths,
     ))
@@ -387,136 +370,35 @@ pub fn request_lisp_published_agent(
             agent_catalog_sha256: None,
             files_in_artifact: false,
             dry_run: None,
-            lisp_lowering: requested_lowering(),
         },
         paths,
     ))
 }
 
-/// Compile a native Lisp DSL 4.0 workflow directly into a composed `workflow.wasm`
-/// with zero DSL 3.9 `ExecutionGraph` involvement.
+/// Compiles a workflow in Runtara Lisp into a composed `workflow.wasm`: the
+/// workflow compiled by the Runtara Lisp compiler against the runtime module
+/// in the components directory ([`crate::lisp_component`]), and composed with
+/// the agents it calls into the artifact a run has.
+///
+/// What cannot be compiled is refused ([`io::ErrorKind::Unsupported`],
+/// `docs/lisp-module.md`). Under `track_events` a run reports its steps as
+/// events: the module carries the setting to the runtime module. A dry-run
+/// build ([`LispCompilationInput::dry_run`]) always reports them, makes the
+/// calls of parallel bodies in order, and has the mock agent composed in
+/// place of every agent not kept real.
 pub fn compile_lisp_workflow_direct(
     input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
 ) -> io::Result<NativeCompilationResult> {
-    use crate::direct_wasm::{
-        DirectLispChildWorkflowInput, DirectLispCompilationInput, WorkflowRole,
-        compose_direct_workflow_with_extra_dirs, default_lisp_variables, trusted_artifact_pins,
-    };
-
-    if LispLowering::current() == LispLowering::Module {
-        return compile_lisp_workflow_as_component(input, options);
-    }
-
-    let root_wf = runtara_lisp::parse_workflow(&input.lisp_source).map_err(|d| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("Lisp parse error: {d}"),
-        )
-    })?;
-    let mut parsed_children = Vec::with_capacity(input.child_workflows.len());
-    for child in &input.child_workflows {
-        let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "child workflow '{}' Lisp parse error: {d}",
-                    child.workflow_id
-                ),
-            )
-        })?;
-        parsed_children.push(DirectLispChildWorkflowInput {
-            step_id: Some(child.step_id.clone()),
-            workflow_id: child.workflow_id.clone(),
-            version_requested: child.version_requested.clone(),
-            version_resolved: child.version_resolved,
-            workflow: cwf,
-        });
-    }
-    let default_variables = default_lisp_variables(&root_wf);
-    let stdlib_mode = options.stdlib.unwrap_or_else(DirectStdlibMode::current);
-    let mut compiled = stdlib_mode
-        .scope(|| {
-            let mut res = compile_direct_lisp_workflow_with(
-                DirectLispCompilationInput {
-                    workflow_id: input.workflow_id.clone(),
-                    version: input.version,
-                    source_checksum: options.source_checksum.clone(),
-                    workflow: root_wf,
-                    child_workflows: parsed_children,
-                    agent_id_map: std::collections::HashMap::new(),
-                    output_dir: options.output_dir.clone(),
-                    track_events: input.track_events,
-                    agent_catalog: input.agent_catalog.clone(),
-                    agent_slug: input.agent_slug.clone(),
-                },
-                WorkflowRole::Root,
-                false,
-                input.dry_run.as_ref(),
-            )?;
-            compose_direct_workflow_with_extra_dirs(
-                &mut res,
-                &options.components_dir,
-                &options.extra_component_dirs,
-            )?;
-            Ok::<_, DirectCompileError>(res)
-        })
-        .map_err(crate::compile::direct_compile_error_to_io)?;
-
-    let composed_path = compiled.composed_wasm_path.take().ok_or_else(|| {
-        io::Error::other("direct Lisp composition produced no composed workflow.wasm")
-    })?;
-    let composed_bytes = crate::compile_fs::read(&composed_path)?;
-    let trusted_pins = trusted_artifact_pins(&composed_bytes)
-        .map_err(|e| io::Error::other(format!("trusted pin inspection failed: {e}")))?;
-    let binary_checksum = sha256_hex(&composed_bytes);
-    let binary_size = composed_bytes.len();
-    let child_dependencies = compiled
-        .artifact_metadata
-        .child_workflows
-        .iter()
-        .map(|c| ChildDependency {
-            step_id: c.step_id.clone(),
-            child_workflow_id: c.workflow_id.clone(),
-            child_version_requested: c.version_requested.clone(),
-            child_version_resolved: c.version_resolved,
-        })
-        .collect();
-
-    Ok(NativeCompilationResult {
-        binary_path: composed_path,
-        build_dir: compiled.build_dir,
-        binary_size,
-        binary_checksum,
-        package_size: 0,
-        child_dependencies,
-        default_variables,
-        compiler_mode: WorkflowCompilerMode::DirectWasm,
-        trusted_pins: trusted_pins.into_iter().collect(),
-    })
+    compile_lisp_workflow_as_component(input, options)
 }
 
-/// [`compile_lisp_workflow_direct`] under the module lowering
-/// ([`LispLowering::Module`]): the workflow compiled by the Runtara Lisp
-/// compiler against the runtime module in the components directory
-/// ([`crate::lisp_component`]), and composed with the agents it calls into
-/// the artifact any workflow has. The build is where the way in use puts
-/// its own, and answers the same.
-///
-/// What that route cannot compile is refused
-/// ([`io::ErrorKind::Unsupported`], `docs/lisp-module.md`). Under
-/// `track_events` a run reports its steps as events, as one compiled the way
-/// in use does: the module carries the setting to the runtime module. A
-/// dry-run build ([`LispCompilationInput::dry_run`]) always reports them,
-/// makes the calls of parallel bodies in order, and has the mock agent
-/// composed in place of every agent not kept real.
 fn compile_lisp_workflow_as_component(
     input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
 ) -> io::Result<NativeCompilationResult> {
     // The compiler recurses as deep as the source nests, and a caller's
-    // thread may have a small stack: as the way in use does, compile on a
-    // thread with room. (On WASI, which has no threads, the compiler's own
+    // thread may have a small stack: compile on a thread with room. (On WASI, which has no threads, the compiler's own
     // build gives its main thread the stack.)
     #[cfg(target_os = "wasi")]
     {
@@ -656,10 +538,9 @@ fn compile_lisp_workflow_as_component_here(
     })
 }
 
-/// Compiles a workflow to publish as an agent under the module lowering
-/// ([`LispLowering::Module`]).
+/// Compiles a workflow to publish as an agent.
 ///
-/// A workflow compiled that way calls a published workflow as a child run,
+/// A workflow calls a published workflow as a child run,
 /// so no component of the published workflow is composed into a caller, and
 /// none is made here that could be. What is published is the artifact a run
 /// of the workflow has: a caller's compile reads from it which versions of
@@ -694,8 +575,7 @@ pub fn compile(
     fetch: impl Fn(&str) -> io::Result<Vec<u8>> + Send + Sync + 'static,
 ) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
     let stdlib = request.stdlib.unwrap_or_else(DirectStdlibMode::current);
-    let lowering = request.lisp_lowering.unwrap_or_else(LispLowering::current);
-    lowering.scope(|| stdlib.scope(|| compile_in_mode(request, fetch, false)))
+    stdlib.scope(|| compile_in_mode(request, fetch, false))
 }
 
 /// [`compile`] with a `fetch` that answers only bytes whose SHA-256 is the
@@ -706,8 +586,7 @@ pub fn compile_verified(
     fetch: impl Fn(&str) -> io::Result<Vec<u8>> + Send + Sync + 'static,
 ) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
     let stdlib = request.stdlib.unwrap_or_else(DirectStdlibMode::current);
-    let lowering = request.lisp_lowering.unwrap_or_else(LispLowering::current);
-    lowering.scope(|| stdlib.scope(|| compile_in_mode(request, fetch, true)))
+    stdlib.scope(|| compile_in_mode(request, fetch, true))
 }
 
 /// Takes `request`'s inline agent catalog out, to be served as a file by its
@@ -773,25 +652,21 @@ fn compile_in_mode(
             Ok(bytes)
         }),
     );
-    // Under the module lowering a workflow published as an agent is its own
-    // run's artifact ([`compile_lisp_published_agent_as_component`]), which
-    // the compile below makes.
-    if request.role == CompileRole::PublishedAgent
-        && LispLowering::current() != LispLowering::Module
-    {
-        return compile_published_agent(request, extra_dirs, memory, by_reference);
-    }
+    // A workflow published as an agent is its own run's artifact
+    // ([`compile_lisp_published_agent_as_component`]), compiled without step
+    // events: a caller runs it as a child run.
+    let published = request.role == CompileRole::PublishedAgent;
     if let Some(lisp_source) = request.lisp_source {
         let input = LispCompilationInput {
             tenant_id: request.tenant_id,
             workflow_id: request.workflow_id,
             version: request.version,
             lisp_source,
-            track_events: request.track_events,
+            track_events: request.track_events && !published,
             child_workflows: request.lisp_child_workflows,
             agent_catalog: request.agent_catalog.map(Arc::new),
             agent_slug: request.agent_slug,
-            dry_run: request.dry_run,
+            dry_run: request.dry_run.filter(|_| !published),
         };
         let options = DirectWorkflowCompileOptions {
             output_dir: PathBuf::from(BUILD),
@@ -835,89 +710,6 @@ fn compile_in_mode(
     Err(failure(io::Error::new(
         io::ErrorKind::InvalidInput,
         "the compile request has no Lisp source: a workflow saved as a graph is no longer compiled",
-    )))
-}
-
-/// [`compile`] for a workflow published as an agent.
-fn compile_published_agent(
-    request: CompileRequest,
-    extra_dirs: Vec<PathBuf>,
-    memory: Arc<MemoryFs>,
-    by_reference: bool,
-) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
-    use crate::direct_wasm::{
-        DirectLispChildWorkflowInput, DirectLispCompilationInput, WorkflowRole,
-        compose_direct_workflow_with_extra_dirs,
-    };
-    if let Some(lisp_source) = request.lisp_source {
-        let root_wf = runtara_lisp::parse_workflow(&lisp_source).map_err(|d| {
-            failure(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("Lisp parse error: {d}"),
-            ))
-        })?;
-        let mut parsed_children = Vec::with_capacity(request.lisp_child_workflows.len());
-        for child in request.lisp_child_workflows {
-            let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
-                failure(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!(
-                        "child workflow '{}' Lisp parse error: {d}",
-                        child.workflow_id
-                    ),
-                ))
-            })?;
-            parsed_children.push(DirectLispChildWorkflowInput {
-                step_id: Some(child.step_id),
-                workflow_id: child.workflow_id,
-                version_requested: child.version_requested,
-                version_resolved: child.version_resolved,
-                workflow: cwf,
-            });
-        }
-        let input = DirectLispCompilationInput {
-            workflow_id: request.workflow_id,
-            version: request.version,
-            source_checksum: request.source_checksum,
-            workflow: root_wf,
-            child_workflows: parsed_children,
-            agent_id_map: std::collections::HashMap::new(),
-            output_dir: PathBuf::from(BUILD),
-            track_events: request.track_events,
-            agent_catalog: request.agent_catalog.map(Arc::new),
-            agent_slug: request.agent_slug,
-        };
-        let result = in_memory(memory.clone(), || {
-            let mut result =
-                compile_direct_lisp_workflow(input, WorkflowRole::PublishedAgent, true)?;
-            compose_direct_workflow_with_extra_dirs(
-                &mut result,
-                Path::new(COMPONENTS),
-                &extra_dirs,
-            )?;
-            Ok::<_, DirectCompileError>(result)
-        })
-        .map_err(|error| failure(crate::compile::direct_compile_error_to_io(error)))?;
-        let (files, files_in_artifact, wasm) =
-            handed_back(&memory, &result.build_dir, by_reference)?;
-        return Ok((
-            CompileOutcome {
-                files,
-                files_in_artifact,
-                binary_size: result.wasm_size,
-                binary_checksum: result.wasm_checksum,
-                package_size: 0,
-                child_dependencies: Vec::new(),
-                default_variables: Value::Null,
-                trusted_pins: Vec::new(),
-            },
-            wasm,
-        ));
-    }
-    let _ = (memory, extra_dirs, by_reference);
-    Err(failure(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "the publish request has no Lisp source: a workflow saved as a graph is no longer compiled",
     )))
 }
 
@@ -1426,8 +1218,6 @@ mod digest_tests {
         let wire: CompileRequest =
             serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
         assert_eq!(wire.dry_run, Some(DryRunCompile::default()));
-        // The request carries the lowering, and a compiler elsewhere makes the
-        // dry-run build either way.
         let (_, wasm) = compile(wire, move |digest| {
             let path = by_digest
                 .get(digest)

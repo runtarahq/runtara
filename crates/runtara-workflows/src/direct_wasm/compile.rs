@@ -975,34 +975,28 @@ pub fn direct_lowering_tag() -> String {
         super::component::DirectStdlibMode::current().tag(),
         omit_runtime_from_env()
     );
-    // How a Lisp workflow becomes wasm, where it is not the way in use: an
-    // artifact of one lowering is never served for the other. The way in use
-    // adds nothing, so its tag is what it was and nothing is rebuilt for it.
-    match crate::lisp_module::LispLowering::current() {
-        crate::lisp_module::LispLowering::Manifest => tag,
-        // `v2`: the artifact's description says what each step's path
-        // counts, and an image keeps its module's steps, which the views of
-        // a run read. An image made before has neither and is rebuilt.
-        // `v3`: a module compiled under `track_events` carries the setting
-        // and reports its steps on every run; one made before reported them
-        // only when debugged.
-        // `v4`: the description says which step a step is inside, and an
-        // image keeps the module's effect sites: what a retry from a step
-        // names the run's records by.
-        // `v5`: an agent's `invoke` is lowered asynchronously, so the calls
-        // of parallel bodies overlap and a call is cut short at its limit.
-        // `v6`: an agent that suspends is called inside an operation, and
-        // the runtime module keeps its own records under other keys.
-        // `v7`: a workflow published as an agent is called as a child run,
-        // and published as its own run's artifact; a dry run is built this
-        // way, with its mocks keyed by the module's steps.
-        // `v8`: the runtime module checks and keeps state as the way in use
-        // does, waits in the launch for a workflow that is not durable, and
-        // records each step's inside where the store drops it.
-        lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v8", lowering.tag())
-        }
-    }
+    // The epoch of what the Runtara Lisp compiler and the runtime module make
+    // of a workflow: raised when an artifact made before must not be served.
+    // `v2`: the artifact's description says what each step's path
+    // counts, and an image keeps its module's steps, which the views of
+    // a run read. An image made before has neither and is rebuilt.
+    // `v3`: a module compiled under `track_events` carries the setting
+    // and reports its steps on every run; one made before reported them
+    // only when debugged.
+    // `v4`: the description says which step a step is inside, and an
+    // image keeps the module's effect sites: what a retry from a step
+    // names the run's records by.
+    // `v5`: an agent's `invoke` is lowered asynchronously, so the calls
+    // of parallel bodies overlap and a call is cut short at its limit.
+    // `v6`: an agent that suspends is called inside an operation, and
+    // the runtime module keeps its own records under other keys.
+    // `v7`: a workflow published as an agent is called as a child run,
+    // and published as its own run's artifact; a dry run is built this
+    // way, with its mocks keyed by the module's steps.
+    // `v8`: the runtime module checks and keeps state, waits in the launch
+    // for a workflow that is not durable, and records each step's inside
+    // where the store drops it.
+    format!("{tag},lisp-lowering=module-v8")
 }
 
 /// Stable name for an ABI in the cache tag.

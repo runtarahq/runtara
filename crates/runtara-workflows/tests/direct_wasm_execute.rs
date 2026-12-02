@@ -1053,59 +1053,32 @@ fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
     assert!((0..1000).contains(&die), "{die}");
 
     let written = host.written.lock().unwrap().clone();
-    if runtara_workflows::lisp_module::LispLowering::current()
-        == runtara_workflows::lisp_module::LispLowering::Module
-    {
-        // Compiled by the Runtara Lisp compiler, a value is recorded by the
-        // module's plug under the place of its call (`e/<site>`), and the
-        // step around it under `g/<site>`: other keys, the same promise.
-        let recorded: Vec<&String> = written.iter().filter(|id| id.starts_with("e/")).collect();
-        assert_eq!(
-            recorded.len(),
-            5,
-            "four recorded values and the delay, each recorded once across both launches: \
-             {written:?}"
-        );
-        let mut unique = written.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(
-            unique.len(),
-            written.len(),
-            "no key re-recorded on replay: {written:?}"
-        );
-        let checkpoints = host.checkpoints.lock().unwrap();
-        assert!(
-            checkpoints
-                .iter()
-                .any(|(key, value)| key.starts_with("g/0@")
-                    && String::from_utf8_lossy(value).contains(&t.to_string())),
-            "the clock reading is kept as its step's outcome, which stands for the \
-             call's own record once it is made"
-        );
-        return;
-    }
-    let is_journal = |key: &str| key.starts_with("runtara:v2:[\"journal\"");
-    let journal: Vec<&String> = written.iter().filter(|id| is_journal(id)).collect();
+    // Compiled by the Runtara Lisp compiler, a value is recorded by the
+    // module's plug under the place of its call (`e/<site>`), and the
+    // step around it under `g/<site>`: other keys, the same promise.
+    let recorded: Vec<&String> = written.iter().filter(|id| id.starts_with("e/")).collect();
     assert_eq!(
-        journal.len(),
-        4,
-        "four journal steps, each recorded once across both launches: {written:?}"
+        recorded.len(),
+        5,
+        "four recorded values and the delay, each recorded once across both launches: \
+         {written:?}"
     );
-    let mut unique = journal.clone();
+    let mut unique = written.clone();
     unique.sort();
     unique.dedup();
     assert_eq!(
         unique.len(),
-        4,
-        "no journal key re-recorded on replay: {journal:?}"
+        written.len(),
+        "no key re-recorded on replay: {written:?}"
     );
     let checkpoints = host.checkpoints.lock().unwrap();
     assert!(
         checkpoints
             .iter()
-            .any(|(key, value)| is_journal(key) && value.as_slice() == t.to_string().as_bytes()),
-        "the clock reading is checkpointed as its JSON number"
+            .any(|(key, value)| key.starts_with("g/0@")
+                && String::from_utf8_lossy(value).contains(&t.to_string())),
+        "the clock reading is kept as its step's outcome, which stands for the \
+         call's own record once it is made"
     );
 }
 
@@ -1205,14 +1178,9 @@ fn direct_wasm_execute_lisp_wait_on_timeout_gives_its_value() {
         host.clone(),
         br#"{"order":"SO-1"}"#.to_vec(),
     ) {
-        // Compiled by the Runtara Lisp compiler, a wait whose millisecond
-        // has not passed when it is asked suspends the run, where the way
-        // in use waits it out inside the launch: launched again once it has
-        // passed, the run goes on.
-        runtara_component_host::InvokeExit::Suspended(_)
-            if runtara_workflows::lisp_module::LispLowering::current()
-                == runtara_workflows::lisp_module::LispLowering::Module =>
-        {
+        // A wait whose millisecond has not passed when it is asked suspends
+        // the run: launched again once it has passed, the run goes on.
+        runtara_component_host::InvokeExit::Suspended(_) => {
             *host.clock_offset_ms.lock().unwrap() = 1_000;
             run_invoke_once(&compiled.binary_path, host, br#"{"order":"SO-1"}"#.to_vec())
         }

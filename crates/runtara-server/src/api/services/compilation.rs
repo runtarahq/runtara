@@ -312,12 +312,11 @@ fn workflow_image_metadata(
 }
 
 /// The agents of `called` a build composes, as this process's `catalog` has
-/// them. A workflow-agent whose published version parks is not composed: a
-/// call to it starts that version as a child run of its own, so nothing
-/// imports or links its component, and a build does not record it. Under
-/// the module lowering that holds for every workflow-agent. Which
-/// agents those are is read from this process's catalog, as the compiler
-/// reads it from the one it is sent, and not from what the build says.
+/// them. A workflow published as an agent is not composed: a call of it
+/// starts that workflow as a child run, so nothing imports or links a
+/// component of it, and a build does not record it. Which agents those are
+/// is read from this process's catalog, as the compiler reads it from the
+/// one it is sent, and not from what the build says.
 pub(crate) fn agents_a_build_composes(
     called: std::collections::BTreeSet<String>,
     catalog: Option<&runtara_dsl::agent_meta::AgentCatalog>,
@@ -325,20 +324,14 @@ pub(crate) fn agents_a_build_composes(
     let Some(catalog) = catalog else {
         return called;
     };
-    // Compiled to a module, a build composes no workflow published as an
-    // agent: each runs as a child run, whether or not it parks.
-    let never_composed = runtara_workflows::lisp_module::LispLowering::current()
-        == runtara_workflows::lisp_module::LispLowering::Module;
     called
         .into_iter()
         .filter(|agent_id| {
             !catalog.agent(agent_id).is_some_and(|agent| {
-                agent.capabilities.iter().any(|capability| {
-                    capability
-                        .workflow_run
-                        .as_ref()
-                        .is_some_and(|target| target.parks || never_composed)
-                })
+                agent
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability.workflow_run.is_some())
             })
         })
         .collect()
@@ -1701,13 +1694,7 @@ impl CompilationService {
         }
         let stdlib = self.direct_compilation.stdlib;
 
-        // Under the module lowering a published workflow is always run as a
-        // child run of its caller, whether or not it may suspend: nothing of
-        // it is composed into a caller.
-        let child_run = runtara_workflows::lisp_module::LispLowering::current()
-            == runtara_workflows::lisp_module::LispLowering::Module;
-
-        let (safety, info, result) = if let Some(src) = lisp_source {
+        let (info, result) = if let Some(src) = lisp_source {
             let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src).map_err(|d| {
                 ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
             })?;
@@ -1722,24 +1709,8 @@ impl CompilationService {
             .map_err(|e| {
                 ServiceError::CompilationError(format!("Failed to load child workflows: {e}"))
             })?;
-            let mut parsed_children = Vec::with_capacity(loaded_children.len());
             let mut req_children = Vec::with_capacity(loaded_children.len());
             for child in loaded_children {
-                let cwf = runtara_lisp::parse_workflow(&child.lisp_source).map_err(|d| {
-                    ServiceError::CompilationError(format!(
-                        "Failed to parse child workflow '{}': {d}",
-                        child.workflow_ref.workflow_id
-                    ))
-                })?;
-                parsed_children.push(
-                    runtara_workflows::direct_wasm::DirectLispChildWorkflowInput {
-                        step_id: Some(child.step_id.clone()),
-                        workflow_id: child.workflow_ref.workflow_id.clone(),
-                        version_requested: child.version_requested.clone(),
-                        version_resolved: child.workflow_ref.version,
-                        workflow: cwf,
-                    },
-                );
                 req_children.push(runtara_workflows::compile_request::RequestLispChild {
                     step_id: child.step_id,
                     workflow_id: child.workflow_ref.workflow_id,
@@ -1747,24 +1718,6 @@ impl CompilationService {
                     version_resolved: child.workflow_ref.version,
                     lisp_source: child.lisp_source,
                 });
-            }
-            // The compiler reads the language's own tree.
-            let root_tree = runtara_lisp::parse_workflow(&src).map_err(|d| {
-                ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
-            })?;
-            let safety = runtara_workflows::direct_wasm::analyze_lisp_workflow_agent_safety(
-                &root_tree,
-                &parsed_children,
-                &std::collections::HashMap::new(),
-                agent_catalog.as_deref(),
-            );
-            // What keeps a workflow from being composed into its caller
-            // keeps none from being run as a child run of it.
-            if let Some(violation) = safety.violations.first().filter(|_| !child_run) {
-                return Err(ServiceError::WorkflowAuthoringError(format!(
-                    "workflow cannot be published as an agent at {} ({}/{}): {}; run it as a top-level workflow or remove that path",
-                    violation.path, violation.step_type, violation.feature, violation.reason,
-                )));
             }
             let name = if root_wf.name.is_empty() {
                 slug.clone()
@@ -1837,7 +1790,7 @@ impl CompilationService {
             .map_err(|e| ServiceError::CompilationError(format!("Publish task panicked: {e}")))?
             .map_err(|e| ServiceError::CompilationError(format!("Agent publish failed: {e}")))?;
             drop(permit);
-            (safety, info, result)
+            (info, result)
         } else {
             // A workflow is Runtara Lisp. A row kept from before, with a
             // graph and no source, is not published.
@@ -1847,21 +1800,12 @@ impl CompilationService {
             )));
         };
 
-        // A caller runs a workflow-agent that may park as a child run of its
-        // own: it needs the version it runs, and that version's root image.
-        let parks = child_run || safety.may_suspend_or_sleep;
-        if !child_run
-            && result
-                .artifact_metadata
-                .workflow_agent_safety
-                .may_suspend_or_sleep
-                != parks
-        {
-            return Err(ServiceError::CompilationError(
-                "Agent publish failed: the compiled agent does not match whether its workflow parks"
-                    .to_string(),
-            ));
-        }
+        // A published workflow always runs as a child run of its caller,
+        // whether or not it may suspend: nothing of it is composed into a
+        // caller. The caller needs the version it runs, and that version's
+        // root image. The metadata says `parks`, which is what makes a
+        // caller start it as a run.
+        let parks = true;
         let info = runtara_dsl::agent_meta::with_workflow_run(
             info,
             runtara_dsl::agent_meta::WorkflowRunTarget {
@@ -1870,16 +1814,14 @@ impl CompilationService {
                 parks,
             },
         );
-        if parks {
-            self.compile_workflow(tenant_id, workflow_id, version, false)
-                .await
-                .map_err(|error| {
-                    ServiceError::CompilationError(format!(
-                        "the agent runs as a child run of its own, \
-                         and compiling its run failed: {error}"
-                    ))
-                })?;
-        }
+        self.compile_workflow(tenant_id, workflow_id, version, false)
+            .await
+            .map_err(|error| {
+                ServiceError::CompilationError(format!(
+                    "the agent runs as a child run of its own, \
+                     and compiling its run failed: {error}"
+                ))
+            })?;
 
         // 3. Stage the composed artifact + synthesized meta.
         let (wasm_path, meta_path) =
@@ -1929,12 +1871,12 @@ impl CompilationService {
             "wasmSizeBytes": result.wasm_size,
             "stagedWasm": wasm_path.display().to_string(),
             "stagedMeta": meta_path.display().to_string(),
-            // Whether the agent parks, and where: a parking agent runs as a
-            // child run, which cannot be an AI Agent's tool. Said here, at
-            // publish, so its publisher knows before a caller fails to compile.
+            // The agent runs as a child run, and where it may suspend. Said
+            // here, at publish, so its publisher knows before a caller
+            // fails to compile.
             "parks": parks,
             "usableAsAiTool": !parks,
-            "parkingSites": safety.parking_sites.iter().map(|site| serde_json::json!({
+            "parkingSites": result.artifact_metadata.workflow_agent_safety.parking_sites.iter().map(|site| serde_json::json!({
                 "stepId": site.step_id,
                 "stepType": site.step_type,
                 "reason": site.reason,
@@ -2662,19 +2604,10 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        // One that parks starts a child run and is composed by nobody; one
-        // that does not, and one this process does not know, are still held
-        // to the build's record.
-        use runtara_workflows::lisp_module::LispLowering;
-        let composed: Vec<String> = LispLowering::Manifest
-            .scope(|| agents_a_build_composes(called.clone(), Some(&catalog)))
-            .into_iter()
-            .collect();
-        assert_eq!(composed, ["echo", "unknown", "utils"]);
-        // Compiled to a module, neither published workflow is composed: both
-        // run as child runs.
-        let composed: Vec<String> = LispLowering::Module
-            .scope(|| agents_a_build_composes(called.clone(), Some(&catalog)))
+        // A published workflow runs as a child run and is composed by
+        // nobody, whether or not it parks; an agent this process does not
+        // know is still held to the build's record.
+        let composed: Vec<String> = agents_a_build_composes(called.clone(), Some(&catalog))
             .into_iter()
             .collect();
         assert_eq!(composed, ["unknown", "utils"]);

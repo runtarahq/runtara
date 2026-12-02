@@ -328,26 +328,6 @@ impl Rules<'_> {
     }
 
     fn step(&mut self, step: &StepNode<Expr>, at: Span, scope: &Scope) {
-        // L030: what a step is given is a value. A step among it is refused
-        // here as it is in any other value: the lowering to a graph computes
-        // a step's inputs without running steps. The lowering to a module
-        // runs such a step as a step of its own, so nothing is refused there.
-        let to_a_graph =
-            crate::lisp_module::LispLowering::current() != crate::lisp_module::LispLowering::Module;
-        for value in values_of(step) {
-            if to_a_graph && value.node.is_effectful() {
-                self.found.push(
-                    Diagnostic::error(
-                        "L030",
-                        "effectful expression is not allowed in a pure position (a callback of `filter`/`sort-by`/`reduce`, a condition, a helper, or a value computed from other values)",
-                        value.span,
-                    )
-                    .with_hint(
-                        "bind the effectful call first, `(let [x (wf/...)] ...)`, and use `x` here",
-                    ),
-                );
-            }
-        }
         match step {
             StepNode::Effect(Effect::Agent(agent)) => self.agent(agent, at, scope),
             StepNode::Effect(Effect::AiAgent(agent)) => self.ai_agent(agent, at),
@@ -575,96 +555,6 @@ impl Rules<'_> {
             }
         }
     }
-}
-
-/// Every value `step` is given: its inputs and its options that are
-/// expressions. A wait's `:on-wait` is not one: it is steps.
-fn values_of(step: &StepNode<Expr>) -> Vec<&Spanned<Expr>> {
-    fn opt<'a>(out: &mut Vec<&'a Spanned<Expr>>, value: &'a Option<Box<Spanned<Expr>>>) {
-        out.extend(value.as_deref());
-    }
-    let mut out = Vec::new();
-    match step {
-        StepNode::Effect(Effect::Agent(agent)) => {
-            opt(&mut out, &agent.connection);
-            out.extend(agent.input.values());
-            opt(&mut out, &agent.timeout_ms);
-        }
-        StepNode::Effect(Effect::AiAgent(agent)) => {
-            opt(&mut out, &agent.connection);
-            out.push(&agent.system);
-            out.push(&agent.user);
-            opt(&mut out, &agent.model);
-            opt(&mut out, &agent.temperature);
-            opt(&mut out, &agent.max_tokens);
-            opt(&mut out, &agent.timeout_ms);
-            if let Some(memory) = &agent.memory {
-                opt(&mut out, &memory.connection);
-                out.push(&memory.conversation_id);
-            }
-            out.extend(agent.mcp.values().map(|server| &*server.connection));
-            for tool in agent.tools.values() {
-                match tool {
-                    LispAiTool::Agent {
-                        connection,
-                        fixed_inputs,
-                        timeout_ms,
-                        ..
-                    } => {
-                        opt(&mut out, connection);
-                        out.extend(fixed_inputs.values());
-                        opt(&mut out, timeout_ms);
-                    }
-                    LispAiTool::EmbedWorkflow {
-                        fixed_inputs,
-                        timeout_ms,
-                        ..
-                    } => {
-                        out.extend(fixed_inputs.values());
-                        opt(&mut out, timeout_ms);
-                    }
-                    LispAiTool::WaitForSignal {
-                        timeout_ms, action, ..
-                    } => {
-                        opt(&mut out, timeout_ms);
-                        if let Some(action) = action {
-                            out.extend(action.correlation.values());
-                            out.extend(action.context.values());
-                        }
-                    }
-                }
-            }
-        }
-        StepNode::Effect(Effect::EmbedWorkflow(child)) => {
-            out.extend(child.input.values());
-            opt(&mut out, &child.timeout_ms);
-        }
-        StepNode::Effect(Effect::SetState(set)) => out.extend(set.values.values()),
-        StepNode::Effect(Effect::GetState(_)) => {}
-        StepNode::Effect(Effect::Journal(journal)) => opt(&mut out, &journal.bound),
-        StepNode::Effect(Effect::Log(log)) => {
-            out.push(&log.message);
-            out.extend(log.context.values());
-        }
-        StepNode::Effect(Effect::Fail(fail)) => {
-            out.push(&fail.message);
-            out.extend(fail.context.values());
-        }
-        StepNode::Await(Await::Delay(delay)) => out.push(&delay.duration_ms),
-        StepNode::Await(Await::WaitForSignal(wait)) => {
-            opt(&mut out, &wait.timeout_ms);
-            if let Some(action) = &wait.action {
-                out.extend(action.correlation.values());
-                out.extend(action.context.values());
-            }
-            opt(&mut out, &wait.on_timeout);
-        }
-        StepNode::Await(Await::WaitForInstances(wait)) => {
-            out.push(&wait.instance_ids);
-            opt(&mut out, &wait.deadline_ms);
-        }
-    }
-    out
 }
 
 /// The value of an expression that reads nothing of a run.
@@ -1077,54 +967,6 @@ mod tests {
                 r#"(wf/ai-agent {:system "s" :user "u" :tools {:t {:tool-type :agent :agent-id "http" :capability-id "http-request" :timeout-ms 0}}})"#
             ),
             ["E147"]
-        );
-    }
-
-    #[test]
-    fn what_a_step_is_given_is_computed_without_steps() {
-        // The lowering to a module runs such a step; the rule is the graph's.
-        if crate::lisp_module::LispLowering::current() == crate::lisp_module::LispLowering::Module {
-            return;
-        }
-        let fetch = r#"(http/http-request {:url "x"})"#;
-        let state = r#"{:name "x" :state {:stage {:type :string}}}"#;
-        for (config, body) in [
-            (
-                r#"{:name "x"}"#,
-                format!(r#"(http/http-request {{:url {fetch}}})"#),
-            ),
-            (
-                r#"{:name "x"}"#,
-                format!(r#"(http/http-request {{:url "x"}} {{:timeout-ms {fetch}}})"#),
-            ),
-            (r#"{:name "x"}"#, format!("(child/run {{:order {fetch}}})")),
-            (r#"{:name "x"}"#, format!("(wf/log :info {fetch})")),
-            (r#"{:name "x"}"#, format!("(wf/delay {fetch})")),
-            (
-                r#"{:name "x"}"#,
-                format!("(wf/wait-for-instances {fetch} {{:mode :all}})"),
-            ),
-            (
-                r#"{:name "x"}"#,
-                format!(r#"(wf/ai-agent {{:system "s" :user {fetch}}})"#),
-            ),
-            (state, format!("(wf/set-state {{:stage {fetch}}})")),
-        ] {
-            assert_eq!(codes_in(config, &body), ["L030"], "{body}");
-        }
-        // Bound first, it is a value.
-        assert!(
-            codes(&format!(
-                "(let [page {fetch}] (http/http-request {{:url (:next page)}}))"
-            ))
-            .is_empty()
-        );
-        // What a wait runs while it waits is steps.
-        assert!(
-            codes(&format!(
-                "(wf/wait-for-signal {{:timeout-ms 60000}} {{:on-wait (fn [request] {fetch})}})"
-            ))
-            .is_empty()
         );
     }
 
