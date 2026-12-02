@@ -15,14 +15,12 @@
 //!
 //! Requires the explicit `db-integration-tests` feature and a live Postgres.
 
-use runtara_server::api::repositories::workflows::{
-    WorkflowRepository, workflow_definition_checksum,
-};
+use runtara_server::api::repositories::workflows::{WorkflowRepository, workflow_source_checksum};
 use runtara_server::api::services::compilation::{
     CompileAgentGateError, check_compile_agent_allowlist,
 };
 use runtara_server::entitlement_error::codes;
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -74,44 +72,33 @@ async fn get_test_pool() -> PgPool {
     pool
 }
 
-fn finish_only() -> Value {
-    json!({
-        "entryPoint": "finish",
-        "steps": {"finish": {"stepType": "Finish", "id": "finish"}},
-        "executionPlan": []
-    })
+/// A workflow that calls nothing.
+fn finish_only() -> String {
+    "(ns workflow.quiet)\n(defn run [data] {})".to_string()
 }
 
-fn calling(agent: &str) -> Value {
-    json!({
-        "entryPoint": "call",
-        "steps": {
-            "call": {"stepType": "Agent", "id": "call", "agentId": agent, "capabilityId": "run"},
-            "finish": {"stepType": "Finish", "id": "finish"}
-        },
-        "executionPlan": [{"fromStep": "call", "toStep": "finish"}]
-    })
+/// A workflow that calls `agent`.
+fn calling(agent: &str) -> String {
+    format!(
+        "(ns workflow.caller (:require [{agent} :as agent]))\n(defn run [data] (agent/run {{}}))"
+    )
 }
 
-fn embedding(child_workflow_id: &str, child_version: &str) -> Value {
-    json!({
-        "entryPoint": "embed",
-        "steps": {
-            "embed": {
-                "stepType": "EmbedWorkflow",
-                "id": "embed",
-                "childWorkflowId": child_workflow_id,
-                "childVersion": child_version
-            },
-            "finish": {"stepType": "Finish", "id": "finish"}
-        },
-        "executionPlan": [{"fromStep": "embed", "toStep": "finish"}]
-    })
+/// A workflow that runs version `child_version` of `child_workflow_id`.
+fn embedding(child_workflow_id: &str, child_version: &str) -> String {
+    let version = match child_version {
+        "latest" => ":latest".to_string(),
+        number => number.to_string(),
+    };
+    format!(
+        "(ns workflow.parent (:require [workflow.{child_workflow_id} :as child]))\n(defn run [data] (child/run {{}} {{:version {version}}}))"
+    )
 }
 
-/// Insert a workflow with one version of `definition` and no current version.
-async fn seed_workflow(pool: &PgPool, tenant: &str, definition: &Value) -> String {
-    let workflow_id = Uuid::new_v4().to_string();
+/// Insert a workflow with one version, of Lisp `source`, and no current version.
+async fn seed_workflow(pool: &PgPool, tenant: &str, source: &str) -> String {
+    // A workflow's id is part of the namespace another requires it by.
+    let workflow_id = format!("w{}", Uuid::new_v4().simple());
     sqlx::query(
         "INSERT INTO workflows (tenant_id, workflow_id, version_count, latest_version)
          VALUES ($1, $2, 1, 1)",
@@ -122,17 +109,16 @@ async fn seed_workflow(pool: &PgPool, tenant: &str, definition: &Value) -> Strin
     .await
     .expect("seeding a workflow must succeed");
 
-    let file_size = serde_json::to_vec(definition)
-        .expect("definition must serialize")
-        .len() as i32;
+    let definition = json!({"name": "seeded"});
     sqlx::query(
-        "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events)
-         VALUES ($1, $2, 1, $3, $4, false)",
+        "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events, lisp_source)
+         VALUES ($1, $2, 1, $3, $4, false, $5)",
     )
     .bind(tenant)
     .bind(&workflow_id)
-    .bind(definition)
-    .bind(file_size)
+    .bind(&definition)
+    .bind(source.len() as i32)
+    .bind(source)
     .execute(pool)
     .await
     .expect("seeding a workflow definition must succeed");
@@ -141,8 +127,8 @@ async fn seed_workflow(pool: &PgPool, tenant: &str, definition: &Value) -> Strin
 }
 
 /// Record a ready image for version 1 of `workflow_id`, built from
-/// `definition`, which the compile fast paths return as already compiled.
-async fn record_cached_image(pool: &PgPool, tenant: &str, workflow_id: &str, definition: &Value) {
+/// `source`, which the compile fast paths return as already compiled.
+async fn record_cached_image(pool: &PgPool, tenant: &str, workflow_id: &str, source: &str) {
     sqlx::query(
         "INSERT INTO workflow_compilations
             (tenant_id, workflow_id, version, compilation_status, translated_path,
@@ -153,7 +139,10 @@ async fn record_cached_image(pool: &PgPool, tenant: &str, workflow_id: &str, def
     )
     .bind(tenant)
     .bind(workflow_id)
-    .bind(workflow_definition_checksum(definition))
+    .bind(workflow_source_checksum(
+        &json!({"name": "seeded"}),
+        Some(source),
+    ))
     .bind(runtara_workflows::TEMPLATE_MAJOR_VERSION)
     .bind(runtara_server::config::workflow_lowering_tag())
     .execute(pool)
@@ -237,17 +226,14 @@ async fn a_child_version_that_does_not_resolve_refuses_the_cached_parent() {
     // Version 1 only, and no current version.
     let child = seed_workflow(&pool, &tenant, &calling("csv")).await;
 
-    for (child_version, needle) in [
-        ("2", "version 2 definition not found".to_string()),
-        ("current", "no current_version set".to_string()),
-    ] {
-        let parent_definition = embedding(&child, child_version);
-        let parent = seed_workflow(&pool, &tenant, &parent_definition).await;
-        record_cached_image(&pool, &tenant, &parent, &parent_definition).await;
+    // A child is named by a version number or as the latest: a source has no
+    // way to ask for the version that is current.
+    let parent_definition = embedding(&child, "2");
+    let parent = seed_workflow(&pool, &tenant, &parent_definition).await;
+    record_cached_image(&pool, &tenant, &parent, &parent_definition).await;
 
-        expect_invalid(
-            check_compile_agent_allowlist(&pool, &tenant, &parent, 1).await,
-            &needle,
-        );
-    }
+    expect_invalid(
+        check_compile_agent_allowlist(&pool, &tenant, &parent, 1).await,
+        "version 2",
+    );
 }
