@@ -119,8 +119,10 @@ component gives it: the model's agent reads its provider from there.
 The route a real run takes: the compiled module becomes a component of the
 world every workflow's logic has, so the executor, the runner and the
 sandbox run it as they run any workflow, with its agents composed into it by
-`wac` as today. It is built in stages. **Stages 1 to 3 are done: a workflow
-whose calls are made one after another.** Calls that overlap are refused.
+`wac` as today. It is built in stages. **Stages 1 to 3 and the first half
+of stage 4 are done: every call a workflow makes is made one after another.**
+Futures and a mapping form with `:parallelism` compile and run, and give
+what they give anywhere, but as a component their calls do not overlap yet.
 
 ### How the artifact is made
 
@@ -201,6 +203,7 @@ module, with the run's services reached through `runtara:api`.
 | A pause | The lifecycle command `checkpoints.put` reports is acknowledged (`runtara:api/signals`), and the run suspends at its next call until it is resumed |
 | A child workflow | The form: the child's body in place, with calls of its own |
 | The AI agent | The form: a loop of calls of `ai-tools` and of its tools, each recorded |
+| Futures, a mapping form with `:parallelism` | Compiled code, run in order: each body's calls are made when the body before it has ended or suspended. The result is the bare module's. A body that suspends does not stop the others: the run suspends once every body has ended or is waiting, with what wakes each |
 
 The run's input is read as the way in use reads it: an object with `data`
 is `{data, variables}`, and anything else is the data itself.
@@ -213,15 +216,19 @@ lowering cannot yet`:
 
 | Kind | The message goes on |
 |---|---|
-| Futures, a mapping form with `:parallelism` | ``run calls that overlap (a future, or a mapping form with `:parallelism`)`` |
 | A capability whose metadata says it suspends | ``call an agent that suspends (`<agent>/<capability>`)`` |
 
-Calls that overlap work as a bare module. An agent that suspends works in
-neither: one that does so without saying it does fails its step with
+An agent that suspends works in neither way: one that does so without saying it does fails its step with
 `AGENT_SUSPENSION_NOT_SUPPORTED`.
 
 ### What a component does not do yet
 
+- **Calls do not overlap.** The compiler runs parallel bodies ahead of their
+  turn only where an effect has a `start` import, and as a component no
+  effect has one (`lisp_declarations::component_effect_declarations`): the
+  bodies of futures, and the items of a mapping form whatever its
+  `:parallelism`, run in order, and three calls of 400 ms take 1.2 s. As a
+  bare module they overlap. See stage 4.
 - **A call is not cut short at its time limit.** The workflow's code is
   blocked until the agent answers, so a call past its `:timeout-ms`, or past
   the deadline it is under, fails only once the agent has answered, and what
@@ -257,10 +264,12 @@ neither: one that does so without saying it does fails its step with
 2. Done: agent calls, one after another.
 3. Done: suspension. A delay, the waits, a pause, as the outcome a
    component reports.
-4. Calls that overlap. A call lowered synchronously blocks the whole
-   workflow, so this needs an agent's `invoke` lowered asynchronously and a
-   wait on several calls at once, behind the `start`, `wait` and `take` the
-   compiler already emits. The same wait can cut a call short at its limit.
+4. Parallel bodies. Done: they compile and run in order (4a). Not done:
+   their calls overlapping (4b). A call lowered synchronously blocks the
+   whole workflow, so that needs an agent's `invoke` lowered asynchronously
+   and a wait on several calls at once, behind the `start`, `wait` and
+   `take` the compiler already emits. The same wait can cut a call short at
+   its limit.
 5. The switch reaches the compile service and the sandbox.
 
 ## What does not work yet

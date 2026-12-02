@@ -39,8 +39,8 @@ scoped README files, examples.
   workflow's world, which the ordinary executor runs
   (`runtara-workflows`' `lisp_component`, linked with
   `crates/runtara-lisp-component`, whose world is in `runtara-wit`), with
-  the agents it calls composed in: so far for a workflow whose calls are
-  made one after another. That runtime module answers the engine's own
+  the agents it calls composed in: every call is made one after another,
+  those of parallel bodies included. That runtime module answers the engine's own
   effects through `runtara:api`, and every agent's call through the
   agent's `invoke`, which the compiler hands it; an effect it answers must
   do what `lisp_effects` does for the bare module, which is how calls that

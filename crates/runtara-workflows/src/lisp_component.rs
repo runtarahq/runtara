@@ -17,14 +17,15 @@
 //! import to call ([`component_effect_declarations`]).
 //!
 //! What this route cannot compile yet (`docs/lisp-module.md`) is refused, and
-//! says which: calls that overlap, and an agent that suspends.
+//! says which: an agent that suspends. The calls of parallel bodies are made
+//! one after another: no effect is declared with a `start` import.
 
 use std::collections::{BTreeMap, HashMap};
 
 use runtara_compiler::workflow::{Role, compile_kernel_keeping};
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::ImportName;
-use runtara_lisp_forms::{GExpr, lower_workflow_with};
+use runtara_lisp_forms::lower_workflow_with;
 
 use crate::lisp_declarations::{CORE_NAMESPACE, component_effect_declarations};
 use crate::lisp_module::CompiledLispModule;
@@ -83,7 +84,8 @@ pub fn compile_lisp_component_module(
     component_ids: &HashMap<String, String>,
     runtime_module: &[u8],
 ) -> Result<CompiledLispComponent, String> {
-    // No effect is declared as one that can be started: nothing overlaps.
+    // No effect is declared as one that can be started: the calls of
+    // parallel bodies are made in order.
     let component_of = |agent: &str| {
         component_ids
             .get(agent)
@@ -101,19 +103,10 @@ pub fn compile_lisp_component_module(
     let workflow = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
     let body = lower_workflow_with(&workflow, &declarations, &forms).map_err(|e| e.to_string())?;
 
+    // Parallel bodies (a future, a mapping form with `:parallelism`) compile
+    // as they are: with no effect that can be started the compiler runs them
+    // in order, which gives what running them at once would.
     let mut refused = Vec::new();
-    let mut overlaps = false;
-    body.walk(&mut |expr| {
-        overlaps |= matches!(
-            expr,
-            GExpr::Parallel { .. } | GExpr::Each { overlap: true, .. }
-        );
-    });
-    if overlaps {
-        refused.push(
-            "run calls that overlap (a future, or a mapping form with `:parallelism`)".to_string(),
-        );
-    }
 
     let kept = kept_exports();
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();

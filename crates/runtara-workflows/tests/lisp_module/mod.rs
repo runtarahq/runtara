@@ -409,7 +409,7 @@ impl InstanceWaitHost for OtherRuns {
     }
 }
 
-struct Harness {
+pub(super) struct Harness {
     other_runs: Arc<OtherRuns>,
     provider: Arc<Provider>,
     runtime: tokio::runtime::Runtime,
@@ -420,7 +420,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let components = shared_components_dir();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -472,7 +472,7 @@ impl Harness {
         }
     }
 
-    fn compile(&self, source: &str) -> Vec<u8> {
+    pub(super) fn compile(&self, source: &str) -> Vec<u8> {
         self.compile_with(source, &HashMap::new())
     }
 
@@ -496,7 +496,7 @@ impl Harness {
         self.agents.scripted.asked("chat-turn").len()
     }
 
-    fn launch(
+    pub(super) fn launch(
         &self,
         module: &[u8],
         host: Arc<CheckpointingRuntimeHost>,
@@ -534,7 +534,7 @@ impl Harness {
     }
 }
 
-fn completed(exit: InvokeExit) -> Value {
+pub(super) fn completed(exit: InvokeExit) -> Value {
     match exit {
         InvokeExit::Completed(bytes) => serde_json::from_slice(&bytes).expect("output is JSON"),
         other => panic!("the run did not complete: {other:?}"),
@@ -637,7 +637,7 @@ fn a_delay_suspends_the_run_and_a_relaunch_resumes_it_without_calling_again() {
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 2);
 }
 
-fn input(data: Value) -> Value {
+pub(super) fn input(data: Value) -> Value {
     json!({"data": data, "variables": {}})
 }
 

@@ -1082,33 +1082,143 @@ fn the_ai_agent_is_a_loop_of_calls_and_a_relaunch_asks_its_model_nothing() {
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
 }
 
+// ---------------------------------------------------------------------------
+// Parallel bodies
+// ---------------------------------------------------------------------------
+
 #[test]
-fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
-    let harness = Harness::new();
-    let overlap = harness.refused(
-        r#"(ns demo.overlap (:require [runtara.core :as wf] [testkit :as tk]))
-(def config {:name "overlap"})
-(defn run [data]
-  (let [a (future (tk/return-input {:value 1}))
-        b (future (wf/now))]
-    [@a @b]))"#,
-    );
-    assert_eq!(
-        overlap,
-        "compilation failed: a workflow compiled to a component by the module lowering cannot \
-         yet run calls that overlap (a future, or a mapping form with `:parallelism`)"
-    );
-    let parallel = harness.refused(
-        r#"(ns demo.fanout (:require [testkit :as tk]))
+fn parallel_bodies_give_what_the_bare_module_gives() {
+    let source = r#"(ns demo.fanout (:require [testkit :as tk]))
 (def config {:name "fan out"})
 (defn run [data]
-  {:all ^{:parallelism 2} (pmap (fn [x] (tk/return-input {:value x})) (:items data))})"#,
+  (let [a (future (tk/return-input {:value (:x data)}))
+        b (future (tk/calculate {:expression "x * 2" :variables {:x (:n data)}}))
+        c (future (try
+                    (fn [] (tk/calculate {:expression "1 +" :variables {}}))
+                    (fn [err] {:agent (:agentId err) :capability (:capabilityId err)})))]
+    {:futures [@a @b @c]
+     :each ^{:parallelism 2} (pmap (fn [x] (tk/return-input {:value (* x x)})) (:items data))
+     :none ^{:parallelism 4} (pmap (fn [x] (tk/return-input {:value x})) [])}))"#;
+    let data = json!({"x": "hello", "n": 21, "items": [1, 2, 3, 4, 5]});
+
+    let harness = Harness::new();
+    let built = harness.build(source);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, super::lisp_module::input(data.clone())));
+    assert_eq!(output["futures"][0], "hello");
+    assert_eq!(
+        output["futures"][2],
+        json!({"agent": "testkit", "capability": "calculate"})
     );
-    assert!(
-        parallel.contains("cannot yet run calls that overlap"),
-        "{parallel}"
+    assert_eq!(output["each"], json!([1, 4, 9, 16, 25]));
+    assert_eq!(output["none"], json!([]));
+
+    // The same source as a bare module, where the calls overlap.
+    let bare = super::lisp_module::Harness::new();
+    let module = bare.compile(source);
+    let bare_host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        super::lisp_module::completed(bare.launch(
+            &module,
+            bare_host,
+            super::lisp_module::input(data.clone())
+        )),
+        output
     );
 
+    // Launched again over the same checkpoints, it gives the same.
+    assert_eq!(
+        completed(harness.launch(&built, &host, super::lisp_module::input(data))),
+        output
+    );
+}
+
+#[test]
+fn the_calls_of_parallel_bodies_are_made_in_order_and_a_relaunch_makes_none() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.inorder (:require [http :as http]))
+(def config {:name "in order"})
+(defn run [data]
+  (let [a (future (http/http-request {:url "https://service.test/a"}))
+        b (future (http/http-request {:url "https://service.test/b"}))
+        each ^{:parallelism 2} (pmap (fn [x] (http/http-request {:url (str "https://service.test/item/" x)}))
+                                     (:items data))]
+    {:futures [(:asked (:body @a)) (:asked (:body @b))]
+     :each (mapv (fn [page] (:asked (:body page))) each)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"data": {"items": [1, 2, 3]}, "variables": {}});
+    let output = completed(harness.launch(&built, &host, input.clone()));
+    assert_eq!(
+        output,
+        json!({
+            "futures": ["https://service.test/a", "https://service.test/b"],
+            "each": ["https://service.test/item/1", "https://service.test/item/2",
+                     "https://service.test/item/3"],
+        })
+    );
+    // As a component the calls do not overlap: each is made when the one
+    // before it has answered, in the order of the bodies.
+    let asked: Vec<String> = std::mem::take(&mut *harness.service.requests.lock().unwrap())
+        .into_iter()
+        .map(|request| match request.destination {
+            Destination::Public(url) => url,
+            Destination::Connection(connection) => connection.url,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "https://service.test/a",
+            "https://service.test/b",
+            "https://service.test/item/1",
+            "https://service.test/item/2",
+            "https://service.test/item/3",
+        ]
+    );
+
+    // Launched again over the same checkpoints, every call is answered by
+    // what was recorded.
+    assert_eq!(completed(harness.launch(&built, &host, input)), output);
+    assert_eq!(harness.service.sent(), 0);
+}
+
+#[test]
+fn a_parallel_body_that_suspends_does_not_stop_the_others() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.held (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "held"})
+(defn run [data]
+  (let [a (future (let [_ (wf/delay 3600000 {:id "pause"})
+                        late (http/http-request {:url "https://service.test/late"})]
+                    (:asked (:body late))))
+        b (future (http/http-request {:url "https://service.test/early"}))]
+    {:a @a :b (:asked (:body @b))}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+
+    // The first body suspends on its delay; the second still makes its call.
+    let wakes = suspended(harness.launch(&built, &host, json!({})));
+    assert!(
+        matches!(wakes.as_slice(), [WorkflowWake::At(_)]),
+        "{wakes:?}"
+    );
+    assert_eq!(harness.service.sent(), 1);
+
+    // Launched when the delay is due, the first body goes on, and the second
+    // body's call is not made again.
+    *host.clock_offset_ms.lock().unwrap() = 3_600_001;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"a": "https://service.test/late", "b": "https://service.test/early"})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
     // An agent that suspends: none of the bundle's does, so one's metadata
     // is made to say it does.
     let agents = tempfile::tempdir().unwrap();
