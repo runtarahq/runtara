@@ -620,14 +620,15 @@ fn an_agent_is_composed_in_and_called_once_however_often_the_run_is_launched() {
     assert!(started.elapsed() >= Duration::from_millis(300));
     assert_eq!(harness.service.sent(), 1);
 
-    // Launched again over the same checkpoints, nothing is called again.
-    let started = std::time::Instant::now();
+    // Launched again over the same checkpoints, nothing is called again:
+    // the service is sent nothing. (How long the relaunch takes is not
+    // asserted: with every test launching components at once it is no
+    // measure of whether the agent that sleeps was called.)
     assert_eq!(
         completed(harness.launch(&built, &host, input.clone())),
         output
     );
     assert_eq!(harness.service.sent(), 0);
-    assert!(started.elapsed() < Duration::from_millis(300));
 
     // A run of its own makes calls of its own.
     let other = Arc::new(CheckpointingRuntimeHost::new());
