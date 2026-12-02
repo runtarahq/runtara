@@ -314,7 +314,8 @@ fn workflow_image_metadata(
 /// The agents of `called` a build composes, as this process's `catalog` has
 /// them. A workflow-agent whose published version parks is not composed: a
 /// call to it starts that version as a child run of its own, so nothing
-/// imports or links its component, and a build does not record it. Which
+/// imports or links its component, and a build does not record it. Under
+/// the module lowering that holds for every workflow-agent. Which
 /// agents those are is read from this process's catalog, as the compiler
 /// reads it from the one it is sent, and not from what the build says.
 pub(crate) fn agents_a_build_composes(
@@ -324,6 +325,10 @@ pub(crate) fn agents_a_build_composes(
     let Some(catalog) = catalog else {
         return called;
     };
+    // Compiled to a module, a build composes no workflow published as an
+    // agent: each runs as a child run, whether or not it parks.
+    let never_composed = runtara_workflows::lisp_module::LispLowering::current()
+        == runtara_workflows::lisp_module::LispLowering::Module;
     called
         .into_iter()
         .filter(|agent_id| {
@@ -332,7 +337,7 @@ pub(crate) fn agents_a_build_composes(
                     capability
                         .workflow_run
                         .as_ref()
-                        .is_some_and(|target| target.parks)
+                        .is_some_and(|target| target.parks || never_composed)
                 })
             })
         })
@@ -2660,10 +2665,19 @@ mod tests {
         // One that parks starts a child run and is composed by nobody; one
         // that does not, and one this process does not know, are still held
         // to the build's record.
-        let composed: Vec<String> = agents_a_build_composes(called.clone(), Some(&catalog))
+        use runtara_workflows::lisp_module::LispLowering;
+        let composed: Vec<String> = LispLowering::Manifest
+            .scope(|| agents_a_build_composes(called.clone(), Some(&catalog)))
             .into_iter()
             .collect();
         assert_eq!(composed, ["echo", "unknown", "utils"]);
+        // Compiled to a module, neither published workflow is composed: both
+        // run as child runs.
+        let composed: Vec<String> = LispLowering::Module
+            .scope(|| agents_a_build_composes(called.clone(), Some(&catalog)))
+            .into_iter()
+            .collect();
+        assert_eq!(composed, ["unknown", "utils"]);
         // With no catalog of this process's own, nothing is let off.
         assert_eq!(agents_a_build_composes(called.clone(), None), called);
     }
