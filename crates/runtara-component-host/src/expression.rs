@@ -156,12 +156,14 @@ impl Evaluator {
     }
 
     /// The process's evaluator, over the components directory
-    /// (`RUNTARA_AGENT_COMPONENTS_DIR`), made when first asked for.
+    /// (`RUNTARA_DIRECT_WASM_COMPONENTS_DIR`, else
+    /// `RUNTARA_AGENT_COMPONENTS_DIR`), made when first asked for.
     pub fn shared() -> Result<&'static Evaluator, ExpressionError> {
         static SHARED: OnceLock<Result<Evaluator, ExpressionError>> = OnceLock::new();
         SHARED
             .get_or_init(|| {
-                let dir = std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+                let dir = std::env::var_os("RUNTARA_DIRECT_WASM_COMPONENTS_DIR")
+                    .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR"))
                     .map(std::path::PathBuf::from)
                     .or_else(workspace_components);
                 let dir = dir.ok_or_else(|| {

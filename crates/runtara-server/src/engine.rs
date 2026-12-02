@@ -38,7 +38,10 @@ use crate::api::dto::operations::{
     AnswerManyResultDto, DecisionDto, DecisionQuestionsResponseDto, DecisionsResponseDto,
     OperationQueue, QueryOperationRequests, SubmitBatchRequestDto,
 };
-use crate::api::dto::repl::{ReplEvalError, ReplEvalRequest, ReplEvalResponse};
+use crate::api::dto::repl::{
+    EvaluateExpressionRequest, EvaluateExpressionResponse, ReplEvalError, ReplEvalRequest,
+    ReplEvalResponse,
+};
 use crate::api::dto::trigger_event::TriggerEvent;
 use crate::api::dto::workflows::{PageWorkflowInstanceHistoryDto, WorkflowInstanceDto};
 use crate::api::services::agent_testing::{
@@ -755,6 +758,15 @@ pub trait Engine: Send + Sync {
         tenant_id: &str,
         request: ReplEvalRequest,
     ) -> Result<ReplEvalResponse, ReplEvalError>;
+
+    /// Evaluates one pure expression: compiled with no effects and run in a
+    /// sandbox with limits on its fuel and memory
+    /// (`crate::expression_eval`). It reaches nothing of the tenant's.
+    async fn evaluate_expression(
+        &self,
+        tenant_id: &str,
+        request: EvaluateExpressionRequest,
+    ) -> Result<EvaluateExpressionResponse, ReplEvalError>;
 
     /// Dry-runs a workflow source: compiled as deploy would, every agent call
     /// answered by `request.mocks`, no durable state, nothing leaving the
@@ -2631,6 +2643,14 @@ impl Engine for LocalEngine {
             &tenant_connections,
         )
         .await
+    }
+
+    async fn evaluate_expression(
+        &self,
+        _tenant_id: &str,
+        request: EvaluateExpressionRequest,
+    ) -> Result<EvaluateExpressionResponse, ReplEvalError> {
+        crate::expression_eval::evaluate(request).await
     }
 
     async fn dry_run(

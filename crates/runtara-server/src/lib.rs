@@ -25,6 +25,7 @@ pub mod engine;
 pub mod entitlement_error;
 pub mod entitlements;
 pub mod environment_client;
+pub mod expression_eval;
 pub mod mcp;
 pub mod members;
 pub mod members_command;

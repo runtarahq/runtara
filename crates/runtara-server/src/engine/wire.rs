@@ -1005,6 +1005,16 @@ operations! {
         .eval_lisp_repl(&op.tenant_id, op.request)
         .await;
 
+    // ---- One pure expression, evaluated -------------------------------------------
+    EvaluateExpression {
+        tenant_id: String,
+        request: crate::api::dto::repl::EvaluateExpressionRequest,
+    } -> Result<crate::api::dto::repl::EvaluateExpressionResponse, ReplEvalError>,
+    needs [WorkflowRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .evaluate_expression(&op.tenant_id, op.request)
+        .await;
+
     // ---- Dry runs ---------------------------------------------------------------
     DryRun {
         tenant_id: String,

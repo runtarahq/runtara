@@ -207,6 +207,16 @@ impl SmoMcpServer {
     }
 
     #[tool(
+        description = "Evaluate one pure Runtara Lisp expression on the server: compiled with no effects and run in a sandbox with limits on its time and memory. Give `data`, `variables`, `run` and `bindings` (locals) to read, or `form` to evaluate a schema field's `:visible-when` / `:required-when` against a form's values. Cheaper than eval_repl, which compiles a whole workflow."
+    )]
+    async fn evaluate_expression(
+        &self,
+        params: Parameters<tools::repl::EvaluateExpressionParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::repl::evaluate_expression(self, params.0).await
+    }
+
+    #[tool(
         description = "Save an old version's source as the latest (a new version, or over the latest draft), through the same validation and `base` check as write_source. Edits start from the latest version, failed drafts included: restore the last good version before editing again. The draft stays in the history."
     )]
     async fn restore_version(
@@ -1004,7 +1014,7 @@ impl ServerHandler for SmoMcpServer {
                 ## Tool Groups\n\n\
                 **Source**: read_source, edit_source, write_source, search_source (which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
                 **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow, compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow, delete_workflow, list_workflow_folders, publish_workflow_agent, unpublish_workflow_agent\n\
-                **Trying**: eval_repl, dry_run_prepare, dry_run\n\
+                **Trying**: evaluate_expression (one pure expression), eval_repl, dry_run_prepare, dry_run\n\
                 **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
                 **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\
                 **Object Model**: list_object_schemas, get_object_schema, create_object_schema, update_object_schema, delete_object_schema, list_object_instances, query_object_instances, query_aggregate, query_sql, query_sql_one, query_sql_raw, execute_sql, create_object_instance, update_object_instance, bulk_create_instances, bulk_update_instances, bulk_delete_instances. SQL tools use SQLx prepared statements with Postgres positional placeholders ($1, $2, ...), not named parameters; params are typed and bound in array order, and execute_sql returns rowsAffected.\n\
@@ -1078,6 +1088,7 @@ mod tests {
             "search_source",
             "diff_versions",
             "eval_repl",
+            "evaluate_expression",
         ] {
             assert!(router.get(name).is_some(), "{name} is registered");
         }

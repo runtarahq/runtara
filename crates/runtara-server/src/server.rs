@@ -113,6 +113,7 @@ use runtime_client::RuntimeClient;
         api::handlers::agent_testing::test_agent_handler,
         // Ephemeral WASM Lisp REPL endpoint
         api::handlers::repl::eval_repl_handler,
+        api::handlers::repl::evaluate_expression_handler,
         // Metadata endpoints
         api::metadata::get_workflow_step_types_handler,
         // Object Model Schema endpoints
@@ -1512,6 +1513,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/repl/eval",
             post(api::handlers::repl::eval_repl_handler),
+        )
+        .route(
+            "/api/runtime/expressions/evaluate",
+            post(api::handlers::repl::evaluate_expression_handler),
         )
         // Step type endpoints
         .route(
