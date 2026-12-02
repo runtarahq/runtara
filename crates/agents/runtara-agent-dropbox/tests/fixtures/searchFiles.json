@@ -1,0 +1,26 @@
+{
+  "has_more": false,
+  "matches": [
+    {
+      "match_type": {
+        ".tag": "filename"
+      },
+      "metadata": {
+        ".tag": "metadata",
+        "metadata": {
+          ".tag": "file",
+          "client_modified": "2026-01-15T10:30:00Z",
+          "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+          "is_downloadable": true,
+          "name": "report.txt",
+          "path_display": "/Documents/report.txt",
+          "path_lower": "/documents/report.txt",
+          "rev": "015e9c2a4b6d8f00000000123456789",
+          "server_modified": "2026-01-15T10:30:02Z",
+          "size": 1024
+        }
+      }
+    }
+  ]
+}

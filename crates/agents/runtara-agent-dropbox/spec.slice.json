@@ -1,0 +1,2553 @@
+{
+  "components": {
+    "schemas": {
+      "AccountName": {
+        "description": "Name components of a Dropbox user.",
+        "properties": {
+          "abbreviated_name": {
+            "description": "Initials / abbreviated name.",
+            "type": "string",
+            "x-runtara-label": "Abbreviated Name"
+          },
+          "display_name": {
+            "description": "Full display name for the account.",
+            "type": "string",
+            "x-runtara-label": "Display Name"
+          },
+          "familiar_name": {
+            "description": "Locale-appropriate familiar name.",
+            "type": "string",
+            "x-runtara-label": "Familiar Name"
+          },
+          "given_name": {
+            "description": "First name.",
+            "type": "string",
+            "x-runtara-label": "Given Name"
+          },
+          "surname": {
+            "description": "Last name.",
+            "type": "string",
+            "x-runtara-label": "Surname"
+          }
+        },
+        "type": "object"
+      },
+      "CheckSaveUrlStatusRequest": {
+        "properties": {
+          "async_job_id": {
+            "description": "Async job ID returned by `save-url`.",
+            "type": "string",
+            "x-runtara-label": "Async Job ID"
+          }
+        },
+        "required": [
+          "async_job_id"
+        ],
+        "type": "object"
+      },
+      "CopyItemRequest": {
+        "properties": {
+          "autorename": {
+            "default": false,
+            "description": "If true, rename automatically if an item already exists at `to_path`.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Autorename"
+          },
+          "from_path": {
+            "description": "Source path (starting with `\"/\"`) or ID (`\"id:...\"`).",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "From Path"
+          },
+          "to_path": {
+            "description": "Destination path (starting with `\"/\"`).",
+            "example": "/Archive/report-copy.txt",
+            "type": "string",
+            "x-runtara-example": "/Archive/report-copy.txt",
+            "x-runtara-label": "To Path"
+          }
+        },
+        "required": [
+          "from_path",
+          "to_path"
+        ],
+        "type": "object"
+      },
+      "CreateFolderRequest": {
+        "properties": {
+          "autorename": {
+            "default": false,
+            "description": "If true, rename automatically when a folder or file already exists at `path`.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Autorename"
+          },
+          "path": {
+            "description": "Folder path to create (must start with `\"/\"`).",
+            "example": "/Projects/Q1",
+            "type": "string",
+            "x-runtara-example": "/Projects/Q1",
+            "x-runtara-label": "Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "CreateFolderResult": {
+        "description": "Result of `create-folder`.",
+        "properties": {
+          "metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FolderMetadata"
+              }
+            ],
+            "description": "Metadata of the created folder.",
+            "x-runtara-label": "Metadata"
+          }
+        },
+        "type": "object"
+      },
+      "CreateSharedLinkRequest": {
+        "properties": {
+          "path": {
+            "description": "Path (starting with `\"/\"`) or ID (`\"id:...\"`) of the file or folder to share.",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "Path"
+          },
+          "settings": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharedLinkSettings"
+              }
+            ],
+            "description": "Optional shared link settings.",
+            "x-runtara-label": "Settings"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "DeleteItemRequest": {
+        "properties": {
+          "parent_rev": {
+            "description": "Optional file revision; deletes only if the current file's `rev` matches (files only, not folders).",
+            "type": "string",
+            "x-runtara-label": "Parent Revision"
+          },
+          "path": {
+            "description": "Path (starting with `\"/\"`) or ID (`\"id:...\"`) of the file or folder to delete.",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "DeleteResult": {
+        "description": "Result of `delete-item`.",
+        "properties": {
+          "metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              }
+            ],
+            "description": "Metadata of the deleted file or folder at the time of deletion.",
+            "x-runtara-label": "Metadata"
+          }
+        },
+        "type": "object"
+      },
+      "ExportInfo": {
+        "description": "Export format details for non-downloadable cloud documents.",
+        "properties": {
+          "export_as": {
+            "description": "Default format the file can be exported to.",
+            "type": "string",
+            "x-runtara-label": "Export As"
+          },
+          "export_options": {
+            "description": "Additional supported export formats.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Export Options"
+          }
+        },
+        "type": "object"
+      },
+      "FileLockMetadata": {
+        "description": "Lock information for a locked file.",
+        "properties": {
+          "created": {
+            "description": "Timestamp when the lock was created.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Created"
+          },
+          "is_lockholder": {
+            "description": "Whether the current user holds the lock.",
+            "type": "boolean",
+            "x-runtara-label": "Is Lockholder"
+          },
+          "lockholder_account_id": {
+            "description": "Account ID of the lock holder.",
+            "type": "string",
+            "x-runtara-label": "Lockholder Account ID"
+          },
+          "lockholder_name": {
+            "description": "Display name of the lock holder.",
+            "type": "string",
+            "x-runtara-label": "Lockholder Name"
+          }
+        },
+        "type": "object"
+      },
+      "FileMetadata": {
+        "description": "Metadata for a Dropbox file.",
+        "properties": {
+          ".tag": {
+            "description": "Entry type (`\"file\"` when present).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "client_modified": {
+            "description": "Client-reported modification timestamp (UTC).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Client Modified"
+          },
+          "content_hash": {
+            "description": "Dropbox content hash (SHA-256 over 4 MiB block hashes) for integrity verification.",
+            "type": "string",
+            "x-runtara-label": "Content Hash"
+          },
+          "export_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExportInfo"
+              }
+            ],
+            "description": "Export options when `is_downloadable` is false.",
+            "x-runtara-label": "Export Info"
+          },
+          "file_lock_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FileLockMetadata"
+              }
+            ],
+            "description": "Lock metadata if the file is locked.",
+            "x-runtara-label": "File Lock Info"
+          },
+          "has_explicit_shared_members": {
+            "description": "Whether the file has explicit shared members (when requested).",
+            "type": "boolean",
+            "x-runtara-label": "Has Explicit Shared Members"
+          },
+          "id": {
+            "description": "Unique Dropbox file ID (e.g. `\"id:...\"`).",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "is_downloadable": {
+            "description": "Whether the file can be downloaded directly (false for cloud docs that require export).",
+            "type": "boolean",
+            "x-runtara-label": "Is Downloadable"
+          },
+          "is_restorable": {
+            "description": "Whether the file revision can be restored.",
+            "type": "boolean",
+            "x-runtara-label": "Is Restorable"
+          },
+          "name": {
+            "description": "File name including extension.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "path_display": {
+            "description": "Display-cased full path in Dropbox.",
+            "type": "string",
+            "x-runtara-label": "Display Path"
+          },
+          "path_lower": {
+            "description": "Lowercased full path in Dropbox.",
+            "type": "string",
+            "x-runtara-label": "Lowercase Path"
+          },
+          "preview_url": {
+            "description": "Preview URL, if available.",
+            "type": "string",
+            "x-runtara-label": "Preview URL"
+          },
+          "rev": {
+            "description": "Revision identifier of this file version.",
+            "type": "string",
+            "x-runtara-label": "Revision"
+          },
+          "server_modified": {
+            "description": "Server modification timestamp (UTC).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Server Modified"
+          },
+          "sharing_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharingInfo"
+              }
+            ],
+            "description": "Shared-folder information, if the file is in a shared folder.",
+            "x-runtara-label": "Sharing Info"
+          },
+          "size": {
+            "description": "File size in bytes.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Size"
+          },
+          "symlink_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SymlinkInfo"
+              }
+            ],
+            "description": "Symlink target, if the file is a symlink.",
+            "x-runtara-label": "Symlink Info"
+          }
+        },
+        "type": "object"
+      },
+      "FolderMetadata": {
+        "description": "Metadata for a Dropbox folder.",
+        "properties": {
+          ".tag": {
+            "description": "Entry type (`\"folder\"` when present).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "id": {
+            "description": "Unique Dropbox folder ID (e.g. `\"id:...\"`).",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "Folder name.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "path_display": {
+            "description": "Display-cased full path in Dropbox.",
+            "type": "string",
+            "x-runtara-label": "Display Path"
+          },
+          "path_lower": {
+            "description": "Lowercased full path in Dropbox.",
+            "type": "string",
+            "x-runtara-label": "Lowercase Path"
+          },
+          "preview_url": {
+            "description": "Preview URL, if available.",
+            "type": "string",
+            "x-runtara-label": "Preview URL"
+          },
+          "sharing_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharingInfo"
+              }
+            ],
+            "description": "Shared-folder information, if applicable.",
+            "x-runtara-label": "Sharing Info"
+          }
+        },
+        "type": "object"
+      },
+      "FullAccount": {
+        "description": "Detailed profile of the connected Dropbox user account.",
+        "properties": {
+          "account_id": {
+            "description": "Unique, stable Dropbox account ID (`\"dbid:...\"`).",
+            "type": "string",
+            "x-runtara-label": "Account ID"
+          },
+          "account_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Account tier (`basic`, `pro`, or `business`).",
+            "x-runtara-label": "Account Type"
+          },
+          "country": {
+            "description": "Two-letter ISO 3166-1 country code, if available.",
+            "type": "string",
+            "x-runtara-label": "Country"
+          },
+          "disabled": {
+            "description": "Whether the account has been disabled.",
+            "type": "boolean",
+            "x-runtara-label": "Disabled"
+          },
+          "email": {
+            "description": "User's email address.",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "email_verified": {
+            "description": "Whether the email address has been verified.",
+            "type": "boolean",
+            "x-runtara-label": "Email Verified"
+          },
+          "is_paired": {
+            "description": "Whether the user has paired personal and work accounts.",
+            "type": "boolean",
+            "x-runtara-label": "Is Paired"
+          },
+          "locale": {
+            "description": "IETF language tag configured by the user.",
+            "type": "string",
+            "x-runtara-label": "Locale"
+          },
+          "name": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AccountName"
+              }
+            ],
+            "description": "User's name components.",
+            "x-runtara-label": "Name"
+          },
+          "profile_photo_url": {
+            "description": "URL of the user's profile photo, if set.",
+            "type": "string",
+            "x-runtara-label": "Profile Photo URL"
+          },
+          "referral_link": {
+            "description": "User's Dropbox referral link.",
+            "type": "string",
+            "x-runtara-label": "Referral Link"
+          },
+          "root_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RootInfo"
+              }
+            ],
+            "description": "Root and home namespace metadata.",
+            "x-runtara-label": "Root Info"
+          },
+          "team": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FullTeam"
+              }
+            ],
+            "description": "Team details if the user belongs to a Dropbox Business team.",
+            "x-runtara-label": "Team"
+          },
+          "team_member_id": {
+            "description": "Team member ID if the user belongs to a team.",
+            "type": "string",
+            "x-runtara-label": "Team Member ID"
+          }
+        },
+        "type": "object"
+      },
+      "FullTeam": {
+        "description": "Summary of a user's Dropbox Business team, if any.",
+        "properties": {
+          "id": {
+            "description": "Team ID.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "description": "Team name.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          }
+        },
+        "type": "object"
+      },
+      "GetMetadataRequest": {
+        "properties": {
+          "include_deleted": {
+            "default": false,
+            "description": "If true, return a deleted metadata object instead of a not-found error for deleted items.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Deleted"
+          },
+          "include_has_explicit_shared_members": {
+            "default": false,
+            "description": "If true, include whether the file has explicit shared members.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Has Explicit Shared Members"
+          },
+          "path": {
+            "description": "Path of the file or folder (must start with `\"/\"`), or an ID (`\"id:...\"`) or revision (`\"rev:...\"`).",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "GetTemporaryLinkRequest": {
+        "properties": {
+          "path": {
+            "description": "Path (starting with `\"/\"`), ID (`\"id:...\"`), or revision (`\"rev:...\"`) of the file.",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "GetTemporaryLinkResult": {
+        "description": "Temporary download link and metadata for a file.",
+        "properties": {
+          "link": {
+            "description": "Direct temporary download URL (valid for 4 hours).",
+            "type": "string",
+            "x-runtara-label": "Link"
+          },
+          "metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FileMetadata"
+              }
+            ],
+            "description": "Metadata of the file.",
+            "x-runtara-label": "Metadata"
+          }
+        },
+        "type": "object"
+      },
+      "HighlightSpan": {
+        "description": "Text span indicating a search match highlight.",
+        "properties": {
+          "highlight_str": {
+            "description": "Matched text fragment.",
+            "type": "string",
+            "x-runtara-label": "Highlight Str"
+          },
+          "is_highlighted": {
+            "description": "Whether this fragment matched the query.",
+            "type": "boolean",
+            "x-runtara-label": "Is Highlighted"
+          }
+        },
+        "type": "object"
+      },
+      "LinkPermissions": {
+        "description": "Visibility, audience, and revocation permissions of a shared link.",
+        "properties": {
+          "allow_download": {
+            "description": "Whether downloads are allowed via the link.",
+            "type": "boolean",
+            "x-runtara-label": "Allow Download"
+          },
+          "can_revoke": {
+            "description": "Whether the authenticated user can revoke the link.",
+            "type": "boolean",
+            "x-runtara-label": "Can Revoke"
+          },
+          "effective_audience": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Effective link audience (`public`, `team`, `no_one`, etc.).",
+            "x-runtara-label": "Effective Audience"
+          },
+          "link_access_level": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Access level granted by the link (`viewer`, `editor`, etc.).",
+            "x-runtara-label": "Link Access Level"
+          },
+          "requested_visibility": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Requested link visibility, if set.",
+            "x-runtara-label": "Requested Visibility"
+          },
+          "require_password": {
+            "description": "Whether opening the link requires a password.",
+            "type": "boolean",
+            "x-runtara-label": "Require Password"
+          },
+          "resolved_visibility": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Effective link visibility (`public`, `team_only`, `password`, etc.).",
+            "x-runtara-label": "Resolved Visibility"
+          },
+          "revoke_failure_reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Reason the link cannot be revoked when `can_revoke` is false.",
+            "x-runtara-label": "Revoke Failure Reason"
+          }
+        },
+        "type": "object"
+      },
+      "ListFolderContinueRequest": {
+        "properties": {
+          "cursor": {
+            "description": "Cursor returned by `list-folder` or a previous `list-folder-continue`.",
+            "type": "string",
+            "x-runtara-label": "Cursor"
+          }
+        },
+        "required": [
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "ListFolderRequest": {
+        "properties": {
+          "include_deleted": {
+            "default": false,
+            "description": "If true, include entries for deleted files and folders.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Deleted"
+          },
+          "include_has_explicit_shared_members": {
+            "default": false,
+            "description": "If true, include whether each file has explicit shared members.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Has Explicit Shared Members"
+          },
+          "include_mounted_folders": {
+            "default": true,
+            "description": "If true, include entries under mounted folders (app, shared, and team folders).",
+            "type": "boolean",
+            "x-runtara-default": "true",
+            "x-runtara-label": "Include Mounted Folders"
+          },
+          "include_non_downloadable_files": {
+            "default": true,
+            "description": "If true, include non-downloadable files such as Google Docs or Dropbox Paper docs.",
+            "type": "boolean",
+            "x-runtara-default": "true",
+            "x-runtara-label": "Include Non Downloadable Files"
+          },
+          "limit": {
+            "description": "Approximate maximum number of entries to return per page (1 to 2000).",
+            "example": 100,
+            "format": "int64",
+            "maximum": 2000,
+            "minimum": 1,
+            "type": "integer",
+            "x-runtara-example": "100",
+            "x-runtara-label": "Limit"
+          },
+          "path": {
+            "description": "Folder path to list, or `\"\"` (empty string) for the root folder. Non-root paths must start with `\"/\"` (or pass a folder ID like `\"id:...\"`).",
+            "example": "",
+            "type": "string",
+            "x-runtara-example": "",
+            "x-runtara-label": "Path"
+          },
+          "recursive": {
+            "default": false,
+            "description": "If true, list contents recursively across all subfolders.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Recursive"
+          },
+          "shared_link": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharedLinkRef"
+              }
+            ],
+            "description": "Optional shared link to list instead of the user's own Dropbox.",
+            "x-runtara-label": "Shared Link"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "ListFolderResult": {
+        "description": "One page of folder entries returned by `list-folder` or `list-folder-continue`.",
+        "properties": {
+          "cursor": {
+            "description": "Pagination / delta cursor for `list-folder-continue`.",
+            "type": "string",
+            "x-runtara-label": "Cursor"
+          },
+          "entries": {
+            "description": "Files, folders, and (when requested) deleted entries in this page.",
+            "items": {
+              "$ref": "#/components/schemas/Metadata"
+            },
+            "type": "array",
+            "x-runtara-label": "Entries"
+          },
+          "has_more": {
+            "description": "True when more entries remain to be fetched with `list-folder-continue`.",
+            "type": "boolean",
+            "x-runtara-label": "Has More"
+          }
+        },
+        "type": "object"
+      },
+      "ListRevisionsRequest": {
+        "properties": {
+          "before_rev": {
+            "description": "Return only revisions older than this revision (only supported when `mode` is `path`).",
+            "type": "string",
+            "x-runtara-label": "Before Revision"
+          },
+          "limit": {
+            "default": 10,
+            "description": "Maximum number of revisions to return (1 to 100).",
+            "format": "int64",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer",
+            "x-runtara-default": "10",
+            "x-runtara-label": "Limit"
+          },
+          "mode": {
+            "default": "path",
+            "description": "Whether to list revisions by `path` (default) or across renames by `id`.",
+            "enum": [
+              "path",
+              "id"
+            ],
+            "type": "string",
+            "x-runtara-default": "\"path\"",
+            "x-runtara-label": "Mode"
+          },
+          "path": {
+            "description": "Path (starting with `\"/\"`) or ID (`\"id:...\"`) of the file.",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "Path"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "ListRevisionsResult": {
+        "description": "Revision history for a file.",
+        "properties": {
+          "entries": {
+            "description": "File revisions, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/FileMetadata"
+            },
+            "type": "array",
+            "x-runtara-label": "Entries"
+          },
+          "has_more": {
+            "description": "True when older revisions exist (pass the last entry's `rev` as `before_rev`).",
+            "type": "boolean",
+            "x-runtara-label": "Has More"
+          },
+          "is_deleted": {
+            "description": "Whether the file is currently deleted or moved.",
+            "type": "boolean",
+            "x-runtara-label": "Is Deleted"
+          },
+          "server_deleted": {
+            "description": "Deletion timestamp if the file was deleted.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Server Deleted"
+          }
+        },
+        "type": "object"
+      },
+      "ListSharedLinksRequest": {
+        "properties": {
+          "cursor": {
+            "description": "Cursor from a previous `list-shared-links` response (only when `path` is omitted).",
+            "type": "string",
+            "x-runtara-label": "Cursor"
+          },
+          "direct_only": {
+            "description": "If true, return only links directly to `path` rather than parent folders.",
+            "type": "boolean",
+            "x-runtara-label": "Direct Only"
+          },
+          "path": {
+            "description": "Optional file or folder path (or `id:...`) to filter shared links; omit to list all shared links.",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "Path"
+          }
+        },
+        "type": "object"
+      },
+      "ListSharedLinksResult": {
+        "description": "Shared links returned by `list-shared-links`.",
+        "properties": {
+          "cursor": {
+            "description": "Pagination cursor for the next `list-shared-links` call.",
+            "type": "string",
+            "x-runtara-label": "Cursor"
+          },
+          "has_more": {
+            "description": "True when more shared links can be fetched with `cursor`.",
+            "type": "boolean",
+            "x-runtara-label": "Has More"
+          },
+          "links": {
+            "description": "Matching shared links.",
+            "items": {
+              "$ref": "#/components/schemas/SharedLinkMetadata"
+            },
+            "type": "array",
+            "x-runtara-label": "Links"
+          }
+        },
+        "type": "object"
+      },
+      "Metadata": {
+        "description": "Metadata for a Dropbox file, folder, or deleted entry (`\".tag\"` is `\"file\"`, `\"folder\"`, or `\"deleted\"`).",
+        "properties": {
+          ".tag": {
+            "description": "Entry kind (`\"file\"`, `\"folder\"`, or `\"deleted\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "client_modified": {
+            "description": "Client-reported modification timestamp (files only).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Client Modified"
+          },
+          "content_hash": {
+            "description": "Dropbox content hash (files only).",
+            "type": "string",
+            "x-runtara-label": "Content Hash"
+          },
+          "export_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ExportInfo"
+              }
+            ],
+            "description": "Export options for non-downloadable files.",
+            "x-runtara-label": "Export Info"
+          },
+          "file_lock_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FileLockMetadata"
+              }
+            ],
+            "description": "Lock metadata if the file is locked.",
+            "x-runtara-label": "File Lock Info"
+          },
+          "has_explicit_shared_members": {
+            "description": "Whether the file has explicit shared members (files only, when requested).",
+            "type": "boolean",
+            "x-runtara-label": "Has Explicit Shared Members"
+          },
+          "id": {
+            "description": "Unique Dropbox ID for files and folders (absent for deleted entries).",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "is_downloadable": {
+            "description": "Whether the file can be downloaded directly (files only).",
+            "type": "boolean",
+            "x-runtara-label": "Is Downloadable"
+          },
+          "is_restorable": {
+            "description": "Whether a deleted entry can be restored.",
+            "type": "boolean",
+            "x-runtara-label": "Is Restorable"
+          },
+          "name": {
+            "description": "Last path component (file or folder name).",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "path_display": {
+            "description": "Display-cased full path in Dropbox.",
+            "type": "string",
+            "x-runtara-label": "Display Path"
+          },
+          "path_lower": {
+            "description": "Lowercased full path in Dropbox.",
+            "type": "string",
+            "x-runtara-label": "Lowercase Path"
+          },
+          "preview_url": {
+            "description": "Preview URL, if available.",
+            "type": "string",
+            "x-runtara-label": "Preview URL"
+          },
+          "rev": {
+            "description": "Current revision identifier (files only).",
+            "type": "string",
+            "x-runtara-label": "Revision"
+          },
+          "server_modified": {
+            "description": "Server modification timestamp (files only).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Server Modified"
+          },
+          "sharing_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SharingInfo"
+              }
+            ],
+            "description": "Shared-folder information, if applicable.",
+            "x-runtara-label": "Sharing Info"
+          },
+          "size": {
+            "description": "File size in bytes (files only).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Size"
+          },
+          "symlink_info": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SymlinkInfo"
+              }
+            ],
+            "description": "Symlink target, if applicable (files only).",
+            "x-runtara-label": "Symlink Info"
+          }
+        },
+        "type": "object"
+      },
+      "MoveItemRequest": {
+        "properties": {
+          "allow_ownership_transfer": {
+            "default": false,
+            "description": "Allow moves that transfer ownership of a shared folder.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Allow Ownership Transfer"
+          },
+          "autorename": {
+            "default": false,
+            "description": "If true, rename automatically if an item already exists at `to_path`.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Autorename"
+          },
+          "from_path": {
+            "description": "Source path (starting with `\"/\"`) or ID (`\"id:...\"`).",
+            "example": "/Documents/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Documents/report.txt",
+            "x-runtara-label": "From Path"
+          },
+          "to_path": {
+            "description": "Destination path (starting with `\"/\"`).",
+            "example": "/Archive/report.txt",
+            "type": "string",
+            "x-runtara-example": "/Archive/report.txt",
+            "x-runtara-label": "To Path"
+          }
+        },
+        "required": [
+          "from_path",
+          "to_path"
+        ],
+        "type": "object"
+      },
+      "RelocationResult": {
+        "description": "Result of `move-item` or `copy-item`.",
+        "properties": {
+          "metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              }
+            ],
+            "description": "Metadata of the moved or copied file or folder.",
+            "x-runtara-label": "Metadata"
+          }
+        },
+        "type": "object"
+      },
+      "RevokeSharedLinkRequest": {
+        "properties": {
+          "url": {
+            "description": "Full URL of the shared link to revoke.",
+            "example": "https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0",
+            "type": "string",
+            "x-runtara-example": "https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0",
+            "x-runtara-label": "URL"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "RootInfo": {
+        "description": "Root and home namespace IDs for a Dropbox user (`\".tag\"` is `\"user\"` or `\"team\"`).",
+        "properties": {
+          ".tag": {
+            "description": "Root type (`\"user\"` or `\"team\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "home_namespace_id": {
+            "description": "Namespace ID of the user's home folder.",
+            "type": "string",
+            "x-runtara-label": "Home Namespace ID"
+          },
+          "home_path": {
+            "description": "Path to the user's home folder under a team or distinct root.",
+            "type": "string",
+            "x-runtara-label": "Home Path"
+          },
+          "root_namespace_id": {
+            "description": "Namespace ID of the user's root.",
+            "type": "string",
+            "x-runtara-label": "Root Namespace ID"
+          }
+        },
+        "type": "object"
+      },
+      "SaveUrlJobStatus": {
+        "description": "Status of a `save-url` job (`\".tag\"` is `\"in_progress\"`, `\"complete\"`, or `\"failed\"`).",
+        "properties": {
+          ".tag": {
+            "description": "Job status (`\"in_progress\"`, `\"complete\"`, or `\"failed\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "client_modified": {
+            "description": "Client modification timestamp when `\".tag\"` is `\"complete\"`.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Client Modified"
+          },
+          "content_hash": {
+            "description": "Content hash when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Content Hash"
+          },
+          "failed": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Failure reason when `\".tag\"` is `\"failed\"`.",
+            "x-runtara-label": "Failed"
+          },
+          "id": {
+            "description": "Created file ID when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "is_downloadable": {
+            "description": "Whether the file is downloadable when `\".tag\"` is `\"complete\"`.",
+            "type": "boolean",
+            "x-runtara-label": "Is Downloadable"
+          },
+          "name": {
+            "description": "Created file name when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "path_display": {
+            "description": "Display path when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Display Path"
+          },
+          "path_lower": {
+            "description": "Lowercased path when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Lowercase Path"
+          },
+          "rev": {
+            "description": "Revision identifier when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Revision"
+          },
+          "server_modified": {
+            "description": "Server modification timestamp when `\".tag\"` is `\"complete\"`.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Server Modified"
+          },
+          "size": {
+            "description": "File size in bytes when `\".tag\"` is `\"complete\"`.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Size"
+          }
+        },
+        "type": "object"
+      },
+      "SaveUrlRequest": {
+        "properties": {
+          "path": {
+            "description": "Destination file path in Dropbox (must start with `\"/\"`).",
+            "example": "/Imports/file.pdf",
+            "type": "string",
+            "x-runtara-example": "/Imports/file.pdf",
+            "x-runtara-label": "Path"
+          },
+          "url": {
+            "description": "Public URL whose contents Dropbox will fetch and save.",
+            "example": "https://example.com/file.pdf",
+            "type": "string",
+            "x-runtara-example": "https://example.com/file.pdf",
+            "x-runtara-label": "URL"
+          }
+        },
+        "required": [
+          "path",
+          "url"
+        ],
+        "type": "object"
+      },
+      "SaveUrlResult": {
+        "description": "Result of `save-url` (`\".tag\"` is `\"async_job_id\"` or `\"complete\"`).",
+        "properties": {
+          ".tag": {
+            "description": "Result kind (`\"async_job_id\"` or `\"complete\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "async_job_id": {
+            "description": "Job ID to poll with `check-save-url-status` when `\".tag\"` is `\"async_job_id\"`.",
+            "type": "string",
+            "x-runtara-label": "Async Job ID"
+          },
+          "client_modified": {
+            "description": "Client modification timestamp when `\".tag\"` is `\"complete\"`.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Client Modified"
+          },
+          "content_hash": {
+            "description": "Content hash when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Content Hash"
+          },
+          "id": {
+            "description": "Created file ID when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "is_downloadable": {
+            "description": "Whether the file is downloadable when `\".tag\"` is `\"complete\"`.",
+            "type": "boolean",
+            "x-runtara-label": "Is Downloadable"
+          },
+          "name": {
+            "description": "Created file name when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "path_display": {
+            "description": "Display path when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Display Path"
+          },
+          "path_lower": {
+            "description": "Lowercased path when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Lowercase Path"
+          },
+          "rev": {
+            "description": "Revision identifier when `\".tag\"` is `\"complete\"`.",
+            "type": "string",
+            "x-runtara-label": "Revision"
+          },
+          "server_modified": {
+            "description": "Server modification timestamp when `\".tag\"` is `\"complete\"`.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Server Modified"
+          },
+          "size": {
+            "description": "File size in bytes when `\".tag\"` is `\"complete\"`.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Size"
+          }
+        },
+        "type": "object"
+      },
+      "SearchFilesContinueRequest": {
+        "properties": {
+          "cursor": {
+            "description": "Cursor returned by `search-files` or a previous `search-files-continue`.",
+            "type": "string",
+            "x-runtara-label": "Cursor"
+          }
+        },
+        "required": [
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "SearchFilesRequest": {
+        "properties": {
+          "match_field_options": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SearchMatchFieldOptions"
+              }
+            ],
+            "description": "Optional match-highlighting settings.",
+            "x-runtara-label": "Match Field Options"
+          },
+          "options": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SearchOptions"
+              }
+            ],
+            "description": "Optional filters (folder scope, max results, extensions, categories, sort order).",
+            "x-runtara-label": "Options"
+          },
+          "query": {
+            "description": "Search text (up to 1000 characters).",
+            "example": "report",
+            "type": "string",
+            "x-runtara-example": "report",
+            "x-runtara-label": "Query"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "SearchMatchFieldOptions": {
+        "description": "Controls whether match highlight spans are returned.",
+        "properties": {
+          "include_highlights": {
+            "default": false,
+            "description": "If true, include highlight spans showing where the query matched.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Include Highlights"
+          }
+        },
+        "type": "object"
+      },
+      "SearchMatchMetadata": {
+        "description": "Wrapper around matched item metadata in `search-files`.",
+        "properties": {
+          ".tag": {
+            "description": "Metadata wrapper type (typically `\"metadata\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Metadata"
+              }
+            ],
+            "description": "Metadata of the matched file or folder.",
+            "x-runtara-label": "Metadata"
+          }
+        },
+        "type": "object"
+      },
+      "SearchMatchV2": {
+        "description": "One search match returned by `search-files` or `search-files-continue`.",
+        "properties": {
+          "highlight_spans": {
+            "description": "Highlighted text spans when requested.",
+            "items": {
+              "$ref": "#/components/schemas/HighlightSpan"
+            },
+            "type": "array",
+            "x-runtara-label": "Highlight Spans"
+          },
+          "match_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Where the match occurred (e.g. `filename`, `file_content`, `filename_and_content`).",
+            "x-runtara-label": "Match Type"
+          },
+          "metadata": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SearchMatchMetadata"
+              }
+            ],
+            "description": "Matched item metadata wrapper.",
+            "x-runtara-label": "Metadata"
+          }
+        },
+        "type": "object"
+      },
+      "SearchOptions": {
+        "description": "Filters and sorting options for `search-files`.",
+        "properties": {
+          "account_id": {
+            "description": "Restrict results to files associated with this Dropbox account ID.",
+            "type": "string",
+            "x-runtara-label": "Account ID"
+          },
+          "file_categories": {
+            "description": "Restrict results to these Dropbox file categories.",
+            "items": {
+              "enum": [
+                "image",
+                "document",
+                "pdf",
+                "spreadsheet",
+                "presentation",
+                "audio",
+                "video",
+                "folder",
+                "paper",
+                "others"
+              ],
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "File Categories"
+          },
+          "file_extensions": {
+            "description": "Restrict results to files with these extensions (without leading dots, e.g. `[\"pdf\", \"txt\"]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "File Extensions"
+          },
+          "filename_only": {
+            "default": false,
+            "description": "If true, match only filenames instead of file contents.",
+            "type": "boolean",
+            "x-runtara-default": "false",
+            "x-runtara-label": "Filename Only"
+          },
+          "max_results": {
+            "default": 100,
+            "description": "Maximum number of matches to return (1 to 1000).",
+            "format": "int64",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer",
+            "x-runtara-default": "100",
+            "x-runtara-label": "Max Results"
+          },
+          "order_by": {
+            "description": "Sort order (`relevance` or `last_modified_time`).",
+            "enum": [
+              "relevance",
+              "last_modified_time"
+            ],
+            "type": "string",
+            "x-runtara-label": "Order By"
+          },
+          "path": {
+            "description": "Restrict search to this folder path (searches the whole Dropbox if omitted).",
+            "type": "string",
+            "x-runtara-label": "Path"
+          }
+        },
+        "type": "object"
+      },
+      "SearchV2Result": {
+        "description": "One page of search matches returned by `search-files` or `search-files-continue`.",
+        "properties": {
+          "cursor": {
+            "description": "Pagination cursor for `search-files-continue` when `has_more` is true.",
+            "type": "string",
+            "x-runtara-label": "Cursor"
+          },
+          "has_more": {
+            "description": "True when more matches can be fetched with `search-files-continue`.",
+            "type": "boolean",
+            "x-runtara-label": "Has More"
+          },
+          "matches": {
+            "description": "Matched files and folders.",
+            "items": {
+              "$ref": "#/components/schemas/SearchMatchV2"
+            },
+            "type": "array",
+            "x-runtara-label": "Matches"
+          }
+        },
+        "type": "object"
+      },
+      "SharedLinkMetadata": {
+        "description": "Metadata for a file or folder shared link (`\".tag\"` is `\"file\"` or `\"folder\"`).",
+        "properties": {
+          ".tag": {
+            "description": "Linked target kind (`\"file\"` or `\"folder\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "client_modified": {
+            "description": "Client modification timestamp (file links only).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Client Modified"
+          },
+          "created_timestamp": {
+            "description": "Timestamp when the shared link was created.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Created Timestamp"
+          },
+          "expires": {
+            "description": "Expiration timestamp of the link, if any.",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Expires"
+          },
+          "id": {
+            "description": "Unique ID of the linked file or folder.",
+            "type": "string",
+            "x-runtara-label": "ID"
+          },
+          "link_permissions": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkPermissions"
+              }
+            ],
+            "description": "Access permissions on the link.",
+            "x-runtara-label": "Link Permissions"
+          },
+          "name": {
+            "description": "Name of the linked file or folder.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "path_lower": {
+            "description": "Lowercased path of the linked file or folder (when owned by the caller).",
+            "type": "string",
+            "x-runtara-label": "Lowercase Path"
+          },
+          "preview_type": {
+            "description": "Preview type inferred from the file extension.",
+            "type": "string",
+            "x-runtara-label": "Preview Type"
+          },
+          "rev": {
+            "description": "File revision identifier (file links only).",
+            "type": "string",
+            "x-runtara-label": "Revision"
+          },
+          "server_modified": {
+            "description": "Server modification timestamp (file links only).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Server Modified"
+          },
+          "size": {
+            "description": "File size in bytes (file links only).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Size"
+          },
+          "url": {
+            "description": "Shared link URL.",
+            "type": "string",
+            "x-runtara-label": "URL"
+          }
+        },
+        "type": "object"
+      },
+      "SharedLinkRef": {
+        "description": "A shared link whose contents should be listed.",
+        "properties": {
+          "password": {
+            "description": "Password for the shared link, if password-protected.",
+            "type": "string",
+            "x-runtara-label": "Password"
+          },
+          "url": {
+            "description": "Shared link URL.",
+            "type": "string",
+            "x-runtara-label": "URL"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "SharedLinkSettings": {
+        "description": "Access, audience, password, expiration, and download settings for a shared link.",
+        "properties": {
+          "access": {
+            "description": "Access level granted by the link (`viewer`, `editor`, `max`, or `default`).",
+            "enum": [
+              "viewer",
+              "editor",
+              "max",
+              "default"
+            ],
+            "type": "string",
+            "x-runtara-label": "Access"
+          },
+          "allow_download": {
+            "description": "Whether recipients may download the shared content.",
+            "type": "boolean",
+            "x-runtara-label": "Allow Download"
+          },
+          "audience": {
+            "description": "Who can use the link (`public`, `team`, or `no_one`).",
+            "enum": [
+              "public",
+              "team",
+              "no_one"
+            ],
+            "type": "string",
+            "x-runtara-label": "Audience"
+          },
+          "expires": {
+            "description": "Expiration timestamp in ISO-8601 UTC format (requires a paid Dropbox plan).",
+            "format": "date-time",
+            "type": "string",
+            "x-runtara-label": "Expires"
+          },
+          "link_password": {
+            "description": "Password protecting the link when `require_password` is true.",
+            "type": "string",
+            "x-runtara-label": "Link Password"
+          },
+          "require_password": {
+            "description": "If true, require `link_password` to open the link (requires a paid Dropbox plan).",
+            "type": "boolean",
+            "x-runtara-label": "Require Password"
+          }
+        },
+        "type": "object"
+      },
+      "SharingInfo": {
+        "description": "Shared-folder membership information for a file or folder.",
+        "properties": {
+          "modified_by": {
+            "description": "Account ID of the user who last modified the file (files only).",
+            "type": "string",
+            "x-runtara-label": "Modified By"
+          },
+          "no_access": {
+            "description": "Whether the folder cannot be accessed by the user.",
+            "type": "boolean",
+            "x-runtara-label": "No Access"
+          },
+          "parent_shared_folder_id": {
+            "description": "ID of the enclosing shared folder, if any.",
+            "type": "string",
+            "x-runtara-label": "Parent Shared Folder ID"
+          },
+          "read_only": {
+            "description": "Whether the file or folder is inside a read-only shared folder.",
+            "type": "boolean",
+            "x-runtara-label": "Read Only"
+          },
+          "shared_folder_id": {
+            "description": "ID of this shared folder if it is a mount point (folders only).",
+            "type": "string",
+            "x-runtara-label": "Shared Folder ID"
+          },
+          "traverse_only": {
+            "description": "Whether the user can only traverse this folder to reach a subfolder.",
+            "type": "boolean",
+            "x-runtara-label": "Traverse Only"
+          }
+        },
+        "type": "object"
+      },
+      "SpaceAllocation": {
+        "description": "Storage quota allocation (`\".tag\"` is `\"individual\"` or `\"team\"`).",
+        "properties": {
+          ".tag": {
+            "description": "Allocation type (`\"individual\"` or `\"team\"`).",
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "allocated": {
+            "description": "Total allocated space in bytes.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Allocated"
+          },
+          "used": {
+            "description": "Total space used by the team in bytes (team accounts only).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Used"
+          },
+          "user_within_team_space_allocated": {
+            "description": "User quota within team space in bytes (team accounts only).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "User Within Team Space Allocated"
+          },
+          "user_within_team_space_limit_type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TagValue"
+              }
+            ],
+            "description": "Member space limit policy (team accounts only).",
+            "x-runtara-label": "User Within Team Space Limit Type"
+          },
+          "user_within_team_space_used_cached": {
+            "description": "Cached team-space usage for this user in bytes (team accounts only).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "User Within Team Space Used Cached"
+          }
+        },
+        "type": "object"
+      },
+      "SpaceUsage": {
+        "description": "Storage usage and quota allocation for the connected user.",
+        "properties": {
+          "allocation": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SpaceAllocation"
+              }
+            ],
+            "description": "Individual or team quota allocation.",
+            "x-runtara-label": "Allocation"
+          },
+          "used": {
+            "description": "User's current storage usage in bytes.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Used"
+          }
+        },
+        "type": "object"
+      },
+      "SymlinkInfo": {
+        "description": "Target of a symbolic link.",
+        "properties": {
+          "target": {
+            "description": "Path the symlink points to.",
+            "type": "string",
+            "x-runtara-label": "Target"
+          }
+        },
+        "type": "object"
+      },
+      "TagValue": {
+        "description": "A Dropbox Stone tagged union value carrying a `\".tag\"` discriminator.",
+        "properties": {
+          ".tag": {
+            "description": "Variant tag name.",
+            "type": "string",
+            "x-runtara-label": "Type"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Files, folders, search, revisions, temporary links, save-from-URL, shared links, and account information for a Dropbox user account.",
+    "title": "Dropbox API v2 (RPC)",
+    "version": "2"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/2/files/copy_v2": {
+      "post": {
+        "description": "Copies a file or folder to a new path. Copying a folder copies all of its contents.",
+        "operationId": "copyItem",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "metadata": {
+                    ".tag": "file",
+                    "client_modified": "2026-01-15T10:30:00Z",
+                    "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "id": "id:a4ayc_80_OEAAAAAAAAAZc",
+                    "is_downloadable": true,
+                    "name": "report-copy.txt",
+                    "path_display": "/Archive/report-copy.txt",
+                    "path_lower": "/archive/report-copy.txt",
+                    "rev": "015e9c2a4b6d8f00000000123456791",
+                    "server_modified": "2026-01-15T11:05:00Z",
+                    "size": 1024
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RelocationResult"
+                }
+              }
+            },
+            "description": "Metadata of the copied item."
+          }
+        },
+        "summary": "Copy File or Folder",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Copy File or Folder"
+      }
+    },
+    "/2/files/create_folder_v2": {
+      "post": {
+        "description": "Creates a folder at the given path (for example `\"/Projects/Q1\"`). Missing parent folders are created automatically.",
+        "operationId": "createFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "metadata": {
+                    "id": "id:a4ayc_80_OEAAAAAAAAAYb",
+                    "name": "Q1",
+                    "path_display": "/Projects/Q1",
+                    "path_lower": "/projects/q1"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CreateFolderResult"
+                }
+              }
+            },
+            "description": "Metadata of the created folder."
+          }
+        },
+        "summary": "Create Folder",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Folder"
+      }
+    },
+    "/2/files/delete_v2": {
+      "post": {
+        "description": "Deletes the file or folder at the given path (or `id:...`). Deleting a folder removes all of its contents as well. Returns the metadata of the item at the time of deletion.",
+        "operationId": "deleteItem",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "metadata": {
+                    ".tag": "file",
+                    "client_modified": "2026-01-15T10:30:00Z",
+                    "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                    "is_downloadable": true,
+                    "name": "report.txt",
+                    "path_display": "/Documents/report.txt",
+                    "path_lower": "/documents/report.txt",
+                    "rev": "015e9c2a4b6d8f00000000123456789",
+                    "server_modified": "2026-01-15T10:30:02Z",
+                    "size": 1024
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResult"
+                }
+              }
+            },
+            "description": "Metadata of the deleted file or folder."
+          }
+        },
+        "summary": "Delete File or Folder",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete File or Folder"
+      }
+    },
+    "/2/files/get_metadata": {
+      "post": {
+        "description": "Returns metadata for a file or folder by path, file ID (`id:...`), or revision (`rev:...`). Metadata for the root folder (`\"\"`) is not supported by Dropbox.",
+        "operationId": "getMetadata",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetMetadataRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  ".tag": "file",
+                  "client_modified": "2026-01-15T10:30:00Z",
+                  "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                  "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                  "is_downloadable": true,
+                  "name": "report.txt",
+                  "path_display": "/Documents/report.txt",
+                  "path_lower": "/documents/report.txt",
+                  "rev": "015e9c2a4b6d8f00000000123456789",
+                  "server_modified": "2026-01-15T10:30:02Z",
+                  "size": 1024
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Metadata"
+                }
+              }
+            },
+            "description": "Metadata for the requested file or folder."
+          }
+        },
+        "summary": "Get Metadata",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "Get Metadata"
+      }
+    },
+    "/2/files/get_temporary_link": {
+      "post": {
+        "description": "Returns a direct temporary download link for a file (valid for 4 hours) along with the file's metadata. Useful for files larger than the direct `download-file` size limit.",
+        "operationId": "getTemporaryLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GetTemporaryLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "link": "https://uc.dl.dropboxusercontent.com/cd/0/get/example-token/file",
+                  "metadata": {
+                    "client_modified": "2026-01-15T10:30:00Z",
+                    "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                    "is_downloadable": true,
+                    "name": "report.txt",
+                    "path_display": "/Documents/report.txt",
+                    "path_lower": "/documents/report.txt",
+                    "rev": "015e9c2a4b6d8f00000000123456789",
+                    "server_modified": "2026-01-15T10:30:02Z",
+                    "size": 1024
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/GetTemporaryLinkResult"
+                }
+              }
+            },
+            "description": "Temporary download link and file metadata."
+          }
+        },
+        "summary": "Get Temporary Link",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "Get Temporary Link"
+      }
+    },
+    "/2/files/list_folder": {
+      "post": {
+        "description": "Lists the files and subfolders in a Dropbox folder. Pass an empty string `\"\"` for `path` to list the root folder (or the app folder root for an App Folder app). When `has_more` is true, pass `cursor` to `list-folder-continue` to fetch the next page.",
+        "operationId": "listFolder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListFolderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cursor": "ZtkX9_EHj3x7PMkVuFIhwKYXEpwpLwyxp9vMKomUhllil9q7eWiAu",
+                  "entries": [
+                    {
+                      ".tag": "file",
+                      "client_modified": "2026-01-15T10:30:00Z",
+                      "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                      "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                      "is_downloadable": true,
+                      "name": "report.txt",
+                      "path_display": "/Documents/report.txt",
+                      "path_lower": "/documents/report.txt",
+                      "rev": "015e9c2a4b6d8f00000000123456789",
+                      "server_modified": "2026-01-15T10:30:02Z",
+                      "size": 1024
+                    },
+                    {
+                      ".tag": "folder",
+                      "id": "id:a4ayc_80_OEAAAAAAAAAXz",
+                      "name": "Archive",
+                      "path_display": "/Documents/Archive",
+                      "path_lower": "/documents/archive"
+                    }
+                  ],
+                  "has_more": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ListFolderResult"
+                }
+              }
+            },
+            "description": "A page of folder entries and a pagination cursor."
+          }
+        },
+        "summary": "List Folder",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-first": true,
+        "x-runtara-summary": "List Folder"
+      }
+    },
+    "/2/files/list_folder/continue": {
+      "post": {
+        "description": "Fetches the next page of folder entries or subsequent changes using the `cursor` returned by `list-folder` or a previous `list-folder-continue`.",
+        "operationId": "listFolderContinue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListFolderContinueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "cursor": "ZtkX9_EHj3x7PMkVuFIhwKYXEpwpLwyxp9vMKomUhllil9q7eWiAv",
+                  "entries": [
+                    {
+                      ".tag": "deleted",
+                      "name": "old.txt",
+                      "path_display": "/Documents/old.txt",
+                      "path_lower": "/documents/old.txt"
+                    }
+                  ],
+                  "has_more": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ListFolderResult"
+                }
+              }
+            },
+            "description": "The next page of folder entries."
+          }
+        },
+        "summary": "List Folder Continue",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "List Folder Continue"
+      }
+    },
+    "/2/files/list_revisions": {
+      "post": {
+        "description": "Lists previous revisions of a file by path or file ID (`id:...`).",
+        "operationId": "listRevisions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListRevisionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "entries": [
+                    {
+                      "client_modified": "2026-01-15T10:30:00Z",
+                      "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                      "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                      "is_downloadable": true,
+                      "name": "report.txt",
+                      "path_display": "/Documents/report.txt",
+                      "path_lower": "/documents/report.txt",
+                      "rev": "015e9c2a4b6d8f00000000123456789",
+                      "server_modified": "2026-01-15T10:30:02Z",
+                      "size": 1024
+                    }
+                  ],
+                  "has_more": false,
+                  "is_deleted": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ListRevisionsResult"
+                }
+              }
+            },
+            "description": "Revisions of the requested file."
+          }
+        },
+        "summary": "List File Revisions",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "List File Revisions"
+      }
+    },
+    "/2/files/move_v2": {
+      "post": {
+        "description": "Moves or renames a file or folder to a new path. Moving a folder moves all of its contents. Case-only renames are not supported by Dropbox.",
+        "operationId": "moveItem",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "metadata": {
+                    ".tag": "file",
+                    "client_modified": "2026-01-15T10:30:00Z",
+                    "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                    "is_downloadable": true,
+                    "name": "report-final.txt",
+                    "path_display": "/Archive/report-final.txt",
+                    "path_lower": "/archive/report-final.txt",
+                    "rev": "015e9c2a4b6d8f00000000123456790",
+                    "server_modified": "2026-01-15T11:00:00Z",
+                    "size": 1024
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/RelocationResult"
+                }
+              }
+            },
+            "description": "Metadata of the moved item."
+          }
+        },
+        "summary": "Move File or Folder",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Move File or Folder"
+      }
+    },
+    "/2/files/save_url": {
+      "post": {
+        "description": "Downloads the content at a public HTTP/HTTPS URL directly into a Dropbox file path. Returns either `\".tag\": \"complete\"` with file metadata or `\".tag\": \"async_job_id\"` with a job ID to poll via `check-save-url-status`.",
+        "operationId": "saveUrl",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveUrlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  ".tag": "async_job_id",
+                  "async_job_id": "dbjid:AABexampleAsyncJobId000001"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SaveUrlResult"
+                }
+              }
+            },
+            "description": "Asynchronous job ID or completed file metadata."
+          }
+        },
+        "summary": "Save URL to Dropbox",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Save URL to Dropbox"
+      }
+    },
+    "/2/files/save_url/check_job_status": {
+      "post": {
+        "description": "Checks the status of an asynchronous `save-url` job. Returns `\".tag\"` as `\"in_progress\"`, `\"complete\"` (with file metadata fields), or `\"failed\"` (with `failed` reason).",
+        "operationId": "checkSaveUrlStatus",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckSaveUrlStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  ".tag": "complete",
+                  "client_modified": "2026-01-15T12:00:00Z",
+                  "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                  "id": "id:a4ayc_80_OEAAAAAAAAAZd",
+                  "is_downloadable": true,
+                  "name": "fetched.txt",
+                  "path_display": "/Imports/fetched.txt",
+                  "path_lower": "/imports/fetched.txt",
+                  "rev": "015e9c2a4b6d8f00000000123456792",
+                  "server_modified": "2026-01-15T12:00:00Z",
+                  "size": 512
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SaveUrlJobStatus"
+                }
+              }
+            },
+            "description": "Current status of the save-URL job."
+          }
+        },
+        "summary": "Check Save URL Status",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "Check Save URL Status"
+      }
+    },
+    "/2/files/search/continue_v2": {
+      "post": {
+        "description": "Fetches the next page of search results using the `cursor` returned by `search-files` or a previous `search-files-continue`.",
+        "operationId": "searchFilesContinue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchFilesContinueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "has_more": false,
+                  "matches": []
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SearchV2Result"
+                }
+              }
+            },
+            "description": "The next page of search matches."
+          }
+        },
+        "summary": "Search Files Continue",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "Search Files Continue"
+      }
+    },
+    "/2/files/search_v2": {
+      "post": {
+        "description": "Searches for files and folders matching a query string. Newly uploaded or renamed files can take a short moment to appear in search results. When `has_more` is true, pass `cursor` to `search-files-continue`.",
+        "operationId": "searchFiles",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchFilesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "has_more": false,
+                  "matches": [
+                    {
+                      "match_type": {
+                        ".tag": "filename"
+                      },
+                      "metadata": {
+                        ".tag": "metadata",
+                        "metadata": {
+                          ".tag": "file",
+                          "client_modified": "2026-01-15T10:30:00Z",
+                          "content_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                          "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                          "is_downloadable": true,
+                          "name": "report.txt",
+                          "path_display": "/Documents/report.txt",
+                          "path_lower": "/documents/report.txt",
+                          "rev": "015e9c2a4b6d8f00000000123456789",
+                          "server_modified": "2026-01-15T10:30:02Z",
+                          "size": 1024
+                        }
+                      }
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SearchV2Result"
+                }
+              }
+            },
+            "description": "A page of search matches."
+          }
+        },
+        "summary": "Search Files",
+        "tags": [
+          "Files"
+        ],
+        "x-runtara-summary": "Search Files"
+      }
+    },
+    "/2/sharing/create_shared_link_with_settings": {
+      "post": {
+        "description": "Creates a shared link for a file or folder with optional visibility, audience, expiration, password, and download settings. Fails with a conflict if a shared link already exists (use `list-shared-links` to retrieve it).",
+        "operationId": "createSharedLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSharedLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  ".tag": "file",
+                  "client_modified": "2026-01-15T10:30:00Z",
+                  "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                  "link_permissions": {
+                    "allow_download": true,
+                    "can_revoke": true,
+                    "require_password": false,
+                    "resolved_visibility": {
+                      ".tag": "public"
+                    }
+                  },
+                  "name": "report.txt",
+                  "path_lower": "/documents/report.txt",
+                  "rev": "015e9c2a4b6d8f00000000123456789",
+                  "server_modified": "2026-01-15T10:30:02Z",
+                  "size": 1024,
+                  "url": "https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SharedLinkMetadata"
+                }
+              }
+            },
+            "description": "Metadata of the created shared link."
+          }
+        },
+        "summary": "Create Shared Link",
+        "tags": [
+          "Sharing"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Shared Link"
+      }
+    },
+    "/2/sharing/list_shared_links": {
+      "post": {
+        "description": "Lists shared links for the authenticated user, optionally filtered to a specific `path` (or `id:...`). Set `direct_only` to true to return only links pointing directly to `path` rather than parent folders.",
+        "operationId": "listSharedLinks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListSharedLinksRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "has_more": false,
+                  "links": [
+                    {
+                      ".tag": "file",
+                      "client_modified": "2026-01-15T10:30:00Z",
+                      "id": "id:a4ayc_80_OEAAAAAAAAAXw",
+                      "link_permissions": {
+                        "allow_download": true,
+                        "can_revoke": true,
+                        "resolved_visibility": {
+                          ".tag": "public"
+                        }
+                      },
+                      "name": "report.txt",
+                      "path_lower": "/documents/report.txt",
+                      "rev": "015e9c2a4b6d8f00000000123456789",
+                      "server_modified": "2026-01-15T10:30:02Z",
+                      "size": 1024,
+                      "url": "https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ListSharedLinksResult"
+                }
+              }
+            },
+            "description": "Shared links matching the filter."
+          }
+        },
+        "summary": "List Shared Links",
+        "tags": [
+          "Sharing"
+        ],
+        "x-runtara-summary": "List Shared Links"
+      }
+    },
+    "/2/sharing/revoke_shared_link": {
+      "post": {
+        "description": "Revokes a shared link so it can no longer be used to access the file or folder.",
+        "operationId": "revokeSharedLink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeSharedLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The shared link was revoked (Dropbox answers `null`)."
+          }
+        },
+        "summary": "Revoke Shared Link",
+        "tags": [
+          "Sharing"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Revoke Shared Link"
+      }
+    },
+    "/2/users/get_current_account": {
+      "post": {
+        "description": "Returns profile and root namespace information for the connected Dropbox user account.",
+        "operationId": "getCurrentAccount",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_id": "dbid:AAExampleAccountId000000000000001",
+                  "account_type": {
+                    ".tag": "basic"
+                  },
+                  "country": "US",
+                  "disabled": false,
+                  "email": "alex@example.com",
+                  "email_verified": true,
+                  "is_paired": false,
+                  "locale": "en",
+                  "name": {
+                    "abbreviated_name": "AM",
+                    "display_name": "Alex Mercer",
+                    "familiar_name": "Alex",
+                    "given_name": "Alex",
+                    "surname": "Mercer"
+                  },
+                  "referral_link": "https://www.dropbox.com/referrals/example",
+                  "root_info": {
+                    ".tag": "user",
+                    "home_namespace_id": "10000001",
+                    "root_namespace_id": "10000001"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/FullAccount"
+                }
+              }
+            },
+            "description": "Current user account details."
+          }
+        },
+        "summary": "Get Current Account",
+        "tags": [
+          "Users"
+        ],
+        "x-runtara-summary": "Get Current Account"
+      }
+    },
+    "/2/users/get_space_usage": {
+      "post": {
+        "description": "Returns the connected Dropbox user's current storage usage and allocation in bytes.",
+        "operationId": "getSpaceUsage",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "allocation": {
+                    ".tag": "individual",
+                    "allocated": 2147483648
+                  },
+                  "used": 1048576
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/SpaceUsage"
+                }
+              }
+            },
+            "description": "Storage usage and quota allocation."
+          }
+        },
+        "summary": "Get Space Usage",
+        "tags": [
+          "Users"
+        ],
+        "x-runtara-summary": "Get Space Usage"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://api.dropboxapi.com"
+    }
+  ]
+}

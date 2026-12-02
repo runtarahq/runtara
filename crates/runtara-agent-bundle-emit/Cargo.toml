@@ -25,6 +25,7 @@ runtara-agent-control = { path = "../agents/runtara-agent-control" }
 runtara-agent-conversation = { path = "../agents/runtara-agent-conversation" }
 runtara-agent-crypto = { path = "../agents/runtara-agent-crypto" }
 runtara-agent-csv = { path = "../agents/runtara-agent-csv" }
+runtara-agent-dropbox = { path = "../agents/runtara-agent-dropbox" }
 runtara-agent-ebay = { path = "../agents/runtara-agent-ebay" }
 runtara-agent-freshbooks = { path = "../agents/runtara-agent-freshbooks" }
 runtara-agent-http = { path = "../agents/runtara-agent-http" }

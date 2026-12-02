@@ -35,6 +35,15 @@
     ]
   },
   {
+    "integrationId": "dropbox_oauth",
+    "trimmedByTheServer": [
+      "client_id"
+    ],
+    "trimmedFields": [
+      "client_secret"
+    ]
+  },
+  {
     "integrationId": "ebay_oauth",
     "trimmedByTheServer": [
       "client_id"

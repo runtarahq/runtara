@@ -175,6 +175,18 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // Dropbox: no fixed per-second limits published; Dropbox throttles per
+        // user dynamically and answers 429 (too_many_requests or folder lock
+        // contention too_many_write_operations) with Retry-After. 5 req/s with
+        // burst 10 keeps one connection modest without tripping write-lock
+        // contention on normal workflows, and 429s are retried.
+        "dropbox_oauth" => Some(RateLimitConfigDto {
+            requests_per_second: 5,
+            burst_size: 10,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         // Pipedrive: API-token requests are limited per token over a 2-second
         // window, from 20 per window on the Essential plan up to 120 on Enterprise.
         // 5 req/s with burst 10 can never exceed 20 in any 2-second window.
@@ -422,6 +434,14 @@ mod tests {
         // the smallest Sell API quota (Account, 25,000 calls a day); the
         // limiter does not count calls per day.
         assert!(config.requests_per_second * 3600 <= 25_000);
+        assert!(config.retry_on_limit);
+    }
+
+    #[test]
+    fn test_dropbox_defaults_stay_conservative() {
+        let config = get_default_rate_limit_config("dropbox_oauth").unwrap();
+        assert!(config.requests_per_second <= 10);
+        assert!(config.burst_size <= 15);
         assert!(config.retry_on_limit);
     }
 

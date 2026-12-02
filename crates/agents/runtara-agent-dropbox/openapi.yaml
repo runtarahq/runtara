@@ -1,0 +1,1610 @@
+# Dropbox publishes no OpenAPI document for API v2; its official specification
+# is written in Stone (https://github.com/dropbox/dropbox-api-spec, MIT). This
+# OpenAPI 3.0.3 document captures the JSON RPC endpoints on
+# `https://api.dropboxapi.com` for the Dropbox agent, derived from the Stone
+# definitions (`files.stone`, `sharing.stone`, `users.stone`, `common.stone`,
+# `async.stone`) and verified against a live Dropbox account.
+#
+# - Binary content-upload and content-download endpoints live on
+#   `https://content.dropboxapi.com` with raw binary bodies and JSON parameters
+#   in `Dropbox-API-Arg` / `Dropbox-API-Result` headers; those are implemented
+#   as hand-written capabilities in `src/custom.rs`.
+# - Stone polymorphic structs and unions (`Metadata`, `SharedLinkMetadata`,
+#   `SpaceAllocation`, `SaveUrlResult`, `SaveUrlJobStatus`, `RootInfo`) are
+#   flattened into objects with `".tag"` and optional variant fields so every
+#   field stays typed in workflow metadata instead of degrading to opaque JSON.
+# - `Void`-argument RPC endpoints (`users/get_current_account`,
+#   `users/get_space_usage`) declare no `requestBody` so requests go out with
+#   `Content-Length: 0` and no `Content-Type` header (Dropbox rejects `{}`).
+openapi: 3.0.3
+info:
+  title: Dropbox API v2 (RPC)
+  version: "2"
+  description: >-
+    Files, folders, search, revisions, temporary links, save-from-URL, shared
+    links, and account information for a Dropbox user account.
+servers:
+  - url: https://api.dropboxapi.com
+tags:
+  - name: Files
+  - name: Sharing
+  - name: Users
+paths:
+  /2/files/list_folder:
+    post:
+      operationId: listFolder
+      tags: [Files]
+      summary: List Folder
+      description: >-
+        Lists the files and subfolders in a Dropbox folder. Pass an empty string
+        `""` for `path` to list the root folder (or the app folder root for an
+        App Folder app). When `has_more` is true, pass `cursor` to
+        `list-folder-continue` to fetch the next page.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListFolderRequest"
+      responses:
+        "200":
+          description: A page of folder entries and a pagination cursor.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListFolderResult"
+              example:
+                entries:
+                  - ".tag": file
+                    name: report.txt
+                    path_lower: /documents/report.txt
+                    path_display: /Documents/report.txt
+                    id: id:a4ayc_80_OEAAAAAAAAAXw
+                    client_modified: "2026-01-15T10:30:00Z"
+                    server_modified: "2026-01-15T10:30:02Z"
+                    rev: 015e9c2a4b6d8f00000000123456789
+                    size: 1024
+                    is_downloadable: true
+                    content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                  - ".tag": folder
+                    name: Archive
+                    path_lower: /documents/archive
+                    path_display: /Documents/Archive
+                    id: id:a4ayc_80_OEAAAAAAAAAXz
+                cursor: ZtkX9_EHj3x7PMkVuFIhwKYXEpwpLwyxp9vMKomUhllil9q7eWiAu
+                has_more: false
+
+  /2/files/list_folder/continue:
+    post:
+      operationId: listFolderContinue
+      tags: [Files]
+      summary: List Folder Continue
+      description: >-
+        Fetches the next page of folder entries or subsequent changes using the
+        `cursor` returned by `list-folder` or a previous `list-folder-continue`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListFolderContinueRequest"
+      responses:
+        "200":
+          description: The next page of folder entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListFolderResult"
+              example:
+                entries:
+                  - ".tag": deleted
+                    name: old.txt
+                    path_lower: /documents/old.txt
+                    path_display: /Documents/old.txt
+                cursor: ZtkX9_EHj3x7PMkVuFIhwKYXEpwpLwyxp9vMKomUhllil9q7eWiAv
+                has_more: false
+
+  /2/files/get_metadata:
+    post:
+      operationId: getMetadata
+      tags: [Files]
+      summary: Get Metadata
+      description: >-
+        Returns metadata for a file or folder by path, file ID (`id:...`), or
+        revision (`rev:...`). Metadata for the root folder (`""`) is not
+        supported by Dropbox.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GetMetadataRequest"
+      responses:
+        "200":
+          description: Metadata for the requested file or folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Metadata"
+              example:
+                ".tag": file
+                name: report.txt
+                path_lower: /documents/report.txt
+                path_display: /Documents/report.txt
+                id: id:a4ayc_80_OEAAAAAAAAAXw
+                client_modified: "2026-01-15T10:30:00Z"
+                server_modified: "2026-01-15T10:30:02Z"
+                rev: 015e9c2a4b6d8f00000000123456789
+                size: 1024
+                is_downloadable: true
+                content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+  /2/files/create_folder_v2:
+    post:
+      operationId: createFolder
+      tags: [Files]
+      summary: Create Folder
+      description: >-
+        Creates a folder at the given path (for example `"/Projects/Q1"`).
+        Missing parent folders are created automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFolderRequest"
+      responses:
+        "200":
+          description: Metadata of the created folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateFolderResult"
+              example:
+                metadata:
+                  name: Q1
+                  path_lower: /projects/q1
+                  path_display: /Projects/Q1
+                  id: id:a4ayc_80_OEAAAAAAAAAYb
+
+  /2/files/delete_v2:
+    post:
+      operationId: deleteItem
+      tags: [Files]
+      summary: Delete File or Folder
+      description: >-
+        Deletes the file or folder at the given path (or `id:...`). Deleting a
+        folder removes all of its contents as well. Returns the metadata of the
+        item at the time of deletion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeleteItemRequest"
+      responses:
+        "200":
+          description: Metadata of the deleted file or folder.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResult"
+              example:
+                metadata:
+                  ".tag": file
+                  name: report.txt
+                  path_lower: /documents/report.txt
+                  path_display: /Documents/report.txt
+                  id: id:a4ayc_80_OEAAAAAAAAAXw
+                  client_modified: "2026-01-15T10:30:00Z"
+                  server_modified: "2026-01-15T10:30:02Z"
+                  rev: 015e9c2a4b6d8f00000000123456789
+                  size: 1024
+                  is_downloadable: true
+                  content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+  /2/files/move_v2:
+    post:
+      operationId: moveItem
+      tags: [Files]
+      summary: Move File or Folder
+      description: >-
+        Moves or renames a file or folder to a new path. Moving a folder moves
+        all of its contents. Case-only renames are not supported by Dropbox.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveItemRequest"
+      responses:
+        "200":
+          description: Metadata of the moved item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelocationResult"
+              example:
+                metadata:
+                  ".tag": file
+                  name: report-final.txt
+                  path_lower: /archive/report-final.txt
+                  path_display: /Archive/report-final.txt
+                  id: id:a4ayc_80_OEAAAAAAAAAXw
+                  client_modified: "2026-01-15T10:30:00Z"
+                  server_modified: "2026-01-15T11:00:00Z"
+                  rev: 015e9c2a4b6d8f00000000123456790
+                  size: 1024
+                  is_downloadable: true
+                  content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+  /2/files/copy_v2:
+    post:
+      operationId: copyItem
+      tags: [Files]
+      summary: Copy File or Folder
+      description: >-
+        Copies a file or folder to a new path. Copying a folder copies all of
+        its contents.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CopyItemRequest"
+      responses:
+        "200":
+          description: Metadata of the copied item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelocationResult"
+              example:
+                metadata:
+                  ".tag": file
+                  name: report-copy.txt
+                  path_lower: /archive/report-copy.txt
+                  path_display: /Archive/report-copy.txt
+                  id: id:a4ayc_80_OEAAAAAAAAAZc
+                  client_modified: "2026-01-15T10:30:00Z"
+                  server_modified: "2026-01-15T11:05:00Z"
+                  rev: 015e9c2a4b6d8f00000000123456791
+                  size: 1024
+                  is_downloadable: true
+                  content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+  /2/files/search_v2:
+    post:
+      operationId: searchFiles
+      tags: [Files]
+      summary: Search Files
+      description: >-
+        Searches for files and folders matching a query string. Newly uploaded
+        or renamed files can take a short moment to appear in search results.
+        When `has_more` is true, pass `cursor` to `search-files-continue`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchFilesRequest"
+      responses:
+        "200":
+          description: A page of search matches.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchV2Result"
+              example:
+                matches:
+                  - metadata:
+                      ".tag": metadata
+                      metadata:
+                        ".tag": file
+                        name: report.txt
+                        path_lower: /documents/report.txt
+                        path_display: /Documents/report.txt
+                        id: id:a4ayc_80_OEAAAAAAAAAXw
+                        client_modified: "2026-01-15T10:30:00Z"
+                        server_modified: "2026-01-15T10:30:02Z"
+                        rev: 015e9c2a4b6d8f00000000123456789
+                        size: 1024
+                        is_downloadable: true
+                        content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                    match_type:
+                      ".tag": filename
+                has_more: false
+
+  /2/files/search/continue_v2:
+    post:
+      operationId: searchFilesContinue
+      tags: [Files]
+      summary: Search Files Continue
+      description: >-
+        Fetches the next page of search results using the `cursor` returned by
+        `search-files` or a previous `search-files-continue`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchFilesContinueRequest"
+      responses:
+        "200":
+          description: The next page of search matches.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchV2Result"
+              example:
+                matches: []
+                has_more: false
+
+  /2/files/list_revisions:
+    post:
+      operationId: listRevisions
+      tags: [Files]
+      summary: List File Revisions
+      description: >-
+        Lists previous revisions of a file by path or file ID (`id:...`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListRevisionsRequest"
+      responses:
+        "200":
+          description: Revisions of the requested file.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListRevisionsResult"
+              example:
+                is_deleted: false
+                entries:
+                  - name: report.txt
+                    path_lower: /documents/report.txt
+                    path_display: /Documents/report.txt
+                    id: id:a4ayc_80_OEAAAAAAAAAXw
+                    client_modified: "2026-01-15T10:30:00Z"
+                    server_modified: "2026-01-15T10:30:02Z"
+                    rev: 015e9c2a4b6d8f00000000123456789
+                    size: 1024
+                    is_downloadable: true
+                    content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                has_more: false
+
+  /2/files/get_temporary_link:
+    post:
+      operationId: getTemporaryLink
+      tags: [Files]
+      summary: Get Temporary Link
+      description: >-
+        Returns a direct temporary download link for a file (valid for 4 hours)
+        along with the file's metadata. Useful for files larger than the direct
+        `download-file` size limit.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GetTemporaryLinkRequest"
+      responses:
+        "200":
+          description: Temporary download link and file metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetTemporaryLinkResult"
+              example:
+                metadata:
+                  name: report.txt
+                  path_lower: /documents/report.txt
+                  path_display: /Documents/report.txt
+                  id: id:a4ayc_80_OEAAAAAAAAAXw
+                  client_modified: "2026-01-15T10:30:00Z"
+                  server_modified: "2026-01-15T10:30:02Z"
+                  rev: 015e9c2a4b6d8f00000000123456789
+                  size: 1024
+                  is_downloadable: true
+                  content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                link: https://uc.dl.dropboxusercontent.com/cd/0/get/example-token/file
+
+  /2/files/save_url:
+    post:
+      operationId: saveUrl
+      tags: [Files]
+      summary: Save URL to Dropbox
+      description: >-
+        Downloads the content at a public HTTP/HTTPS URL directly into a Dropbox
+        file path. Returns either `".tag": "complete"` with file metadata or
+        `".tag": "async_job_id"` with a job ID to poll via
+        `check-save-url-status`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveUrlRequest"
+      responses:
+        "200":
+          description: Asynchronous job ID or completed file metadata.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveUrlResult"
+              example:
+                ".tag": async_job_id
+                async_job_id: dbjid:AABexampleAsyncJobId000001
+
+  /2/files/save_url/check_job_status:
+    post:
+      operationId: checkSaveUrlStatus
+      tags: [Files]
+      summary: Check Save URL Status
+      description: >-
+        Checks the status of an asynchronous `save-url` job. Returns `".tag"` as
+        `"in_progress"`, `"complete"` (with file metadata fields), or `"failed"`
+        (with `failed` reason).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckSaveUrlStatusRequest"
+      responses:
+        "200":
+          description: Current status of the save-URL job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SaveUrlJobStatus"
+              example:
+                ".tag": complete
+                name: fetched.txt
+                path_lower: /imports/fetched.txt
+                path_display: /Imports/fetched.txt
+                id: id:a4ayc_80_OEAAAAAAAAAZd
+                client_modified: "2026-01-15T12:00:00Z"
+                server_modified: "2026-01-15T12:00:00Z"
+                rev: 015e9c2a4b6d8f00000000123456792
+                size: 512
+                is_downloadable: true
+                content_hash: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+  /2/sharing/create_shared_link_with_settings:
+    post:
+      operationId: createSharedLink
+      tags: [Sharing]
+      summary: Create Shared Link
+      description: >-
+        Creates a shared link for a file or folder with optional visibility,
+        audience, expiration, password, and download settings. Fails with a
+        conflict if a shared link already exists (use `list-shared-links` to
+        retrieve it).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSharedLinkRequest"
+      responses:
+        "200":
+          description: Metadata of the created shared link.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedLinkMetadata"
+              example:
+                ".tag": file
+                url: https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0
+                id: id:a4ayc_80_OEAAAAAAAAAXw
+                name: report.txt
+                path_lower: /documents/report.txt
+                client_modified: "2026-01-15T10:30:00Z"
+                server_modified: "2026-01-15T10:30:02Z"
+                rev: 015e9c2a4b6d8f00000000123456789
+                size: 1024
+                link_permissions:
+                  resolved_visibility:
+                    ".tag": public
+                  can_revoke: true
+                  allow_download: true
+                  require_password: false
+
+  /2/sharing/list_shared_links:
+    post:
+      operationId: listSharedLinks
+      tags: [Sharing]
+      summary: List Shared Links
+      description: >-
+        Lists shared links for the authenticated user, optionally filtered to a
+        specific `path` (or `id:...`). Set `direct_only` to true to return only
+        links pointing directly to `path` rather than parent folders.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListSharedLinksRequest"
+      responses:
+        "200":
+          description: Shared links matching the filter.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSharedLinksResult"
+              example:
+                links:
+                  - ".tag": file
+                    url: https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0
+                    id: id:a4ayc_80_OEAAAAAAAAAXw
+                    name: report.txt
+                    path_lower: /documents/report.txt
+                    client_modified: "2026-01-15T10:30:00Z"
+                    server_modified: "2026-01-15T10:30:02Z"
+                    rev: 015e9c2a4b6d8f00000000123456789
+                    size: 1024
+                    link_permissions:
+                      resolved_visibility:
+                        ".tag": public
+                      can_revoke: true
+                      allow_download: true
+                has_more: false
+
+  /2/sharing/revoke_shared_link:
+    post:
+      operationId: revokeSharedLink
+      tags: [Sharing]
+      summary: Revoke Shared Link
+      description: Revokes a shared link so it can no longer be used to access the file or folder.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevokeSharedLinkRequest"
+      responses:
+        "200":
+          description: The shared link was revoked (Dropbox answers `null`).
+
+  /2/users/get_current_account:
+    post:
+      operationId: getCurrentAccount
+      tags: [Users]
+      summary: Get Current Account
+      description: Returns profile and root namespace information for the connected Dropbox user account.
+      responses:
+        "200":
+          description: Current user account details.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FullAccount"
+              example:
+                account_id: dbid:AAExampleAccountId000000000000001
+                name:
+                  given_name: Alex
+                  surname: Mercer
+                  familiar_name: Alex
+                  display_name: Alex Mercer
+                  abbreviated_name: AM
+                email: alex@example.com
+                email_verified: true
+                disabled: false
+                country: US
+                locale: en
+                referral_link: https://www.dropbox.com/referrals/example
+                is_paired: false
+                account_type:
+                  ".tag": basic
+                root_info:
+                  ".tag": user
+                  root_namespace_id: "10000001"
+                  home_namespace_id: "10000001"
+
+  /2/users/get_space_usage:
+    post:
+      operationId: getSpaceUsage
+      tags: [Users]
+      summary: Get Space Usage
+      description: Returns the connected Dropbox user's current storage usage and allocation in bytes.
+      responses:
+        "200":
+          description: Storage usage and quota allocation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SpaceUsage"
+              example:
+                used: 1048576
+                allocation:
+                  ".tag": individual
+                  allocated: 2147483648
+
+components:
+  schemas:
+    TagValue:
+      type: object
+      description: A Dropbox Stone tagged union value carrying a `".tag"` discriminator.
+      properties:
+        ".tag":
+          type: string
+          description: Variant tag name.
+
+    SharedLinkRef:
+      type: object
+      description: A shared link whose contents should be listed.
+      required: [url]
+      properties:
+        url:
+          type: string
+          description: Shared link URL.
+        password:
+          type: string
+          description: Password for the shared link, if password-protected.
+
+    ListFolderRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: ""
+          description: >-
+            Folder path to list, or `""` (empty string) for the root folder.
+            Non-root paths must start with `"/"` (or pass a folder ID like
+            `"id:..."`).
+        recursive:
+          type: boolean
+          default: false
+          description: If true, list contents recursively across all subfolders.
+        include_deleted:
+          type: boolean
+          default: false
+          description: If true, include entries for deleted files and folders.
+        include_has_explicit_shared_members:
+          type: boolean
+          default: false
+          description: If true, include whether each file has explicit shared members.
+        include_mounted_folders:
+          type: boolean
+          default: true
+          description: If true, include entries under mounted folders (app, shared, and team folders).
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 2000
+          example: 100
+          description: Approximate maximum number of entries to return per page (1 to 2000).
+        shared_link:
+          $ref: "#/components/schemas/SharedLinkRef"
+          description: Optional shared link to list instead of the user's own Dropbox.
+        include_non_downloadable_files:
+          type: boolean
+          default: true
+          description: If true, include non-downloadable files such as Google Docs or Dropbox Paper docs.
+
+    ListFolderContinueRequest:
+      type: object
+      required: [cursor]
+      properties:
+        cursor:
+          type: string
+          description: Cursor returned by `list-folder` or a previous `list-folder-continue`.
+
+    GetMetadataRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: /Documents/report.txt
+          description: Path of the file or folder (must start with `"/"`), or an ID (`"id:..."`) or revision (`"rev:..."`).
+        include_deleted:
+          type: boolean
+          default: false
+          description: If true, return a deleted metadata object instead of a not-found error for deleted items.
+        include_has_explicit_shared_members:
+          type: boolean
+          default: false
+          description: If true, include whether the file has explicit shared members.
+
+    CreateFolderRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: /Projects/Q1
+          description: Folder path to create (must start with `"/"`).
+        autorename:
+          type: boolean
+          default: false
+          description: If true, rename automatically when a folder or file already exists at `path`.
+
+    DeleteItemRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: /Documents/report.txt
+          description: Path (starting with `"/"`) or ID (`"id:..."`) of the file or folder to delete.
+        parent_rev:
+          type: string
+          description: Optional file revision; deletes only if the current file's `rev` matches (files only, not folders).
+
+    MoveItemRequest:
+      type: object
+      required: [from_path, to_path]
+      properties:
+        from_path:
+          type: string
+          example: /Documents/report.txt
+          description: Source path (starting with `"/"`) or ID (`"id:..."`).
+        to_path:
+          type: string
+          example: /Archive/report.txt
+          description: Destination path (starting with `"/"`).
+        autorename:
+          type: boolean
+          default: false
+          description: If true, rename automatically if an item already exists at `to_path`.
+        allow_ownership_transfer:
+          type: boolean
+          default: false
+          description: Allow moves that transfer ownership of a shared folder.
+
+    CopyItemRequest:
+      type: object
+      required: [from_path, to_path]
+      properties:
+        from_path:
+          type: string
+          example: /Documents/report.txt
+          description: Source path (starting with `"/"`) or ID (`"id:..."`).
+        to_path:
+          type: string
+          example: /Archive/report-copy.txt
+          description: Destination path (starting with `"/"`).
+        autorename:
+          type: boolean
+          default: false
+          description: If true, rename automatically if an item already exists at `to_path`.
+
+    SearchOptions:
+      type: object
+      description: Filters and sorting options for `search-files`.
+      properties:
+        path:
+          type: string
+          description: Restrict search to this folder path (searches the whole Dropbox if omitted).
+        max_results:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 100
+          description: Maximum number of matches to return (1 to 1000).
+        order_by:
+          type: string
+          enum: [relevance, last_modified_time]
+          description: Sort order (`relevance` or `last_modified_time`).
+        filename_only:
+          type: boolean
+          default: false
+          description: If true, match only filenames instead of file contents.
+        file_extensions:
+          type: array
+          items:
+            type: string
+          description: Restrict results to files with these extensions (without leading dots, e.g. `["pdf", "txt"]`).
+        file_categories:
+          type: array
+          items:
+            type: string
+            enum: [image, document, pdf, spreadsheet, presentation, audio, video, folder, paper, others]
+          description: Restrict results to these Dropbox file categories.
+        account_id:
+          type: string
+          description: Restrict results to files associated with this Dropbox account ID.
+
+    SearchMatchFieldOptions:
+      type: object
+      description: Controls whether match highlight spans are returned.
+      properties:
+        include_highlights:
+          type: boolean
+          default: false
+          description: If true, include highlight spans showing where the query matched.
+
+    SearchFilesRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+          example: report
+          description: Search text (up to 1000 characters).
+        options:
+          $ref: "#/components/schemas/SearchOptions"
+          description: Optional filters (folder scope, max results, extensions, categories, sort order).
+        match_field_options:
+          $ref: "#/components/schemas/SearchMatchFieldOptions"
+          description: Optional match-highlighting settings.
+
+    SearchFilesContinueRequest:
+      type: object
+      required: [cursor]
+      properties:
+        cursor:
+          type: string
+          description: Cursor returned by `search-files` or a previous `search-files-continue`.
+
+    ListRevisionsRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: /Documents/report.txt
+          description: Path (starting with `"/"`) or ID (`"id:..."`) of the file.
+        mode:
+          type: string
+          enum: [path, id]
+          default: path
+          description: Whether to list revisions by `path` (default) or across renames by `id`.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 10
+          description: Maximum number of revisions to return (1 to 100).
+        before_rev:
+          type: string
+          description: Return only revisions older than this revision (only supported when `mode` is `path`).
+
+    GetTemporaryLinkRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: /Documents/report.txt
+          description: Path (starting with `"/"`), ID (`"id:..."`), or revision (`"rev:..."`) of the file.
+
+    SaveUrlRequest:
+      type: object
+      required: [path, url]
+      properties:
+        path:
+          type: string
+          example: /Imports/file.pdf
+          description: Destination file path in Dropbox (must start with `"/"`).
+        url:
+          type: string
+          example: https://example.com/file.pdf
+          description: Public URL whose contents Dropbox will fetch and save.
+
+    CheckSaveUrlStatusRequest:
+      type: object
+      required: [async_job_id]
+      properties:
+        async_job_id:
+          type: string
+          description: Async job ID returned by `save-url`.
+
+    SharedLinkSettings:
+      type: object
+      description: Access, audience, password, expiration, and download settings for a shared link.
+      properties:
+        require_password:
+          type: boolean
+          description: If true, require `link_password` to open the link (requires a paid Dropbox plan).
+        link_password:
+          type: string
+          description: Password protecting the link when `require_password` is true.
+        expires:
+          type: string
+          format: date-time
+          description: Expiration timestamp in ISO-8601 UTC format (requires a paid Dropbox plan).
+        audience:
+          type: string
+          enum: [public, team, no_one]
+          description: Who can use the link (`public`, `team`, or `no_one`).
+        access:
+          type: string
+          enum: [viewer, editor, max, default]
+          description: Access level granted by the link (`viewer`, `editor`, `max`, or `default`).
+        allow_download:
+          type: boolean
+          description: Whether recipients may download the shared content.
+
+    CreateSharedLinkRequest:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+          example: /Documents/report.txt
+          description: Path (starting with `"/"`) or ID (`"id:..."`) of the file or folder to share.
+        settings:
+          $ref: "#/components/schemas/SharedLinkSettings"
+          description: Optional shared link settings.
+
+    ListSharedLinksRequest:
+      type: object
+      properties:
+        path:
+          type: string
+          example: /Documents/report.txt
+          description: Optional file or folder path (or `id:...`) to filter shared links; omit to list all shared links.
+        cursor:
+          type: string
+          description: Cursor from a previous `list-shared-links` response (only when `path` is omitted).
+        direct_only:
+          type: boolean
+          description: If true, return only links directly to `path` rather than parent folders.
+
+    RevokeSharedLinkRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          example: https://www.dropbox.com/scl/fi/exampleid/report.txt?rlkey=example&dl=0
+          description: Full URL of the shared link to revoke.
+
+    SharingInfo:
+      type: object
+      description: Shared-folder membership information for a file or folder.
+      properties:
+        read_only:
+          type: boolean
+          description: Whether the file or folder is inside a read-only shared folder.
+        parent_shared_folder_id:
+          type: string
+          description: ID of the enclosing shared folder, if any.
+        shared_folder_id:
+          type: string
+          description: ID of this shared folder if it is a mount point (folders only).
+        modified_by:
+          type: string
+          description: Account ID of the user who last modified the file (files only).
+        traverse_only:
+          type: boolean
+          description: Whether the user can only traverse this folder to reach a subfolder.
+        no_access:
+          type: boolean
+          description: Whether the folder cannot be accessed by the user.
+
+    SymlinkInfo:
+      type: object
+      description: Target of a symbolic link.
+      properties:
+        target:
+          type: string
+          description: Path the symlink points to.
+
+    ExportInfo:
+      type: object
+      description: Export format details for non-downloadable cloud documents.
+      properties:
+        export_as:
+          type: string
+          description: Default format the file can be exported to.
+        export_options:
+          type: array
+          items:
+            type: string
+          description: Additional supported export formats.
+
+    FileLockMetadata:
+      type: object
+      description: Lock information for a locked file.
+      properties:
+        is_lockholder:
+          type: boolean
+          description: Whether the current user holds the lock.
+        lockholder_name:
+          type: string
+          description: Display name of the lock holder.
+        lockholder_account_id:
+          type: string
+          description: Account ID of the lock holder.
+        created:
+          type: string
+          format: date-time
+          description: Timestamp when the lock was created.
+
+    FileMetadata:
+      type: object
+      description: Metadata for a Dropbox file.
+      properties:
+        ".tag":
+          type: string
+          description: Entry type (`"file"` when present).
+        id:
+          type: string
+          description: Unique Dropbox file ID (e.g. `"id:..."`).
+        name:
+          type: string
+          description: File name including extension.
+        path_lower:
+          type: string
+          description: Lowercased full path in Dropbox.
+        path_display:
+          type: string
+          description: Display-cased full path in Dropbox.
+        client_modified:
+          type: string
+          format: date-time
+          description: Client-reported modification timestamp (UTC).
+        server_modified:
+          type: string
+          format: date-time
+          description: Server modification timestamp (UTC).
+        rev:
+          type: string
+          description: Revision identifier of this file version.
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes.
+        is_downloadable:
+          type: boolean
+          description: Whether the file can be downloaded directly (false for cloud docs that require export).
+        content_hash:
+          type: string
+          description: Dropbox content hash (SHA-256 over 4 MiB block hashes) for integrity verification.
+        preview_url:
+          type: string
+          description: Preview URL, if available.
+        has_explicit_shared_members:
+          type: boolean
+          description: Whether the file has explicit shared members (when requested).
+        sharing_info:
+          $ref: "#/components/schemas/SharingInfo"
+          description: Shared-folder information, if the file is in a shared folder.
+        symlink_info:
+          $ref: "#/components/schemas/SymlinkInfo"
+          description: Symlink target, if the file is a symlink.
+        export_info:
+          $ref: "#/components/schemas/ExportInfo"
+          description: Export options when `is_downloadable` is false.
+        file_lock_info:
+          $ref: "#/components/schemas/FileLockMetadata"
+          description: Lock metadata if the file is locked.
+        is_restorable:
+          type: boolean
+          description: Whether the file revision can be restored.
+
+    FolderMetadata:
+      type: object
+      description: Metadata for a Dropbox folder.
+      properties:
+        ".tag":
+          type: string
+          description: Entry type (`"folder"` when present).
+        id:
+          type: string
+          description: Unique Dropbox folder ID (e.g. `"id:..."`).
+        name:
+          type: string
+          description: Folder name.
+        path_lower:
+          type: string
+          description: Lowercased full path in Dropbox.
+        path_display:
+          type: string
+          description: Display-cased full path in Dropbox.
+        preview_url:
+          type: string
+          description: Preview URL, if available.
+        sharing_info:
+          $ref: "#/components/schemas/SharingInfo"
+          description: Shared-folder information, if applicable.
+
+    Metadata:
+      type: object
+      description: Metadata for a Dropbox file, folder, or deleted entry (`".tag"` is `"file"`, `"folder"`, or `"deleted"`).
+      properties:
+        ".tag":
+          type: string
+          description: Entry kind (`"file"`, `"folder"`, or `"deleted"`).
+        id:
+          type: string
+          description: Unique Dropbox ID for files and folders (absent for deleted entries).
+        name:
+          type: string
+          description: Last path component (file or folder name).
+        path_lower:
+          type: string
+          description: Lowercased full path in Dropbox.
+        path_display:
+          type: string
+          description: Display-cased full path in Dropbox.
+        client_modified:
+          type: string
+          format: date-time
+          description: Client-reported modification timestamp (files only).
+        server_modified:
+          type: string
+          format: date-time
+          description: Server modification timestamp (files only).
+        rev:
+          type: string
+          description: Current revision identifier (files only).
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes (files only).
+        is_downloadable:
+          type: boolean
+          description: Whether the file can be downloaded directly (files only).
+        content_hash:
+          type: string
+          description: Dropbox content hash (files only).
+        preview_url:
+          type: string
+          description: Preview URL, if available.
+        has_explicit_shared_members:
+          type: boolean
+          description: Whether the file has explicit shared members (files only, when requested).
+        sharing_info:
+          $ref: "#/components/schemas/SharingInfo"
+          description: Shared-folder information, if applicable.
+        symlink_info:
+          $ref: "#/components/schemas/SymlinkInfo"
+          description: Symlink target, if applicable (files only).
+        export_info:
+          $ref: "#/components/schemas/ExportInfo"
+          description: Export options for non-downloadable files.
+        file_lock_info:
+          $ref: "#/components/schemas/FileLockMetadata"
+          description: Lock metadata if the file is locked.
+        is_restorable:
+          type: boolean
+          description: Whether a deleted entry can be restored.
+
+    ListFolderResult:
+      type: object
+      description: One page of folder entries returned by `list-folder` or `list-folder-continue`.
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/Metadata"
+          description: Files, folders, and (when requested) deleted entries in this page.
+        cursor:
+          type: string
+          description: Pagination / delta cursor for `list-folder-continue`.
+        has_more:
+          type: boolean
+          description: True when more entries remain to be fetched with `list-folder-continue`.
+
+    CreateFolderResult:
+      type: object
+      description: Result of `create-folder`.
+      properties:
+        metadata:
+          $ref: "#/components/schemas/FolderMetadata"
+          description: Metadata of the created folder.
+
+    DeleteResult:
+      type: object
+      description: Result of `delete-item`.
+      properties:
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+          description: Metadata of the deleted file or folder at the time of deletion.
+
+    RelocationResult:
+      type: object
+      description: Result of `move-item` or `copy-item`.
+      properties:
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+          description: Metadata of the moved or copied file or folder.
+
+    HighlightSpan:
+      type: object
+      description: Text span indicating a search match highlight.
+      properties:
+        highlight_str:
+          type: string
+          description: Matched text fragment.
+        is_highlighted:
+          type: boolean
+          description: Whether this fragment matched the query.
+
+    SearchMatchMetadata:
+      type: object
+      description: Wrapper around matched item metadata in `search-files`.
+      properties:
+        ".tag":
+          type: string
+          description: Metadata wrapper type (typically `"metadata"`).
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+          description: Metadata of the matched file or folder.
+
+    SearchMatchV2:
+      type: object
+      description: One search match returned by `search-files` or `search-files-continue`.
+      properties:
+        metadata:
+          $ref: "#/components/schemas/SearchMatchMetadata"
+          description: Matched item metadata wrapper.
+        match_type:
+          $ref: "#/components/schemas/TagValue"
+          description: Where the match occurred (e.g. `filename`, `file_content`, `filename_and_content`).
+        highlight_spans:
+          type: array
+          items:
+            $ref: "#/components/schemas/HighlightSpan"
+          description: Highlighted text spans when requested.
+
+    SearchV2Result:
+      type: object
+      description: One page of search matches returned by `search-files` or `search-files-continue`.
+      properties:
+        matches:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchMatchV2"
+          description: Matched files and folders.
+        has_more:
+          type: boolean
+          description: True when more matches can be fetched with `search-files-continue`.
+        cursor:
+          type: string
+          description: Pagination cursor for `search-files-continue` when `has_more` is true.
+
+    ListRevisionsResult:
+      type: object
+      description: Revision history for a file.
+      properties:
+        is_deleted:
+          type: boolean
+          description: Whether the file is currently deleted or moved.
+        server_deleted:
+          type: string
+          format: date-time
+          description: Deletion timestamp if the file was deleted.
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/FileMetadata"
+          description: File revisions, newest first.
+        has_more:
+          type: boolean
+          description: True when older revisions exist (pass the last entry's `rev` as `before_rev`).
+
+    GetTemporaryLinkResult:
+      type: object
+      description: Temporary download link and metadata for a file.
+      properties:
+        metadata:
+          $ref: "#/components/schemas/FileMetadata"
+          description: Metadata of the file.
+        link:
+          type: string
+          description: Direct temporary download URL (valid for 4 hours).
+
+    SaveUrlResult:
+      type: object
+      description: Result of `save-url` (`".tag"` is `"async_job_id"` or `"complete"`).
+      properties:
+        ".tag":
+          type: string
+          description: Result kind (`"async_job_id"` or `"complete"`).
+        async_job_id:
+          type: string
+          description: Job ID to poll with `check-save-url-status` when `".tag"` is `"async_job_id"`.
+        id:
+          type: string
+          description: Created file ID when `".tag"` is `"complete"`.
+        name:
+          type: string
+          description: Created file name when `".tag"` is `"complete"`.
+        path_lower:
+          type: string
+          description: Lowercased path when `".tag"` is `"complete"`.
+        path_display:
+          type: string
+          description: Display path when `".tag"` is `"complete"`.
+        client_modified:
+          type: string
+          format: date-time
+          description: Client modification timestamp when `".tag"` is `"complete"`.
+        server_modified:
+          type: string
+          format: date-time
+          description: Server modification timestamp when `".tag"` is `"complete"`.
+        rev:
+          type: string
+          description: Revision identifier when `".tag"` is `"complete"`.
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes when `".tag"` is `"complete"`.
+        is_downloadable:
+          type: boolean
+          description: Whether the file is downloadable when `".tag"` is `"complete"`.
+        content_hash:
+          type: string
+          description: Content hash when `".tag"` is `"complete"`.
+
+    SaveUrlJobStatus:
+      type: object
+      description: Status of a `save-url` job (`".tag"` is `"in_progress"`, `"complete"`, or `"failed"`).
+      properties:
+        ".tag":
+          type: string
+          description: Job status (`"in_progress"`, `"complete"`, or `"failed"`).
+        failed:
+          $ref: "#/components/schemas/TagValue"
+          description: Failure reason when `".tag"` is `"failed"`.
+        id:
+          type: string
+          description: Created file ID when `".tag"` is `"complete"`.
+        name:
+          type: string
+          description: Created file name when `".tag"` is `"complete"`.
+        path_lower:
+          type: string
+          description: Lowercased path when `".tag"` is `"complete"`.
+        path_display:
+          type: string
+          description: Display path when `".tag"` is `"complete"`.
+        client_modified:
+          type: string
+          format: date-time
+          description: Client modification timestamp when `".tag"` is `"complete"`.
+        server_modified:
+          type: string
+          format: date-time
+          description: Server modification timestamp when `".tag"` is `"complete"`.
+        rev:
+          type: string
+          description: Revision identifier when `".tag"` is `"complete"`.
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes when `".tag"` is `"complete"`.
+        is_downloadable:
+          type: boolean
+          description: Whether the file is downloadable when `".tag"` is `"complete"`.
+        content_hash:
+          type: string
+          description: Content hash when `".tag"` is `"complete"`.
+
+    LinkPermissions:
+      type: object
+      description: Visibility, audience, and revocation permissions of a shared link.
+      properties:
+        resolved_visibility:
+          $ref: "#/components/schemas/TagValue"
+          description: Effective link visibility (`public`, `team_only`, `password`, etc.).
+        requested_visibility:
+          $ref: "#/components/schemas/TagValue"
+          description: Requested link visibility, if set.
+        effective_audience:
+          $ref: "#/components/schemas/TagValue"
+          description: Effective link audience (`public`, `team`, `no_one`, etc.).
+        link_access_level:
+          $ref: "#/components/schemas/TagValue"
+          description: Access level granted by the link (`viewer`, `editor`, etc.).
+        can_revoke:
+          type: boolean
+          description: Whether the authenticated user can revoke the link.
+        revoke_failure_reason:
+          $ref: "#/components/schemas/TagValue"
+          description: Reason the link cannot be revoked when `can_revoke` is false.
+        allow_download:
+          type: boolean
+          description: Whether downloads are allowed via the link.
+        require_password:
+          type: boolean
+          description: Whether opening the link requires a password.
+
+    SharedLinkMetadata:
+      type: object
+      description: Metadata for a file or folder shared link (`".tag"` is `"file"` or `"folder"`).
+      properties:
+        ".tag":
+          type: string
+          description: Linked target kind (`"file"` or `"folder"`).
+        url:
+          type: string
+          description: Shared link URL.
+        id:
+          type: string
+          description: Unique ID of the linked file or folder.
+        name:
+          type: string
+          description: Name of the linked file or folder.
+        path_lower:
+          type: string
+          description: Lowercased path of the linked file or folder (when owned by the caller).
+        expires:
+          type: string
+          format: date-time
+          description: Expiration timestamp of the link, if any.
+        link_permissions:
+          $ref: "#/components/schemas/LinkPermissions"
+          description: Access permissions on the link.
+        preview_type:
+          type: string
+          description: Preview type inferred from the file extension.
+        created_timestamp:
+          type: string
+          format: date-time
+          description: Timestamp when the shared link was created.
+        client_modified:
+          type: string
+          format: date-time
+          description: Client modification timestamp (file links only).
+        server_modified:
+          type: string
+          format: date-time
+          description: Server modification timestamp (file links only).
+        rev:
+          type: string
+          description: File revision identifier (file links only).
+        size:
+          type: integer
+          format: int64
+          description: File size in bytes (file links only).
+
+    ListSharedLinksResult:
+      type: object
+      description: Shared links returned by `list-shared-links`.
+      properties:
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/SharedLinkMetadata"
+          description: Matching shared links.
+        has_more:
+          type: boolean
+          description: True when more shared links can be fetched with `cursor`.
+        cursor:
+          type: string
+          description: Pagination cursor for the next `list-shared-links` call.
+
+    AccountName:
+      type: object
+      description: Name components of a Dropbox user.
+      properties:
+        given_name:
+          type: string
+          description: First name.
+        surname:
+          type: string
+          description: Last name.
+        familiar_name:
+          type: string
+          description: Locale-appropriate familiar name.
+        display_name:
+          type: string
+          description: Full display name for the account.
+        abbreviated_name:
+          type: string
+          description: Initials / abbreviated name.
+
+    RootInfo:
+      type: object
+      description: Root and home namespace IDs for a Dropbox user (`".tag"` is `"user"` or `"team"`).
+      properties:
+        ".tag":
+          type: string
+          description: Root type (`"user"` or `"team"`).
+        root_namespace_id:
+          type: string
+          description: Namespace ID of the user's root.
+        home_namespace_id:
+          type: string
+          description: Namespace ID of the user's home folder.
+        home_path:
+          type: string
+          description: Path to the user's home folder under a team or distinct root.
+
+    FullTeam:
+      type: object
+      description: Summary of a user's Dropbox Business team, if any.
+      properties:
+        id:
+          type: string
+          description: Team ID.
+        name:
+          type: string
+          description: Team name.
+
+    FullAccount:
+      type: object
+      description: Detailed profile of the connected Dropbox user account.
+      properties:
+        account_id:
+          type: string
+          description: Unique, stable Dropbox account ID (`"dbid:..."`).
+        name:
+          $ref: "#/components/schemas/AccountName"
+          description: User's name components.
+        email:
+          type: string
+          description: User's email address.
+        email_verified:
+          type: boolean
+          description: Whether the email address has been verified.
+        profile_photo_url:
+          type: string
+          description: URL of the user's profile photo, if set.
+        disabled:
+          type: boolean
+          description: Whether the account has been disabled.
+        country:
+          type: string
+          description: Two-letter ISO 3166-1 country code, if available.
+        locale:
+          type: string
+          description: IETF language tag configured by the user.
+        referral_link:
+          type: string
+          description: User's Dropbox referral link.
+        team:
+          $ref: "#/components/schemas/FullTeam"
+          description: Team details if the user belongs to a Dropbox Business team.
+        team_member_id:
+          type: string
+          description: Team member ID if the user belongs to a team.
+        is_paired:
+          type: boolean
+          description: Whether the user has paired personal and work accounts.
+        account_type:
+          $ref: "#/components/schemas/TagValue"
+          description: Account tier (`basic`, `pro`, or `business`).
+        root_info:
+          $ref: "#/components/schemas/RootInfo"
+          description: Root and home namespace metadata.
+
+    SpaceAllocation:
+      type: object
+      description: Storage quota allocation (`".tag"` is `"individual"` or `"team"`).
+      properties:
+        ".tag":
+          type: string
+          description: Allocation type (`"individual"` or `"team"`).
+        allocated:
+          type: integer
+          format: int64
+          description: Total allocated space in bytes.
+        used:
+          type: integer
+          format: int64
+          description: Total space used by the team in bytes (team accounts only).
+        user_within_team_space_allocated:
+          type: integer
+          format: int64
+          description: User quota within team space in bytes (team accounts only).
+        user_within_team_space_used_cached:
+          type: integer
+          format: int64
+          description: Cached team-space usage for this user in bytes (team accounts only).
+        user_within_team_space_limit_type:
+          $ref: "#/components/schemas/TagValue"
+          description: Member space limit policy (team accounts only).
+
+    SpaceUsage:
+      type: object
+      description: Storage usage and quota allocation for the connected user.
+      properties:
+        used:
+          type: integer
+          format: int64
+          description: User's current storage usage in bytes.
+        allocation:
+          $ref: "#/components/schemas/SpaceAllocation"
+          description: Individual or team quota allocation.
