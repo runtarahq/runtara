@@ -109,6 +109,9 @@ pub mod schema_fields_validation;
 /// The check of a workflow in Runtara Lisp before it is compiled.
 pub mod lisp_check;
 
+/// What a step of a workflow in Runtara Lisp may not do where it stands.
+mod lisp_step_rules;
+
 /// The effects Runtara declares to the Runtara Lisp language.
 pub mod lisp_declarations;
 

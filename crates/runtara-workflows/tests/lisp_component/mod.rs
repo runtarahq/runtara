@@ -1846,8 +1846,9 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         meta.to_string(),
     )
     .unwrap();
-    // An agent that suspends was refused, and is not any more: it compiles,
-    // and the artifact says its run may suspend at the call
+    // An agent that suspends was refused, and is not any more: given the
+    // timeout a step that suspends must have (E029), it compiles, and the
+    // artifact says its run may suspend at the call
     // (`an_agent_that_suspends_is_given_back_what_it_kept_when_the_run_is_launched_again`
     // runs one).
     let temp = tempfile::tempdir().expect("tempdir");
@@ -1855,7 +1856,7 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         r#"(ns demo.parks (:require [testkit :as tk]))
 (def config {:name "parks"})
 (defn run [data]
-  {:echo (tk/return-input {:value (:x data)} {:id "echo"})})"#,
+  {:echo (tk/return-input {:value (:x data)} {:id "echo" :timeout-ms 60000})})"#,
         &temp.path().join("build"),
         vec![agents.path().to_path_buf()],
     )

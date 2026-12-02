@@ -10,7 +10,8 @@
 //! - **Runtara's settings** in the workflow's header
 //!   (`runtara_dsl::lisp_steps::settings`);
 //! - **Runtara's steps**: that each call is one Runtara can make a step of,
-//!   with options it knows (`runtara_dsl::lisp_steps::read`).
+//!   with options it knows (`runtara_dsl::lisp_steps::read`), and that it may
+//!   stand where it does (`crate::lisp_step_rules`).
 
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_dsl::lisp_steps::kernel::{Await, Effect, KExpr, expand, invalid_steps};
@@ -22,6 +23,7 @@ use runtara_lisp::{Diagnostic, DiagnosticSeverity};
 use runtara_lisp_analysis::validate::{ValidationOptions, validate_workflow_with};
 
 use crate::lisp_declarations::{declare_child_workflow, effect_declarations};
+use crate::lisp_step_rules::steps_where_they_stand;
 
 /// A call the language's analysis does not check against a declaration:
 /// Runtara reads it itself. A child workflow has no declaration; the engine's
@@ -62,7 +64,7 @@ pub fn check_lisp_workflow_against(
     if let Err(refusal) = read_settings(workflow) {
         found.push(refusal);
     }
-    found.extend(steps_against_settings(workflow));
+    found.extend(steps_against_settings(workflow, catalog));
     let mut invalid = Vec::new();
     invalid_steps(&expand(&workflow.body), &mut invalid);
     found.extend(
@@ -74,10 +76,13 @@ pub fn check_lisp_workflow_against(
 }
 
 /// What a step needs of the workflow's settings: state that the `:state`
-/// schema declares, and a durable workflow under a delay. A header whose
-/// settings cannot be read is reported by its own refusal, and nothing is
-/// checked against it.
-fn steps_against_settings(workflow: &LispWorkflow) -> Vec<Diagnostic> {
+/// schema declares, a durable workflow under a delay, and what it may do
+/// where it stands. A header whose settings cannot be read is reported by its
+/// own refusal, and nothing is checked against it.
+fn steps_against_settings(
+    workflow: &LispWorkflow,
+    catalog: Option<&AgentCatalog>,
+) -> Vec<Diagnostic> {
     let Ok(settings) = read_settings(workflow) else {
         return Vec::new();
     };
@@ -149,6 +154,7 @@ fn steps_against_settings(workflow: &LispWorkflow) -> Vec<Diagnostic> {
         }
         _ => {}
     });
+    found.extend(steps_where_they_stand(workflow, &settings, catalog));
     found
 }
 
