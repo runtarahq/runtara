@@ -632,6 +632,8 @@ fn compile_lisp_workflow_as_component_here(
         build_dir: &build_dir,
         components_dir: &options.components_dir,
         agents: &component.agents,
+        workflow_agents: &component.workflow_agents,
+        extra_component_dirs: &options.extra_component_dirs,
         suspends_at: &component.suspends_at,
         child_workflows: &child_workflows,
     })

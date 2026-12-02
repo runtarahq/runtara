@@ -542,6 +542,8 @@ struct Harness {
     executor: WorkflowExecutor,
     service: Arc<Service>,
     other_runs: Arc<OtherRuns>,
+    /// The runs a workflow starts as children of its own.
+    children: Arc<Children>,
     /// A directory of agents, as a compile is given one.
     agents: tempfile::TempDir,
 }
@@ -573,6 +575,13 @@ impl Harness {
         executor
             .set_instance_wait_host(other_runs.clone())
             .expect("the wait host is set once");
+        let children = Arc::new(Children {
+            waits: other_runs.clone(),
+            ..Default::default()
+        });
+        executor
+            .set_control_host(children.clone())
+            .expect("the control host is set once");
         // A directory of agents holds agents only.
         let agents = tempfile::tempdir().expect("tempdir");
         for agent in ["testkit", "http", "ai_tools"] {
@@ -589,6 +598,7 @@ impl Harness {
             executor,
             service,
             other_runs,
+            children,
             agents,
         }
     }
@@ -1825,7 +1835,7 @@ fn a_parallel_body_that_suspends_does_not_stop_the_others() {
 }
 
 #[test]
-fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
+fn a_workflow_that_calls_an_agent_that_suspends_says_where_its_run_may_suspend() {
     let agents = tempfile::tempdir().unwrap();
     fs::copy(
         shared_components_dir().join("runtara_agent_testkit.wasm"),
@@ -1869,30 +1879,6 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
     assert_eq!(
         metadata["workflowAgentSafety"]["parkingSites"][0]["stepId"], "echo",
         "{metadata}"
-    );
-
-    // A workflow published as an agent: its metadata says which workflow it
-    // runs.
-    for capability in meta["capabilities"].as_array_mut().unwrap() {
-        capability["suspends"] = json!(false);
-        capability["workflowRun"] = json!({"workflowId": "priced", "version": 2});
-    }
-    fs::write(
-        agents.path().join("runtara_agent_testkit.meta.json"),
-        meta.to_string(),
-    )
-    .unwrap();
-    let published = refused(
-        r#"(ns demo.calls (:require [testkit :as tk]))
-(def config {:name "calls"})
-(defn run [data]
-  {:echo (tk/return-input {:value (:x data)})})"#,
-        vec![agents.path().to_path_buf()],
-    );
-    assert_eq!(
-        published,
-        "compilation failed: a workflow compiled to a component by the module lowering cannot \
-         yet call a workflow published as an agent (`testkit/return-input`)"
     );
 }
 
@@ -2579,4 +2565,477 @@ fn what_the_module_way_cannot_compile_fails_a_compile_request_as_unsupported() {
         error.to_string().contains("runtara_lisp_component.wasm"),
         "{error}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// A workflow published as an agent
+// ---------------------------------------------------------------------------
+
+/// A child run: its parent, how it stands, and what it ended with.
+type ChildRun = (
+    String,
+    runtara_component_host::control_host::InstanceStatus,
+    runtara_component_host::control_host::TerminalResult,
+);
+
+/// The runs a workflow starts as children of its own, kept in memory and
+/// started once for each operation, as a server admits them. A test says how
+/// each ends.
+#[derive(Default)]
+struct Children {
+    by_operation: Mutex<HashMap<String, String>>,
+    runs: Mutex<HashMap<String, ChildRun>>,
+    /// What each child was started with, in the order they were started. A
+    /// start that finds a child started before adds nothing.
+    started: Mutex<Vec<runtara_component_host::control_host::StartRequest>>,
+    cancelled: Mutex<Vec<String>>,
+    /// How many starts to come are refused for want of room.
+    full_for: Mutex<u32>,
+    /// The waits a parent registers on its children are told when one ends.
+    waits: Arc<OtherRuns>,
+}
+
+impl Children {
+    fn started(&self) -> Vec<runtara_component_host::control_host::StartRequest> {
+        self.started.lock().unwrap().clone()
+    }
+
+    /// The input the `n`th child was started with.
+    fn input_of(&self, n: usize) -> Value {
+        serde_json::from_slice(&self.started()[n].input).expect("a child's input is JSON")
+    }
+
+    fn end(
+        &self,
+        id: &str,
+        status: runtara_component_host::control_host::InstanceStatus,
+        output: Option<Value>,
+        error: Option<Value>,
+    ) {
+        let mut runs = self.runs.lock().unwrap();
+        let run = runs.get_mut(id).unwrap_or_else(|| panic!("no child {id}"));
+        run.1 = status;
+        run.2.output = output
+            .as_ref()
+            .map(|output| output.to_string().into_bytes());
+        run.2.error = error.map(|error| error.to_string().into_bytes());
+        self.waits.end(id, output.unwrap_or(Value::Null));
+    }
+
+    fn complete(&self, id: &str, output: Value) {
+        use runtara_component_host::control_host::InstanceStatus;
+        self.end(id, InstanceStatus::Completed, Some(output), None);
+    }
+
+    fn fail(&self, id: &str, error: Value) {
+        use runtara_component_host::control_host::InstanceStatus;
+        self.end(id, InstanceStatus::Failed, None, Some(error));
+    }
+}
+
+#[async_trait::async_trait]
+impl runtara_component_host::control_host::ControlHost for Children {
+    async fn start(
+        &self,
+        authority: &runtara_component_host::control_host::ControlAuthority,
+        request: runtara_component_host::control_host::StartRequest,
+    ) -> Result<
+        runtara_component_host::control_host::StartResult,
+        runtara_component_host::control_host::ControlError,
+    > {
+        use runtara_component_host::control_host::{
+            ControlError, ControlErrorCode, InstanceStatus, StartResult, TerminalResult,
+        };
+        let operation = authority.operation.clone().expect("a start names its call");
+        let mut by_operation = self.by_operation.lock().unwrap();
+        let replayed = by_operation.contains_key(&operation);
+        if !replayed {
+            let mut full_for = self.full_for.lock().unwrap();
+            if *full_for > 0 {
+                *full_for -= 1;
+                let mut refused = ControlError::new(ControlErrorCode::Capacity, "no room");
+                refused.retry_after_ms = Some(2_000);
+                return Err(refused);
+            }
+            self.started.lock().unwrap().push(request.clone());
+        }
+        let next = by_operation.len() + 1;
+        let id = by_operation
+            .entry(operation)
+            .or_insert_with(|| format!("child-{next}"))
+            .clone();
+        self.runs
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_insert_with(|| {
+                (
+                    authority.caller.clone().expect("a child has a parent"),
+                    InstanceStatus::Running,
+                    TerminalResult {
+                        output: None,
+                        output_bytes: None,
+                        output_omitted: false,
+                        error: None,
+                        error_omitted: false,
+                    },
+                )
+            });
+        Ok(StartResult {
+            instance_id: id,
+            workflow_id: request.workflow_id,
+            version: request.version.unwrap_or(1),
+            run_label: None,
+            replayed,
+        })
+    }
+
+    async fn get(
+        &self,
+        _: &runtara_component_host::control_host::ControlAuthority,
+        instance_id: String,
+    ) -> Result<
+        runtara_component_host::control_host::InstanceDetail,
+        runtara_component_host::control_host::ControlError,
+    > {
+        use runtara_component_host::control_host::{InstanceDetail, InstanceSummary};
+        let runs = self.runs.lock().unwrap();
+        let (parent, status, terminal) = runs
+            .get(&instance_id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no child {instance_id}"));
+        Ok(InstanceDetail {
+            instance: InstanceSummary {
+                instance_id,
+                workflow_id: "child".into(),
+                version: None,
+                run_label: None,
+                parent_instance_id: Some(parent),
+                status,
+                suspension_reason: None,
+                termination_reason: None,
+                created_at_ms: 0,
+                started_at_ms: None,
+                finished_at_ms: None,
+            },
+            terminal,
+        })
+    }
+
+    async fn cancel(
+        &self,
+        _: &runtara_component_host::control_host::ControlAuthority,
+        request: runtara_component_host::control_host::CancelRequest,
+    ) -> Result<
+        runtara_component_host::control_host::CommandResult,
+        runtara_component_host::control_host::ControlError,
+    > {
+        use runtara_component_host::control_host::{CommandOutcome, CommandResult, InstanceStatus};
+        self.cancelled
+            .lock()
+            .unwrap()
+            .push(request.instance_id.clone());
+        if let Some(run) = self.runs.lock().unwrap().get_mut(&request.instance_id) {
+            run.1 = InstanceStatus::Cancelled;
+        }
+        Ok(CommandResult {
+            instance_id: request.instance_id,
+            outcome: CommandOutcome::Requested,
+            replayed: false,
+        })
+    }
+}
+
+/// A workflow that sleeps as long as it is told, to publish as an agent.
+const NAP: &str = r#"(ns workflow.nap (:require [runtara.core :as wf]))
+(def config {:name "nap" :inputs {:ms {:type :integer :required true}}})
+(defn run [data]
+  (do (wf/delay (:ms data) {:id "sleep"})
+      {:slept (:ms data)}))"#;
+
+impl Harness {
+    /// Publish `source` as the agent `slug`, which runs version `version` of
+    /// the workflow `workflow_id`: what a server stages for a published
+    /// workflow is put among the agents, the workflow's own artifact and the
+    /// metadata that says which workflow a call of it runs.
+    fn publish(&self, slug: &str, workflow_id: &str, version: u32, source: &str) {
+        use runtara_dsl::agent_meta::{WorkflowRunTarget, with_workflow_run, workflow_agent_info};
+        let built = self.build(source);
+        let snake = slug.replace('-', "_");
+        fs::copy(
+            &built.compiled.binary_path,
+            self.agents
+                .path()
+                .join(format!("runtara_agent_{snake}.wasm")),
+        )
+        .expect("the published artifact is staged");
+        let inputs = serde_json::from_value(json!({"ms": {"type": "integer", "required": true}}))
+            .expect("an input schema");
+        let info = with_workflow_run(
+            workflow_agent_info(slug, slug, "", &inputs, &Default::default()),
+            WorkflowRunTarget {
+                workflow_id: workflow_id.to_string(),
+                version,
+                parks: true,
+            },
+        );
+        fs::write(
+            self.agents
+                .path()
+                .join(format!("runtara_agent_{snake}.meta.json")),
+            serde_json::to_vec(&info).expect("metadata serializes"),
+        )
+        .expect("the metadata is staged");
+    }
+}
+
+/// A call of a workflow published as an agent starts the published workflow
+/// as a child run, once, and the run suspends on a wait for it until it has
+/// ended. Nothing of the published workflow is composed into the caller.
+#[test]
+fn a_workflow_published_as_an_agent_runs_as_a_child_run_started_once() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 3, NAP);
+    let built = harness.build(
+        r#"(ns demo.calls (:require [runtara.core :as wf] [nap :as nap] [http :as http]))
+(def config {:name "calls"})
+(defn run [data]
+  (let [before (http/http-request {:url "https://service.test/before"})
+        call (nap/run {:ms (:ms data)} {:id "rest" :max-retries 0})]
+    {:slept (:slept call)}))"#,
+    );
+    let metadata: Value = serde_json::from_slice(
+        &fs::read(built.compiled.build_dir.join("artifact-metadata.json")).expect("metadata"),
+    )
+    .expect("metadata is JSON");
+    let composed: Vec<&str> = metadata["agentComponents"]
+        .as_array()
+        .expect("the agents composed")
+        .iter()
+        .filter_map(|agent| agent["agentId"].as_str())
+        .collect();
+    assert_eq!(composed, ["http"], "{metadata}");
+    assert_eq!(metadata["workflowAgentSafety"]["maySuspendOrSleep"], true);
+    let may_suspend_at: Vec<&str> = metadata["workflowAgentSafety"]["parkingSites"]
+        .as_array()
+        .expect("where the run may suspend")
+        .iter()
+        .filter_map(|site| site["stepId"].as_str())
+        .collect();
+    assert!(may_suspend_at.contains(&"rest"), "{metadata}");
+
+    // The child is started with the call's input, as a run of the version
+    // that was published, and the run suspends on a wait for it.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"ms": 7200000});
+    let first = run(&harness.executor, &built, host.clone(), input.clone());
+    assert!(
+        matches!(&first.exit, InvokeExit::Suspended(wakes) if wakes.is_empty()),
+        "{:?}",
+        first.exit
+    );
+    assert_eq!(first.instance_waits.len(), 1, "{:?}", first.instance_waits);
+    let started = harness.children.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].workflow_id, "wf-nap");
+    assert_eq!(started[0].version, Some(3));
+    assert_eq!(
+        harness.children.input_of(0),
+        json!({"data": {"ms": 7200000}, "variables": {}})
+    );
+
+    // Launched again while the child runs, the run finds the same child and
+    // waits on.
+    let again = run(&harness.executor, &built, host.clone(), input.clone());
+    assert!(matches!(again.exit, InvokeExit::Suspended(_)));
+    assert_eq!(again.instance_waits, first.instance_waits);
+    assert_eq!(harness.children.started().len(), 1);
+
+    // The child's output is the call's value.
+    harness
+        .children
+        .complete("child-1", json!({"slept": 7200000}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, input.clone())),
+        json!({"slept": 7200000})
+    );
+    // It is recorded: a relaunch asks for no child, and the call before it
+    // is not made again.
+    assert_eq!(
+        completed(harness.launch(&built, &host, input)),
+        json!({"slept": 7200000})
+    );
+    assert_eq!(harness.children.started().len(), 1);
+    assert!(harness.children.cancelled.lock().unwrap().is_empty());
+    assert_eq!(harness.service.sent(), 1);
+}
+
+/// A child that fails gives the call its error, which `try` catches; an
+/// error another attempt may fix is retried with a child of its own.
+#[test]
+fn a_child_run_s_failure_is_the_call_s_and_a_retry_starts_another_child() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let built = harness.build(
+        r#"(ns demo.fails (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "fails"})
+(defn run [data]
+  (try
+    (fn [] (nap/run {:ms 1} {:id "rest" :max-retries 1 :retry-delay-ms 1}))
+    (fn [err] {:caught (:code err) :agent (:agentId err) :step (:stepId err)})))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&built, &host, json!({})));
+    // The first child fails in a way another attempt may fix: a second child
+    // is started for the retry.
+    harness.children.fail(
+        "child-1",
+        json!({"code": "BUSY", "message": "try again", "category": "transient",
+               "severity": "error", "retryable": true}),
+    );
+    suspended(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.children.started().len(), 2);
+    // The second fails for good: its error is the call's.
+    harness.children.fail(
+        "child-2",
+        json!({"code": "BROKEN", "message": "no", "category": "permanent",
+               "severity": "error", "retryable": false}),
+    );
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"caught": "BROKEN", "agent": "nap", "step": "rest"})
+    );
+    assert_eq!(harness.children.started().len(), 2);
+}
+
+/// A child still running when the call's time is up is cancelled, and the
+/// call fails as one that timed out. The time counts from the first launch.
+#[test]
+fn a_child_run_past_the_call_s_time_limit_is_cancelled() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let built = harness.build(
+        r#"(ns demo.late (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "late"})
+(defn run [data]
+  (let [call (nap/run {:ms 7200000} {:id "rest" :max-retries 0 :timeout-ms 60000})]
+    {:slept (:slept call)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&built, &host, json!({})));
+    // Before its time is up the call waits on.
+    *host.clock_offset_ms.lock().unwrap() = 30_000;
+    suspended(harness.launch(&built, &host, json!({})));
+    assert!(harness.children.cancelled.lock().unwrap().is_empty());
+
+    *host.clock_offset_ms.lock().unwrap() = 60_001;
+    let (error, details) = failed(harness.launch(&built, &host, json!({})));
+    assert_eq!(error.code, "AGENT_TIMEOUT");
+    assert_eq!(details["stepId"], "rest");
+    assert_eq!(details["agentId"], "nap");
+    assert_eq!(*harness.children.cancelled.lock().unwrap(), ["child-1"]);
+    assert_eq!(harness.children.started().len(), 1);
+
+    // A deadline around the call is its limit too.
+    let under = harness.build(
+        r#"(ns demo.under (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "under"})
+(defn run [data]
+  ^{:timeout-ms 60000 :id "all"} (mapv (fn [ms] (nap/run {:ms ms} {:max-retries 0})) (:naps data)))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let naps = json!({"naps": [7200000]});
+    suspended(harness.launch(&under, &host, naps.clone()));
+    *host.clock_offset_ms.lock().unwrap() = 60_001;
+    let (error, _) = failed(harness.launch(&under, &host, naps));
+    assert_eq!(error.code, "AGENT_TIMEOUT");
+    assert_eq!(
+        *harness.children.cancelled.lock().unwrap(),
+        ["child-1", "child-2"]
+    );
+}
+
+/// The children of parallel bodies are all started before the run suspends
+/// on any of them, and each is waited for apart: the run goes on when all
+/// have ended, with each body's value in its place.
+#[test]
+fn the_children_of_parallel_bodies_run_at_once() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let built = harness.build(
+        r#"(ns demo.fan (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "fan"})
+(defn run [data]
+  (let [each ^{:parallelism 3 :id "each"} (map-indexed (fn [i ms] (let [call (nap/run {:ms ms} {:max-retries 0})] (:slept call))) (:naps data))
+        a (future (nap/run {:ms 1} {:max-retries 0}))
+        b (future (nap/run {:ms 2} {:max-retries 0}))]
+    {:each each :a (:slept @a) :b (:slept @b)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let naps = json!({"naps": [10, 20, 30]});
+    let first = run(&harness.executor, &built, host.clone(), naps.clone());
+    assert!(matches!(first.exit, InvokeExit::Suspended(_)));
+    // All three were started in the one launch, each with its own item.
+    assert_eq!(harness.children.started().len(), 3);
+    assert_eq!(first.instance_waits.len(), 3, "{:?}", first.instance_waits);
+    let asked: Vec<Value> = (0..3)
+        .map(|n| harness.children.input_of(n)["data"]["ms"].clone())
+        .collect();
+    assert_eq!(asked, [json!(10), json!(20), json!(30)]);
+
+    // One has ended: the run waits for the other two, and starts none again.
+    harness.children.complete("child-2", json!({"slept": 20}));
+    let second = run(&harness.executor, &built, host.clone(), naps.clone());
+    assert!(matches!(second.exit, InvokeExit::Suspended(_)));
+    assert_eq!(second.instance_waits.len(), 2);
+    assert_eq!(harness.children.started().len(), 3);
+
+    // With all three ended the futures' children are started, both at once.
+    harness.children.complete("child-1", json!({"slept": 10}));
+    harness.children.complete("child-3", json!({"slept": 30}));
+    let third = run(&harness.executor, &built, host.clone(), naps.clone());
+    assert!(matches!(third.exit, InvokeExit::Suspended(_)));
+    assert_eq!(harness.children.started().len(), 5);
+    assert_eq!(third.instance_waits.len(), 2);
+
+    harness.children.complete("child-5", json!({"slept": 2}));
+    harness.children.complete("child-4", json!({"slept": 1}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, naps)),
+        json!({"each": [10, 20, 30], "a": 1, "b": 2})
+    );
+    assert_eq!(harness.children.started().len(), 5);
+}
+
+/// A start the tenant has no room for suspends the run until the host says
+/// to try again, and the child is then started once.
+#[test]
+fn a_child_run_there_is_no_room_for_is_started_when_there_is() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let built = harness.build(
+        r#"(ns demo.full (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "full"})
+(defn run [data]
+  (let [call (nap/run {:ms 5} {:max-retries 0})]
+    {:slept (:slept call)}))"#,
+    );
+    *harness.children.full_for.lock().unwrap() = 1;
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let wakes = suspended(harness.launch(&built, &host, json!({})));
+    assert!(
+        matches!(wakes.as_slice(), [WorkflowWake::At(_)]),
+        "{wakes:?}"
+    );
+    assert!(harness.children.started().is_empty());
+
+    *host.clock_offset_ms.lock().unwrap() = 2_001;
+    suspended(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.children.started().len(), 1);
+    harness.children.complete("child-1", json!({"slept": 5}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"slept": 5})
+    );
+    assert_eq!(harness.children.started().len(), 1);
 }

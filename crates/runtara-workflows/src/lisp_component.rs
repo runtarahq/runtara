@@ -16,10 +16,12 @@
 //! agent's call goes to its one function `runtara_effect.agent`, handed the
 //! import to call ([`component_effect_declarations`]).
 //!
-//! What this route cannot compile yet (`docs/lisp-module.md`) is refused, and
-//! says which: a workflow published as an agent. An agent that may suspend
+//! A workflow published as an agent is no component of the workflow's: a
+//! call of it runs the published workflow as a child run, and the module
+//! carries which workflow each such effect starts. An agent that may suspend
 //! is called inside an operation of the run's: the module carries which
-//! effects those are ([`ComponentSettings`]).
+//! effects those are ([`ComponentSettings`]). What this route cannot compile
+//! (`docs/lisp-module.md`) is refused, and says which.
 //! The calls of parallel bodies overlap: an agent's effect is declared with a
 //! `start` import, which the runtime module answers beside `runtara.wait` and
 //! `runtara.take`, over the agent's `invoke` lowered asynchronously.
@@ -31,7 +33,7 @@ use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::ImportName;
 use runtara_lisp_forms::lower_workflow_with;
 
-use crate::lisp_declarations::{CORE_NAMESPACE, component_effect_declarations};
+use crate::lisp_declarations::{CORE_NAMESPACE, child_run_binding, component_effect_declarations};
 use crate::lisp_module::CompiledLispModule;
 
 /// The file name of the runtime module among the staged components.
@@ -76,17 +78,26 @@ pub struct ComponentSettings {
 }
 
 impl ComponentSettings {
-    /// The text a module carries: the settings that are on, and the effects
-    /// of the workflow whose agent may suspend (`suspending`, each
+    /// The text a module carries: the settings that are on, the effects of
+    /// the workflow whose agent may suspend (`suspending`, each
     /// `<agent>/<capability>`), which the runtime module calls inside an
-    /// operation. `None` where there is nothing to say.
-    fn carried(self, suspending: &[String]) -> Option<String> {
+    /// operation, and those that are a workflow published as an agent
+    /// (`childRuns`, each with the child run it starts). `None` where there
+    /// is nothing to say.
+    fn carried(
+        self,
+        suspending: &[String],
+        child_runs: &BTreeMap<String, String>,
+    ) -> Option<String> {
         let mut carried = serde_json::Map::new();
         if self.track_events {
             carried.insert("trackEvents".into(), true.into());
         }
         if !suspending.is_empty() {
             carried.insert("suspending".into(), suspending.into());
+        }
+        if !child_runs.is_empty() {
+            carried.insert("childRuns".into(), serde_json::json!(child_runs));
         }
         (!carried.is_empty()).then(|| serde_json::Value::Object(carried).to_string())
     }
@@ -102,6 +113,9 @@ pub struct CompiledLispComponent {
     pub agents: Vec<String>,
     /// The steps at which the run may suspend, each by its id and its kind.
     pub suspends_at: Vec<(String, String)>,
+    /// The workflows published as agents the workflow calls, by agent id:
+    /// each call runs one as a child run, and none is composed in.
+    pub workflow_agents: Vec<String>,
 }
 
 /// Compile `source` against Runtara's runtime module for a component.
@@ -149,20 +163,36 @@ pub fn compile_lisp_component_module(
     let mut refused = Vec::new();
 
     // The effects of this workflow whose agent may suspend: the runtime
-    // module, which knows no agent, is told which they are.
+    // module, which knows no agent, is told which they are. It is told too
+    // which are a workflow published as an agent, and what each starts.
     let mut suspending = Vec::new();
+    let mut child_runs = BTreeMap::new();
+    let mut workflow_agents = Vec::new();
     body.walk(&mut |expression| {
-        if let runtara_lisp_forms::GExpr::Effect(call) = expression
-            && call.effect.namespace() != CORE_NAMESPACE
-            && declarations
-                .get(call.effect.namespace(), call.effect.member())
-                .is_some_and(|declared| declared.may_suspend)
+        let runtara_lisp_forms::GExpr::Effect(call) = expression else {
+            return;
+        };
+        let (agent, capability) = (call.effect.namespace(), call.effect.member());
+        if agent == CORE_NAMESPACE {
+            return;
+        }
+        if let Some(binding) = catalog
+            .capability(agent, capability)
+            .and_then(child_run_binding)
+        {
+            child_runs.insert(call.effect.to_string(), binding);
+            workflow_agents.push(component_of(agent));
+        } else if declarations
+            .get(agent, capability)
+            .is_some_and(|declared| declared.may_suspend)
         {
             suspending.push(call.effect.to_string());
         }
     });
     suspending.sort();
     suspending.dedup();
+    workflow_agents.sort();
+    workflow_agents.dedup();
 
     let kept = kept_exports();
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
@@ -172,7 +202,7 @@ pub fn compile_lisp_component_module(
         &declarations,
         runtime_module,
         &kept,
-        settings.carried(&suspending).as_deref(),
+        settings.carried(&suspending, &child_runs).as_deref(),
     )
     .map_err(|e| e.to_string())?;
 
@@ -203,29 +233,6 @@ pub fn compile_lisp_component_module(
         {
             suspends_at.push((step.step_id.clone(), step.kind.clone()));
         }
-    }
-    // A workflow published as an agent is a component of the way in use, in
-    // a tenant's own directory, and one that may park is run as a child run:
-    // neither is composed here.
-    let mut published: Vec<String> = compiled
-        .description
-        .sites
-        .iter()
-        .filter_map(|site| runtara_lisp::EffectName::parse(&site.effect))
-        .filter(|name| {
-            catalog
-                .capability(name.namespace(), name.member())
-                .is_some_and(|capability| capability.workflow_run.is_some())
-        })
-        .map(|name| format!("`{name}`"))
-        .collect();
-    if !published.is_empty() {
-        published.sort();
-        published.dedup();
-        refused.push(format!(
-            "call a workflow published as an agent ({})",
-            published.join(", ")
-        ));
     }
     if !refused.is_empty() {
         return Err(format!("{NOT_YET} {}", refused.join("; ")));
@@ -264,6 +271,7 @@ pub fn compile_lisp_component_module(
         },
         agents,
         suspends_at,
+        workflow_agents,
     })
 }
 

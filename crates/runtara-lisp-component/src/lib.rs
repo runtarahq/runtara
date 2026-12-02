@@ -20,6 +20,7 @@
 //! | The language's runtime | `runtara_lisp_rt` |
 //! | The plug | The durable plug over `runtara:api/checkpoints`, and around it a plug that reports each step as an event of the run when the workflow was compiled to report them (`track_events`, which the module carries: [`CARRIED_TRACK_EVENTS`]) |
 //! | The engine's own effects | `runtara.core/log`, `now`, `rand`, `rand-int`, `random-uuid`, `set-state`, `get-state`, `delay`, `wait-request`, `wait-for-signal` and `wait-for-instances`, each a function exported as `runtara_effect.<effect>`: the compiler has a workflow call it in place of an import |
+//! | A workflow published as an agent | One function, `runtara_effect.child-run`, and `runtara_effect.child-run!start` for parallel bodies: the call starts the published workflow as a child run of this one (`runtara:api/tasks`) and the run suspends on a wait for it (`runtara:api/waits`). Which workflow an effect starts the module carries ([`CARRIED_CHILD_RUNS`]) |
 //! | An agent's call | One function, `runtara_effect.agent`, for every capability of every agent, and `runtara_effect.agent!start`, `runtara.wait` and `runtara.take` for the calls of parallel bodies. The module is built once and knows no agent: the compiler imports each agent's `invoke` into the workflow's module, and hands these functions its place in the function table |
 //! | The entry | `runtara:agent-workflow-agent/capabilities#invoke`, which calls the workflow's `run` (imported as `runtara.run`, which the compiler links to the workflow's own) and reports how it ended: completed, failed, or suspended with what wakes it |
 //!
@@ -56,6 +57,11 @@ pub const CARRIED_TRACK_EVENTS: &str = "trackEvents";
 /// the run's, which keeps what the agent asks to be given back.
 pub const CARRIED_SUSPENDING: &str = "suspending";
 
+/// The key under which that object maps each effect that is a workflow
+/// published as an agent (`<agent>/<capability>`) to what a call of it
+/// starts as a child run: `workflow:<workflow id>@<version>`.
+pub const CARRIED_CHILD_RUNS: &str = "childRuns";
+
 #[cfg(target_arch = "wasm32")]
 mod bindings {
     wit_bindgen::generate!({
@@ -90,7 +96,8 @@ mod module {
     };
     use crate::bindings::runtara::api::types::ApiError;
     use crate::bindings::runtara::api::{
-        checkpoints, connections, events, inputs, operations, run, signals, state, time, waits,
+        checkpoints, connections, events, inputs, operations, run, signals, state, tasks, time,
+        waits,
     };
     use crate::bindings::wasi::random::random::get_random_u64;
 
@@ -204,6 +211,8 @@ mod module {
         track_events: bool,
         /// The effects whose agent may suspend.
         suspending: Vec<String>,
+        /// The effects that start a child run, each with what it starts.
+        child_runs: Vec<(String, String)>,
     }
 
     fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
@@ -220,6 +229,14 @@ mod module {
                         .into_iter()
                         .flatten()
                         .filter_map(|effect| effect.as_str().map(str::to_string))
+                        .collect(),
+                    child_runs: carried[crate::CARRIED_CHILD_RUNS]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(effect, binding)| {
+                            Some((effect.clone(), binding.as_str()?.to_string()))
+                        })
                         .collect(),
                 }
             }))
@@ -1492,10 +1509,7 @@ mod module {
             let mut input = input;
             let mut operation = None;
             if suspends {
-                let key = format!(
-                    "{DURABLE_KEY_PREFIX}{}",
-                    json!(["agent", "", [], call.path, [[], call.step_id("agent")]])
-                );
+                let key = agent_key(call);
                 let entered = operations::enter(&key, 1, true).map_err(|refused| {
                     error(
                         runtara_agent_suspension::SUSPENSION_UNSUPPORTED,
@@ -1841,6 +1855,254 @@ mod module {
     pub unsafe extern "C" fn effect_take(ticket: u32, out: *mut u32) -> i32 {
         // SAFETY: the compiled workflow's promise.
         unsafe { write_answer(take(ticket), out) }
+    }
+
+    // ------------------------------------------------------------------
+    // A workflow published as an agent
+    // ------------------------------------------------------------------
+
+    /// A call's canonical key as an agent's step: what its operation is
+    /// entered under, and what a child run's wait is registered under.
+    fn agent_key(call: &Call) -> String {
+        format!(
+            "{DURABLE_KEY_PREFIX}{}",
+            json!(["agent", "", [], call.path, [[], call.step_id("agent")]])
+        )
+    }
+
+    /// An error of a child run's call, with the call it came from.
+    fn child_error(call: &Call, code: &str, message: String, category: &str) -> Stop {
+        let (agent, capability) = call.effect.split_once('/').unwrap_or((&call.effect, ""));
+        Stop::Error(json!({
+            "code": code,
+            "message": message,
+            "category": category,
+            "severity": "error",
+            "retryable": false,
+            "agentId": agent,
+            "capabilityId": capability,
+        }))
+    }
+
+    /// The child run could not be started or read: what the API said.
+    fn child_unavailable(call: &Call, what: &str, refused: &ApiError) -> Stop {
+        child_error(
+            call,
+            "CHILD_RUN_UNAVAILABLE",
+            format!(
+                "the child run of `{}` {what}: {}",
+                call.effect,
+                refusal(refused)
+            ),
+            "transient",
+        )
+    }
+
+    /// What is kept of a child run's call across launches, at the place an
+    /// agent's call keeps its deadline: when the call was first made, which
+    /// names the child it started, and when its time is up. A retry from a
+    /// step clears it, and the call then starts another child.
+    fn child_call(call: &Call) -> Result<(u64, Option<u64>), Stop> {
+        let key = deadline_key(call.site, &call.path);
+        let recorded = checkpoints::get(&key).map_err(|refused| {
+            host_failure("a child run's record could not be read", refusal(&refused))
+        })?;
+        if let Some(bytes) = recorded {
+            let record: Value = serde_json::from_slice(&bytes)
+                .map_err(|reason| host_failure("a child run's record is unreadable", reason))?;
+            return match record["since"].as_u64() {
+                Some(since) => Ok((since, record["due"].as_u64())),
+                None => Err(host_failure(
+                    "a child run's record is unreadable",
+                    "it does not say when the call was made",
+                )),
+            };
+        }
+        let now = clock()?;
+        // The sooner of the call's own limit and the deadline it is under.
+        // A call that names neither has no limit: its child may wait long.
+        let own = call.options["timeout-ms"]
+            .as_u64()
+            .map(|timeout| now.saturating_add(timeout));
+        let under = call.expiry.map(|expiry| expiry.max(0) as u64);
+        let due = match (own, under) {
+            (Some(own), Some(under)) => Some(own.min(under)),
+            (own, under) => own.or(under),
+        };
+        checkpoint_put(
+            &key,
+            json!({"since": now, "due": due}).to_string().as_bytes(),
+        )
+        .map_err(|refused| {
+            host_failure(
+                "a child run's call could not be recorded",
+                refusal(&refused),
+            )
+        })?;
+        Ok((now, due))
+    }
+
+    /// `(<agent>/<capability> {..inputs} {:timeout-ms ..})` where the agent
+    /// is a workflow published as one: the output of the published workflow,
+    /// run as a child run of this one.
+    ///
+    /// The child is started once for the call's place and pass, however often
+    /// the run is launched: the host finds the child a launch before this one
+    /// started. While it runs, the run suspends on a wait for it. When the
+    /// call's time is up first, the child is cancelled and the call fails
+    /// with `AGENT_TIMEOUT`. A start the tenant has no room for is tried
+    /// again when the host says to.
+    fn child_run(call: &Call) -> Answer {
+        let binding = settings(|settings| {
+            settings
+                .child_runs
+                .iter()
+                .find(|(effect, _)| *effect == call.effect)
+                .map(|(_, binding)| binding.clone())
+        });
+        let Some(binding) = binding else {
+            return Err(error(
+                "EFFECT_NOT_SUPPORTED",
+                format!("`{}` names no workflow published as an agent", call.effect),
+                "permanent",
+            ));
+        };
+        let key = agent_key(call);
+        let (since, due) = child_call(call)?;
+        let timed_out = || {
+            child_error(
+                call,
+                "AGENT_TIMEOUT",
+                format!(
+                    "the child run of `{}` did not end within its time",
+                    call.effect
+                ),
+                "timeout",
+            )
+        };
+        let started = tasks::start(
+            &binding,
+            &tasks::Entry::Workflow,
+            call.input.to_string().as_bytes(),
+            &tasks::InvocationContext {
+                path: format!("{key}#{since}"),
+                attempt: 1,
+            },
+        );
+        let task = match started {
+            Ok(task) => task,
+            // The tenant has no room for another run now: the run suspends,
+            // and starts the child when it is launched again.
+            Err(refused) if refused.code == "capacity" && refused.retry_after_ms.is_some() => {
+                let now = clock()?;
+                if due.is_some_and(|due| now >= due) {
+                    return Err(timed_out());
+                }
+                let again = now.saturating_add(refused.retry_after_ms.unwrap_or(0));
+                return Err(Stop::NotYet(vec![wake_at(
+                    due.map_or(again, |due| again.min(due)),
+                )]));
+            }
+            Err(refused) => return Err(child_unavailable(call, "could not be started", &refused)),
+        };
+        // The task (which cancels a child that still runs) and its wait go.
+        let release = || -> Result<(), Stop> {
+            tasks::release(&task)
+                .map_err(|refused| child_unavailable(call, "could not be released", &refused))?;
+            waits::release(&key)
+                .map_err(|refused| child_unavailable(call, "could not be released", &refused))
+        };
+        let read = || {
+            tasks::outcome(&task, 0)
+                .map_err(|refused| child_unavailable(call, "could not be read", &refused))
+        };
+        let mut outcome = read()?;
+        if outcome.is_none() {
+            if due.is_some_and(|due| clock().is_ok_and(|now| now >= due)) {
+                release()?;
+                return Err(timed_out());
+            }
+            let request = json!({"instanceIds": [task], "mode": "all", "deadlineMs": due});
+            let wait = waits::register(&key, request.to_string().as_bytes())
+                .map(|wait| outcome_json(&wait))
+                .map_err(|refused| child_unavailable(call, "could not be waited for", &refused))?;
+            if wait["resolution"].is_null() {
+                return match wait["waitId"].as_str() {
+                    Some(id) => Err(Stop::NotYet(vec![wake_instances(id)])),
+                    None => Err(host_failure("a wait for a child run has no id", wait)),
+                };
+            }
+            // The wait is over: the child ended meanwhile, or its time is up.
+            outcome = read()?;
+        }
+        let Some(outcome) = outcome else {
+            release()?;
+            return Err(timed_out());
+        };
+        release()?;
+        match outcome {
+            tasks::TaskOutcome::Completed(output) => serde_json::from_slice(&output)
+                .map_err(|reason| host_failure("a child run's output is not JSON", reason)),
+            tasks::TaskOutcome::Failed(info) => {
+                let (agent, capability) = call.effect.split_once('/').unwrap_or((&call.effect, ""));
+                Err(Stop::Error(agent_error(
+                    ErrorInfo {
+                        code: info.code,
+                        message: info.message,
+                        category: info.category,
+                        severity: info.severity,
+                        retryable: info.retryable,
+                        retry_after_ms: info.retry_after_ms,
+                        attributes: info.attributes,
+                        details: info.details,
+                    },
+                    agent,
+                    capability,
+                )))
+            }
+            tasks::TaskOutcome::Cancelled => Err(child_error(
+                call,
+                "CANCELLED",
+                format!("the child run of `{}` was cancelled", call.effect),
+                "cancellation",
+            )),
+            tasks::TaskOutcome::TimedOut => Err(timed_out()),
+            // A child is a run of its own: one that suspends stays a run,
+            // and is never reported as suspended here.
+            tasks::TaskOutcome::Trapped(_) | tasks::TaskOutcome::Suspended(_) => Err(child_error(
+                call,
+                "CHILD_RUN_TRAPPED",
+                format!("the child run of `{}` trapped", call.effect),
+                "permanent",
+            )),
+        }
+    }
+
+    effect!(effect_child_run, "runtara_effect.child-run", child_run);
+
+    /// Start a child run ahead of its turn, for parallel bodies: every body's
+    /// child is started before the run suspends on any. What it gives is the
+    /// ticket the call's answer is taken under.
+    ///
+    /// # Safety
+    ///
+    /// The compiled workflow's promise, as for any effect.
+    #[unsafe(export_name = "runtara_effect.child-run!start")]
+    pub unsafe extern "C" fn effect_child_run_start(
+        site: u32,
+        path: *const u32,
+        path_len: u32,
+        args: *const u8,
+        args_len: u32,
+        expiry: i64,
+    ) -> i32 {
+        // SAFETY: the compiled workflow's promise.
+        let call = unsafe { call_of((site, path, path_len), (args, args_len), expiry) };
+        let answer = match refused() {
+            Some(stop) => Err(stop),
+            None => child_run(&call),
+        };
+        ticket_for(Started::Answered(answer)) as i32
     }
 
     // ------------------------------------------------------------------

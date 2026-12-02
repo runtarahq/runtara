@@ -28,6 +28,23 @@ pub const EFFECT_MODULE: &str = "runtara_effect";
 /// ([`component_effect_declarations`]).
 pub const AGENT_CALL: &str = "agent";
 
+/// The name, in [`EFFECT_MODULE`], of the one function that answers every
+/// call of a workflow published as an agent in a workflow that becomes a
+/// component: it runs the published workflow as a child run.
+pub const CHILD_RUN_CALL: &str = "child-run";
+
+/// What a call of `capability` starts as a child run, where its agent is a
+/// workflow published as one: `workflow:<workflow id>@<version>`, as the
+/// run's task service names it. A workflow that becomes a component always
+/// calls such an agent this way, whether or not the published version may
+/// suspend.
+pub fn child_run_binding(capability: &runtara_dsl::agent_meta::CapabilityInfo) -> Option<String> {
+    capability
+        .workflow_run
+        .as_ref()
+        .map(|target| format!("workflow:{}@{}", target.workflow_id, target.version))
+}
+
 /// One of the engine's own effects.
 struct CoreEffect {
     member: &'static str,
@@ -106,7 +123,7 @@ fn data_type(type_name: &str) -> Option<DataType> {
 /// Each effect is an import of its own, which the host of a bare module
 /// answers.
 pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDeclarations {
-    declarations(catalog, &|effect, _| import_of(effect, overlap))
+    declarations(catalog, &|effect, _| import_of(effect, overlap), false)
 }
 
 /// [`effect_declarations`] for a workflow that becomes a component, where an
@@ -119,29 +136,48 @@ pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDecla
 /// names for the agent, lowered asynchronously: two strings in and where the
 /// result is written, and out the call's state with the subtask to wait on),
 /// which the workflow's own module imports.
+///
+/// A workflow published as an agent is no component of the workflow's: a
+/// call of it goes to `runtara_effect.child-run`, which the runtime module
+/// answers by running the published workflow as a child run, and is handed
+/// nothing. Such a call may suspend the run.
 pub fn component_effect_declarations(
     catalog: &AgentCatalog,
     invoke_of: &dyn Fn(&str) -> ImportName,
 ) -> EffectDeclarations {
-    declarations(catalog, &|_, agent| EffectImports {
-        call: ImportName::new(EFFECT_MODULE, AGENT_CALL),
-        start: Some(ImportName::new(
-            EFFECT_MODULE,
-            &format!("{AGENT_CALL}!start"),
-        )),
-        handed: Some(HandedImport {
-            import: invoke_of(agent),
-            params: vec![CoreType::I32; 5],
-            results: vec![CoreType::I32],
-        }),
-    })
+    declarations(
+        catalog,
+        &|effect, agent| {
+            let child_run = catalog
+                .capability(effect.namespace(), effect.member())
+                .is_some_and(|capability| capability.workflow_run.is_some());
+            let function = if child_run {
+                CHILD_RUN_CALL
+            } else {
+                AGENT_CALL
+            };
+            EffectImports {
+                call: ImportName::new(EFFECT_MODULE, function),
+                start: Some(ImportName::new(EFFECT_MODULE, &format!("{function}!start"))),
+                handed: (!child_run).then(|| HandedImport {
+                    import: invoke_of(agent),
+                    params: vec![CoreType::I32; 5],
+                    results: vec![CoreType::I32],
+                }),
+            }
+        },
+        true,
+    )
 }
 
 /// The declarations, with `imports_of` giving how an agent's effect is
-/// reached: it is told the effect and the agent's id.
+/// reached: it is told the effect and the agent's id. With `child_runs`, a
+/// call of a workflow published as an agent starts a child run, and so may
+/// suspend the run.
 fn declarations(
     catalog: &AgentCatalog,
     imports_of: &dyn Fn(&EffectName, &str) -> EffectImports,
+    child_runs: bool,
 ) -> EffectDeclarations {
     let mut declarations = EffectDeclarations::new();
     for effect in CORE {
@@ -195,7 +231,8 @@ fn declarations(
                 positional: Vec::new(),
                 kind: Some("Agent".to_string()),
                 clock: false,
-                may_suspend: capability.suspends,
+                may_suspend: capability.suspends
+                    || (child_runs && capability.workflow_run.is_some()),
                 operation_scoped: false,
                 starts_run: None,
             });

@@ -52,6 +52,12 @@ pub struct LispComponentInput<'a> {
     /// The agents the workflow calls, by component id: each is an import of
     /// the logic, and its component is composed in.
     pub agents: &'a [String],
+    /// The workflows published as agents the workflow calls as child runs,
+    /// by agent id. None is composed in; the artifact pins what each was
+    /// published against.
+    pub workflow_agents: &'a [String],
+    /// Where a published workflow's artifact is staged, searched in order.
+    pub extra_component_dirs: &'a [PathBuf],
     /// The steps at which the run may suspend, each by its id and its kind.
     pub suspends_at: &'a [(String, String)],
     /// The workflows compiled into the module, for the metadata: what the
@@ -193,8 +199,8 @@ pub fn compose_lisp_component(
     let mut requirements = WORKFLOW_API_ADAPTER_REQUIREMENTS.to_vec();
     requirements.push(RUNTARA_API_COMPONENT_REQUIREMENT);
     let shared = resolve_shared_component_dependencies(input.components_dir, &requirements)?;
-    // An agent is one of the bundle's: a workflow published as an agent is
-    // not composed into a workflow of this kind yet.
+    // An agent composed in is one of the bundle's. A workflow published as
+    // an agent is called as a child run, and is not composed in.
     let agent_requirements: Vec<_> = input
         .agents
         .iter()
@@ -214,6 +220,12 @@ pub fn compose_lisp_component(
     }
     let mut composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
     super::trusted::pin_trusted_dependencies(&mut composed, &agents, input.components_dir)?;
+    super::trusted::pin_called_workflow_agents(
+        &mut composed,
+        input.workflow_agents,
+        input.components_dir,
+        input.extra_component_dirs,
+    )?;
     let wasm_path = build_dir.join("workflow.wasm");
     crate::compile_fs::write(&wasm_path, &composed)?;
 
@@ -226,8 +238,8 @@ pub fn compose_lisp_component(
         source_checksum: Some(input.source_checksum.to_string()),
         direct_abi_version: DIRECT_WORKFLOW_INVOKE_ABI_VERSION,
         entry_abi: "invoke".to_string(),
-        // Where the run may suspend. Nothing is said to keep the workflow
-        // from being published as an agent: none compiled this way is yet.
+        // Where the run may suspend. Nothing keeps the workflow from being
+        // published as an agent: one is always called as a child run.
         workflow_agent_safety: crate::direct_wasm::WorkflowAgentSafetyReport {
             may_suspend_or_sleep: !input.suspends_at.is_empty(),
             violations: Vec::new(),

@@ -67,6 +67,14 @@ pub(super) fn pin_trusted_dependencies(
             ));
         }
     }
+    append_missing_pins(wasm, pins)
+}
+
+/// Append to `wasm` those of `pins` it does not carry yet.
+fn append_missing_pins(
+    wasm: &mut Vec<u8>,
+    mut pins: std::collections::BTreeSet<String>,
+) -> Result<(), DirectCompileError> {
     let existing = artifact_pins(wasm)?;
     pins.retain(|pin| !existing.contains(pin));
     if pins.is_empty() {
@@ -78,6 +86,40 @@ pub(super) fn pin_trusted_dependencies(
     let index = types.as_ref().component_type_count();
     append_pins(wasm, index, pins.iter().map(String::as_str));
     Ok(())
+}
+
+/// Pin `wasm` to what the workflows published as agents it calls as child
+/// runs were published against. None of them is composed in, so nothing
+/// carries their pins here but this: `agents` are their ids, and each one's
+/// published artifact is looked for in `staging_dirs`, where a server stages
+/// it. One that is staged nowhere pins nothing.
+///
+/// A published artifact that pins a version of a built-in the bundle does
+/// not have is refused as one composed in would be
+/// ([`DirectCompileError::StaleTrustedDependency`]): the workflow keeps
+/// failing to compile, naming the agent, until the agent is republished.
+pub(super) fn pin_called_workflow_agents(
+    wasm: &mut Vec<u8>,
+    agents: &[String],
+    components_dir: &std::path::Path,
+    staging_dirs: &[std::path::PathBuf],
+) -> Result<(), DirectCompileError> {
+    let mut pins = std::collections::BTreeSet::new();
+    for agent in agents {
+        let file = crate::direct_wasm::component::agent_component(agent).bundle_wasm_filename;
+        let Some(path) = staging_dirs
+            .iter()
+            .map(|dir| dir.join(&file))
+            .find(|path| crate::compile_fs::exists(path))
+        else {
+            continue;
+        };
+        for pin in artifact_pins(&crate::compile_fs::read(&path)?)? {
+            require_bundled_version(components_dir, agent, &path, &pin)?;
+            pins.insert(pin);
+        }
+    }
+    append_missing_pins(wasm, pins)
 }
 
 /// Pin a linked artifact to the stdlib it was built against, so the host

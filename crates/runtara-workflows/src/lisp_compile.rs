@@ -431,6 +431,8 @@ fn compile_as_component(
             build_dir: &build_dir,
             components_dir: &components_dir,
             agents: &component.agents,
+            workflow_agents: &component.workflow_agents,
+            extra_component_dirs: &options.agents_dirs,
             suspends_at: &component.suspends_at,
             child_workflows: &[],
         })
