@@ -24,38 +24,33 @@ scoped README files, examples.
   address and no dependency it does not need.
 - `crates/runtara-dsl` defines workflow schemas and static step metadata.
 - `crates/runtara-workflows` validates and compiles workflow graphs.
-- `crates/runtara-workflow-stdlib` provides guest-side workflow execution.
-- A workflow in Runtara Lisp can also be compiled to a plain wasm module by
-  the Runtara Lisp compiler, a repository of its own taken by path from the
-  sibling checkout `../runtara-compiler` (`docs/lisp-module.md`). It is
-  behind a switch (`RUNTARA_LISP_LOWERING=module`) and no production run
-  uses it. `runtara-workflows`' `lisp_module` declares the effects and
-  `lisp_forms` Runtara's forms; `crates/runtara-lisp-module` is the runtime
-  module; `runtara-component-host`'s `lisp_module` runs one and
-  `lisp_effects` answers its effects with the run's own services. An effect
-  there is answered by the workflow API's backend: do not give it a second
-  implementation of a checkpoint, a signal or the run's state.
-  Under the switch `compile_lisp_workflow`, and `compile_request` where
-  the server compiles (the request carries the lowering to a compiler with
-  no environment), make a component of the workflow's world, which the
-  ordinary executor runs
-  (`runtara-workflows`' `lisp_component`, linked with
-  `crates/runtara-lisp-component`, whose world is in `runtara-wit`), with
-  the agents it calls composed in. That runtime module answers the engine's own
-  effects through `runtara:api`, and every agent's call through the
-  agent's `invoke`, which the compiler hands it lowered asynchronously: the
-  calls of parallel bodies are started and waited on together, and a call
-  is asked to stop at its time limit. A workflow published as an agent is
-  never composed in: a call of it runs the published workflow as a child
-  run (`runtara:api/tasks`), and what is published is that workflow's own
-  artifact. A dry run is built this way too, with its mocks keyed by the
-  compiler's step ids. An effect it answers must
-  do what `lisp_effects` does for the bare module. A run compiled this way names its steps by the
-  compiler's ids: a view of a run takes them from the record its image
-  keeps of the artifact's own description
-  (`runtara-server`'s `api/services/lisp_module_steps.rs`), which is also
-  how the lowering of an artifact is told. Do not mirror the compiler's ids
-  from the source, and do not read the switch to tell how a run was compiled.
+- A workflow in Runtara Lisp is compiled by the Runtara Lisp compiler, a
+  repository of its own taken by path from the sibling checkout
+  `../runtara-compiler` (`docs/lisp-module.md`), into a component of the
+  workflow's world, which the ordinary executor runs. There is one way a
+  workflow becomes wasm, and no switch. `runtara-workflows`'
+  `lisp_declarations` declares the effects and `lisp_forms` Runtara's forms;
+  `lisp_component` compiles against `crates/runtara-lisp-component`, the
+  runtime module, whose world is in `runtara-wit`; `compile_lisp_workflow`,
+  and `compile_request` where the server compiles, compose the artifact with
+  the agents it calls. That runtime module answers the engine's own effects
+  through `runtara:api`, and every agent's call through the agent's
+  `invoke`, which the compiler hands it lowered asynchronously: the calls of
+  parallel bodies are started and waited on together, and a call is asked
+  to stop at its time limit. A workflow published as an agent is never
+  composed in: a call of it runs the published workflow as a child run
+  (`runtara:api/tasks`), and what is published is that workflow's own
+  artifact. A dry run is built the same way, with its mocks keyed by the
+  compiler's step ids. A run names its steps by the compiler's ids: a view
+  of a run takes them from the record its image keeps of the artifact's own
+  description (`runtara-server`'s `api/services/lisp_module_steps.rs`). Do
+  not mirror the compiler's ids from the source.
+- The bare module (`runtara-workflows`' `lisp_module`,
+  `crates/runtara-lisp-module`, `runtara-component-host`'s `lisp_module`
+  and `lisp_effects`) is a test harness: a host answers the module's
+  imports, with stand-ins for agents. Nothing that runs a workflow uses it.
+  An effect the component's runtime module answers must do what
+  `lisp_effects` does for the bare module.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.

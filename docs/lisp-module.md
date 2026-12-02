@@ -1,25 +1,26 @@
-# Workflows compiled to a module
+# How a workflow in Runtara Lisp runs
 
-A second way a workflow in Runtara Lisp becomes wasm, beside the one in use.
-It is built on the Runtara Lisp compiler, which lives in a repository of its
-own (`runtarahq/runtara-compiler`), and is behind a switch: nothing uses it
-unless asked. This page says what exists, how to try it, how to turn it on,
-and what does not work yet.
+A workflow is compiled by the Runtara Lisp compiler, which lives in a
+repository of its own (`runtarahq/runtara-compiler`), to a core module that
+calls one function for each effect. Linked with Runtara's runtime module and
+encoded as a component, it is the artifact a run has: composed with the
+agents it calls, the `runtara:api` component and the run shim. There is one
+way a workflow becomes wasm, and no switch.
 
-| | The way in use | Compiled to a module |
-|---|---|---|
-| What the compiler makes | A manifest that the stdlib interprets, in a component composed with the stdlib and the agents | A core module that calls one imported function for each effect |
-| Where the language lives | `runtarahq/runtara-compiler` | `runtarahq/runtara-compiler` |
-| Where an agent runs | Inside the workflow's artifact, in as many copies as its calls may overlap | As a component: inside the workflow's artifact, once. As a bare module: in a store of its own, called by the host |
-| What records a step | Guest code, through `runtara:api` | The module's plug: through `runtara:api` as a component, through two imports as a bare module |
+| | |
+|---|---|
+| What the compiler makes | A core module that calls one function for each effect |
+| Where the language lives | `runtarahq/runtara-compiler` |
+| Where an agent runs | Inside the workflow's artifact, once |
+| What records a step | The module's plug, through `runtara:api` |
 
-Figures for both are in `lisp-compiler-baseline.md`.
+The module is also made as a **bare module**, run by a host that answers its
+imports: that is a test harness (the AI agent's loop, tools, memory and time
+limits are tested there with stand-ins for the agents), and nothing that
+runs a workflow uses it. See "As a component" for the route a run takes.
 
-The module is made two ways. As a **bare module** it is run by a host that
-answers its imports: that is how every kind below is tested. As a
-**component** it is an artifact like any workflow's, run by the ordinary
-executor: that is the route a real run will take, and it is built in stages.
-See "As a component".
+Some sections below still compare with "the way in use": that was the
+manifest lowering, which is deleted. Read such a sentence as history.
 
 ## The parts
 
@@ -32,7 +33,7 @@ See "As a component".
 | Effects | `runtara_component_host::lisp_effects` | Answers each effect of the bare module with the services every run is served |
 | Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects and every agent's call answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
 | Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact with the agents it calls |
-| Where Runtara compiles | `runtara_workflows::compile_request` | `compile_lisp_workflow_direct`, and a request handed to a compiler elsewhere, make that artifact under the switch. See "Turning it on" |
+| Where Runtara compiles | `runtara_workflows::compile_request` | `compile_lisp_workflow_direct`, and a request handed to a compiler elsewhere, make that artifact. See "Where Runtara compiles" |
 
 ## Trying it
 
@@ -46,10 +47,8 @@ RUNTARA_AGENT_COMPONENTS_DIR=target/agent-components cargo test -p runtara-workf
 
 `runtara_workflows::lisp_compile::compile_lisp_workflow` (the CLI's and the
 REPL's entry) and `compile_request::compile_lisp_workflow_direct` (the
-server's) compile with the Runtara Lisp compiler when
-`RUNTARA_LISP_LOWERING=module`, or inside `LispLowering::Module.scope(..)`,
-and make a component: see "As a component" and "Turning it on". The tests of
-it are `lisp_component::` in the same test target.
+server's) make a component: see "As a component". The tests of it are
+`lisp_component::` in the same test target.
 
 A bare module is made by `lisp_module::compile_lisp_module`, or written as a
 build's `workflow.wasm` by `lisp_compile::compile_lisp_workflow_to_module`.
@@ -57,8 +56,8 @@ build's `workflow.wasm` by `lisp_compile::compile_lisp_workflow_to_module`.
 
 ## What a workflow is written in
 
-The language of `runtarahq/runtara-compiler`, for both ways: Runtara no
-longer has a copy of its own. What a call means to Runtara, its steps and
+The language of `runtarahq/runtara-compiler`: Runtara has no copy of its
+own. What a call means to Runtara, its steps and
 its header settings, is read in `runtara_dsl::lisp_steps`. A source saved
 before the change may need its spellings updated:
 
@@ -125,7 +124,7 @@ sandbox run it as they run any workflow, with its agents composed into it by
 `wac` as today. It was built in stages, and **all five are done**: a
 workflow's calls are made through its agents composed into the artifact,
 those of parallel bodies overlap, a call is cut short at its time limit, and
-the switch reaches where Runtara compiles.
+it is what Runtara compiles everywhere.
 
 ### How the artifact is made
 
@@ -377,7 +376,7 @@ soonest time it is to be woken at, once, and as many of its waits for other
 runs as there is room for. The host wakes the run for every wait the run
 registered, named or not.
 
-**Publishing.** `publish-agent` under the switch compiles the workflow as
+**Publishing.** `publish-agent` compiles the workflow as
 its own run's artifact (`compile_request::compile_lisp_published_agent_as_component`,
 and a publish request carries the lowering to a compiler elsewhere), with no
 step events, and stages that artifact with the agent's metadata where it
@@ -472,15 +471,14 @@ nothing here.
 `runtara_dsl::lisp_steps::dry_run::dry_run_prepare_named` gives a caller the
 effects under those ids (`StepNaming::Module`), from the compiler's own
 (`runtara_lisp::node_ids::step_ids`), so a call held inside a value is named
-too. The server names them by the switch (`config::dry_run_step_naming`),
-in the handler that lists a dry run's effects and where it runs one: both
-roles of a server are given the switch.
+too. The server names them so (`config::dry_run_step_naming`), in the
+handler that lists a dry run's effects and where it runs one.
 
 Tested: `a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids` in
 `lisp_component::` (a run answered with the plan's own mocks leaves nothing
 unmocked; value, function and error mocks; a child's step, a mapping form's
 items, a published workflow, a delay, a wait, an agent kept real),
-`runtara-environment`'s `dry_run_test` under the switch (15 tests, on the
+`runtara-environment`'s `dry_run_test` (15 tests, on the
 embedded runner), and `runtara-dsl`'s `dry_run` tests of the plan. Not run:
 a dry run through a server's API.
 
@@ -539,8 +537,7 @@ on Postgres, which drops by the same address through its `scope` column.
 
 ### What a component refuses
 
-A workflow with any of these does not compile under the switch, and says
-which:
+A workflow with any of these does not compile, and says which:
 
 | Kind | The message |
 |---|---|
@@ -584,31 +581,20 @@ with `AGENT_UNEXPECTED_SUSPEND`.
   stops the workflow's effects and ends the run with `HOST_ERROR`; the
   outcome that was being recorded is not kept.
 
-### Turning it on
+### Where Runtara compiles
 
-Set `RUNTARA_LISP_LOWERING=module` in the environment of the process that
-compiles: the server (its engine role), the CLI, a test. Nothing else is
-configured. It is off by default, and anything but `module` is the way in
-use. With it set:
-
-| What | How it follows the switch |
+| What | How |
 |---|---|
-| A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
-| The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
-| The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
-| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v8` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`, `v4` since a step says which step it is inside and an image keeps the module's effect sites, `v5` since an agent's calls overlap and are cut short, `v6` since an agent that suspends is called in an operation, `v7` since a workflow published as an agent is called as a child run and published as its run's artifact, `v8` since state is checked, a workflow that is not durable waits in its launch and a step's inside is dropped with its outcome: one made before is rebuilt, and an agent staged before is published again when the server starts). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
-| The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
-| Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
-| The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
+| A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which makes the artifact in the build directory (`<workflow>-v<n>-direct`) |
+| The compile sandbox, the placed compiler | They are sent a request (`CompileRequest`), and `compile` and `compile_verified` compile it |
+| The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent |
+| What identifies an image | `direct_lowering_tag()` is `abi=invoke-v5,lisp-lowering=module-v8`: the entry ABI and the epoch of what the compiler and the runtime module make. Raise the epoch when the runtime module's behaviour changes. The server keeps the tag on an image (`loweringMode`) and compares it before it serves one |
+| The artifact's metadata | `artifact-metadata.json`, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor, the checksum of the compiler's description. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
+| Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). An artifact's logic carries the compiler's description, which the host takes to mean none are shared |
+| The precompile worker, the embedded runner, `runtara-run` | The artifact is a workflow component. No stdlib is linked into its run |
 
-A compiler elsewhere must be of this build. One built before the request
-had a lowering ignores it and compiles the way in use, and the server would
-keep that artifact under the module lowering's tag: nothing checks which
-way a compiler elsewhere went. Rebuild `runtara-compile-sandboxed` and the
-compile guest with the server.
-
-Nothing stays the way in use under the switch: a workflow published as an
-agent and a dry-run build are compiled this way too.
+A compiler elsewhere must be of this build: rebuild
+`runtara-compile-sandboxed` and the compile guest with the server.
 
 ### How a run's steps are named
 
@@ -637,7 +623,7 @@ it is inside (`path`), and that is what each reader takes its steps from:
 | The failed step (`workers/execution_engine.rs`) | Found over the module's steps. A step that fails ends with its error, and so do the loop and the mapping form it is in; the failed step is the innermost |
 | The canvas (`runtara_dsl::lisp_steps::flow_projection`) | `FlowProjectionOptions::step_naming` (`stepNaming` in the browser's options) is `manifest` by default and `module` for such a run. Under `module` a node's `runtimeStepId` is the node's own id for a call, a mapping form and a loop, and absent for a conditional, a `try`, a `fail` and the output: the compiler names a step as the canvas names its node, so nothing is mirrored. `source_map::step_source_map_named` and `step_notes_named` follow it, and the MCP tools that show where a run's step is in the source ask the engine which naming the run has |
 | A retry from a step | The run's records are cleared by the keys its plug wrote, named from the image's record of the module's steps and effect sites, and the run is launched again. See "A retry from a step" |
-| A dry run | Built this way under the switch, and its mocks are keyed by these ids (`dry_run_prepare_named` with `StepNaming::Module`). See "A dry run" |
+| A dry run | Its mocks are keyed by these ids (`dry_run_prepare_named` with `StepNaming::Module`). See "A dry run" |
 
 Tested: `lisp_component::tests` in `runtara-workflows` (the canvas against
 the lowering, over the control-flow patterns, loops, waits, futures, a child
@@ -730,54 +716,6 @@ run: a retry through a server's API over a real database.
   `workflow.<id>/run`). The run's steps view names it as the views know it;
   the raw step events do not.
 
-### What was run under both lowerings
-
-Each suite below runs with `RUNTARA_LISP_LOWERING` unset and set to
-`module`, and passes both ways (2026-12-02, on a developer's machine).
-
-| Suite | Tests | What it shows under the switch |
-|---|---|---|
-| `runtara-workflows --test direct_wasm_execute` | 75, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
-| `runtara-workflows --lib` | 567 | A compile request, with no filesystem, makes the artifact, a dry-run build among them; the canvas names a module's steps as the lowering does |
-| `runtara-lisp-cli` (`differential_wasm`) | 5 | The REPL and a compiled workflow agree. Both are compiled this way under the switch, so it compares the route with itself |
-| `runtara-runner-executor --test executor_runner` | 12 | A workflow compiled this way runs in a real `runtara-run` placed on an executor |
-| `runtara-environment --test dry_run_test` | 15 | A workflow compiled this way runs on the embedded runner, and so does a dry-run build of one, answered by its mocks |
-| `runtara-server --lib` | 1290 | Nothing there compiles Lisp through the switch but the tag; its views of a run compiled to a module are tested over a module's steps, whatever the switch says |
-| `runtara-server --lib --features compiler-sandbox-tests` | 5 | The compiler as a WASI command in the sandbox makes the bytes a compile in this process makes, and fails as it does |
-
-Each was run again after the views of a run took their steps from its
-image. `dry_run_test` needs no database.
-
-After a published workflow became a child run and a dry run was built this
-way, these were run again: `direct_wasm_execute` both ways, `dry_run_test`
-both ways, and `runtara-workflows --lib` and `runtara-server --lib` with the
-switch unset. The other suites of the table were not.
-
-Where a test reads what only one lowering has, it says so and reads the
-other's: the checkpoint keys of recorded values (`runtara:v2:["journal"..`
-against the plug's `e/<site>`), the manifest's tables, the linked stdlib's
-digest in an artifact.
-
-What differed, beside step ids:
-
-- **A wait whose time is almost up.** The way in use waits out a timeout of
-  a millisecond inside the launch. Here the run suspends on the wait when
-  its time has not passed as it is asked, and goes on when it is launched
-  again: the same result, a launch later.
-- **`:on-timeout` as a key of the wait's map, or as a value.** It was
-  ignored, and the run failed with `WAIT_TIMEOUT`. Fixed: the form reads it
-  as the way in use does.
-- **Checkpoints.** Other keys, two a step, and a value is kept as the plug
-  writes it.
-- **A dry run**: its mocks are keyed by other ids, as above.
-- **A workflow published as an agent**: always a child run, as above.
-
-Not run, for want of a database or a server: the server's integration
-tests (`crates/runtara-server/tests`), `runtara-environment`'s tests of the
-embedded runner's `run()` over Postgres (which run no Lisp workflow), the
-placed compiler against a real executor, and any run through the server's
-API. No workflow compiled this way has been run by a server.
-
 ### The stages
 
 1. Done: no agent call.
@@ -786,7 +724,7 @@ API. No workflow compiled this way has been run by a server.
    component reports.
 4. Done: parallel bodies, first run in order (4a), then with their calls
    overlapping (4b). See "Calls that overlap, and a call cut short".
-5. Done: the switch reaches where Runtara compiles. See "Turning it on".
+5. Done: it is what Runtara compiles. See "Where Runtara compiles".
 
 ## What does not work yet
 
