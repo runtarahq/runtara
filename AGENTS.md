@@ -45,6 +45,12 @@ scoped README files, examples.
   of a run takes them from the record its image keeps of the artifact's own
   description (`runtara-server`'s `api/services/lisp_module_steps.rs`). Do
   not mirror the compiler's ids from the source.
+- A pure expression is evaluated in one place, a compiled module: the
+  engine compiles it with the plain runtime module and runs it under limits
+  (`runtara-component-host`'s `expression`; `POST
+  /api/runtime/expressions/evaluate`, a dry run's function mock). Nothing
+  interprets one, and the browser evaluates none: do not add an evaluator
+  of expressions, or a WASM binding that evaluates one.
 - The bare module (`runtara-workflows`' `lisp_module`,
   `crates/runtara-lisp-module`, `runtara-component-host`'s `lisp_module`
   and `lisp_effects`) is a test harness: a host answers the module's

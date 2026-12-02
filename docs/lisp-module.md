@@ -34,6 +34,7 @@ manifest lowering, which is deleted. Read such a sentence as history.
 | Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects and every agent's call answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
 | Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact with the agents it calls |
 | Where Runtara compiles | `runtara_workflows::compile_request` | `compile_lisp_workflow_direct`, and a request handed to a compiler elsewhere, make that artifact. See "Where Runtara compiles" |
+| Expressions | `runtara_component_host::expression` | Evaluates one pure expression by compiling it and running it with the plain runtime module (`runtara_rt_plain.wasm`, the compiler's `runtara-rt-plain`), under limits. See "An expression outside a run" |
 
 ## Trying it
 
@@ -68,6 +69,15 @@ before the change may need its spellings updated:
 | A wait's handlers | Keys of the wait's map | Options of the call: `(wf/wait-for-signal {..} {:id "x" :on-wait (fn [request] ..)})` |
 | A mapping form's options | Batch size, retries and more | `:id`, `:name`, `:parallelism`, `:timeout-ms` |
 | `runtara.core` | Known to the language | Required like any namespace: `[runtara.core :as wf]` |
+
+The language's revision of 2026-12-02 added what a source may now say: a
+`loop` with no effect in it is a pure expression, allowed wherever one is,
+and no step (Runtara's kernel reads it as `KExpr::Loop`, which the canvas,
+the summaries and the step rules pass over as they pass over a `let`); a
+`defn-` parameter that destructures; a function as the comparator of `sort`
+and `sort-by`; a computed key in a map literal; and `str/chars`. The
+reference an author is given (`lisp_steps::reference`) ends with the
+language's own, which describes them.
 
 ## What works
 
@@ -485,6 +495,43 @@ a dry run through a server's API.
 Not done: the plan lists the AI agent as one effect, its turn; its tool
 calls and memory calls are not listed, and no dry run of an AI agent has
 been tried.
+
+### An expression outside a run
+
+A pure expression is evaluated in one place, a compiled module; nothing
+interprets one, and the browser evaluates none.
+`runtara_component_host::expression::Evaluator` lowers the expression with
+the language's `lower_pure_expr`, compiles it with no effects declared
+(`runtara_compiler::pure::compile`) against the plain runtime module, the
+language's runtime with no plug and no imports (`runtara_rt_plain.wasm`,
+built and staged by `scripts/build-agent-components.sh`), and runs it in
+wasmtime with no imports, under a limit on its fuel and on its memory. A
+module is kept for the same expression asked again (256 of them, then the
+cache starts again). It reads:
+
+| | What a name reads |
+|---|---|
+| In a workflow | `data`, `variables`, `run`, and `bindings`: names bound from outside, which the expression reads as locals (`(let [name (:name bindings)] ..)` around it) |
+| In form mode | A free name is a field of the form (`data`), and `form` is the whole form: a schema field's `:visible-when` and `:required-when` |
+
+Its users:
+
+| | How |
+|---|---|
+| A dry run's function mock | `(fn [input] body)` is the body, compiled once with `input` bound from outside and run on each call (`dry_run::eval_fn_mock`) |
+| `POST /api/runtime/expressions/evaluate` | `Engine::evaluate_expression` (`expression_eval.rs`), `WorkflowRead`: `{source, data, variables, run, bindings}`, or `{source, form}`. 1,000,000,000 fuel (about a second), 64 MiB, a source of 64 KiB, 8 at once in an engine. An expression that does not parse, makes an effect, fails or runs past its limits answers 200 with `success: false`, its `error` and a `reason` (`parse`, `invalid`, `failed`, `limit`) |
+| The MCP tool `evaluate_expression` | That route |
+| The browser package's `evaluateLispExpressionJson` | Answers `success: false` and names the route |
+
+The evaluator finds the runtime module in
+`RUNTARA_DIRECT_WASM_COMPONENTS_DIR`, else `RUNTARA_AGENT_COMPONENTS_DIR`;
+an engine with neither answers 503. `eval_repl` is apart from this: it
+compiles a whole workflow around its source and runs it on the runner.
+
+The step rules fold a constant (E147, W074, W077, a literal state value)
+with the language's folder (`runtara_lisp_analysis::fold_constant`): a
+literal, or an operator on folded values that gives a scalar; a vector, set
+or map written out of such values is read as one too.
 
 ### State, and a workflow that is not durable
 
