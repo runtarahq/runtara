@@ -9,7 +9,7 @@ work yet.
 | | The way in use | Compiled to a module |
 |---|---|---|
 | What the compiler makes | A manifest that the stdlib interprets, in a component composed with the stdlib and the agents | A core module that calls one imported function for each effect |
-| Where the language lives | `runtara-dsl` | `runtarahq/runtara-compiler` |
+| Where the language lives | `runtarahq/runtara-compiler` | `runtarahq/runtara-compiler` |
 | Where an agent runs | Inside the workflow's artifact | In a store of its own, called by the host |
 | What records a step | Guest code, through `runtara:api` | The module's plug, through two imports |
 
@@ -20,7 +20,7 @@ Figures for both are in `lisp-compiler-baseline.md`.
 | Part | Where | What it does |
 |---|---|---|
 | Runtime module | `crates/runtara-lisp-module` | The language's runtime, the durable plug over the run's checkpoints, and step events. Built for `wasm32-unknown-unknown`, staged as `runtara_lisp_module.wasm` |
-| Effect declarations | `runtara_workflows::lisp_module` | Tells the compiler what a workflow may call: every capability of every agent in the catalog, and the engine's own effects under `runtara.core` |
+| Effect declarations | `runtara_workflows::lisp_declarations` | Tells the compiler what a workflow may call: every capability of every agent in the catalog, and the engine's own effects under `runtara.core` |
 | Forms | `runtara_workflows::lisp_forms` | What a call means when it is more than one call of an effect: retries, a child workflow run in place, a wait's handlers |
 | Module host | `runtara_component_host::lisp_module` | Instantiates the module and satisfies its imports |
 | Effects | `runtara_component_host::lisp_effects` | Answers each effect with the services every run is served |
@@ -42,16 +42,18 @@ and `execute_lisp_module` run one.
 
 ## What a workflow is written in
 
-The language of `runtarahq/runtara-compiler`, which has moved on from the
-copy in `runtara-dsl`. A source written for one does not always compile with
-the other:
+The language of `runtarahq/runtara-compiler`, for both ways: Runtara no
+longer has a copy of its own. What a call means to Runtara, its steps and
+its header settings, is read in `runtara_dsl::lisp_steps`. A source saved
+before the change may need its spellings updated:
 
-| | `runtara-dsl` | Compiled to a module |
+| | Before | Now |
 |---|---|---|
 | Catching an error | `(wf/try (fn [] ..) (fn [err] ..))` | `(try (fn [] ..) (fn [err] ..))` |
 | Raising one | `(wf/fail {..})` | `(fail {..})`, a function |
-| A call's options | Checked by the parser | `:id` and `:name` name the step; the rest reach the effect as written |
-| The header | Every key is the language's | `:name`, `:description`, `:inputs`, `:outputs` and `:variables` are; the rest are Runtara's settings, and are not read yet |
+| A wait's handlers | Keys of the wait's map | Options of the call: `(wf/wait-for-signal {..} {:id "x" :on-wait (fn [request] ..)})` |
+| A mapping form's options | Batch size, retries and more | `:id`, `:name`, `:parallelism`, `:timeout-ms` |
+| `runtara.core` | Known to the language | Required like any namespace: `[runtara.core :as wf]` |
 
 ## What works
 
@@ -98,8 +100,6 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
   the rate-limit budget, the label settings and the time limits.
 - **Every run is durable**, and writes two checkpoints a step.
 - **Step events lack a step's inputs**, and its duration.
-- **A dry run, the REPL, validation, the canvas and visual edits** still use
-  the language in `runtara-dsl`.
 - **A retry's attempts are not audited** (`record-retry-attempt`), and the
   rate-limit wait budget is not kept.
 - **The dependency on the compiler is a path** to a sibling checkout
