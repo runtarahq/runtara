@@ -45,7 +45,11 @@ scoped README files, examples.
   effects through `runtara:api`, and every agent's call through the
   agent's `invoke`, which the compiler hands it lowered asynchronously: the
   calls of parallel bodies are started and waited on together, and a call
-  is asked to stop at its time limit. An effect it answers must
+  is asked to stop at its time limit. A workflow published as an agent is
+  never composed in: a call of it runs the published workflow as a child
+  run (`runtara:api/tasks`), and what is published is that workflow's own
+  artifact. A dry run is built this way too, with its mocks keyed by the
+  compiler's step ids. An effect it answers must
   do what `lisp_effects` does for the bare module. A run compiled this way names its steps by the
   compiler's ids: a view of a run takes them from the record its image
   keeps of the artifact's own description
