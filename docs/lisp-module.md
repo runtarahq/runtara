@@ -112,11 +112,12 @@ component gives it: the model's agent reads its provider from there.
   holds a guest and nothing else, and here an agent is called by the host:
   whatever runs the module must be able to load agents. This needs a
   decision before anything is built.
-- **The AI agent** lacks these. The first two do not compile; the rest
-  differ from the way in use:
-  - `:durable false` and `:breakpoint true`;
+- **The AI agent** does not compile with either of these:
+  - `:durable false` or `:breakpoint true`;
   - on a tool that is a child workflow, `:child-version` other than
-    `:latest`, `:timeout-ms`, `:max-retries` and `:retry-delay-ms`;
+    `:latest`, `:timeout-ms`, `:max-retries` or `:retry-delay-ms`.
+
+  And it differs from the way in use in these:
   - a tool's `:fixed-inputs` are merged over the model's arguments key by
     key, not into the maps under a key;
   - a tool that is a wait ends at its `:timeout-ms`, and the model is
@@ -126,8 +127,11 @@ component gives it: the model's agent reads its provider from there.
   - a tool call's step is the tool's own (`Agent`, `WaitForSignal`), told
     apart by its loop indices, not an `AiAgentToolCall` numbered in its id;
     memory has no events of its own beside its calls' steps;
-  - a model's answer has been tried against no real provider: the tests
-    stand in for the `ai-tools`, memory and `mcp` agents.
+  - every turn's record holds the conversation so far, so a long
+    conversation is kept once for each of its turns;
+  - it has been tried against no real provider. One test calls the
+    `ai-tools` agent itself, with a stand-in where the host sends its
+    requests; the others stand in for that agent, the memory and `mcp`.
 - **A wait's response schema** reaches the host as written, not converted,
   and a response is not checked against it. `:on-wait` and `:on-timeout`
   are options of the call, beside `:id`, and not keys of the wait's map as

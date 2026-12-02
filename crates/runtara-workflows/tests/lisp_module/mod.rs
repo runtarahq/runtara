@@ -70,6 +70,38 @@ struct Asked {
     timeout: Duration,
 }
 
+/// A model provider, where the host sends an agent's requests: it answers
+/// with what a test gave it, in order, and keeps what it was sent.
+#[derive(Default)]
+struct Provider {
+    answers: Mutex<std::collections::VecDeque<Value>>,
+    requests: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl runtara_component_host::outbound_http::OutboundHttpHost for Provider {
+    async fn request(
+        &self,
+        _context: &runtara_component_host::outbound_http::OutboundContext,
+        request: runtara_component_host::outbound_http::RequestOptions,
+    ) -> Result<
+        runtara_component_host::outbound_http::Response,
+        runtara_component_host::outbound_http::OutboundError,
+    > {
+        let sent = request.body.as_deref().unwrap_or(b"null");
+        self.requests
+            .lock()
+            .unwrap()
+            .push(serde_json::from_slice(sent).expect("a request's body is JSON"));
+        let answer = self.answers.lock().unwrap().pop_front();
+        Ok(runtara_component_host::outbound_http::Response {
+            status: if answer.is_some() { 200 } else { 500 },
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: answer.unwrap_or(Value::Null).to_string().into_bytes(),
+        })
+    }
+}
+
 /// The host's connection service, as a test has it: every connection is of
 /// the integration its id names, and one named `absent` does not exist.
 struct Connections;
@@ -80,9 +112,14 @@ impl runtara_component_host::ConnectionResolverHost for Connections {
         if connection_id == "absent" {
             return Err("there is no such connection".to_string());
         }
+        // `<integration>:<name>` is a connection of that integration.
+        let integration = match connection_id.split_once(':') {
+            Some((integration, _)) => integration.to_string(),
+            None => format!("kind-of-{connection_id}"),
+        };
         Ok(json!({
             "connectionId": connection_id,
-            "integrationId": format!("kind-of-{connection_id}"),
+            "integrationId": integration,
         })
         .to_string()
         .into_bytes())
@@ -109,6 +146,8 @@ struct Scripted {
     asked: Mutex<Vec<Asked>>,
     /// The conversations the memory keeps, by id.
     conversations: Mutex<HashMap<String, Vec<Value>>>,
+    /// Whether the model's own agent is called, and not its stand-in.
+    real_model: std::sync::atomic::AtomicBool,
 }
 
 fn said(role: &str, text: &str) -> Value {
@@ -204,6 +243,9 @@ impl Scripted {
     /// The answer of a stand-in to `call`, when it is a call of one.
     fn answer(&self, call: &AgentCall<'_>) -> Option<Result<Value, String>> {
         let input = &call.input;
+        if call.agent == "ai-tools" && self.real_model.load(Ordering::SeqCst) {
+            return None;
+        }
         let answer = match (call.agent, call.capability) {
             ("ai-tools", "chat-turn") => self.turn(input),
             // The oldest messages over the limit become one.
@@ -369,6 +411,7 @@ impl InstanceWaitHost for OtherRuns {
 
 struct Harness {
     other_runs: Arc<OtherRuns>,
+    provider: Arc<Provider>,
     runtime: tokio::runtime::Runtime,
     executor: WorkflowExecutor,
     agents: Arc<Counting>,
@@ -405,12 +448,17 @@ impl Harness {
         executor
             .set_connection_resolver(Arc::new(Connections))
             .expect("the connection service is set once");
+        let provider = Arc::new(Provider::default());
+        executor
+            .set_outbound_http(provider.clone())
+            .expect("the outbound service is set once");
         let other_runs = Arc::new(OtherRuns::default());
         executor
             .set_instance_wait_host(other_runs.clone())
             .expect("the wait host is set once");
         Self {
             other_runs,
+            provider,
             executor,
             catalog: dispatcher.catalog(),
             agents: Arc::new(Counting {
@@ -1672,4 +1720,82 @@ fn what_the_ai_agent_cannot_do_is_refused_when_it_is_compiled() {
             "{agent}\n{refusal}"
         );
     }
+}
+
+#[test]
+fn the_model_s_own_agent_keeps_the_conversation_the_loop_carries_between_turns() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:connection (:llm data) :model "model-a" :system "Use the tools." :user "echo seven"
+            :output-schema {:answer {:type :string :required true}}
+            :tools {:echo {:tool-type :agent :agent-id "testkit" :capability-id "return-input"
+                           :description "Say a value back"}}}"#,
+    ));
+    // The `ai-tools` agent itself is called, and a provider stands in where
+    // it sends its requests: one that asks for a tool, then answers.
+    let model = &harness.agents.scripted;
+    model.real_model.store(true, Ordering::SeqCst);
+    let message = |message: Value| {
+        json!({
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+    };
+    *harness.provider.answers.lock().unwrap() = [
+        message(
+            json!({"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "echo", "arguments": "{\"value\":7}"},
+            }]}),
+        ),
+        message(json!({"role": "assistant", "content": "{\"answer\":\"seven\"}"})),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"llm": "openai_api_key:test"}));
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(
+        output,
+        json!({
+            "response": {"answer": "seven"},
+            "iterations": 2,
+            "toolCalls": [{"tool_name": "echo", "arguments": {"value": 7}}],
+        })
+    );
+
+    let requests = harness.provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    // The first request offers the tool and says what the agent was told.
+    assert_eq!(requests[0]["model"], "model-a");
+    assert_eq!(requests[0]["tools"][0]["function"]["name"], "echo");
+    assert_eq!(
+        requests[0]["tools"][0]["function"]["description"],
+        "Say a value back"
+    );
+    let roles = |request: &Value| -> Vec<String> {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["role"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(roles(&requests[0]), ["system", "user"]);
+    // The second carries the conversation the loop was given back: the
+    // model's call of the tool, and what the tool answered.
+    assert_eq!(
+        roles(&requests[1])[..4],
+        ["system", "user", "assistant", "tool"],
+        "{}",
+        requests[1]
+    );
+    let conversation = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(conversation[2]["tool_calls"][0]["id"], "call_1");
+    assert_eq!(conversation[3]["tool_call_id"], "call_1");
+    assert_eq!(conversation[3]["content"], "7");
+
+    // A relaunch sends the provider nothing.
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(harness.provider.requests.lock().unwrap().len(), 2);
 }
