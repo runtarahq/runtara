@@ -517,6 +517,8 @@ struct CheckpointingRuntimeHost {
     next_input_response: Mutex<Option<Value>>,
     /// What each managed input was registered with, in order.
     input_descriptors: Mutex<Vec<Vec<u8>>>,
+    /// The operations and waits released, in order.
+    released: Mutex<Vec<String>>,
     /// A lifecycle signal that becomes visible on the next explicit poll. Retry
     /// parks use this after a due wake, before issuing their next attempt.
     pending_signal: std::sync::atomic::AtomicBool,
@@ -542,6 +544,7 @@ impl CheckpointingRuntimeHost {
             pinned_clock_ms: Mutex::new(None),
             next_input_response: Mutex::new(None),
             input_descriptors: Mutex::new(Vec::new()),
+            released: Mutex::new(Vec::new()),
             pending_signal: std::sync::atomic::AtomicBool::new(false),
             debug_mode: std::sync::atomic::AtomicBool::new(false),
             operation_continuations: Mutex::new(HashMap::new()),
@@ -658,6 +661,7 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
         Ok(())
     }
     async fn operation_release(&self, op_hash: String) -> Result<(), String> {
+        self.released.lock().unwrap().push(op_hash.clone());
         self.operation_continuations
             .lock()
             .unwrap()

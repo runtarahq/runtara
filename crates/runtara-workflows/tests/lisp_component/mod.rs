@@ -1159,6 +1159,9 @@ fn a_wait_for_other_runs_suspends_until_they_have_ended() {
         json!({"resolution": "satisfied", "finished": 2})
     );
     assert_eq!(harness.service.sent(), 1);
+    // The settled wait was released, once: the host keeps nothing of it,
+    // and the relaunch, which replayed its result, asked for it no more.
+    assert_eq!(*host.released.lock().unwrap(), first.instance_waits);
 }
 
 #[test]
@@ -3005,10 +3008,10 @@ fn a_child_run_past_the_call_s_time_limit_is_cancelled() {
     // It fails as the form's timeout, as the way in use fails it.
     let (error, _) = failed(harness.launch(&under, &host, naps));
     assert_eq!(error.code, "SPLIT_TIMEOUT");
-    assert_eq!(
-        *harness.children.cancelled.lock().unwrap(),
-        ["child-1", "child-2"]
-    );
+    // The form's children are not cancelled by the call: those still
+    // running are cancelled when the run ends, by the host, and one that
+    // ends in the meantime has completed.
+    assert_eq!(*harness.children.cancelled.lock().unwrap(), ["child-1"]);
 }
 
 /// The children of parallel bodies are all started before the run suspends

@@ -140,6 +140,9 @@ mod module {
         /// The operations to release once the outcome of the call each was
         /// entered for is recorded: the call's place, and the operation.
         static RELEASES: RefCell<Vec<(u32, Vec<u32>, String)>> = const { RefCell::new(Vec::new()) };
+        /// The waits for other runs to release once the outcome of the call
+        /// each was made by is recorded: the call's place, and the wait's key.
+        static WAIT_RELEASES: RefCell<Vec<(u32, Vec<u32>, String)>> = const { RefCell::new(Vec::new()) };
         /// A pause or a cancel was acted on: the run is to stop at its next
         /// call.
         static STOPPING: Cell<bool> = const { Cell::new(false) };
@@ -490,6 +493,22 @@ mod module {
             for operation in released {
                 if let Err(refused) = operations::release(&operation) {
                     fault("an operation could not be released", &refused);
+                }
+            }
+            // A wait for other runs that has settled is recorded: the host
+            // need keep it no longer, as the way in use drops a wait once
+            // its result is checkpointed.
+            let settled: Vec<String> = WAIT_RELEASES.with(|waits| {
+                let mut waits = waits.borrow_mut();
+                let (done, kept) = std::mem::take(&mut *waits)
+                    .into_iter()
+                    .partition(|(id, path, _)| *id == site.id && path.as_slice() == site.path);
+                *waits = kept;
+                done.into_iter().map(|(_, _, key)| key).collect()
+            });
+            for key in settled {
+                if let Err(refused) = waits::release(&key) {
+                    fault("a settled wait could not be released", &refused);
                 }
             }
             after
@@ -1359,6 +1378,8 @@ mod module {
                 None => Err(host_failure("a wait for runs has no id", wait)),
             };
         }
+        // Settled: released once this result is recorded.
+        WAIT_RELEASES.with(|waits| waits.borrow_mut().push((call.site, call.path.clone(), key)));
         Ok(wait)
     }
 
@@ -2474,10 +2495,23 @@ mod module {
             tasks::outcome(&task, 0)
                 .map_err(|refused| child_unavailable(call, "could not be read", &refused))
         };
+        // Given up at its own limit, the call cancels its child. Given up at
+        // the limit of a form around it, it leaves the child be: the form
+        // has failed, and the children still running are cancelled when the
+        // run ends, as the way in use leaves a Split's. One that ends in
+        // the meantime has completed.
+        let give_up = || -> Result<(), Stop> {
+            if under_deadline {
+                waits::release(&key)
+                    .map_err(|refused| child_unavailable(call, "could not be released", &refused))
+            } else {
+                release()
+            }
+        };
         let mut outcome = read()?;
         if outcome.is_none() {
             if due.is_some_and(|due| clock().is_ok_and(|now| now >= due)) {
-                release()?;
+                give_up()?;
                 return Err(timed_out());
             }
             let request = json!({"instanceIds": [task], "mode": "all", "deadlineMs": due});
@@ -2500,7 +2534,7 @@ mod module {
             outcome = read()?;
         }
         let Some(outcome) = outcome else {
-            release()?;
+            give_up()?;
             return Err(timed_out());
         };
         release()?;
