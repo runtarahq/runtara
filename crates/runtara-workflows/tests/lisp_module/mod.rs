@@ -7,7 +7,12 @@
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
 //! include Runtara's runtime module.
 use super::*;
+use runtara_component_host::InstanceWaitHost;
 use runtara_component_host::dispatcher::AgentEnded;
+use runtara_component_host::instance_wait_host::{
+    InstanceWaitAuthority, InstanceWaitError, InstanceWaitMode, InstanceWaitOutcome,
+    InstanceWaitPoll, InstanceWaitRequest, InstanceWaitResolution, InstanceWaitStatus,
+};
 use runtara_component_host::lisp_effects::{AgentCall, AgentCalls};
 use runtara_component_host::lisp_module::is_lisp_module;
 use runtara_component_host::{
@@ -73,7 +78,83 @@ impl AgentCalls for Counting {
     }
 }
 
+/// The runs a workflow waits on, as a test says they ended: a wait is open
+/// until every run it names has, or any of them under `:mode :any`.
+#[derive(Default)]
+struct OtherRuns {
+    ended: Mutex<Vec<InstanceWaitOutcome>>,
+    waits: Mutex<HashMap<String, InstanceWaitRequest>>,
+}
+
+impl OtherRuns {
+    fn end(&self, instance_id: &str, output: Value) {
+        self.ended.lock().unwrap().push(InstanceWaitOutcome {
+            instance_id: instance_id.to_string(),
+            status: InstanceWaitStatus::Completed,
+            finished_at_ms: Some(1),
+            output: Some(output.to_string().into_bytes()),
+            output_bytes: None,
+            output_omitted: false,
+            error: None,
+            error_omitted: false,
+        });
+    }
+
+    fn read(&self, request: &InstanceWaitRequest) -> InstanceWaitPoll {
+        let ended = self.ended.lock().unwrap();
+        let finished: Vec<InstanceWaitOutcome> = ended
+            .iter()
+            .filter(|run| request.instance_ids.contains(&run.instance_id))
+            .cloned()
+            .collect();
+        let remaining: Vec<String> = request
+            .instance_ids
+            .iter()
+            .filter(|id| !finished.iter().any(|run| &run.instance_id == *id))
+            .cloned()
+            .collect();
+        let settled = match request.mode {
+            InstanceWaitMode::All => remaining.is_empty(),
+            InstanceWaitMode::Any => !finished.is_empty(),
+        };
+        InstanceWaitPoll {
+            mode: request.mode,
+            resolution: settled.then_some(InstanceWaitResolution::Satisfied),
+            finished,
+            remaining,
+            deadline_ms: request.deadline_ms,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl InstanceWaitHost for OtherRuns {
+    async fn register(
+        &self,
+        _authority: &InstanceWaitAuthority,
+        wait_id: &str,
+        request: InstanceWaitRequest,
+    ) -> Result<InstanceWaitPoll, InstanceWaitError> {
+        let poll = self.read(&request);
+        self.waits
+            .lock()
+            .unwrap()
+            .insert(wait_id.to_string(), request);
+        Ok(poll)
+    }
+
+    async fn poll(
+        &self,
+        _authority: &InstanceWaitAuthority,
+        wait_id: &str,
+    ) -> Result<InstanceWaitPoll, InstanceWaitError> {
+        let request = self.waits.lock().unwrap().get(wait_id).cloned();
+        Ok(self.read(&request.expect("a wait is registered before it is polled")))
+    }
+}
+
 struct Harness {
+    other_runs: Arc<OtherRuns>,
     runtime: tokio::runtime::Runtime,
     executor: WorkflowExecutor,
     agents: Arc<Counting>,
@@ -107,7 +188,12 @@ impl Harness {
                 ),
             ))
             .expect("the run state host is set once");
+        let other_runs = Arc::new(OtherRuns::default());
+        executor
+            .set_instance_wait_host(other_runs.clone())
+            .expect("the wait host is set once");
         Self {
+            other_runs,
             executor,
             catalog: dispatcher.catalog(),
             agents: Arc::new(Counting {
@@ -132,27 +218,35 @@ impl Harness {
         host: Arc<CheckpointingRuntimeHost>,
         input: Value,
     ) -> InvokeExit {
+        self.run(module, host, input).exit
+    }
+
+    /// One launch, with what the executor reports beside how it ended.
+    fn run(
+        &self,
+        module: &[u8],
+        host: Arc<CheckpointingRuntimeHost>,
+        input: Value,
+    ) -> runtara_component_host::InvokeRunResult {
         let prepared = self
             .executor
             .prepare_lisp_module(module)
             .expect("the module prepares");
-        self.runtime
-            .block_on(self.executor.execute_lisp_module(
-                &prepared,
-                self.agents.clone(),
-                WorkflowRunSpec {
-                    trusted_instance: Some("lisp-module-run".into()),
-                    trusted_tenant: Some("lisp-module".into()),
-                    env: HashMap::new(),
-                    stderr: None,
-                    timeout: Duration::from_secs(30),
-                    cancel: None,
-                    limits: Default::default(),
-                    runtime: Some(host),
-                },
-                input.to_string().into_bytes(),
-            ))
-            .exit
+        self.runtime.block_on(self.executor.execute_lisp_module(
+            &prepared,
+            self.agents.clone(),
+            WorkflowRunSpec {
+                trusted_instance: Some("lisp-module-run".into()),
+                trusted_tenant: Some("lisp-module".into()),
+                env: HashMap::new(),
+                stderr: None,
+                timeout: Duration::from_secs(30),
+                cancel: None,
+                limits: Default::default(),
+                runtime: Some(host),
+            },
+            input.to_string().into_bytes(),
+        ))
     }
 }
 
@@ -638,6 +732,45 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
     assert_eq!(
         completed(harness.launch(&module, host, input(json!({})))),
         json!({"decision": "nobody"})
+    );
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_wait_for_other_runs_suspends_until_they_have_ended() {
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.fanin (:require [runtara.core :as wf] [testkit :as tk]))
+(def config {:name "fan in"})
+(defn run [data]
+  (let [before (tk/return-input {:value 1})
+        ended (wf/wait-for-instances (:runs data) {:id "others"})]
+    {:resolution (:resolution ended)
+     :finished (count (:finished ended))}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let runs = input(json!({"runs": ["run-a", "run-b"]}));
+    // A wait for runs is reported apart from the run's other wakes: it is
+    // what wakes the run when one of them ends.
+    let first = harness.run(&module, host.clone(), runs.clone());
+    assert!(matches!(&first.exit, InvokeExit::Suspended(wakes) if wakes.is_empty()));
+    assert_eq!(first.instance_waits.len(), 1, "{:?}", first.instance_waits);
+    // One of the two has ended: the wait is for both.
+    harness.other_runs.end("run-a", json!({"ok": true}));
+    assert!(matches!(
+        harness.launch(&module, host.clone(), runs.clone()),
+        InvokeExit::Suspended(_)
+    ));
+    harness.other_runs.end("run-b", json!({"ok": true}));
+    assert_eq!(
+        completed(harness.launch(&module, host.clone(), runs.clone())),
+        json!({"resolution": "satisfied", "finished": 2})
+    );
+    // What the wait gave is kept: a relaunch does not ask again, and the
+    // call before it is not made again.
+    assert_eq!(
+        completed(harness.launch(&module, host, runs)),
+        json!({"resolution": "satisfied", "finished": 2})
     );
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
 }

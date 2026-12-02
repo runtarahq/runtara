@@ -73,6 +73,7 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
 | Loops and mapping forms | Compiled code; each pass has its own place in the run's record |
 | Futures and `pmap` | The calls are started ahead of their turn and overlap |
 | A wait for a signal | `runtara.core/wait-for-signal`: a managed input; the run suspends on it. `:on-wait (fn [request] ..)` and `:on-timeout (fn [] ..)` are a form: someone is told once the request is made, and the timeout's value is the wait's when nobody answered |
+| A wait for other runs | `runtara.core/wait-for-instances`: the run suspends until the runs it names have ended, or any of them under `:mode :any`. The wait is reported beside the run's other wakes |
 | A child workflow | A form: the child's body in place, with the call's input as its input |
 | A pause | Seen where the run records an outcome; the run suspends until it is resumed |
 
@@ -91,7 +92,6 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
   and a response is not checked against it. `:on-wait` and `:on-timeout`
   are options of the call, beside `:id`, and not keys of the wait's map as
   in `runtara-dsl`.
-- **A wait for other runs** is answered and has no test.
 - **A child workflow** is only run in place. Its inputs are not checked
   against its `:inputs`, its errors are not wrapped as a child's, its
   version is not chosen, and it shares the parent's state.
