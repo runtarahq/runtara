@@ -189,6 +189,14 @@ echo "==> runtara-lisp-module"
 cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-module
 cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_module.wasm" "$out_dir/runtara_lisp_module.wasm"
 
+# The runtime module of a workflow that compiler compiles into a component of
+# the workflow's world (runtara_workflows::lisp_component): the same runtime,
+# with the run's services reached through runtara:api and the workflow's
+# entry. Built apart from the one above: one build of both would be one module.
+echo "==> runtara-lisp-component"
+cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-component
+cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_component.wasm" "$out_dir/runtara_lisp_component.wasm"
+
 # Test fixture for the workflow API entry (runtara-component-host's
 # workflow_api_entry tests). Built here so CI has it before the component
 # tests; never staged as an agent.

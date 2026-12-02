@@ -1,0 +1,20 @@
+[package]
+name = "runtara-lisp-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Runtara's runtime module for compiled Runtara Lisp that becomes a component: the language runtime, the durable plug over runtara:api, the engine's own effects and the workflow entry"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+runtara-lisp-rt = { workspace = true }
+runtara-plug-durable = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { workspace = true }

@@ -48,6 +48,8 @@ TOOLS = [
     # Runtara's runtime module, which the Runtara Lisp compiler links into
     # every workflow it compiles to a core module.
     "runtara_lisp_module.wasm",
+    # And the one it links into a workflow that becomes a component.
+    "runtara_lisp_component.wasm",
 ]
 
 

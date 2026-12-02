@@ -252,6 +252,15 @@ pub mod api {
     pub const WIT: &str = include_str!("../wit-p3/api/runtara-api.wit");
 }
 
+/// The world of a workflow's logic when the Runtara Lisp compiler compiled
+/// it: what `runtara-lisp-component` is bound against and the compiler
+/// encodes the linked module against.
+pub mod lisp_logic {
+    pub const PACKAGE: &str = "runtara:lisp-logic@1.0.0";
+    pub const WORLD: &str = "logic";
+    pub const WIT: &str = include_str!("../wit-p3/lisp/runtara-lisp-logic.wit");
+}
+
 /// The resolved WASI inputs the workflow compiler imports (managed by
 /// `wit-deps` under `wit/deps`).
 pub mod wasi {

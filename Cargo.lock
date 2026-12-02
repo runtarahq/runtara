@@ -5964,6 +5964,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-lisp-component"
+version = "12.0.0"
+dependencies = [
+ "runtara-lisp-rt",
+ "runtara-plug-durable",
+ "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
 name = "runtara-lisp-forms"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,20 @@
+// The world of the runtime module that a workflow compiled by the Runtara Lisp
+// compiler is linked with when it becomes a component
+// (`runtara-lisp-component`): what the logic of such a workflow imports and
+// exports. It is the world of a workflow's logic in the way in use, less the
+// stdlib: the run's services from `runtara:api`, and the workflow's entry.
+// The compiler composes the `runtara:api` component in front of it and the
+// run shim behind it, as it does for any workflow.
+//
+// A stage of the route in `docs/lisp-module.md`: no agent is imported yet.
+package runtara:lisp-logic@1.0.0;
+
+world logic {
+    import runtara:api/run@1.0.0;
+    import runtara:api/time@1.0.0;
+    import runtara:api/checkpoints@1.0.0;
+    import runtara:api/events@1.0.0;
+    import runtara:api/state@1.0.0;
+    import wasi:random/random@0.2.3;
+    export runtara:agent-workflow-agent/capabilities@1.0.0;
+}

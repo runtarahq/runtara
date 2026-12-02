@@ -52,6 +52,8 @@ members = [
     # Runtara's runtime module for a workflow compiled by the Runtara Lisp
     # compiler (wasm32-unknown-unknown)
     "crates/runtara-lisp-module",
+    # The same for a workflow that becomes a component of the workflow's world
+    "crates/runtara-lisp-component",
     "crates/runtara-api-component",
     "crates/runtara-component-host",
     # An out-of-tree workflow runner delegating to the embedded one (M3.1).
