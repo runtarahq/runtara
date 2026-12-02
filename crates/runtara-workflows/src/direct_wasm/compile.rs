@@ -996,8 +996,11 @@ pub fn direct_lowering_tag() -> String {
         // `v7`: a workflow published as an agent is called as a child run,
         // and published as its own run's artifact; a dry run is built this
         // way, with its mocks keyed by the module's steps.
+        // `v8`: the runtime module checks and keeps state as the way in use
+        // does, waits in the launch for a workflow that is not durable, and
+        // records each step's inside where the store drops it.
         lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v7", lowering.tag())
+            format!("{tag},lisp-lowering={}-v8", lowering.tag())
         }
     }
 }

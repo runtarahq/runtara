@@ -212,8 +212,8 @@ module, with the run's services reached through `runtara:api`.
 | A failure, `try` | Compiled code; a failure that is not caught is the run's error |
 | A log line | `runtara:api/events`: a `workflow_log` event |
 | The clock and random values | `runtara:api/time` and `wasi:random`, recorded |
-| The run's state | `runtara:api/state`, written once |
-| Checkpoints | `runtara:api/checkpoints`: a relaunch over the same checkpoints replays what was recorded |
+| The run's state | `runtara:api/state`, written once, each value checked against the field the header declares and kept in canonical form. See "State, and a workflow that is not durable" |
+| Checkpoints | `runtara:api/checkpoints`: a relaunch over the same checkpoints replays what was recorded. What was recorded inside a step goes when the step's outcome is recorded. See "What a run keeps of a step that is done" |
 | Step events | `step_debug_start` and `step_debug_end`, on every run of a workflow compiled under `track_events`, and on none of one compiled without it: see "Step events" below |
 | An agent call | The agent's component, composed into the artifact. Its result is recorded, so a relaunch does not call it again. Its error is the step's, with `agentId`, `capabilityId` and `stepId`, and `try` catches it |
 | `:connection` | The agent is given the connection's id, and under `_connection` what `runtara:api/connections` says of it, with no parameter of it. A connection the run does not have fails the call with `CONNECTION_NOT_RESOLVED` |
@@ -411,13 +411,18 @@ What differs from the way in use, and what is not done:
   `control/start` starts a child of the caller, which the caller may cancel.
   Run as a child run it starts a child of its own.
   `e2e/test_workflow_agent_parity.sh` checks the first in its last step.
-- **`:parallelism` does not bound how many children run at once.** A body
-  that suspends does not stop the bodies after it, so every item's child is
-  started in the first launch. The tenant's share of runs bounds them, and a
-  start refused for want of room is made again.
-- **A deadline around the call ends it as the call's own limit does**, with
-  `AGENT_TIMEOUT`. The way in use fails a mapping form past its `:timeout-ms`
-  with `SPLIT_TIMEOUT`.
+- **`:parallelism` bounds how many children run at once.** A child still
+  running holds its place: the run suspends at the end of a group of that
+  many items with a body waiting, and the items after it are begun when
+  none of the group waits (the compiler's doing, for any body that
+  suspends). A group is taken whole: the next begins when all of it is done.
+- **A deadline around the call**: a call given up because the `:timeout-ms`
+  of a mapping form or a loop around it passed fails as that form's timeout,
+  `SPLIT_TIMEOUT` or `WHILE_TIMEOUT`, as the way in use fails the form. An
+  agent's call under such a deadline fails the same way. The module carries
+  which steps have a limit (`deadlines`), and the form is taken to be the
+  nearest such step around the call. A form whose bodies make no call when
+  its time passes (they only wait) is not failed by it.
 - **A bare module** has no child runs: there a published workflow's call is
   an agent's call, which the host would have to answer.
 - **The staged file is a workflow's artifact, not an agent's component.** A
@@ -464,6 +469,55 @@ a dry run through a server's API.
 Not done: the plan lists the AI agent as one effect, its turn; its tool
 calls and memory calls are not listed, and no dry run of an AI agent has
 been tried.
+
+### State, and a workflow that is not durable
+
+The runtime module is told of the header what the language does not read
+(`lisp_component`'s `Header`, carried as `state`, `durable`):
+
+| | How |
+|---|---|
+| A value written to the state | Checked against the field `:state` declares for it, by the code the way in use checks it with (`runtara_dsl::state::check_value_parts`): its type, its `enum`, its format. Kept in canonical form: a date-time in UTC with milliseconds. A value that does not fit, and a field that is not declared, fail the step with `STATE_INVALID_VALUE` |
+| A child workflow's state | Its own, for each run of the child, checked against the child's `:state`, and not published. It is kept with the run (`lisp/state/<step>/<pass>/<n>`, one record a write, since a checkpoint is written once), so a relaunch has it |
+| `:durable false` | A delay, a retry's among them, is waited out in the launch through the host (`runtara:api/time`'s `sleep`), which is what reports the run `waiting_in_process`; nothing of it is kept and the run does not suspend. The workflow's state is local and is not published |
+| A wait's name | A wait written as one map is named by the map's `:name`, as the way in use reads it: it is the request's `step_name`, which is what a conversation says it waits for |
+
+Tested: `a_state_value_is_checked_against_its_field_and_kept_in_canonical_form`,
+`a_child_s_state_and_a_state_that_is_not_durable_are_local`,
+`a_retry_s_delay_is_waited_out_in_the_launch_when_the_workflow_is_not_durable`
+and `a_wait_says_what_it_waits_for`.
+
+Not done: a workflow that is not durable still writes its steps'
+checkpoints, and a pause or a cancel is not looked for while it waits in
+the launch. The check costs the runtime module its size: with
+`runtara-dsl` linked in it is about 2.3 MB, from 1.3 MB.
+
+### What a run keeps of a step that is done
+
+The host keeps each record of the plug's, and each of the runtime module's
+own, under the plug's key followed by where the record is among the
+workflow's steps: `e/3/0/1@m:1/2.0/e3.0.1` is the effect at site 3 inside
+step 2 on pass 0, inside step 1. A step's outcome ends in `=`
+(`g/1@m:1=`). The store reads that address as it reads the scope of a
+canonical key (`runtara_core`'s `checkpoint_scope`): recording a step's
+outcome drops, in the same write, everything recorded inside the step on
+that pass, which no replay reads again. So a mapping form leaves one record
+however many items it had, as a Split's result does the way in use, and a
+run keeps a record for each step it has finished at the root.
+
+Kept all the same, with no address: the record of each write of the
+published state (`e/<site>/<path>` of a `set-state`) and of each wait
+(`lisp/wait/..`). A retry from a step finds by them the write and the wait
+to clear.
+
+A retry from a step still names records by the plug's keys: the address is
+no part of the pass (`RetryRecordTarget::pass_of`). What it clears of a
+step that was done is the step's outcome and those kept records; the rest
+went with the outcome.
+
+Tested: `a_step_that_is_done_keeps_its_outcome_and_nothing_recorded_inside_it`,
+`checkpoint_scope`'s test of the address, and the two retry tests. Not run
+on Postgres, which drops by the same address through its `scope` column.
 
 ### What a component refuses
 
@@ -524,7 +578,7 @@ use. With it set:
 | A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
 | The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
 | The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
-| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v7` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`, `v4` since a step says which step it is inside and an image keeps the module's effect sites, `v5` since an agent's calls overlap and are cut short, `v6` since an agent that suspends is called in an operation, `v7` since a workflow published as an agent is called as a child run and published as its run's artifact: one made before is rebuilt, and an agent staged before is published again when the server starts). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
+| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v8` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`, `v4` since a step says which step it is inside and an image keeps the module's effect sites, `v5` since an agent's calls overlap and are cut short, `v6` since an agent that suspends is called in an operation, `v7` since a workflow published as an agent is called as a child run and published as its run's artifact, `v8` since state is checked, a workflow that is not durable waits in its launch and a step's inside is dropped with its outcome: one made before is rebuilt, and an agent staged before is published again when the server starts). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
 | The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
 | The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
@@ -751,12 +805,15 @@ API. No workflow compiled this way has been run by a server.
   in `runtara-dsl`.
 - **A child workflow** is only run in place. Its inputs are not checked
   against its `:inputs`, its errors are not wrapped as a child's, its
-  version is not chosen, and it shares the parent's state.
+  version is not chosen. As a bare module it shares the parent's state; as a
+  component its state is its own.
 - **An agent that suspends** fails its step as a bare module. As a
   component it works: see "An agent that suspends".
-- **Runtara's header settings are not read**: `:durable`, the state schema,
-  the rate-limit budget, the label settings and the time limits.
-- **Every run is durable**, and writes two checkpoints a step.
+- **Of Runtara's header settings, `:durable` and `:state` are read** as a
+  component (see "State, and a workflow that is not durable"). The
+  rate-limit budget, the label settings and the time limits are not.
+- **A workflow that is not durable still records its steps**: only its
+  delays and its state differ.
 - **Step events lack a step's inputs.** Its duration is taken from the
   times of its two events.
 - **A retry's attempts are not audited** (`record-retry-attempt`), and the

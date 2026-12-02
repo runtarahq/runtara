@@ -2096,7 +2096,7 @@ mod tests {
             "e/0/0/1@m:1/2.0/e0.0.1",
             "lisp/delay/1/0/0@m:1/2.0/delay1.0.0",
             "g/3/7@m:1/3.7=",
-            "lisp/state/2.0/w3@m:1/2.0/state3",
+            "lisp/state/2/0/3@m:1/2.0/state3",
         ] {
             let address = scope(inside).expect("a module's record has an address");
             assert!(closed.covers(&address), "{inside}");

@@ -147,7 +147,7 @@ pub fn first_retried_step(parents: &[Option<u32>], from: usize) -> usize {
 ///
 /// The keys are those `runtara-lisp-component` writes: the durable plug's
 /// `g/<step>` and `e/<site>`, the runtime module's own `lisp/delay/<site>`,
-/// `lisp/wait/<site>` and `lisp/deadline/<site>`, and the canonical keys it gives the state service,
+/// `lisp/wait/<site>`, `lisp/deadline/<site>` and `lisp/state/<step>`, and the canonical keys it gives the state service,
 /// the input service and the wait service (its `state_key` and `wait_key`).
 /// A site in no step is not cleared: nothing says where in the program it is.
 pub fn retried_records(
@@ -164,6 +164,12 @@ pub fn retried_records(
             ..Default::default()
         })
         .collect();
+    // The state of a child workflow run in place, which is kept by the step
+    // that runs the child: run again, the child begins with none.
+    records.extend((first..step_ids.len()).map(|step| RetriedRecords {
+        checkpoint_prefix: format!("lisp/state/{step}"),
+        ..Default::default()
+    }));
     for (site, (effect, step)) in sites.iter().enumerate() {
         let Some(step_id) = step
             .map(|step| step as usize)

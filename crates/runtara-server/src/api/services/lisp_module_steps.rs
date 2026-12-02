@@ -510,6 +510,9 @@ mod tests {
                     .record_targets
                     .iter()
                     .map(|target| target.checkpoint_prefix.clone())
+                    // A child's state is cleared by each step too
+                    // (`lisp/state/<step>`), beside what is listed here.
+                    .filter(|prefix| !prefix.starts_with("lisp/state/"))
                     .collect(),
             )
         };

@@ -868,7 +868,9 @@ mod module {
         /// child's is recorded inside the step that runs the child, and goes
         /// when that step's outcome is recorded.
         fn write_key(&self, key: &str, n: usize) -> String {
-            let mut write = format!("{key}/w{n}");
+            // `lisp/state/<step>/<pass>/<n>`: a retry from a step clears a
+            // child's state by the step that runs the child.
+            let mut write = format!("{key}/{n}");
             if let Some((step, passes)) = &self.child {
                 write.push_str(&address(Some(*step), passes, &format!("state{n}")));
             }
@@ -891,7 +893,7 @@ mod module {
                 return StateOf {
                     child: Some((id, passes.to_vec())),
                     fields: settings(|settings| settings.state[child].clone()),
-                    local: Some(format!("lisp/state/{}", segment(id, passes))),
+                    local: Some(format!("lisp/state/{}", segment(id, passes)).replace('.', "/")),
                 };
             }
             group = step.parent;
