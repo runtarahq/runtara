@@ -501,7 +501,7 @@ grep "Background work started" "${ENGINE_LOG}" | tail -1 | grep -q "trigger work
     || { print_error "the engine did not start its own work"; exit 1; }
 grep "Background work started" "${API_LOG}" | tail -1 | grep -Eq 'engine=( |$)' \
     || { print_error "the API started work that is the engine's"; exit 1; }
-grep "Background work started" "${API_LOG}" | tail -1 | grep -q "member control events" \
+grep "Background work started" "${API_LOG}" | tail -1 | grep -q "watch on the engine" \
     || { print_error "the API did not start its own work"; exit 1; }
 if healthy "${ENGINE_PUBLIC_PORT}"; then
     print_error "the engine serves the public API"; exit 1
