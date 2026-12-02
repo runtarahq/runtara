@@ -281,6 +281,12 @@ use. With it set:
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
 | The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
 
+A compiler elsewhere must be of this build. One built before the request
+had a lowering ignores it and compiles the way in use, and the server would
+keep that artifact under the module lowering's tag: nothing checks which
+way a compiler elsewhere went. Rebuild `runtara-compile-sandboxed` and the
+compile guest with the server.
+
 What stays the way in use, whatever the switch says:
 
 - **A workflow published as an agent** is compiled the way in use
