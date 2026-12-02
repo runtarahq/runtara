@@ -46,7 +46,12 @@ scoped README files, examples.
   effects through `runtara:api`, and every agent's call through the
   agent's `invoke`, which the compiler hands it; an effect it answers must
   do what `lisp_effects` does for the bare module, which is how calls that
-  overlap are still tested.
+  overlap are still tested. A run compiled this way names its steps by the
+  compiler's ids: a view of a run takes them from the record its image
+  keeps of the artifact's own description
+  (`runtara-server`'s `api/services/lisp_module_steps.rs`), which is also
+  how the lowering of an artifact is told. Do not mirror the compiler's ids
+  from the source, and do not read the switch to tell how a run was compiled.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.

@@ -228,7 +228,7 @@ lowering cannot yet`:
 
 Through `compile_request` a refusal is an error of the kind `Unsupported`.
 A dry run keys its mocks by the steps of the way in use, which this route
-does not have (see "Steps are named otherwise").
+does not have (see "How a run's steps are named").
 
 An agent that suspends works in neither way: one that does so without saying it does fails its step with
 `AGENT_SUSPENSION_NOT_SUPPORTED`.
@@ -276,7 +276,7 @@ use. With it set:
 | A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
 | The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
 | The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
-| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v1` under the switch, and is what it was without it. The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
+| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v2` under the switch, and is what it was without it (`v2` since an image keeps its module's steps: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
 | The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
 | The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
@@ -294,35 +294,78 @@ What stays the way in use, whatever the switch says:
   call one: it is refused when it is compiled.
 - **A dry run**: its build is refused under the switch.
 
-### Steps are named otherwise
+### How a run's steps are named
 
-The largest thing between the switch and a production run. A run reports
-its steps by the ids the Runtara Lisp compiler gives them
-(`runtara_lisp::node_ids`), and the server names steps as the way in use
-does, from a mirror of that lowering (`api/services/spaces.rs`
-`ordered_workflow_steps`, the canvas in `runtara_dsl::lisp_steps`). They
-agree for a step with an `:id` of its own and for a call bound to a name in
-a `let`. They differ for the rest:
+A run compiled this way reports its steps by the ids the Runtara Lisp
+compiler gives them (`runtara_lisp::node_ids`), and the server's views of
+such a run name them the same. They are not the ids of the way in use:
 
-| Source | The way in use, and the server | Compiled to a module |
+| Source | The way in use | Compiled to a module |
 |---|---|---|
-| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | `Call:2`, `Call:3`; a conditional is no step |
+| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | `Call:2`, `Call:3`; a conditional, a `try` and a `fail` are no steps |
 | `(wf/set-state {:x 1})` after them | `set_state_5` | `Call:4` |
 | A loop with a `:name` and no `:id` | an id counted with the others | `While:2` |
 | `(wf/wait-for-signal {:id "approval" ..})` bound to `answer` | `approval` | `answer`: `:id` is an option of the call, not a key of the map |
+| A child workflow's step `page`, in the call `first` | not listed | `first/page` |
+| The AI agent `assistant` | `assistant`, `assistant_tool_<name>_<n>` | `assistant`, `assistant.turn`, `assistant.tool.<name>`, `assistant.memory_load` .. |
 
-So for a run compiled this way, the readers of step ids see less than
-there is. None was changed: each needs the server's mirror to take its
-steps from the compiler, which the compiler's plan has as the step after
-this one.
+Nothing mirrors the compiler. The compiler's description names every step
+of the module, in order, with its kind, its name and the steps whose passes
+it is inside (`path`), and that is what each reader takes its steps from:
 
-| Reader | What it does with such a run |
+| What | How |
 |---|---|
-| A run's steps (`api/handlers/step_summaries.rs`) | Lists the steps of the mirror, and shows `not_run` for one the run reported under another id. A step the mirror does not know is left out |
-| The failed step, and a retry from a step (`workers/execution_engine.rs`) | Finds the failed step only where the ids agree. A retry clears checkpoints by the keys of the way in use (`runtara:v2:..`), which this run does not write: it is not supported |
-| The canvas (`runtara_dsl::lisp_steps::flow_projection`) | Names its nodes by the same mirror, so a run's steps meet its nodes only where the ids agree. Not looked at in a console |
-| A dry run's mocks, keyed by step | Refused when compiled |
-| Step events of a run that is not debugged | The way in use compiles them in under `track_events`. Here `track_events` changes nothing: a run reports its steps when it is launched debugged |
+| Which lowering compiled an artifact | Read from the artifact. When the engine registers an image it looks for the compiler's description in the artifact's bytes (`runtara_component_host::workflow_manifest::lisp_description`) and keeps the steps with the image, under `workflow.lispModule` (`api/services/lisp_module_steps.rs`). An image with that record was compiled to a module; one without it was compiled the way in use. It is per image, so a version compiled once each way has two, and each run is read by its own. Neither the switch nor the tag the image was asked for (`loweringMode`) is read for this: a compiler elsewhere that ignored the request leaves no description, and its artifact is read as what it is |
+| A run's steps (`api/handlers/step_summaries.rs`) | Asks the engine for the steps of the run's image (`Engine::lisp_module_steps`), and lists those where it would list the mirror's: every step, in the module's order, `not_run` for one the run did not reach. A loop is `While`, a mapping form `Split`, a child workflow `EmbedWorkflow`, as the views know them |
+| A step in a loop | A step is reported once a pass, in the pass's scope: `scope_id` is `sc_<step>_<index>` for each entry of the step's path, outermost first, where `<step>` is the loop, the mapping form or the step around parallel bodies that counts the entry (`run` for futures at the root), and `parent_scope_id` is the scope around it. The store pairs a start with its end by step and scope, and the server matches a scope to a step's loops, as for the way in use; a step's passes are counted in `iterationStats` |
+| The failed step (`workers/execution_engine.rs`) | Found over the module's steps. A step that fails ends with its error, and so do the loop and the mapping form it is in; the failed step is the innermost |
+| The canvas (`runtara_dsl::lisp_steps::flow_projection`) | `FlowProjectionOptions::step_naming` (`stepNaming` in the browser's options) is `manifest` by default and `module` for such a run. Under `module` a node's `runtimeStepId` is the node's own id for a call, a mapping form and a loop, and absent for a conditional, a `try`, a `fail` and the output: the compiler names a step as the canvas names its node, so nothing is mirrored. `source_map::step_source_map_named` and `step_notes_named` follow it, and the MCP tools that show where a run's step is in the source ask the engine which naming the run has |
+| A retry from a step | Refused for such a run, before anything of it is changed, with `invalid_step` (422) and the reason. See below |
+| A dry run | Not built this way: its build is refused under the switch (see "What a component refuses"). `dry_run_prepare` names effects by the steps of the way in use, which is what a dry run is compiled with wherever it runs |
+
+Tested: `lisp_component::tests` in `runtara-workflows` (the canvas against
+the lowering, over the control-flow patterns, loops, waits, futures, a child
+workflow and this repository's example workflows), four tests of
+`lisp_component::` in `direct_wasm_execute` (a real run's step events
+against the steps its artifact names, their scopes, a failed step, a child's
+steps and the AI agent's), and the server's tests of its views over the
+steps of the same workflow (`lisp_module_steps`, `step_summaries`,
+`execution_engine`).
+
+What is still missing:
+
+- **A retry from a step.** A retry clears what the run recorded of the
+  step and of everything after it, by the keys of the way in use
+  (`runtara:v2:..`, matched in `runtara_core`'s `checkpoint_scope`). A
+  module's plug records an effect under `e/<site>/<path>` and a step under
+  `g/<group>/<path>`, a state write under the state service's own key, and
+  what a delay or a wait keeps under `lisp/<what>/<site>/<path>`. Clearing
+  those needs the image to keep each step's group and sites, a delete by
+  those keys in the store beside the one by scope, and a rule for what is
+  after a step: the plug replays the program from its start, so it is every
+  record of a later group, and of an enclosing loop's later passes. None of
+  it is built, so the retry is refused: left as it was it would clear
+  nothing and replay the run to the same failure.
+- **Steps of a run that is not debugged.** The way in use compiles step
+  events in under `track_events`. Here `track_events` changes nothing: the
+  runtime module is built once, and reports steps when the run is launched
+  debugged. Such a run's steps all show `not_run`, but for its log lines.
+- **A step's inputs.** The plug is told a group began before the call in
+  it is made, so a start event has no inputs. A step's duration is there:
+  the store takes it from the times of its two events.
+- **A step's connection.** `:connection` is an option of the call, which
+  the description does not carry: a step is listed with no connection.
+- **A call inside a literal** (`{:id (wf/random-uuid)}`) is a step with no
+  node on the canvas: the construct ids do not reach inside a literal. The
+  run lists it; the canvas does not draw it.
+- **The console.** It has to learn that a run was compiled this way to ask
+  the canvas for `stepNaming: module`, and no field of the API says so yet.
+  Adding one changes the API's shape, and is not decided.
+- **Scope events.** `scope_enter` and `scope_exit` are not emitted; a
+  scope's id carries what they would say.
+- **A step's kind in its events** is the compiler's (`Loop`, `Each`,
+  `workflow.<id>/run`). The run's steps view names it as the views know it;
+  the raw step events do not.
 
 ### What was run under both lowerings
 
@@ -331,13 +374,16 @@ Each suite below runs with `RUNTARA_LISP_LOWERING` unset and set to
 
 | Suite | Tests | What it shows under the switch |
 |---|---|---|
-| `runtara-workflows --test direct_wasm_execute` | 58, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
-| `runtara-workflows --lib` | 548 | A compile request, with no filesystem, makes the artifact; a dry-run request is refused |
+| `runtara-workflows --test direct_wasm_execute` | 62, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
+| `runtara-workflows --lib` | 551 | A compile request, with no filesystem, makes the artifact; a dry-run request is refused; the canvas names a module's steps as the lowering does |
 | `runtara-lisp-cli` (`differential_wasm`) | 5 | The REPL and a compiled workflow agree. Both are compiled this way under the switch, so it compares the route with itself |
 | `runtara-runner-executor --test executor_runner` | 12 | A workflow compiled this way runs in a real `runtara-run` placed on an executor |
 | `runtara-environment --test dry_run_test` | 15 | A workflow compiled this way runs on the embedded runner; dry-run builds are checked to be refused, and then tested the way in use |
-| `runtara-server --lib` | 1282 | Nothing there compiles Lisp through the switch but the tag |
+| `runtara-server --lib` | 1289 | Nothing there compiles Lisp through the switch but the tag; its views of a run compiled to a module are tested over a module's steps, whatever the switch says |
 | `runtara-server --lib --features compiler-sandbox-tests` | 5 | The compiler as a WASI command in the sandbox makes the bytes a compile in this process makes, and fails as it does |
+
+Each was run again after the views of a run took their steps from its
+image, but `dry_run_test`, which needs a database and was not.
 
 Where a test reads what only one lowering has, it says so and reads the
 other's: the checkpoint keys of recorded values (`runtara:v2:["journal"..`
@@ -392,8 +438,8 @@ API. No workflow compiled this way has been run by a server.
 ## What does not work yet
 
 - **No production run goes this way**, and no server has run one. See "As
-  a component" for how far the route has got, and "Steps are named
-  otherwise" for what a server's views of a run would lack.
+  a component" for how far the route has got, and "How a run's steps are
+  named" for what a server's views of such a run still lack.
 - **As a bare module, a run in a process of its own (`runtara-run`)
   cannot.** That process holds a guest and nothing else, and a bare
   module's agents are called by the host. The component route is the answer
@@ -430,7 +476,8 @@ API. No workflow compiled this way has been run by a server.
 - **Runtara's header settings are not read**: `:durable`, the state schema,
   the rate-limit budget, the label settings and the time limits.
 - **Every run is durable**, and writes two checkpoints a step.
-- **Step events lack a step's inputs**, and its duration.
+- **Step events lack a step's inputs.** Its duration is taken from the
+  times of its two events.
 - **A retry's attempts are not audited** (`record-retry-attempt`), and the
   rate-limit wait budget is not kept.
 - **The dependency on the compiler is a path** to a sibling checkout
