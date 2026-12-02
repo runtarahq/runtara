@@ -918,6 +918,40 @@ fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
 }
 
 #[test]
+fn a_wait_s_timeout_value_may_be_written_as_the_way_in_use_reads_it() {
+    // As a value, and as a key of the wait's map: both spellings the way in
+    // use takes beside `(fn [] ..)` as an option.
+    let executor = executor();
+    for wait in [
+        r#"(wf/wait-for-signal {:timeout-ms 1 :on-timeout {:decision "auto" :order (:order data)}})"#,
+        r#"(wf/wait-for-signal {:timeout-ms 1} {:on-timeout {:decision "auto" :order (:order data)}})"#,
+        r#"(wf/wait-for-signal {:timeout-ms 1} {:on-timeout (fn [] {:decision "auto" :order (:order data)})})"#,
+    ] {
+        let built = build(&format!(
+            "(ns demo.on-timeout (:require [runtara.core :as wf]))\n\
+             (def config {{:name \"On timeout\"}})\n\
+             (defn run [data] (let [answer {wait}] {{:answer answer}}))"
+        ));
+        // Where the wait's millisecond has not passed when it is asked, the
+        // run suspends on it, and is launched again once it has.
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        let input = json!({"order": "SO-1"});
+        let exit = match launch(&executor, &built, host.clone(), input.clone()) {
+            InvokeExit::Suspended(_) => {
+                *host.clock_offset_ms.lock().unwrap() = 1_000;
+                launch(&executor, &built, host, input)
+            }
+            ended => ended,
+        };
+        assert_eq!(
+            completed(exit),
+            json!({"answer": {"decision": "auto", "order": "SO-1"}}),
+            "{wait}"
+        );
+    }
+}
+
+#[test]
 fn a_wait_for_other_runs_suspends_until_they_have_ended() {
     let harness = Harness::new();
     let built = harness.build(
@@ -1252,5 +1286,287 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         suspending,
         "compilation failed: a workflow compiled to a component by the module lowering cannot \
          yet call an agent that suspends (`testkit/return-input`)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Where Runtara compiles: `compile_request`
+// ---------------------------------------------------------------------------
+
+/// A parent and the child it runs, as a server hands them to a compile.
+fn request_input() -> runtara_workflows::compile_request::LispCompilationInput {
+    use runtara_workflows::compile_request::{LispCompilationInput, RequestLispChild};
+    let catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&shared_components_dir())
+        .expect("the staged agents' metadata reads");
+    LispCompilationInput {
+        tenant_id: "lisp-component".into(),
+        workflow_id: "parent".into(),
+        version: 3,
+        lisp_source: r#"(ns demo.parent (:require [workflow.pricing :as pricing] [testkit :as tk]))
+(def config {:name "parent" :variables {:rate {:type :integer :value 2}}})
+(defn run [data ctx]
+  (let [priced (pricing/run {:n (:n data)} {:id "price"})
+        echo (tk/return-input {:value (:rate (:variables ctx))})]
+    {:doubled (:doubled priced) :asked (:asked priced) :rate echo}))"#
+            .into(),
+        track_events: true,
+        child_workflows: vec![RequestLispChild {
+            step_id: "price".into(),
+            workflow_id: "pricing".into(),
+            version_requested: "latest".into(),
+            version_resolved: 4,
+            lisp_source: r#"(ns workflow.pricing (:require [http :as http]))
+(def config {:name "pricing"})
+(defn run [data]
+  (let [page (http/http-request {:url (str "https://service.test/price/" (:n data))})]
+    {:doubled (* 2 (:n data)) :asked (:asked (:body page))}))"#
+                .into(),
+        }],
+        agent_catalog: Some(Arc::new(catalog)),
+        agent_slug: None,
+        dry_run: None,
+    }
+}
+
+fn request_options(output: &Path) -> runtara_workflows::DirectWorkflowCompileOptions {
+    runtara_workflows::DirectWorkflowCompileOptions {
+        output_dir: output.to_path_buf(),
+        components_dir: shared_components_dir(),
+        extra_component_dirs: Vec::new(),
+        source_checksum: Some("the-source".into()),
+        stdlib: None,
+    }
+}
+
+fn metadata_of(compiled: &NativeCompilationResult) -> Value {
+    serde_json::from_slice(
+        &fs::read(
+            compiled
+                .build_dir
+                .join(runtara_workflows::direct_wasm::DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME),
+        )
+        .expect("the build has its metadata"),
+    )
+    .expect("the metadata is JSON")
+}
+
+#[test]
+fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
+    use runtara_workflows::compile_request::compile_lisp_workflow_direct;
+    let temp = tempfile::tempdir().expect("tempdir");
+    let compiled = LispLowering::Module
+        .scope(|| compile_lisp_workflow_direct(request_input(), request_options(temp.path())))
+        .expect("compiles under the module lowering");
+
+    // The build is where the way in use puts its own, with what the server
+    // reads of it.
+    assert_eq!(compiled.build_dir, temp.path().join("parent-v3-direct"));
+    assert_eq!(
+        compiled.binary_path,
+        compiled.build_dir.join("workflow.wasm")
+    );
+    assert_eq!(compiled.default_variables, json!({"rate": 2}));
+    let [child] = compiled.child_dependencies.as_slice() else {
+        panic!("{:?}", compiled.child_dependencies);
+    };
+    assert_eq!(child.step_id, "price");
+    assert_eq!(child.child_workflow_id, "pricing");
+    assert_eq!(child.child_version_requested, "latest");
+    assert_eq!(child.child_version_resolved, 4);
+
+    let metadata = metadata_of(&compiled);
+    assert_eq!(metadata["workflowId"], "parent");
+    assert_eq!(metadata["workflowVersion"], 3);
+    assert_eq!(metadata["sourceChecksum"], "the-source");
+    assert_eq!(metadata["entryAbi"], "invoke");
+    assert_eq!(
+        metadata["composedWasm"]["sha256"],
+        json!(compiled.binary_checksum)
+    );
+    assert!(metadata["memoryFloorBytes"].as_u64().unwrap() > 0);
+    // The agents of the parent and of the child compiled into it.
+    let mut agents: Vec<&str> = metadata["agentComponents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|agent| agent["agentId"].as_str().unwrap())
+        .collect();
+    agents.sort_unstable();
+    assert_eq!(agents, ["http", "testkit"]);
+    assert_eq!(metadata["childWorkflows"][0]["workflowId"], "pricing");
+    assert_eq!(metadata["childWorkflows"][0]["versionResolved"], 4);
+    // No manifest and no support report: the description stands there.
+    assert!(compiled.build_dir.join("description.json").exists());
+    assert!(!compiled.build_dir.join("manifest.json").exists());
+
+    // The host reads of the artifact what it reads of any: its entry, and
+    // that no step shares a child's checkpoints.
+    let wasm = fs::read(&compiled.binary_path).unwrap();
+    assert!(runtara_component_host::lifecycle::require_workflow_entry(&wasm).is_ok());
+    assert_eq!(
+        runtara_component_host::workflow_manifest::shared_child_steps(&wasm),
+        Some(Default::default())
+    );
+
+    // And the ordinary executor runs it.
+    let harness = Harness::new();
+    let built = Built {
+        _temp: temp,
+        compiled,
+    };
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"data": {"n": 4}, "variables": {"rate": 7}});
+    let output = completed(harness.launch(&built, &host, input.clone()));
+    assert_eq!(
+        output,
+        json!({"doubled": 8, "asked": "https://service.test/price/4", "rate": 7})
+    );
+    assert_eq!(harness.service.sent(), 1);
+    assert_eq!(completed(harness.launch(&built, &host, input)), output);
+    assert_eq!(harness.service.sent(), 0);
+
+    // The way in use, asked for the same, makes another artifact.
+    let other = tempfile::tempdir().expect("tempdir");
+    let manifest = LispLowering::Manifest
+        .scope(|| compile_lisp_workflow_direct(request_input(), request_options(other.path())))
+        .expect("compiles the way in use");
+    assert_ne!(manifest.binary_checksum, built.compiled.binary_checksum);
+    assert!(manifest.build_dir.join("manifest.json").exists());
+}
+
+#[test]
+fn a_compile_request_carries_the_lowering_to_a_compiler_elsewhere() {
+    use runtara_workflows::compile_request::{
+        CompileRequest, apply, compile, compile_lisp_workflow_direct, request_lisp,
+    };
+    let here = tempfile::tempdir().expect("tempdir");
+    let options = request_options(here.path());
+
+    // A request made the way in use says nothing of a lowering: it is what
+    // it was before there was another.
+    let (plain, _) = LispLowering::Manifest
+        .scope(|| request_lisp(&request_input(), &options))
+        .expect("a request");
+    assert_eq!(plain.lisp_lowering, None);
+    assert!(
+        !serde_json::to_string(&plain)
+            .unwrap()
+            .contains("lisp_lowering")
+    );
+
+    // One made under the switch carries it, and the runtime module with the
+    // other components the compile may read.
+    let (request, by_digest) = LispLowering::Module
+        .scope(|| request_lisp(&request_input(), &options))
+        .expect("a request");
+    assert_eq!(request.lisp_lowering, Some(LispLowering::Module));
+    assert!(
+        request
+            .components
+            .contains_key(runtara_workflows::lisp_component::RUNTIME_MODULE_FILE)
+    );
+    let wire: CompileRequest =
+        serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+    assert_eq!(wire.lisp_lowering, Some(LispLowering::Module));
+
+    // The compiler elsewhere has no switch of its own: it is this thread
+    // with the way in use asked for, and no filesystem but what it fetches.
+    let fetched = Arc::new(Mutex::new(Vec::new()));
+    let seen = fetched.clone();
+    let paths = by_digest.clone();
+    let (outcome, wasm) = LispLowering::Manifest
+        .scope(|| {
+            compile(wire, move |digest| {
+                let path = paths
+                    .get(digest)
+                    .ok_or_else(|| std::io::Error::other(digest.to_owned()))?;
+                seen.lock()
+                    .unwrap()
+                    .push(path.file_name().unwrap().to_string_lossy().into_owned());
+                fs::read(path)
+            })
+        })
+        .unwrap_or_else(|failure| panic!("{failure:?}"));
+    // It read the runtime module, and no stdlib.
+    let fetched = fetched.lock().unwrap().clone();
+    assert!(
+        fetched.contains(&runtara_workflows::lisp_component::RUNTIME_MODULE_FILE.to_string()),
+        "{fetched:?}"
+    );
+    assert!(
+        !fetched.iter().any(|file| file.contains("workflow_stdlib")),
+        "{fetched:?}"
+    );
+    assert!(
+        outcome.files.contains_key(
+            runtara_workflows::direct_wasm::DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME
+        ),
+        "{:?}",
+        outcome.files.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(outcome.child_dependencies.len(), 1);
+    assert_eq!(outcome.default_variables, json!({"rate": 2}));
+
+    // What it made is what a compile in this process makes, and the host
+    // writes it as it writes any build.
+    let native_dir = tempfile::tempdir().expect("tempdir");
+    let native = LispLowering::Module
+        .scope(|| compile_lisp_workflow_direct(request_input(), request_options(native_dir.path())))
+        .expect("compiles in this process");
+    assert_eq!(outcome.binary_checksum, native.binary_checksum);
+    let applied = apply(outcome, &wasm, "parent", 3, &options).expect("the build is written");
+    assert_eq!(applied.binary_checksum, native.binary_checksum);
+    assert_eq!(metadata_of(&applied), metadata_of(&native));
+    assert_eq!(applied.trusted_pins, native.trusted_pins);
+
+    let harness = Harness::new();
+    let built = Built {
+        _temp: here,
+        compiled: applied,
+    };
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(
+            &built,
+            &host,
+            json!({"data": {"n": 5}, "variables": {"rate": 2}})
+        )),
+        json!({"doubled": 10, "asked": "https://service.test/price/5", "rate": 2})
+    );
+}
+
+#[test]
+fn what_the_module_way_cannot_compile_fails_a_compile_request_as_unsupported() {
+    use runtara_workflows::compile_request::{DryRunCompile, compile_lisp_workflow_direct};
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut dry = request_input();
+    dry.dry_run = Some(DryRunCompile::default());
+    let error = LispLowering::Module
+        .scope(|| compile_lisp_workflow_direct(dry, request_options(temp.path())))
+        .expect_err("a dry-run build is refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(
+        error.to_string(),
+        "a workflow compiled to a component by the module lowering cannot yet be built for a \
+         dry run"
+    );
+
+    // A source that does not compile is the author's to fix.
+    let mut broken = request_input();
+    broken.lisp_source = "(ns broken)\n(defn run [_] (no-such-form 1))\n".into();
+    let error = LispLowering::Module
+        .scope(|| compile_lisp_workflow_direct(broken, request_options(temp.path())))
+        .expect_err("the source does not compile");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+
+    // A components directory without the runtime module says what is missing.
+    let mut nowhere = request_options(temp.path());
+    nowhere.components_dir = temp.path().join("no-components");
+    let error = LispLowering::Module
+        .scope(|| compile_lisp_workflow_direct(request_input(), nowhere))
+        .expect_err("there is no runtime module");
+    assert!(
+        error.to_string().contains("runtara_lisp_component.wasm"),
+        "{error}"
     );
 }

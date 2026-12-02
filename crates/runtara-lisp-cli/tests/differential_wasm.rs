@@ -1460,43 +1460,53 @@ fn direct_lisp_lowering_emits_zero_dsl39_tables_runs_bind_expr_fused_and_linked_
         )
         .unwrap_or_else(|e| panic!("{mode_label}: compile failed: {e}"));
 
-        // Verify emitted manifest.json carries ZERO DSL 3.9 Switch/Filter/GroupBy/Edge tables
-        // and uses PureExpr conditions + BindExpr step!
-        let manifest_path = compiled.build_dir.join("manifest.json");
-        let manifest_json: Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        let graph = &manifest_json["graph"];
-        assert!(
-            graph["filters"].as_array().is_none_or(Vec::is_empty),
-            "expected zero DSL 3.9 filters in manifest: {manifest_json}"
-        );
-        assert!(
-            graph["switches"].as_array().is_none_or(Vec::is_empty),
-            "expected zero DSL 3.9 switches in manifest: {manifest_json}"
-        );
-        assert!(
-            graph["groupBys"].as_array().is_none_or(Vec::is_empty),
-            "expected zero DSL 3.9 groupBys in manifest: {manifest_json}"
-        );
-        for step in graph["steps"].as_array().unwrap() {
+        // The way in use writes a manifest, read here. Compiled by the Runtara
+        // Lisp compiler there is none (`docs/lisp-module.md`): the compiler's
+        // description stands where it does, and the run below is the same.
+        if runtara_workflows::lisp_module::LispLowering::current()
+            == runtara_workflows::lisp_module::LispLowering::Module
+        {
+            assert!(compiled.build_dir.join("description.json").exists());
+            assert!(!compiled.build_dir.join("manifest.json").exists());
+        } else {
+            // Verify emitted manifest.json carries ZERO DSL 3.9 Switch/Filter/GroupBy/Edge tables
+            // and uses PureExpr conditions + BindExpr step!
+            let manifest_path = compiled.build_dir.join("manifest.json");
+            let manifest_json: Value =
+                serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+            let graph = &manifest_json["graph"];
             assert!(
-                step["edges"].as_array().is_none_or(Vec::is_empty),
-                "expected zero DSL 3.9 edges on step: {step}"
+                graph["filters"].as_array().is_none_or(Vec::is_empty),
+                "expected zero DSL 3.9 filters in manifest: {manifest_json}"
+            );
+            assert!(
+                graph["switches"].as_array().is_none_or(Vec::is_empty),
+                "expected zero DSL 3.9 switches in manifest: {manifest_json}"
+            );
+            assert!(
+                graph["groupBys"].as_array().is_none_or(Vec::is_empty),
+                "expected zero DSL 3.9 groupBys in manifest: {manifest_json}"
+            );
+            for step in graph["steps"].as_array().unwrap() {
+                assert!(
+                    step["edges"].as_array().is_none_or(Vec::is_empty),
+                    "expected zero DSL 3.9 edges on step: {step}"
+                );
+            }
+            let conditions = graph["conditions"].as_array().unwrap();
+            assert!(!conditions.is_empty(), "expected PureExpr condition");
+            for cond in conditions {
+                assert_eq!(cond["value"]["type"], "pureExpr", "{cond}");
+            }
+            assert!(
+                graph["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["stepType"] == "BindExpr"),
+                "expected BindExpr step for compound effectful let binding: {graph}"
             );
         }
-        let conditions = graph["conditions"].as_array().unwrap();
-        assert!(!conditions.is_empty(), "expected PureExpr condition");
-        for cond in conditions {
-            assert_eq!(cond["value"]["type"], "pureExpr", "{cond}");
-        }
-        assert!(
-            graph["steps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|s| s["stepType"] == "BindExpr"),
-            "expected BindExpr step for compound effectful let binding: {graph}"
-        );
 
         let prepared = rt
             .block_on(executor.prepare_path(&compiled.binary_path))

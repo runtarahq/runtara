@@ -300,7 +300,13 @@ impl RuntaraForms<'_> {
             what: what.to_string(),
             at: call.at,
         };
-        let waited = call.call(&WAIT_OPTIONS)?;
+        let mut waited = call.call(&WAIT_OPTIONS)?;
+        // `:on-timeout` written as a key of the wait's map, as the way in use
+        // also reads it: it is the form's, and no input of the wait.
+        let in_map = match &mut waited {
+            GExpr::Effect(wait) => take_key(&mut wait.input, "on-timeout"),
+            _ => None,
+        };
         let mut body = waited.clone();
         if let Some(on_wait) = call.option("on-wait") {
             let Arg::Function { params, body: told } = on_wait else {
@@ -335,21 +341,25 @@ impl RuntaraForms<'_> {
                 body: Box::new(body),
             };
         }
-        let handler = match call.option("on-timeout") {
-            None => None,
-            Some(Arg::Function { params, body }) if params.is_empty() => Some(Handler {
-                error: "__failure".to_string(),
-                body: Box::new(when(
-                    op(
-                        PureExprOp::Eq,
-                        vec![field("__failure", "code"), GExpr::string("WAIT_TIMEOUT")],
-                    ),
-                    body.clone(),
-                    op(PureExprOp::Fail, vec![local("__failure")]),
-                )),
-            }),
-            Some(_) => return Err(refused("`:on-timeout` takes `(fn [] ...)`")),
+        // What the wait gives when nobody answered in time: written as
+        // itself, or as a function of nothing that gives it.
+        let on_timeout = match call.option("on-timeout") {
+            None => in_map,
+            Some(Arg::Function { params, body }) if params.is_empty() => Some(body.clone()),
+            Some(Arg::Value(value)) => Some(value.clone()),
+            Some(_) => return Err(refused("`:on-timeout` takes a value, or `(fn [] ...)`")),
         };
+        let handler = on_timeout.map(|value| Handler {
+            error: "__failure".to_string(),
+            body: Box::new(when(
+                op(
+                    PureExprOp::Eq,
+                    vec![field("__failure", "code"), GExpr::string("WAIT_TIMEOUT")],
+                ),
+                value,
+                op(PureExprOp::Fail, vec![local("__failure")]),
+            )),
+        });
         Ok(GExpr::Group {
             step: Some(call.step.clone()),
             handler,
@@ -358,11 +368,54 @@ impl RuntaraForms<'_> {
     }
 }
 
+/// Whether `key` is a key of a map as it is written.
+fn is_key(written: &GExpr, key: &str) -> bool {
+    match written {
+        GExpr::Kw { name } => name == key,
+        GExpr::Lit {
+            value: serde_json::Value::String(text),
+        } => text == key,
+        _ => false,
+    }
+}
+
+/// Whether `map` is a map written with `key`.
+fn has_key(map: &GExpr, key: &str) -> bool {
+    match map {
+        GExpr::Entries { entries } => entries.iter().any(|(written, _)| is_key(written, key)),
+        GExpr::Lit {
+            value: serde_json::Value::Object(fields),
+        } => fields.contains_key(key),
+        _ => false,
+    }
+}
+
+/// Take `key` out of a map as it is written: its value, when the map has it.
+fn take_key(map: &mut GExpr, key: &str) -> Option<GExpr> {
+    match map {
+        GExpr::Entries { entries } => {
+            let at = entries
+                .iter()
+                .position(|(written, _)| is_key(written, key))?;
+            Some(entries.remove(at).1)
+        }
+        GExpr::Lit {
+            value: serde_json::Value::Object(fields),
+        } => fields.remove(key).map(lit),
+        _ => None,
+    }
+}
+
 impl Forms for RuntaraForms<'_> {
     fn expand(&self, call: &FormCall<'_>) -> Option<Result<GExpr, LowerError>> {
         if call.effect.namespace() == CORE_NAMESPACE
             && call.effect.member() == "wait-for-signal"
-            && WAIT_OPTIONS.iter().any(|name| call.option(name).is_some())
+            && (WAIT_OPTIONS.iter().any(|name| call.option(name).is_some())
+                || call
+                    .args
+                    .first()
+                    .and_then(Arg::value)
+                    .is_some_and(|map| has_key(map, "on-timeout")))
         {
             return Some(self.wait(call));
         }

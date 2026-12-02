@@ -54,6 +54,9 @@ pub struct LispComponentInput<'a> {
     pub agents: &'a [String],
     /// The steps at which the run may suspend, each by its id and its kind.
     pub suspends_at: &'a [(String, String)],
+    /// The workflows compiled into the module, for the metadata: what the
+    /// artifact depends on beside its own source.
+    pub child_workflows: &'a [crate::direct_wasm::DirectChildWorkflowDependencyMetadata],
 }
 
 /// A composed artifact.
@@ -267,7 +270,7 @@ pub fn compose_lisp_component(
             .into_iter()
             .map(|component| component.metadata)
             .collect(),
-        child_workflows: Vec::new(),
+        child_workflows: input.child_workflows.to_vec(),
     };
     let metadata_path = build_dir.join(DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME);
     write_artifact_metadata(&metadata_path, &metadata)?;

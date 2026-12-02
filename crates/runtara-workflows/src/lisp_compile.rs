@@ -429,6 +429,7 @@ fn compile_as_component(
             components_dir: &components_dir,
             agents: &component.agents,
             suspends_at: &component.suspends_at,
+            child_workflows: &[],
         })
         .map_err(|e| format!("composition failed: {e}"))?;
     Ok(NativeCompilationResult {

@@ -32,9 +32,19 @@ const AGENT_EXPORT_PREFIX: &str = "runtara:agent-";
 /// `None` when that cannot be known in full: the artifact carries no
 /// manifest, a manifest does not parse, or a workflow-agent a manifest calls
 /// has no manifest of its own in the artifact.
+///
+/// A workflow the Runtara Lisp compiler made (`docs/lisp-module.md`) has no
+/// manifest: its logic carries the compiler's description instead. It has no
+/// `onWait` graph and no child checkpoint namespace (a wait's handler and a
+/// child are its own code, and its checkpoints are keyed by where a call is
+/// in the program), so with no manifest beside it, it shares none: the empty
+/// set, which is known.
 pub fn shared_child_steps(wasm: &[u8]) -> Option<BTreeSet<String>> {
     let mut sections = Vec::new();
-    collect_sections(wasm, &mut sections).ok()?;
+    let compiled_module = collect_sections(wasm, &mut sections).ok()?;
+    if sections.is_empty() && compiled_module {
+        return Some(BTreeSet::new());
+    }
     shared_child_steps_in(&sections)
 }
 
@@ -55,11 +65,14 @@ struct Sections {
 }
 
 /// Collect the manifest sections of every component in `wasm`, at any
-/// nesting depth, each with the ABI section of the same component.
+/// nesting depth, each with the ABI section of the same component. Answers
+/// whether a component in it carries the Runtara Lisp compiler's description
+/// of a workflow.
 fn collect_sections(
     wasm: &[u8],
     out: &mut Vec<Sections>,
-) -> Result<(), wasmparser::BinaryReaderError> {
+) -> Result<bool, wasmparser::BinaryReaderError> {
+    let mut compiled_module = false;
     fn finish(frame: Sections, out: &mut Vec<Sections>) {
         if frame.manifest.is_some() {
             out.push(frame);
@@ -82,6 +95,7 @@ fn collect_sections(
                     match reader.name() {
                         MANIFEST_SECTION => frame.manifest = Some(reader.data().to_vec()),
                         LOGIC_SECTION => frame.abi = Some(reader.data().to_vec()),
+                        crate::lisp_module::DESCRIPTION_SECTION => compiled_module = true,
                         _ => {}
                     }
                 }
@@ -92,7 +106,7 @@ fn collect_sections(
     for frame in frames {
         finish(frame, out);
     }
-    Ok(())
+    Ok(compiled_module)
 }
 
 /// [`shared_child_steps`] over the manifests already collected.
@@ -297,5 +311,40 @@ mod tests {
             shared_child_steps(&wat::parse_str("(component)").unwrap()),
             None
         );
+    }
+
+    /// A workflow the Runtara Lisp compiler made has no manifest and shares
+    /// no child checkpoint namespace: that is known, not unknown.
+    #[test]
+    fn a_workflow_compiled_to_a_module_shares_no_child_steps() {
+        let section = crate::lisp_module::DESCRIPTION_SECTION;
+        let wasm = wat::parse_str(format!(
+            r#"(component
+                (component
+                    (core module)
+                    (@custom "{section}" "{{}}")
+                )
+            )"#
+        ))
+        .expect("valid component fixture");
+        assert_eq!(shared_child_steps(&wasm), set(&[]));
+
+        // With a manifest beside it (a workflow-agent it would compose),
+        // the manifests say.
+        let manifest = json!({"graph": graph(
+            json!([step("w", json!([on_wait(json!([step("x", json!([]))]))]))]),
+            json!([]),
+        )});
+        let data = serde_json::to_string(&manifest)
+            .unwrap()
+            .replace('"', "\\\"");
+        let wasm = wat::parse_str(format!(
+            r#"(component
+                (component (core module) (@custom "{section}" "{{}}"))
+                (component (core module) (@custom "{MANIFEST_SECTION}" "{data}"))
+            )"#
+        ))
+        .expect("valid component fixture");
+        assert_eq!(shared_child_steps(&wasm), set(&["x"]));
     }
 }

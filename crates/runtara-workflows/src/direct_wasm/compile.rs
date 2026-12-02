@@ -968,13 +968,22 @@ pub fn direct_lowering_tag() -> String {
     // its stale artifact: launches then hung with no steps and no error, held
     // their run permits until the execution timeout, and recompiling reported
     // success without rebuilding anything.
-    format!(
+    let tag = format!(
         "abi={}-v{},durable-delay-parking=v1,cooperative-waits=shared-v24,agent-composition=standard-v1,parent-cancel=callback-v2,loop-cooperation=v1,retry-cooperation=v4,structured-agent-errors=v1,plain-child-errors=v1,trusted-artifacts=v1,stdlib-context=v1,stdlib-interface=lisp-only-v1,stdlib={},on-signal-remap=v1,wide-result-errors=v1,control-api=direct-v1,omit_runtime={}",
         workflow_abi_tag(super::component::WorkflowRole::Root),
         DIRECT_WORKFLOW_INVOKE_ABI_VERSION,
         super::component::DirectStdlibMode::current().tag(),
         omit_runtime_from_env()
-    )
+    );
+    // How a Lisp workflow becomes wasm, where it is not the way in use: an
+    // artifact of one lowering is never served for the other. The way in use
+    // adds nothing, so its tag is what it was and nothing is rebuilt for it.
+    match crate::lisp_module::LispLowering::current() {
+        crate::lisp_module::LispLowering::Manifest => tag,
+        lowering @ crate::lisp_module::LispLowering::Module => {
+            format!("{tag},lisp-lowering={}-v1", lowering.tag())
+        }
+    }
 }
 
 /// Stable name for an ABI in the cache tag.

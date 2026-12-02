@@ -37,7 +37,8 @@ pub const DESCRIPTION_SECTION: &str = "runtara.lisp_module.description";
 pub const RUNTIME_MODULE_FILE: &str = "runtara_lisp_module.wasm";
 
 /// How a workflow in Runtara Lisp becomes wasm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LispLowering {
     /// Lowered to a manifest that the stdlib interprets, in a component.
     #[default]
