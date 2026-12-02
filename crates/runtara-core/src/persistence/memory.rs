@@ -245,6 +245,7 @@ impl Store {
             inputs::close_root(self, params.instance_id, now);
             if !was_terminal {
                 waits::target_finished(self, params.instance_id, now);
+                waits::waiter_finished(self, params.instance_id);
             }
         }
         Ok(true)
@@ -354,6 +355,7 @@ impl Store {
             inputs::close_root(self, instance_id, now);
             if !was_terminal {
                 waits::target_finished(self, instance_id, now);
+                waits::waiter_finished(self, instance_id);
             }
         }
         if effects.acknowledge {
@@ -829,6 +831,7 @@ impl Persistence for InMemoryPersistence {
             inputs::close_root(&mut store, instance_id, now);
             if !was_terminal {
                 waits::target_finished(&mut store, instance_id, now);
+                waits::waiter_finished(&mut store, instance_id);
             }
         }
         Ok(())

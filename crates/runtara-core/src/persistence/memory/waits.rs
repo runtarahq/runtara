@@ -1,7 +1,9 @@
 //! Instance waits under the store lock. Every writer that finishes a run (or
 //! publishes a never-launched outcome) calls [`target_finished`], which does
 //! what the Postgres trigger does: stamp a parked waiter whose wait now holds,
-//! else leave a nudge for the reconciler.
+//! else leave a nudge for the reconciler. And every writer that ends a run
+//! calls [`waiter_finished`], which releases the run's own waits, as 059's
+//! trigger does.
 use super::*;
 use crate::persistence::waits::*;
 
@@ -113,6 +115,13 @@ pub(super) fn target_finished(store: &mut Store, target: &str, now: DateTime<Utc
                 .insert(target.to_owned());
         }
     }
+}
+
+/// `waiter` just ended: its own waits go, open or not, since it will
+/// neither read nor release them. A wait of another run on it is keyed by
+/// that run, and stays.
+pub(super) fn waiter_finished(store: &mut Store, waiter: &str) {
+    store.instance_waits.retain(|(owner, _), _| owner != waiter);
 }
 
 /// Wake a run that parks on `wait_ids` if any of them is already resolved,
