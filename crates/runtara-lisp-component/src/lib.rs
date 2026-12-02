@@ -172,6 +172,41 @@ mod module {
         durable: Durable<Checkpoints>,
     }
 
+    /// The id of the pass a step is in: `sc_<step>_<index>` for each entry of
+    /// its path, outermost first, where `<step>` is the step whose loop,
+    /// mapping form or parallel bodies count the entry (`run` where none
+    /// does). It is what the way in use calls a scope, so a step's start and
+    /// end are paired within one pass, and the server finds the step's loops
+    /// in it. `None` at the root. The host of a bare module makes the same
+    /// (`runtara_component_host::lisp_module::scope_id`).
+    fn scope_id(step: &tables::Group, path: &[u32]) -> Option<String> {
+        if path.is_empty() {
+            return None;
+        }
+        let mut scope = String::from("sc");
+        for (depth, index) in path.iter().enumerate() {
+            let counted_in = step
+                .path
+                .get(depth)
+                .copied()
+                .flatten()
+                .and_then(tables::group);
+            let counted_in = counted_in.as_ref().map_or("run", |g| g.step_id.as_str());
+            scope.push_str(&format!("_{counted_in}_{index}"));
+        }
+        Some(scope)
+    }
+
+    /// The pass a step is in and the pass around that one, as an event names
+    /// them. A step's path is as long as the entries its table says of; a
+    /// call inside it may be deeper (an attempt of a retried call), and that
+    /// is no pass of the step's.
+    fn scopes(step: &tables::Group, path: &[u32]) -> (Option<String>, Option<String>) {
+        let path = &path[..path.len().min(step.path.len())];
+        let parent = &path[..path.len().saturating_sub(1)];
+        (scope_id(step, path), scope_id(step, parent))
+    }
+
     impl Steps {
         fn report(&self, group: Place<'_>, kind: &str, outputs: Option<Value>) {
             if !DEBUG.get() || faulted().is_some() {
@@ -183,10 +218,13 @@ mod module {
                 return;
             };
             let Ok(now) = now() else { return };
+            let (scope, parent_scope) = scopes(&step, group.path);
             let mut payload = json!({
                 "step_id": step.step_id,
                 "step_name": step.name,
                 "step_type": step.kind,
+                "scope_id": scope,
+                "parent_scope_id": parent_scope,
                 "loop_indices": group.path,
                 "timestamp_ms": now,
             });
@@ -468,10 +506,16 @@ mod module {
         };
         let now =
             now().map_err(|reason| host_failure("a log line could not be recorded", reason))?;
+        let (scope, parent_scope) = call
+            .step
+            .as_ref()
+            .map_or((None, None), |step| scopes(step, &call.path));
         let payload = json!({
             "step_id": call.step.as_ref().map(|s| s.step_id.as_str()),
             "step_name": call.step_name(),
             "step_type": "Log",
+            "scope_id": scope,
+            "parent_scope_id": parent_scope,
             "level": level,
             "message": match &call.input["message"] {
                 Value::String(text) => text.clone(),

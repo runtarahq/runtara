@@ -334,10 +334,13 @@ impl RuntaraModuleHost {
             Err(answer) => return answer,
         };
         let step = call.step.as_ref();
+        let (scope, parent_scope) = step.map_or((None, None), |s| s.scopes(&call.path));
         let payload = json!({
             "step_id": step.map(|s| s.step_id.as_str()),
             "step_name": step.and_then(|s| s.name.as_deref()).unwrap_or("Unnamed"),
             "step_type": "Log",
+            "scope_id": scope,
+            "parent_scope_id": parent_scope,
             "level": level,
             "message": match &call.input["message"] {
                 Value::String(text) => text.clone(),
@@ -777,10 +780,13 @@ impl ModuleHost for RuntaraModuleHost {
             .now_ms(self.binding())
             .await
             .map_err(|error| error.to_string())?;
+        let (scope, parent_scope) = event.step.scopes(&event.path);
         let mut payload = json!({
             "step_id": event.step.step_id,
             "step_name": event.step.name,
             "step_type": event.step.kind,
+            "scope_id": scope,
+            "parent_scope_id": parent_scope,
             "loop_indices": event.path,
             "timestamp_ms": now,
         });

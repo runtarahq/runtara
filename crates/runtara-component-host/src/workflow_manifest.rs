@@ -48,6 +48,25 @@ pub fn shared_child_steps(wasm: &[u8]) -> Option<BTreeSet<String>> {
     shared_child_steps_in(&sections)
 }
 
+/// The Runtara Lisp compiler's description of the workflow in `wasm`: the
+/// JSON a component in it carries, at any nesting depth, when the workflow
+/// was compiled to a module (`docs/lisp-module.md`). `None` for an artifact
+/// of the way in use, which carries a manifest and no description, and for
+/// bytes that do not parse.
+///
+/// It is read from the artifact that runs, so it says how that artifact was
+/// compiled whatever was asked of the compiler.
+pub fn lisp_description(wasm: &[u8]) -> Option<Value> {
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::CustomSection(reader) = payload.ok()?
+            && reader.name() == crate::lisp_module::DESCRIPTION_SECTION
+        {
+            return serde_json::from_slice(reader.data()).ok();
+        }
+    }
+    None
+}
+
 /// [`shared_child_steps`] of the artifact at `path`.
 pub fn shared_child_steps_file(path: impl AsRef<Path>) -> anyhow::Result<Option<BTreeSet<String>>> {
     let path = path.as_ref();
@@ -311,6 +330,28 @@ mod tests {
             shared_child_steps(&wat::parse_str("(component)").unwrap()),
             None
         );
+    }
+
+    /// The compiler's description is read out of the component that carries
+    /// it, however deep; an artifact with a manifest only has none.
+    #[test]
+    fn the_description_of_a_compiled_module_is_read_from_the_artifact() {
+        let section = crate::lisp_module::DESCRIPTION_SECTION;
+        let wasm = wat::parse_str(format!(
+            r#"(component
+                (component
+                    (core module)
+                    (@custom "{section}" "{{\"steps\":[]}}")
+                )
+            )"#
+        ))
+        .expect("valid component fixture");
+        assert_eq!(lisp_description(&wasm), Some(json!({"steps": []})));
+        assert_eq!(
+            lisp_description(&wat::parse_str("(component)").unwrap()),
+            None
+        );
+        assert_eq!(lisp_description(b"not wasm"), None);
     }
 
     /// A workflow the Runtara Lisp compiler made has no manifest and shares

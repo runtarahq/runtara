@@ -90,6 +90,42 @@ pub struct ModuleStep {
     pub step_id: String,
     pub kind: String,
     pub name: Option<String>,
+    /// For each entry of the step's path, outermost first, the id of the step
+    /// whose loop, mapping form or parallel bodies count it; `None` where no
+    /// step is around that form.
+    pub path: Vec<Option<String>>,
+}
+
+/// The id of the pass a step is in: `sc_<step>_<index>` for each entry of its
+/// path, outermost first, where `<step>` is the step that counts the entry
+/// (`run` where none does). `None` at the root. It is what the way in use
+/// calls a scope: a step's start and end are paired within one, and the
+/// server finds the step's loops in it. The runtime module of a component
+/// makes the same (`runtara-lisp-component`).
+pub fn scope_id(counted_in: &[Option<String>], path: &[u32]) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let mut scope = String::from("sc");
+    for (depth, index) in path.iter().enumerate() {
+        let step = counted_in
+            .get(depth)
+            .and_then(|step| step.as_deref())
+            .unwrap_or("run");
+        scope.push_str(&format!("_{step}_{index}"));
+    }
+    Some(scope)
+}
+
+impl ModuleStep {
+    /// The pass the step is in at `path` and the pass around that one, as an
+    /// event names them. A call inside the step may be deeper than the step
+    /// (an attempt of a retried call), and that is no pass of the step's.
+    pub fn scopes(&self, path: &[u32]) -> (Option<String>, Option<String>) {
+        let path = &path[..path.len().min(self.path.len())];
+        let parent = &path[..path.len().saturating_sub(1)];
+        (scope_id(&self.path, path), scope_id(&self.path, parent))
+    }
 }
 
 /// An effect site: one place in a workflow where an effect is called.
@@ -111,6 +147,44 @@ pub struct ModuleDescription {
 }
 
 impl ModuleDescription {
+    /// The steps of a description, from the JSON the compiler gives: all a
+    /// reader needs who runs nothing.
+    pub fn steps_of(value: &Value) -> Result<Vec<ModuleStep>> {
+        let listed = value["steps"]
+            .as_array()
+            .context("the description has no `steps`")?;
+        let text = |step: &Value, key: &str| -> Result<String> {
+            step[key]
+                .as_str()
+                .map(str::to_string)
+                .with_context(|| format!("a step of the description has no `{key}`"))
+        };
+        let mut steps = Vec::with_capacity(listed.len());
+        for step in listed {
+            // Each entry of a step's path names the step that counts it by
+            // its place in this list.
+            let path = step["path"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|counted_in| {
+                    counted_in
+                        .as_u64()
+                        .and_then(|at| listed.get(at as usize))
+                        .and_then(|step| step["stepId"].as_str())
+                        .map(str::to_string)
+                })
+                .collect();
+            steps.push(ModuleStep {
+                step_id: text(step, "stepId")?,
+                kind: text(step, "kind")?,
+                name: step["name"].as_str().map(str::to_string),
+                path,
+            });
+        }
+        Ok(steps)
+    }
+
     /// Read a description from the JSON the compiler gives.
     pub fn from_json(value: &Value) -> Result<Self> {
         let text = |value: &Value, key: &str| -> Result<String> {
@@ -124,14 +198,7 @@ impl ModuleDescription {
                 .as_array()
                 .with_context(|| format!("the description has no `{key}`"))
         };
-        let mut steps = Vec::new();
-        for step in list("steps")? {
-            steps.push(ModuleStep {
-                step_id: text(step, "stepId")?,
-                kind: text(step, "kind")?,
-                name: step["name"].as_str().map(str::to_string),
-            });
-        }
+        let steps = Self::steps_of(value)?;
         let mut sites = Vec::new();
         for site in list("sites")? {
             sites.push(ModuleSite {
