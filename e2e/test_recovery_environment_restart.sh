@@ -378,8 +378,11 @@ fi
 
 # The relaunch resumed from the per-item checkpoints (no duplicates above);
 # recording the Split's result then deleted them in the same transaction.
+# The row is the Split's result under either lowering: a canonical `split`
+# key the way in use, and compiled to a module the outcome of the mapping
+# form's step, `g/<step>@m:<step>=` (docs/lisp-module.md).
 CHECKPOINTS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}'" | tr -d '[:space:]')
-SPLIT_ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND checkpoint_id LIKE 'runtara:v2:[\"split\"%'" | tr -d '[:space:]')
+SPLIT_ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND (checkpoint_id LIKE 'runtara:v2:[\"split\"%' OR checkpoint_id LIKE 'g/%@m:%=')" | tr -d '[:space:]')
 if [ "${CHECKPOINTS}" != "1" ] || [ "${SPLIT_ROWS}" != "1" ]; then
     print_error "Expected only the Split's result row after completion, found ${CHECKPOINTS} checkpoint row(s), ${SPLIT_ROWS} of them the Split's"
     psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT left(checkpoint_id, 160) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' ORDER BY id"

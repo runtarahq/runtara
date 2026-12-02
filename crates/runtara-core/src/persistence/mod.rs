@@ -175,6 +175,9 @@ impl RetryRecordTarget {
     /// `None` for any other id, one that only starts as the prefix does
     /// (`e/30` against `e/3`) among them.
     pub fn pass_of(&self, checkpoint_id: &str) -> Option<String> {
+        // The address a module's runtime puts after its key is no part of
+        // the pass.
+        let checkpoint_id = checkpoint_scope::module_key(checkpoint_id);
         let rest = checkpoint_id.strip_prefix(self.checkpoint_prefix.as_str())?;
         if rest.is_empty() {
             return Some(String::new());

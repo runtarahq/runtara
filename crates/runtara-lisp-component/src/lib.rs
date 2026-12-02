@@ -174,12 +174,82 @@ mod module {
     /// The run's checkpoints, through `runtara:api`.
     struct Checkpoints;
 
+    /// One step in an address: the step's place among the module's steps,
+    /// and the pass it is on.
+    fn segment(id: u32, path: &[u32]) -> String {
+        let mut segment = id.to_string();
+        for entry in path {
+            segment.push_str(&format!(".{entry}"));
+        }
+        segment
+    }
+
+    /// Where a record is among the workflow's steps: each step around it,
+    /// outermost first, with the pass the record was made on, and then the
+    /// record's own name. `inside` is the step the record is directly inside.
+    ///
+    /// The store reads it (`runtara_core`'s `checkpoint_scope`): when a
+    /// step's outcome is recorded, what was recorded inside the step on that
+    /// pass is no longer read by any replay, and the store drops it. So a
+    /// run keeps one record for each step it has finished, however many
+    /// passes a loop or a mapping form inside it made.
+    fn address(inside: Option<u32>, path: &[u32], own: &str) -> String {
+        let mut around = Vec::new();
+        let mut at = inside;
+        while let Some(id) = at {
+            let Some(step) = tables::group(id) else { break };
+            around.push(segment(id, &path[..path.len().min(step.path.len())]));
+            at = step.parent;
+        }
+        let mut address = String::from("@m:");
+        for step in around.iter().rev() {
+            address.push_str(step);
+            address.push('/');
+        }
+        address.push_str(own);
+        address
+    }
+
+    /// The key the host keeps one of the plug's records under: the plug's
+    /// own (`e/<site>/<path>`, `g/<step>/<path>`), and where the record is.
+    fn plug_key(key: &[u8]) -> String {
+        let key = String::from_utf8_lossy(key).into_owned();
+        let mut parts = key.split('/');
+        let (kind, id) = (
+            parts.next(),
+            parts.next().and_then(|id| id.parse::<u32>().ok()),
+        );
+        let path: Vec<u32> = parts.filter_map(|entry| entry.parse().ok()).collect();
+        let address = match (kind, id) {
+            (Some("g"), Some(id)) => address(
+                tables::group(id).and_then(|step| step.parent),
+                &path,
+                &format!("{}=", segment(id, &path)),
+            ),
+            // A write of the state is found again by its record: a retry
+            // from a step clears the write of each pass it finds a record
+            // of. So that record is kept when the step around it is done.
+            (Some("e"), Some(id))
+                if tables::site(id).is_some_and(|site| site.effect == "runtara.core/set-state") =>
+            {
+                return key;
+            }
+            (Some("e"), Some(id)) => address(
+                tables::site(id).and_then(|site| site.group),
+                &path,
+                &format!("e{}", segment(id, &path)),
+            ),
+            _ => return key,
+        };
+        key + &address
+    }
+
     impl Store for Checkpoints {
         fn get(&mut self, key: &[u8]) -> Option<Vec<u8>> {
             if faulted().is_some() {
                 return None;
             }
-            match checkpoints::get(&String::from_utf8_lossy(key)) {
+            match checkpoints::get(&plug_key(key)) {
                 Ok(found) => found,
                 Err(error) => {
                     fault("a checkpoint could not be read", &error);
@@ -193,7 +263,7 @@ mod module {
             if faulted().is_some() {
                 return;
             }
-            if let Err(error) = checkpoint_put(&String::from_utf8_lossy(key), value) {
+            if let Err(error) = checkpoint_put(&plug_key(key), value) {
                 fault("a checkpoint could not be written", &error);
             }
         }
@@ -421,7 +491,18 @@ mod module {
         for entry in path {
             key.push_str(&format!("/{entry}"));
         }
-        key
+        // A wait's record is kept when the step around it is done: a retry
+        // from a step finds by it the request and the wait to clear.
+        if what == "wait" {
+            return key;
+        }
+        // Where the call is among the steps, so that the record goes when
+        // the outcome of a step around the call is recorded.
+        key + &address(
+            tables::site(site).and_then(|site| site.group),
+            path,
+            &format!("{what}{}", segment(site, path)),
+        )
     }
 
     /// A call of an effect, as the workflow made it.
@@ -777,6 +858,22 @@ mod module {
         /// The checkpoint a local state is kept under, so that a relaunch
         /// has it: `None` for the run's published state.
         local: Option<String>,
+        /// For a child's state, the step that runs the child and the pass:
+        /// its writes are recorded inside that step.
+        child: Option<(u32, Vec<u32>)>,
+    }
+
+    impl StateOf {
+        /// The checkpoint the `n`th write of a local state is kept under. A
+        /// child's is recorded inside the step that runs the child, and goes
+        /// when that step's outcome is recorded.
+        fn write_key(&self, key: &str, n: usize) -> String {
+            let mut write = format!("{key}/w{n}");
+            if let Some((step, passes)) = &self.child {
+                write.push_str(&address(Some(*step), passes, &format!("state{n}")));
+            }
+            write
+        }
     }
 
     fn state_of(call: &Call) -> StateOf {
@@ -792,8 +889,9 @@ mod module {
                 // the pass it is made on.
                 let passes = &call.path[..call.path.len().min(step.path.len())];
                 return StateOf {
+                    child: Some((id, passes.to_vec())),
                     fields: settings(|settings| settings.state[child].clone()),
-                    local: Some(place_key("state", id, passes)),
+                    local: Some(format!("lisp/state/{}", segment(id, passes))),
                 };
             }
             group = step.parent;
@@ -801,6 +899,7 @@ mod module {
         StateOf {
             fields: settings(|settings| settings.state[""].clone()),
             local: (!settings(|settings| settings.durable)).then(|| "lisp/state".to_string()),
+            child: None,
         }
     }
 
@@ -819,13 +918,13 @@ mod module {
     /// A local state as it stands: what this launch has of it, or what the
     /// launches before kept. A checkpoint is written once, so each write of
     /// the state is kept under its own number, and the last one stands.
-    fn local_state(key: &str) -> Result<LocalState, Stop> {
+    fn local_state(key: &str, state_of: &StateOf) -> Result<LocalState, Stop> {
         if let Some(state) = LOCAL_STATE.with(|states| states.borrow().get(key).cloned()) {
             return Ok(state);
         }
         let mut state = (0, serde_json::Map::new());
         while settings(|settings| settings.durable) {
-            let kept = checkpoints::get(&format!("{key}/w{}", state.0)).map_err(|refused| {
+            let kept = checkpoints::get(&state_of.write_key(key, state.0)).map_err(|refused| {
                 host_failure("a local state could not be read", refusal(&refused))
             })?;
             let Some(kept) = kept else { break };
@@ -876,7 +975,7 @@ mod module {
                 Err(issue) => return Err(state_refused(call, "SetState", "invalid-value", issue)),
             };
         }
-        let Some(key) = state.local else {
+        let Some(key) = state.local.clone() else {
             return state::set(
                 &state_key("state", call),
                 Value::Object(canonical).to_string().as_bytes(),
@@ -885,7 +984,7 @@ mod module {
             .map_err(|refused| state_refused(call, "SetState", &refused.code, refused.message));
         };
         // A patch merges: a field given `null` is cleared.
-        let (written, mut local) = local_state(&key)?;
+        let (written, mut local) = local_state(&key, &state)?;
         for (field, value) in canonical {
             if value.is_null() {
                 local.remove(&field);
@@ -895,7 +994,7 @@ mod module {
         }
         if settings(|settings| settings.durable) {
             checkpoint_put(
-                &format!("{key}/w{written}"),
+                &state.write_key(&key, written),
                 Value::Object(local.clone()).to_string().as_bytes(),
             )
             .map_err(|refused| {
@@ -909,8 +1008,9 @@ mod module {
     /// `(wf/get-state)`: the state as it is now. The plug records it, so a
     /// replay reads what the first pass read.
     fn get_state(call: &Call) -> Answer {
-        if let Some(key) = state_of(call).local {
-            return local_state(&key).map(|(_, state)| Value::Object(state));
+        let state = state_of(call);
+        if let Some(key) = &state.local {
+            return local_state(key, &state).map(|(_, state)| Value::Object(state));
         }
         let read = state::get(&state_key("state-read", call))
             .map_err(|refused| state_refused(call, "GetState", &refused.code, refused.message))?;

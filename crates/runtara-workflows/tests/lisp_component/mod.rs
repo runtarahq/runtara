@@ -2122,20 +2122,18 @@ fn a_retry_from_a_step_runs_again_what_was_cleared_and_replays_what_was_not() {
     gone.sort();
     let kept: std::collections::BTreeSet<String> =
         host.checkpoints.lock().unwrap().keys().cloned().collect();
-    // The steps before: the call, and the first write of the state.
+    // The steps before: the outcome of the call's step and of the first
+    // write's, and the record of that write. What was recorded inside a
+    // step went when the step's outcome was recorded.
     assert_eq!(
         kept,
-        ["e/0", "e/1", "g/0", "g/1"].map(str::to_string).into(),
+        ["e/1", "g/0@m:0=", "g/1@m:1="].map(str::to_string).into(),
         "cleared {gone:?}"
     );
-    // The mapping form and both its passes: each pass's write and call, the
-    // second of which recorded its failure.
-    assert_eq!(
-        gone,
-        [
-            "e/2/0", "e/2/1", "e/3/0", "e/3/1", "g/2", "g/3/0", "g/3/1", "g/4/0", "g/4/1"
-        ]
-    );
+    // The mapping form's outcome, which is its failure, and the record of
+    // each pass's write. What else its passes recorded went when the form's
+    // outcome was recorded.
+    assert_eq!(gone, ["e/2/0", "e/2/1", "g/2@m:2="]);
     // The state each pass wrote is named by the pass, under the operation id
     // the state service kept it by.
     assert_eq!(cleared.state_operation_ids.len(), 2);
@@ -3931,4 +3929,35 @@ fn no_more_children_run_at_once_than_the_parallelism_allows() {
         json!([10, 20, 30, 40])
     );
     assert_eq!(harness.children.started().len(), 4);
+}
+
+// ---------------------------------------------------------------------------
+// What a run keeps of a step that is done
+// ---------------------------------------------------------------------------
+
+/// What a run recorded inside a step goes when the step's outcome is
+/// recorded: a mapping form leaves one record however many items it had, as
+/// the way in use leaves a Split's result alone. A relaunch replays from it.
+#[test]
+fn a_step_that_is_done_keeps_its_outcome_and_nothing_recorded_inside_it() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.rows (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "rows"})
+(defn run [data]
+  ^{:id "each"} (mapv (fn [n] (let [page (http/http-request {:url (str "https://service.test/" n)})
+                                    pace (wf/delay 5)]
+                                (:status_code page)))
+                      (:ns data)))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"ns": (0..20).collect::<Vec<u32>>()});
+    let output = completed(harness.launch(&built, &host, input.clone()));
+    assert_eq!(output, json!(vec![200; 20]));
+    assert_eq!(harness.service.sent(), 20);
+    let kept: Vec<String> = host.checkpoints.lock().unwrap().keys().cloned().collect();
+    assert_eq!(kept, ["g/0@m:0="], "one record, the mapping form's own");
+    // Launched again, the run has its result from that record alone.
+    assert_eq!(completed(harness.launch(&built, &host, input)), output);
+    assert_eq!(harness.service.sent(), 0);
 }
