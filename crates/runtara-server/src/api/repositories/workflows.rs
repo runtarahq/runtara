@@ -14,14 +14,18 @@ use crate::types::DEFAULT_MEMORY_MB;
 /// The newest version of the workflow `alias` names that is not known to fail
 /// to compile: one that compiled, or one not compiled yet (compiled on demand),
 /// but never one whose compilation failed. A failed save does not take a
-/// workflow over (docs/workflow-authoring-gaps.md, 1).
+/// workflow over (docs/workflow-authoring-gaps.md, 1). A version with no Lisp
+/// source is one that cannot compile either: it was saved as a graph, or is
+/// the empty version a workflow is created with, and when the version after
+/// it fails a run must not fall back to it.
 fn latest_runnable_version_sql(alias: &str) -> String {
     format!(
         "(SELECT MAX(d.version) FROM workflow_definitions d \
          LEFT JOIN workflow_compilations c \
            ON c.tenant_id = d.tenant_id AND c.workflow_id = d.workflow_id AND c.version = d.version \
          WHERE d.tenant_id = {alias}.tenant_id AND d.workflow_id = {alias}.workflow_id \
-           AND d.deleted_at IS NULL AND c.compilation_status IS DISTINCT FROM 'failed')"
+           AND d.deleted_at IS NULL AND d.lisp_source IS NOT NULL \
+           AND c.compilation_status IS DISTINCT FROM 'failed')"
     )
 }
 
