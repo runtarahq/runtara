@@ -363,7 +363,7 @@ fn state_is_written_and_read_back() {
     let executor = executor();
     let built = build(
         r#"(ns demo.state (:require [runtara.core :as wf]))
-(def config {:name "state"})
+(def config {:name "state" :state {:phase {:type :string} :count {:type :integer}}})
 (defn run [data]
   (let [before (wf/get-state {} {:id "before"})
         _ (wf/set-state {:phase "started" :count (:n data)} {:id "first"})
