@@ -15,6 +15,9 @@ crate-type = ["cdylib", "rlib"]
 runtara-lisp-rt = { workspace = true }
 runtara-plug-durable = { workspace = true }
 runtara-agent-suspension = { path = "../runtara-agent-suspension" }
+# The checks of a state value against its declared field, which the way in
+# use makes in its stdlib: one implementation for both.
+runtara-dsl = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

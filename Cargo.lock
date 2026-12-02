@@ -5969,6 +5969,7 @@ name = "runtara-lisp-component"
 version = "12.0.0"
 dependencies = [
  "runtara-agent-suspension",
+ "runtara-dsl",
  "runtara-lisp-rt",
  "runtara-plug-durable",
  "serde_json",

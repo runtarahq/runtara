@@ -90,6 +90,7 @@ impl ComponentSettings {
         suspending: &[String],
         operation_scoped: &[String],
         child_runs: &BTreeMap<String, String>,
+        header: &Header,
     ) -> Option<String> {
         let mut carried = serde_json::Map::new();
         if self.track_events {
@@ -104,7 +105,58 @@ impl ComponentSettings {
         if !child_runs.is_empty() {
             carried.insert("childRuns".into(), serde_json::json!(child_runs));
         }
+        if !header.durable {
+            carried.insert("durable".into(), false.into());
+        }
+        if !header.state.is_empty() {
+            carried.insert("state".into(), header.state.clone().into());
+        }
         (!carried.is_empty()).then(|| serde_json::Value::Object(carried).to_string())
+    }
+}
+
+/// What the runtime module is told of the workflow's header, and of the
+/// headers of the children run in place: Runtara's settings, which the
+/// language does not read.
+#[derive(Debug, Default)]
+struct Header {
+    /// `:durable`, which a workflow has unless its header says otherwise.
+    durable: bool,
+    /// The state fields declared (`:state`), each as `{type, enum, format}`:
+    /// the workflow's own under `""`, each child's under its id.
+    state: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Header {
+    fn read(
+        workflow: &runtara_lisp::ast::LispWorkflow,
+        children: &HashMap<String, String>,
+    ) -> Result<Self, String> {
+        use runtara_dsl::lisp_steps::settings::read_settings;
+        let fields = |workflow: &runtara_lisp::ast::LispWorkflow| -> Result<_, String> {
+            let settings = read_settings(workflow).map_err(|d| d.to_string())?;
+            let fields: serde_json::Map<String, serde_json::Value> = settings
+                .state
+                .iter()
+                .map(|(name, field)| (name.clone(), field.to_schema_json()))
+                .collect();
+            Ok((settings.durable.unwrap_or(true), fields))
+        };
+        let (durable, own) = fields(workflow)?;
+        let mut state = serde_json::Map::new();
+        if !own.is_empty() {
+            state.insert(String::new(), own.into());
+        }
+        for (id, source) in children {
+            // A child that does not parse is refused where it is lowered.
+            if let Ok(child) = runtara_lisp::parse_workflow(source)
+                && let Ok((_, declared)) = fields(&child)
+                && !declared.is_empty()
+            {
+                state.insert(id.clone(), declared.into());
+            }
+        }
+        Ok(Self { durable, state })
     }
 }
 
@@ -175,6 +227,7 @@ pub fn compile_lisp_component_module(
         children,
     };
     let workflow = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
+    let header = Header::read(&workflow, children)?;
     let body = lower_workflow_with(&workflow, &declarations, &forms).map_err(|e| e.to_string())?;
 
     // Parallel bodies (a future, a mapping form with `:parallelism`) compile
@@ -232,7 +285,7 @@ pub fn compile_lisp_component_module(
         runtime_module,
         &kept,
         settings
-            .carried(&suspending, &operation_scoped, &child_runs)
+            .carried(&suspending, &operation_scoped, &child_runs, &header)
             .as_deref(),
     )
     .map_err(|e| e.to_string())?;

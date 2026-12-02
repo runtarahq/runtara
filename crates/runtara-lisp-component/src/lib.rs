@@ -63,6 +63,16 @@ pub const CARRIED_SUSPENDING: &str = "suspending";
 /// under the operation's name.
 pub const CARRIED_OPERATION_SCOPED: &str = "operationScoped";
 
+/// The key under which that object holds `false` for a workflow whose header
+/// says it is not durable (`:durable false`): its delays are waited out in
+/// the launch, and its state is local.
+pub const CARRIED_DURABLE: &str = "durable";
+
+/// The key under which that object holds the state fields each workflow
+/// declares (`:state`), as `{type, enum, format}` by field: the workflow's
+/// own under `""`, and each child workflow's under its id.
+pub const CARRIED_STATE: &str = "state";
+
 /// The key under which that object maps each effect that is a workflow
 /// published as an agent (`<agent>/<capability>`) to what a call of it
 /// starts as a child run: `workflow:<workflow id>@<version>`.
@@ -221,6 +231,11 @@ mod module {
         operation_scoped: Vec<String>,
         /// The effects that start a child run, each with what it starts.
         child_runs: Vec<(String, String)>,
+        /// Whether the workflow is durable.
+        durable: bool,
+        /// The state fields declared, by workflow: the workflow's own under
+        /// `""`, a child's under its id.
+        state: Value,
     }
 
     fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
@@ -250,6 +265,8 @@ mod module {
                             Some((effect.clone(), binding.as_str()?.to_string()))
                         })
                         .collect(),
+                    durable: carried[crate::CARRIED_DURABLE] != false,
+                    state: carried[crate::CARRIED_STATE].clone(),
                 }
             }))
         })
@@ -730,26 +747,165 @@ mod module {
         )
     }
 
-    /// `(wf/set-state patch)`: merge `patch` into the run's state, once.
-    fn set_state(call: &Call) -> Answer {
-        let patch = &call.input["patch"];
-        if !patch.is_object() {
-            return Err(error(
-                "STATE_INVALID_PATCH",
-                format!("a state patch is a map, and was given {patch}"),
-                "permanent",
-            ));
-        }
-        state::set(&state_key("state", call), patch.to_string().as_bytes())
-            .map(|()| Value::Null)
-            .map_err(|refused| error("STATE_WRITE_REFUSED", refused.message, "permanent"))
+    thread_local! {
+        /// State that is not published, by whose it is: a child workflow's,
+        /// or that of a workflow that is not durable.
+        static LOCAL_STATE: RefCell<std::collections::HashMap<String, LocalState>> =
+            RefCell::new(std::collections::HashMap::new());
     }
 
-    /// `(wf/get-state)`: the run's state as it is now. The plug records it,
-    /// so a replay reads what the first pass read.
+    /// A local state: how many times it was written, and what it holds.
+    type LocalState = (usize, serde_json::Map<String, Value>);
+
+    /// Whose state a state step reads and writes: the fields declared for
+    /// it, and where it is kept when it is not the run's published state.
+    ///
+    /// A child workflow run in place has state of its own, which the run
+    /// does not publish, and so has a workflow that is not durable, as the
+    /// way in use has it. A child is told by the step around the call: its
+    /// kind names the child (`workflow.<id>/run`).
+    struct StateOf {
+        fields: Value,
+        /// The checkpoint a local state is kept under, so that a relaunch
+        /// has it: `None` for the run's published state.
+        local: Option<String>,
+    }
+
+    fn state_of(call: &Call) -> StateOf {
+        let mut group = tables::site(call.site).and_then(|site| site.group);
+        while let Some(id) = group {
+            let Some(step) = tables::group(id) else { break };
+            if let Some(child) = step
+                .kind
+                .strip_prefix("workflow.")
+                .and_then(|rest| rest.strip_suffix("/run"))
+            {
+                // One state for each run of the child: the call's place and
+                // the pass it is made on.
+                let passes = &call.path[..call.path.len().min(step.path.len())];
+                return StateOf {
+                    fields: settings(|settings| settings.state[child].clone()),
+                    local: Some(place_key("state", id, passes)),
+                };
+            }
+            group = step.parent;
+        }
+        StateOf {
+            fields: settings(|settings| settings.state[""].clone()),
+            local: (!settings(|settings| settings.durable)).then(|| "lisp/state".to_string()),
+        }
+    }
+
+    /// A state step's refusal, as the way in use words one.
+    fn state_refused(call: &Call, kind: &str, code: &str, message: impl std::fmt::Display) -> Stop {
+        Stop::Error(json!({
+            "code": format!("STATE_{}", code.to_ascii_uppercase().replace('-', "_")),
+            "message": format!("{kind} step '{}': {message}", call.step_id("state")),
+            "category": if code == "unavailable" { "transient" } else { "permanent" },
+            "severity": "error",
+            "retryable": code == "unavailable",
+            "attributes": {"state_error": code},
+        }))
+    }
+
+    /// A local state as it stands: what this launch has of it, or what the
+    /// launches before kept. A checkpoint is written once, so each write of
+    /// the state is kept under its own number, and the last one stands.
+    fn local_state(key: &str) -> Result<LocalState, Stop> {
+        if let Some(state) = LOCAL_STATE.with(|states| states.borrow().get(key).cloned()) {
+            return Ok(state);
+        }
+        let mut state = (0, serde_json::Map::new());
+        while settings(|settings| settings.durable) {
+            let kept = checkpoints::get(&format!("{key}/w{}", state.0)).map_err(|refused| {
+                host_failure("a local state could not be read", refusal(&refused))
+            })?;
+            let Some(kept) = kept else { break };
+            state = (
+                state.0 + 1,
+                serde_json::from_slice(&kept).unwrap_or_default(),
+            );
+        }
+        LOCAL_STATE.with(|states| states.borrow_mut().insert(key.to_string(), state.clone()));
+        Ok(state)
+    }
+
+    /// `(wf/set-state patch)`: merge `patch` into the state, once. Each value
+    /// is checked against the field declared for it (its type, its `enum`,
+    /// its format) and kept in canonical form: a date-time in UTC with
+    /// milliseconds. A field that is not declared is refused.
+    fn set_state(call: &Call) -> Answer {
+        let Some(patch) = call.input["patch"].as_object() else {
+            return Err(state_refused(
+                call,
+                "SetState",
+                "invalid-value",
+                format!(
+                    "a state patch is a map, and was given {}",
+                    call.input["patch"]
+                ),
+            ));
+        };
+        let state = state_of(call);
+        let mut canonical = serde_json::Map::new();
+        for (field, value) in patch {
+            let declared = &state.fields[field];
+            let checked = match declared["type"].as_str() {
+                None => Err(format!(
+                    "state field '{field}' is not declared in stateSchema"
+                )),
+                Some(field_type) => runtara_dsl::state::check_value_parts(
+                    field,
+                    field_type,
+                    declared["enum"].as_array().map(Vec::as_slice),
+                    declared["format"].as_str(),
+                    value,
+                )
+                .map_err(|issue| issue.to_string()),
+            };
+            match checked {
+                Ok(value) => canonical.insert(field.clone(), value),
+                Err(issue) => return Err(state_refused(call, "SetState", "invalid-value", issue)),
+            };
+        }
+        let Some(key) = state.local else {
+            return state::set(
+                &state_key("state", call),
+                Value::Object(canonical).to_string().as_bytes(),
+            )
+            .map(|()| Value::Null)
+            .map_err(|refused| state_refused(call, "SetState", &refused.code, refused.message));
+        };
+        // A patch merges: a field given `null` is cleared.
+        let (written, mut local) = local_state(&key)?;
+        for (field, value) in canonical {
+            if value.is_null() {
+                local.remove(&field);
+            } else {
+                local.insert(field, value);
+            }
+        }
+        if settings(|settings| settings.durable) {
+            checkpoint_put(
+                &format!("{key}/w{written}"),
+                Value::Object(local.clone()).to_string().as_bytes(),
+            )
+            .map_err(|refused| {
+                host_failure("a local state could not be kept", refusal(&refused))
+            })?;
+        }
+        LOCAL_STATE.with(|states| states.borrow_mut().insert(key, (written + 1, local)));
+        Ok(Value::Null)
+    }
+
+    /// `(wf/get-state)`: the state as it is now. The plug records it, so a
+    /// replay reads what the first pass read.
     fn get_state(call: &Call) -> Answer {
+        if let Some(key) = state_of(call).local {
+            return local_state(&key).map(|(_, state)| Value::Object(state));
+        }
         let read = state::get(&state_key("state-read", call))
-            .map_err(|refused| error("STATE_READ_REFUSED", refused.message, "permanent"))?;
+            .map_err(|refused| state_refused(call, "GetState", &refused.code, refused.message))?;
         serde_json::from_slice(&read)
             .map_err(|reason| host_failure("the run's state is not JSON", reason))
     }
@@ -813,6 +969,13 @@ mod module {
                 "permanent",
             ));
         };
+        // A workflow that is not durable keeps its launch while it waits, as
+        // the way in use has it: the host reports the run waiting in
+        // process, and nothing of the delay is kept.
+        if !settings(|settings| settings.durable) {
+            time::sleep(ms);
+            return Ok(Value::Null);
+        }
         let now = clock()?;
         let key = call.key("delay");
         let recorded = checkpoints::get(&key).map_err(|refused| {
@@ -905,7 +1068,13 @@ mod module {
                 "type": "external_input_requested",
                 "signal_id": signal_id,
                 "step_id": call.step_id("wait"),
-                "step_name": call.step_name(),
+                // A wait written as one map is named there (`:name`), which
+                // is how the way in use reads it, and is what whoever is
+                // asked is told the run waits for.
+                "step_name": match call.step.as_ref().and_then(|step| step.name.as_deref()) {
+                    Some(name) => name,
+                    None => call.input["name"].as_str().unwrap_or("Unnamed"),
+                },
                 "response_schema": call.input["response-schema"],
                 "action_key": action["key"],
                 "correlation": action["correlation"],

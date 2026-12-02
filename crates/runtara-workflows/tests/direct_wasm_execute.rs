@@ -515,6 +515,8 @@ struct CheckpointingRuntimeHost {
     pinned_clock_ms: Mutex<Option<u64>>,
     /// One caller response accepted after the next wait registers.
     next_input_response: Mutex<Option<Value>>,
+    /// What each managed input was registered with, in order.
+    input_descriptors: Mutex<Vec<Vec<u8>>>,
     /// A lifecycle signal that becomes visible on the next explicit poll. Retry
     /// parks use this after a due wake, before issuing their next attempt.
     pending_signal: std::sync::atomic::AtomicBool,
@@ -539,6 +541,7 @@ impl CheckpointingRuntimeHost {
             clock_offset_ms: Mutex::new(0),
             pinned_clock_ms: Mutex::new(None),
             next_input_response: Mutex::new(None),
+            input_descriptors: Mutex::new(Vec::new()),
             pending_signal: std::sync::atomic::AtomicBool::new(false),
             debug_mode: std::sync::atomic::AtomicBool::new(false),
             operation_continuations: Mutex::new(HashMap::new()),
@@ -694,6 +697,10 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
                 .ok_or("missing signal id")?
                 .to_owned();
         let now = self.now_ms()?;
+        self.input_descriptors
+            .lock()
+            .unwrap()
+            .push(descriptor.clone());
         self.managed_inputs
             .register(descriptor, deadline, Some(now))
             .await?;

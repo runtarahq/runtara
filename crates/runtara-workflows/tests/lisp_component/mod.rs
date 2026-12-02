@@ -3625,3 +3625,212 @@ fn a_control_call_is_made_inside_an_operation_of_the_run_s() {
     );
     assert_eq!(harness.children.started().len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+/// A state value is checked against the field the header declares for it and
+/// kept in canonical form, as the way in use keeps it: a date-time in UTC
+/// with milliseconds. A value of another type, one outside the field's
+/// `enum`, and a field that is not declared fail the step with
+/// `STATE_INVALID_VALUE`.
+#[test]
+fn a_state_value_is_checked_against_its_field_and_kept_in_canonical_form() {
+    const SOURCE: &str = r#"(ns demo.approval (:require [runtara.core :as wf]))
+(def config
+  {:name "approval"
+   :state {:order {:type :string}
+           :stage {:type :string :enum ["received" "approval" "approved"]}
+           :count {:type :integer}
+           :dueAt {:type :string :format "datetime"}}})
+(defn run [data]
+  (let [open (wf/set-state {:order (:order data) :stage (:stage data) :dueAt (:dueAt data)
+                            :count (:count data)})
+        read (wf/get-state)]
+    read))"#;
+    let executor = executor();
+    let built = build(SOURCE);
+    let run = |input: Value| {
+        launch(
+            &executor,
+            &built,
+            Arc::new(CheckpointingRuntimeHost::new()),
+            input,
+        )
+    };
+    assert_eq!(
+        completed(run(json!({
+            "order": "o-1", "stage": "approval", "count": 3,
+            "dueAt": "2026-09-29T10:00:00+02:00"
+        }))),
+        json!({
+            "order": "o-1", "stage": "approval", "count": 3,
+            "dueAt": "2026-09-29T08:00:00.000Z"
+        })
+    );
+    for refused in [
+        json!({"order": "o-1", "stage": "approval", "count": "three"}),
+        json!({"order": "o-1", "stage": "elsewhere"}),
+        json!({"order": "o-1", "stage": "approval", "dueAt": "next week"}),
+    ] {
+        let (error, details) = failed(run(refused.clone()));
+        assert_eq!(error.code, "STATE_INVALID_VALUE", "{refused}: {error:?}");
+        assert_eq!(details["stepId"], "open");
+        assert!(
+            error
+                .message
+                .starts_with("SetState step 'open': state field")
+        );
+    }
+
+    // A field the header does not declare is refused when the workflow is
+    // checked, before it runs.
+    let undeclared = refused(
+        r#"(ns demo.undeclared (:require [runtara.core :as wf]))
+(def config {:name "undeclared" :state {:stage {:type :string}}})
+(defn run [data]
+  (let [open (wf/set-state {:priority (:n data)})]
+    open))"#,
+        Vec::new(),
+    );
+    assert!(undeclared.contains("E135"), "{undeclared}");
+}
+
+/// A child workflow run in place has state of its own, which the run does
+/// not publish, and a relaunch has it as the launch before left it. A
+/// workflow that is not durable keeps its state to itself too.
+#[test]
+fn a_child_s_state_and_a_state_that_is_not_durable_are_local() {
+    const CHILD: &str = r#"(ns workflow.trail (:require [runtara.core :as wf]))
+(def config {:name "trail" :state {:trail {:type :string}}})
+(defn run [data]
+  (let [looped (loop [idx 0]
+                 (if (< idx 3)
+                   (recur (let [current (wf/get-state)
+                                put (wf/set-state {:trail (str (if (:trail current) (:trail current) "") "x")})
+                                nap (wf/delay 2000)]
+                            (inc idx)))
+                   idx))
+        final (wf/get-state)]
+    {:trail (:trail final)}))"#;
+    let state = Arc::new(StateWrites::default());
+    let harness = Harness::with(
+        executor_keeping_state_in(state.clone()),
+        Arc::new(Service::default()),
+        Arc::new(Service::default()),
+    );
+    let children: HashMap<String, String> = [("trail".to_string(), CHILD.to_string())].into();
+    let built = harness.build_with(
+        r#"(ns demo.parent (:require [runtara.core :as wf] [workflow.trail :as trail]))
+(def config {:name "parent"})
+(defn run [data]
+  (let [first (trail/run {})
+        second (trail/run {})]
+    {:first (:trail first) :second (:trail second)}))"#,
+        &children,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    // Each delay suspends the run: every launch replays what came before.
+    let mut output = None;
+    for round in 0..8 {
+        *host.clock_offset_ms.lock().unwrap() = round * 2_001;
+        match harness.launch(&built, &host, json!({})) {
+            InvokeExit::Suspended(_) => continue,
+            exit => {
+                output = Some(completed(exit));
+                break;
+            }
+        }
+    }
+    // Each run of the child began with a state of its own.
+    assert_eq!(
+        output.expect("the run completed"),
+        json!({"first": "xxx", "second": "xxx"})
+    );
+    assert_eq!(state.state(), json!({}), "nothing is published");
+
+    // Not durable: the workflow's own state is local.
+    let built = harness.build(
+        r#"(ns demo.local (:require [runtara.core :as wf]))
+(def config {:name "local" :durable false :state {:trail {:type :string}}})
+(defn run [data]
+  (let [one (wf/set-state {:trail "x"})
+        current (wf/get-state)
+        two (wf/set-state {:trail (str (:trail current) "x")})
+        final (wf/get-state)]
+    {:trail (:trail final)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"trail": "xx"})
+    );
+    assert_eq!(state.state(), json!({}), "nothing is published");
+}
+
+// ---------------------------------------------------------------------------
+// A workflow that is not durable
+// ---------------------------------------------------------------------------
+
+/// A workflow whose header says it is not durable keeps its launch while it
+/// waits: a retry's delay is waited out through the host, which is what
+/// reports the run waiting in process, and the run does not suspend.
+#[test]
+fn a_retry_s_delay_is_waited_out_in_the_launch_when_the_workflow_is_not_durable() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.flaky (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "flaky" :durable false})
+(defn run [data]
+  (let [page (http/http-request {:url "https://service.test/flaky"}
+                                {:name "Call" :max-retries 2 :retry-delay-ms 1200})]
+    {:status (:status_code page)}))"#,
+    );
+    // Two failures another attempt may fix, then an answer: one launch.
+    harness.service.answer_with(&[503, 503, 200]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"status": 200})
+    );
+    assert_eq!(harness.service.sent(), 3);
+    // Nothing of the delays was kept with the run.
+    let kept: Vec<String> = host
+        .checkpoints
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|key| key.starts_with("lisp/delay"))
+        .cloned()
+        .collect();
+    assert!(kept.is_empty(), "{kept:?}");
+
+    // With its retries run out the run fails with the call's error.
+    harness.service.answer_with(&[503; 10]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (error, _) = failed(harness.launch(&built, &host, json!({})));
+    assert_eq!(error.code, "HTTP_5XX");
+}
+
+/// A wait is named by its map's `:name`, as the way in use reads it: that is
+/// what whoever is asked sees it waits for.
+#[test]
+fn a_wait_says_what_it_waits_for() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.talker (:require [runtara.core :as wf]))
+(def config {:name "talker"})
+(defn run [data]
+  (let [said (wf/wait-for-signal {:name "What next?" :response-schema {:message {:type :string :required true}}})]
+    said))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&built, &host, json!({})));
+    let requests = host.input_descriptors.lock().unwrap();
+    let [descriptor] = requests.as_slice() else {
+        panic!("one request is made: {}", requests.len());
+    };
+    let descriptor: Value = serde_json::from_slice(descriptor).expect("a descriptor is JSON");
+    assert_eq!(descriptor["step_name"], "What next?", "{descriptor}");
+}
