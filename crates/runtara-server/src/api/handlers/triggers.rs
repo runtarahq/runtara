@@ -305,6 +305,17 @@ async fn ensure_app_stub_connection(
     }
 }
 
+/// The trigger as it is answered: a request start carries its address.
+fn addressed(mut trigger: InvocationTrigger) -> InvocationTrigger {
+    if trigger.trigger_type == TriggerType::Http {
+        trigger.address = Some(crate::api::services::spaces::request_start_address(
+            trigger.tenant_id.as_deref().unwrap_or_default(),
+            &trigger.id,
+        ));
+    }
+    trigger
+}
+
 /// Create a new invocation trigger
 #[utoipa::path(
     post,
@@ -375,8 +386,10 @@ pub async fn create_invocation_trigger(
                     .await;
                 }
 
-                let response =
-                    ApiResponse::success_with_message("Trigger created successfully", trigger);
+                let response = ApiResponse::success_with_message(
+                    "Trigger created successfully",
+                    addressed(trigger),
+                );
                 Ok((
                     StatusCode::CREATED,
                     Json(serde_json::to_value(response).unwrap()),
@@ -541,6 +554,7 @@ pub async fn list_invocation_triggers(
 
     match service.list_triggers(Some(&tenant_id)).await {
         Ok(triggers) => {
+            let triggers: Vec<InvocationTrigger> = triggers.into_iter().map(addressed).collect();
             let response = ApiResponse::success(triggers);
             Ok((
                 StatusCode::OK,
@@ -590,7 +604,7 @@ pub async fn get_invocation_trigger(
                 serde_json::to_value(ApiResponse::success(pending_start_from_trigger(&trigger)))
                     .unwrap()
             } else {
-                serde_json::to_value(ApiResponse::success(trigger)).unwrap()
+                serde_json::to_value(ApiResponse::success(addressed(trigger))).unwrap()
             };
             Ok((StatusCode::OK, Json(response)))
         }
@@ -686,7 +700,7 @@ pub async fn update_invocation_trigger(
             } else {
                 serde_json::to_value(ApiResponse::success_with_message(
                     "Trigger updated successfully",
-                    trigger,
+                    addressed(trigger),
                 ))
                 .unwrap()
             };
@@ -722,6 +736,97 @@ pub async fn update_invocation_trigger(
                 "data": Value::Null
             });
             Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response)))
+        }
+    }
+}
+
+/// Give a request start a new address (`POST /api/runtime/triggers/{id}/address`).
+///
+/// The address is the trigger's id, so the start gets a new id; the old
+/// address stops working at once. Its settings, workflow and webhook check
+/// stay as they were. Runs it started before keep naming the old id.
+#[utoipa::path(
+    post,
+    path = "/api/runtime/triggers/{id}/address",
+    params(
+        ("id" = String, Path, description = "Invocation trigger ID")
+    ),
+    responses(
+        (status = 200, description = "The start, under its new id and address", body = ApiResponse<InvocationTrigger>),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "No request start with this ID"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Invocation Triggers"
+)]
+pub async fn replace_trigger_address(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
+    State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let repository = TriggerRepository::new(pool.clone());
+
+    // Own-scoped, as an update is: a Member may change only triggers they created.
+    let owner = repository.owner(&id).await.ok().flatten();
+    if let Err(denial) = crate::middleware::authorization::require_ownership(
+        &tenant_id,
+        role,
+        crate::authz::Permission::TriggerUpdate,
+        owner.as_deref(),
+        &user_id,
+    ) {
+        return Err((StatusCode::FORBIDDEN, Json(denial.json_body())));
+    }
+
+    match repository.replace_id(&id, &tenant_id).await {
+        Ok(Some(trigger)) => {
+            if let (Some(wf_id), Some(bus)) = (trigger.workflow_id.as_deref(), engine.live_bus()) {
+                crate::api::services::live_events::publish_workflow_changed(
+                    &pool,
+                    engine.as_ref(),
+                    bus.as_ref(),
+                    &tenant_id,
+                    wf_id,
+                    None,
+                    &[],
+                    &[],
+                )
+                .await;
+            }
+            let response = ApiResponse::success_with_message(
+                "The start has a new address",
+                addressed(trigger),
+            );
+            Ok((
+                StatusCode::OK,
+                Json(serde_json::to_value(response).unwrap()),
+            ))
+        }
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "No request start with this ID",
+                "data": Value::Null
+            })),
+        )),
+        Err(e) => {
+            tracing::error!(error = %e, "failed to give a trigger a new address");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": "The start could not be given a new address",
+                    "data": Value::Null
+                })),
+            ))
         }
     }
 }
@@ -1245,6 +1350,7 @@ mod tests {
             sample_status: sample_status.map(str::to_owned),
             sample_payload: sample_status.map(|_| json!({"ok": true})),
             received_via: received_via.map(str::to_owned),
+            address: None,
         }
     }
 
@@ -1286,6 +1392,33 @@ mod tests {
             describe_schedule("0 9 1 * *", "UTC"),
             "Cron 0 9 1 * * (UTC)"
         );
+    }
+
+    #[test]
+    fn a_request_start_is_answered_with_its_address_and_no_other_kind_is() {
+        let request = addressed(sample_trigger(TriggerType::Http, None, None, None, None));
+        let address = request
+            .address
+            .as_deref()
+            .expect("a request start has an address");
+        assert!(address.starts_with("http"), "{address}");
+        assert!(
+            address.ends_with("/api/runtime/acme/events/http/trig_test_01/run"),
+            "{address}"
+        );
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["address"], address);
+
+        for kind in [
+            TriggerType::Cron,
+            TriggerType::Email,
+            TriggerType::Application,
+        ] {
+            let other = addressed(sample_trigger(kind.clone(), None, None, None, None));
+            assert!(other.address.is_none(), "{kind:?}");
+            let json = serde_json::to_value(&other).unwrap();
+            assert!(json.get("address").is_none(), "{kind:?}: {json}");
+        }
     }
 
     #[test]

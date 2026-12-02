@@ -73,6 +73,11 @@ path = "tests/workflow_trigger_cleanup.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
+name = "trigger_address"
+path = "tests/trigger_address.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
 name = "members"
 path = "tests/members.rs"
 required-features = ["db-integration-tests"]

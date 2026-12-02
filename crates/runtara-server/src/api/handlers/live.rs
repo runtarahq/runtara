@@ -1341,6 +1341,7 @@ mod tests {
             sample_status: Some("received".into()),
             sample_payload: None,
             received_via: Some("real".into()),
+            address: None,
         };
 
         let snake_case_trigger = make_trigger(Some(json!({ "sample_run_id": sample_run_id })));

@@ -428,6 +428,7 @@ mod tests {
             sample_status: None,
             sample_payload: None,
             received_via: None,
+            address: None,
         };
 
         assert!(should_trigger_run(&trigger, now).unwrap());

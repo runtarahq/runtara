@@ -405,6 +405,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("PUT", "/api/runtime/triggers/{id}") => TriggerUpdate,
         ("DELETE", "/api/runtime/triggers/{id}") => TriggerDelete,
         ("POST", "/api/runtime/triggers/{id}/sample") => TriggerCreate,
+        ("POST", "/api/runtime/triggers/{id}/address") => TriggerUpdate,
         ("POST", "/api/runtime/triggers/{id}/workflow") => WorkflowCreate,
         // ── Object model (database) ──────────────────────────────────────
         ("POST", "/api/runtime/object-model/schemas") => DatabaseCreate,
@@ -1121,6 +1122,14 @@ mod tests {
     }
 
     #[test]
+    fn a_start_gets_a_new_address_only_by_whoever_may_change_it() {
+        assert_eq!(
+            permission_for(&Method::POST, "/api/runtime/triggers/{id}/address"),
+            Some(Permission::TriggerUpdate)
+        );
+    }
+
+    #[test]
     fn permission_for_matches_connections_on_both_path_forms() {
         // The nested connections router may surface either the full or the nest-relative
         // template as the matched path; both must resolve identically.
@@ -1800,6 +1809,7 @@ mod tests {
             (Method::PUT, "/api/runtime/triggers/{id}"),
             (Method::DELETE, "/api/runtime/triggers/{id}"),
             (Method::POST, "/api/runtime/triggers/{id}/sample"),
+            (Method::POST, "/api/runtime/triggers/{id}/address"),
             (Method::POST, "/api/runtime/triggers/{id}/workflow"),
             (Method::POST, "/api/runtime/object-model/schemas"),
             (Method::DELETE, "/api/runtime/object-model/schemas/{id}"),

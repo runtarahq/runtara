@@ -184,6 +184,7 @@ use runtime_client::RuntimeClient;
         api::handlers::triggers::update_invocation_trigger,
         api::handlers::triggers::delete_invocation_trigger,
         api::handlers::triggers::sample_invocation_trigger,
+        api::handlers::triggers::replace_trigger_address,
         api::handlers::triggers::create_workflow_from_trigger,
         // Conversations with a workflow
         api::handlers::conversations::open_conversation,
@@ -4642,6 +4643,10 @@ async fn start_as_platform(
             .route(
                 "/api/runtime/triggers/{id}/sample",
                 post(api::handlers::triggers::sample_invocation_trigger),
+            )
+            .route(
+                "/api/runtime/triggers/{id}/address",
+                post(api::handlers::triggers::replace_trigger_address),
             )
             .route(
                 "/api/runtime/triggers/{id}/workflow",
