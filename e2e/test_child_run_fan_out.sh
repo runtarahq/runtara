@@ -236,7 +236,7 @@ PARENT_SOURCE=$(cat <<'LISP'
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 20 :max-retries 0} (map-indexed (fn [idx item] (let [call (maybe-sleep/run {:item (:item item) :sleep (:sleep item)}
+  (let [split ^{:parallelism 20} (map-indexed (fn [idx item] (let [call (maybe-sleep/run {:item (:item item) :sleep (:sleep item)}
                                               {:max-retries 0})]
                     {:item (:item call) :slept (:slept call)})) (:items data))]
     {:results split}))
@@ -258,7 +258,7 @@ for _ in {1..60}; do
     COMPLETED=$(echo "${SNAPSHOT}" | jq '[.[] | select(.status == "completed")] | length')
     TOTAL=$(echo "${SNAPSHOT}" | jq 'length')
     PARENT_STATUS=$(curl -sS "${API}/workflows/instances/${PARENT}" | jq -r '.data.status // empty')
-    case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${PARENT_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     [ "${TOTAL}" = "20" ] && [ "${COMPLETED}" -ge 10 ] && break
     sleep 0.5
 done
@@ -287,7 +287,7 @@ print_step "3. The parent completes once all twenty children have ended..."
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
     PARENT_STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${PARENT_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${PARENT_STATUS}" = "completed" ] \
@@ -341,7 +341,7 @@ echo "  both branch children started before either ended: $(echo "${SNAPSHOT}" |
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
     PARENT_STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARENT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${PARENT_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${PARENT_STATUS}" = "completed" ] \

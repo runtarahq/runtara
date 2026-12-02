@@ -241,7 +241,7 @@ run_parent() {
     started=$(date +%s)
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${status} $(( $(date +%s) - started )) ${instance}"
@@ -281,7 +281,7 @@ for _ in {1..20}; do
     echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("running", "suspended", "pending", "queued") | not)' >/dev/null && break
     sleep 0.5
 done
-echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("cancelled"))' >/dev/null \
+echo "${KIDS}" | jq -e 'length == 1 and (.[0].status | IN("cancelled", "stopped"))' >/dev/null \
     || { print_error "the timed-out child must be cancelled: ${KIDS}"; exit 1; }
 echo "  the child was cancelled ($(echo "${KIDS}" | jq -r '.[0].status')) ✓"
 
@@ -302,7 +302,7 @@ split_source() {
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 3 :max-retries 0${split_opts}} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0${agent_opts}})]
+  (let [split ^{:parallelism 3${split_opts}} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0${agent_opts}})]
                     {:slept (:slept call)})) (:items data))]
     {:results split}))
 LISP
@@ -318,7 +318,7 @@ run_fan_out() {
     started=$(date +%s)
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${status} $(( $(date +%s) - started )) ${instance}"
@@ -350,7 +350,7 @@ KIDS=$(settled_children "${PARENT}")
 echo "${KIDS}" | jq -e 'length == 3' >/dev/null || { print_error "three children expected: ${KIDS}"; exit 1; }
 echo "${KIDS}" | jq -e '[.[] | select(.status == "completed")] | length == 1' >/dev/null \
     || { print_error "the 1s child must complete: ${KIDS}"; exit 1; }
-echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled"))] | length == 2' >/dev/null \
+echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled", "stopped"))] | length == 2' >/dev/null \
     || { print_error "the two 60s children must be cancelled: ${KIDS}"; exit 1; }
 echo "  three children at once; failed with AGENT_TIMEOUT after ${ELAPSED}s; one completed, two cancelled ✓"
 
@@ -366,7 +366,7 @@ echo "${RESP}" | jq -r '.data.error // empty' | grep -q "SPLIT_TIMEOUT" \
 [ "${ELAPSED}" -lt 30 ] \
     || { print_error "the window must wake at the Split's 3s deadline, not after ${ELAPSED}s"; exit 1; }
 KIDS=$(settled_children "${PARENT}")
-echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled"))] | length == 2' >/dev/null \
+echo "${KIDS}" | jq -e '[.[] | select(.status | IN("cancelled", "stopped"))] | length == 2' >/dev/null \
     || { print_error "the two 60s children must be cancelled once the parent ended: ${KIDS}"; exit 1; }
 echo "  failed with SPLIT_TIMEOUT after ${ELAPSED}s; the 60s children were cancelled ✓"
 

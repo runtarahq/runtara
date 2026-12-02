@@ -249,7 +249,7 @@ work() {
         status=""
         for _ in {1..240}; do
             status=$(call "${server}" "${tok}" GET "/workflows/instances/${instance}" | jq -r '.data.status // empty')
-            case "${status}" in finished|failed|crashed|stopped) break ;; esac
+            case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
             sleep 0.5
         done
         [ "${status}" = "completed" ] || { echo "run ${server}${n}.${run} ended '${status}'"; return 1; }

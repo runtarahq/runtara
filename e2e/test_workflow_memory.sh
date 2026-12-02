@@ -186,7 +186,7 @@ run() {
         resp=$(curl -sS "${API}/workflows/instances/${inst}")
         st=$(echo "${resp}" | jq -r '.data.status // empty')
         case "${st}" in
-            finished|failed|stopped)
+            completed|cancelled|finished|failed|stopped)
                 echo "${st}|$(echo "${resp}" | jq -c '.data.error // .data.errorMessage // empty')"
                 return 0 ;;
         esac

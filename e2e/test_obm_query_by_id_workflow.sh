@@ -270,7 +270,7 @@ for i in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${INSTANCE_ID}")
     STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
     case "${STATUS}" in
-        finished|failed|crashed|stopped) break ;;
+        completed|cancelled|finished|failed|crashed|stopped) break ;;
     esac
     sleep 2
 done

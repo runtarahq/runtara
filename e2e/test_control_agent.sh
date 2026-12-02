@@ -244,7 +244,7 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}") echo "${st}"; return 0 ;; finished|failed|stopped) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}") echo "${st}"; return 0 ;; completed|cancelled|finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
@@ -697,7 +697,7 @@ LISP
         while [ "$(date +%s)" -lt "${deadline}" ]; do
             st=$(instance_status "${id}")
             [ "${st}" = "cancelled" ] && return 0
-            case "${st}" in finished|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
+            case "${st}" in completed|finished|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
             no_running_not_started "${id}"
             sleep 2
         done

@@ -134,7 +134,7 @@ execute_and_assert() {
     for _ in {1..90}; do
         resp=$(curl -sS "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // .status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     if [ "${status}" != "completed" ]; then
@@ -403,7 +403,7 @@ PARKED=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${WAIT_INSTANCE}")
     PARKED=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARKED}" in waiting|suspended|paused) break ;; finished|failed|crashed|stopped) break ;; esac
+    case "${PARKED}" in waiting|suspended|paused) break ;; completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "paused" ] \
@@ -444,7 +444,7 @@ STATUS=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${WAIT_INSTANCE}")
     STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${STATUS}" = "completed" ] \
@@ -539,7 +539,7 @@ EMB_STATUS=""
 for _ in {1..45}; do
     RESP=$(curl -sS "${API}/workflows/instances/${EMB_INSTANCE}")
     EMB_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${EMB_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${EMB_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 [ "${EMB_STATUS}" = "completed" ] \
@@ -573,7 +573,7 @@ for _ in {1..45}; do
     PAUSE_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
     case "${PAUSE_STATUS}" in
         paused|waiting|suspended) break ;;
-        failed|crashed|stopped|finished)
+        failed|crashed|stopped|completed|finished)
             print_error "pause mid-embedded-wait must suspend, instance ended '${PAUSE_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
             tail -40 "${TEST_LOG}"
             exit 1 ;;
@@ -609,7 +609,7 @@ PAUSE_STATUS=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PAUSE_INSTANCE}")
     PAUSE_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${PAUSE_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${PAUSE_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 [ "${PAUSE_STATUS}" = "completed" ] || {
@@ -702,7 +702,7 @@ OWNER_STATUS=""
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${OWNER_INSTANCE}")
     OWNER_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${OWNER_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${OWNER_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 [ "${OWNER_STATUS}" = "completed" ] || {
@@ -726,7 +726,7 @@ STARTED_STATUS=$(echo "${OUT}" | jq -r '.status')
 if [ "${STARTED_STATUS}" != "cancelled" ] && [ "$(echo "${OUT}" | jq -r '.outcome')" = "requested" ]; then
     for _ in {1..60}; do
         STARTED_STATUS=$(curl -sS "${API}/workflows/instances/${STARTED}" | jq -r '.data.status // empty')
-        case "${STARTED_STATUS}" in cancelled|finished|failed|crashed|stopped) break ;; esac
+        case "${STARTED_STATUS}" in cancelled|completed|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
 fi

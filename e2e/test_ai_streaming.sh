@@ -327,7 +327,7 @@ RUN=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${RUN}" ] || { print_error "Execute failed: ${RESP}"; exit 1; }
 for _ in {1..90}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${RUN}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|stopped) break ;; esac
     sleep 1
 done
 [ "${STATUS}" = "completed" ] || { print_error "The run ended ${STATUS}"; exit 1; }
@@ -371,7 +371,7 @@ RUN=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${RUN}" ] || { print_error "Execute failed: ${RESP}"; exit 1; }
 for _ in {1..90}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${RUN}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|stopped) break ;; esac
     sleep 1
 done
 [ "${STATUS}" = "completed" ] || { print_error "The run ended ${STATUS}"; exit 1; }

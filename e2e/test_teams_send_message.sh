@@ -336,7 +336,7 @@ PY
     for _ in {1..90}; do
         RUN_RESP=$(curl -sS "${API}/workflows/instances/${instance}")
         RUN_STATUS=$(echo "${RUN_RESP}" | jq -r '.data.status // .status // empty')
-        case "${RUN_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+        case "${RUN_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
 }

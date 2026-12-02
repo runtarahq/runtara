@@ -164,7 +164,7 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}") echo "${st}"; return 0 ;; finished|failed|stopped) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}") echo "${st}"; return 0 ;; completed|cancelled|finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
@@ -443,7 +443,7 @@ instance_error "${P}" | grep -qi "not.child\|only itself and its child runs" \
 print_success "Another run of the tenant is refused (CONTROL_NOT_CHILD)"
 
 approve "${APPROVAL_WF}" "${A1}"
-[ "$(wait_status "${A1}" finished 120)" = "completed" ] || fail "Approved run did not complete: $(instance_error "${A1}")"
+[ "$(wait_status "${A1}" completed 120)" = "completed" ] || fail "Approved run did not complete: $(instance_error "${A1}")"
 expect_true "$(instance_output "${A1}")" '.order == "o-1" and .stage == "approved"' "GetState after the approval"
 expect_true "$(instance "${A1}")" '.data.state.stage == "approved"' "Finished run keeps its state"
 [ "$(query_total '[{"field":"stage","op":"eq","value":"approval"}]')" = "1" ] || fail "The approved run must leave the approval filter"

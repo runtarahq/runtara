@@ -363,7 +363,7 @@ DEADLINE=$(( $(date +%s) + 40 ))
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     STATE=$(execution "${INST}" | jq -r '.data.status + "|" + (.data.executionPhase // "")')
     [ "${STATE}" = "running|waiting_in_process" ] && { SAW_WAITING="yes"; break; }
-    case "${STATE%%|*}" in finished|failed|stopped) break ;; esac
+    case "${STATE%%|*}" in completed|cancelled|finished|failed|stopped) break ;; esac
     sleep 0.3
 done
 [ -n "${SAW_WAITING}" ] || { print_error "never saw executionPhase=waiting_in_process (last ${STATE})"; exit 1; }

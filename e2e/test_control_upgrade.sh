@@ -363,7 +363,7 @@ read -r P2 P2_FIN P2_LEG <<< "$(parked_parent "${PARENT_WF}" "${DATA}")"
 parked_or_exit "${P2:-}" "${P2_FIN:-}" "${P2_LEG:-}"
 # Partial progress before the upgrade: one of P2's approvals is answered.
 answer "${P2_FIN}" true
-[ "$(wait_status "${P2_FIN}" finished 90)" = "completed" ] || { print_error "P2's finance approval did not finish: $(instance_row "${P2_FIN}")"; exit 1; }
+[ "$(wait_status "${P2_FIN}" completed 90)" = "completed" ] || { print_error "P2's finance approval did not finish: $(instance_row "${P2_FIN}")"; exit 1; }
 sleep 2
 [ "$(instance_status "${P2}")" = "suspended" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${P2}")"; exit 1; }
 P1_IMAGE=$(bound_image "${P1}"); P2_IMAGE=$(bound_image "${P2}")

@@ -262,7 +262,7 @@ for i in {1..120}; do
     C=$(row_count); C=${C:-0}
     S=$(instance_status "${INSTANCE_ID}")
     if [ "${C}" -ge "${KILL_AFTER_ROWS}" ]; then ROWS_AT_KILL=${C}; break; fi
-    case "${S}" in finished|failed) print_error "Instance reached '${S}' before kill window (rows=${C}); increase N_ITEMS/DELAY_MS"; exit 1 ;; esac
+    case "${S}" in completed|finished|failed) print_error "Instance reached '${S}' before kill window (rows=${C}); increase N_ITEMS/DELAY_MS"; exit 1 ;; esac
     sleep 0.5
 done
 [ "${ROWS_AT_KILL}" -ge "${KILL_AFTER_ROWS}" ] || { print_error "Never reached ${KILL_AFTER_ROWS} rows"; exit 1; }
@@ -323,7 +323,7 @@ print_step "Waiting for the instance to be recovered and complete (up to ~150s).
 FINAL=""
 for i in {1..150}; do
     S=$(instance_status "${INSTANCE_ID}")
-    case "${S}" in finished) FINAL="completed"; break ;; failed) FINAL="failed"; break ;; esac
+    case "${S}" in completed|finished) FINAL="completed"; break ;; failed) FINAL="failed"; break ;; esac
     sleep 1
 done
 

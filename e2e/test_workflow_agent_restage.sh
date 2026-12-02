@@ -268,7 +268,7 @@ PARENT=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${PARENT}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 RESP=$(curl -sS "${API}/workflows/instances/${PARENT}")
@@ -292,7 +292,7 @@ AGAIN=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${AGAIN}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 [ "${STATUS}" = "completed" ] \

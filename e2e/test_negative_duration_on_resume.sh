@@ -216,7 +216,7 @@ print_step "Waiting until running & mid-delay..."
 for i in {1..40}; do
     S=$(instance_status "${INSTANCE_ID}")
     [ "${S}" = "running" ] && break
-    case "${S}" in finished|failed) print_error "Instance reached '${S}' before kill window; increase DELAY_MS"; exit 1 ;; esac
+    case "${S}" in completed|finished|failed) print_error "Instance reached '${S}' before kill window; increase DELAY_MS"; exit 1 ;; esac
     sleep 0.3
 done
 sleep 3

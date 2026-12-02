@@ -137,7 +137,7 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}"|finished|failed|stopped) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}"|completed|cancelled|finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"

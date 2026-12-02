@@ -364,7 +364,7 @@ INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 STATUS=""
 for _ in {1..240}; do
     STATUS=$(call "${OWNER}" GET "/workflows/instances/${INSTANCE}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 [ "${STATUS}" = "completed" ] || { print_error "the run ended '${STATUS}'"; exit 1; }

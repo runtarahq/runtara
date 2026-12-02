@@ -163,7 +163,7 @@ wait_completed() {
     local id="$1" status=""
     for i in {1..90}; do
         status=$(instance_status "${id}")
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     if [ "${status}" != "completed" ]; then
