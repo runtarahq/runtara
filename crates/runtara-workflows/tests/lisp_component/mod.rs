@@ -3834,3 +3834,62 @@ fn a_wait_says_what_it_waits_for() {
     let descriptor: Value = serde_json::from_slice(descriptor).expect("a descriptor is JSON");
     assert_eq!(descriptor["step_name"], "What next?", "{descriptor}");
 }
+
+/// Every call of the control agent is made inside an operation, a read as
+/// much as a command, and a wait for the runs it started goes on when they
+/// have ended.
+#[test]
+fn a_run_starts_reads_waits_for_and_cancels_its_children_through_control() {
+    let harness = Harness::new();
+    for extension in ["wasm", "meta.json"] {
+        let file = format!("runtara_agent_control.{extension}");
+        fs::copy(
+            shared_components_dir().join(&file),
+            harness.agents.path().join(&file),
+        )
+        .unwrap_or_else(|error| panic!("{file}: {error}"));
+    }
+    let built = harness.build(
+        r#"(ns demo.parent (:require [runtara.core :as wf] [control :as control]))
+(def config {:name "parent"})
+(defn run [data]
+  (let [a (control/start {:workflowId "wf-a" :runLabel "a" :parentClosePolicy "cancel"
+                          :inputs {:data {} :variables {}}} {:max-retries 0})
+        b (control/start {:workflowId "wf-b" :runLabel "b" :parentClosePolicy "cancel"
+                          :inputs {:data {} :variables {}}} {:max-retries 0})
+        look (control/get {:instanceId (:instanceId a)} {:max-retries 0})
+        ended (wf/wait-for-instances [(:instanceId a)] {:id "joined"})
+        stop (control/cancel {:instanceId (:instanceId b) :graceMs 0} {:max-retries 0})]
+    {:a (:instanceId a) :b (:instanceId b)
+     :seen (get-in look [:instance :status])
+     :resolution (:resolution ended)
+     :outcome (:outcome stop)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let first = run(&harness.executor, &built, host.clone(), json!({}));
+    assert!(
+        matches!(first.exit, InvokeExit::Suspended(_)),
+        "{:?}",
+        first.exit
+    );
+    assert_eq!(first.instance_waits.len(), 1);
+    let started: Vec<String> = harness
+        .children
+        .started()
+        .iter()
+        .map(|start| start.workflow_id.clone())
+        .collect();
+    assert_eq!(started, ["wf-a", "wf-b"]);
+
+    harness.children.complete("child-1", json!({"ok": true}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"a": "child-1", "b": "child-2", "seen": "running",
+               "resolution": "satisfied", "outcome": "requested"})
+    );
+    assert_eq!(*harness.children.cancelled.lock().unwrap(), ["child-2"]);
+    // Nothing is started or cancelled again when the run is launched again.
+    completed(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.children.started().len(), 2);
+    assert_eq!(harness.children.cancelled.lock().unwrap().len(), 1);
+}
