@@ -261,7 +261,12 @@ print_step "4. A tenant already on the target's databases has only its artifacts
 DB_SIDE=to start near "${NEAR}"
 NEAR_KEY=$(api POST /api-keys '{"name":"near"}' | jq -r '.key // .data.key // empty')
 [ -n "${NEAR_KEY}" ] || { print_error "api key create failed"; exit 1; }
-NEAR_WF=$(compiled Near "${ANSWER}")
+# A workflow of its own: an artifact is kept by its contents, and one whose
+# contents the target's store already has is not copied again, nor counted.
+# A workflow compiled to a module is the same artifact for the same source,
+# whichever tenant or workflow it is, so the source the other tenants
+# compiled would be in the target's store already.
+NEAR_WF=$(compiled Near "${ANSWER//42/43}")
 stop
 MIGRATE_FROM_SERVER_DATABASE_URL="$(url to_server)" MIGRATE_FROM_RUNTIME_DATABASE_URL="$(url to_runtime)" \
 MIGRATE_FROM_DATA_DIR="${TEST_DATA_DIR}/near" \
