@@ -22,11 +22,11 @@ use runtara_agent_dropbox::{
     DownloadFileInput, FileMetadata, FullAccount, GetCurrentAccountInput, GetMetadataInput,
     GetSpaceUsageInput, GetTemporaryLinkInput, GetTemporaryLinkResult, ListAllFilesInput,
     ListFolderContinueInput, ListFolderInput, ListFolderResult, ListRevisionsInput,
-    ListRevisionsResult, ListSharedLinksInput, ListSharedLinksResult, Metadata, MoveItemInput,
-    RelocationResult, RevokeSharedLinkInput, SaveUrlInput, SaveUrlJobStatus, SaveUrlResult,
-    SearchFilesContinueInput, SearchFilesInput, SearchV2Result, SharedLinkMetadata, SpaceUsage,
-    UploadFileInput, agent_info, collect_list_pages, decode_download_response,
-    list_all_first_page_input, map_download_error, validate_max_entries,
+    ListRevisionsResult, ListSharedLinksInput, ListSharedLinksResult, MAX_UPLOAD_BYTES, Metadata,
+    MoveItemInput, RelocationResult, RevokeSharedLinkInput, SaveUrlInput, SaveUrlJobStatus,
+    SaveUrlResult, SearchFilesContinueInput, SearchFilesInput, SearchV2Result, SharedLinkMetadata,
+    SpaceUsage, UploadFileInput, agent_info, collect_list_pages, decode_download_response,
+    list_all_first_page_input, map_download_error, upload_timeout_ms, validate_max_entries,
 };
 
 fn block_on_ready<F: Future>(fut: F) -> F::Output {
@@ -571,6 +571,57 @@ fn upload_file_validates_path_base64_and_mode_before_network() {
         "DROPBOX_INVALID_PATH"
     );
 
+    // Leading whitespace is rejected explicitly rather than silently trimmed.
+    let mut leading_ws = base();
+    leading_ws.path = " /reports/final.txt".into();
+    assert_eq!(
+        leading_ws.request().err().unwrap().code,
+        "DROPBOX_INVALID_PATH"
+    );
+
+    // Valid id: and ns: WritePathOrId targets are accepted and preserved verbatim.
+    for valid_path in [
+        "/reports/final.txt ",
+        "id:a4ayc_80_OEAAAAAAAAAXw",
+        "ns:12345/docs/report.txt",
+        "ns:12345",
+    ] {
+        let mut input = base();
+        input.path = valid_path.into();
+        let req = input.request().unwrap_or_else(|e| {
+            panic!(
+                "expected `{valid_path}` to be accepted, got {}: {}",
+                e.code, e.message
+            )
+        });
+        let (_, arg) = req
+            .header_pairs()
+            .iter()
+            .find(|(k, _)| k == "Dropbox-API-Arg")
+            .unwrap();
+        let parsed: Value = serde_json::from_str(arg).unwrap();
+        assert_eq!(parsed["path"], valid_path);
+    }
+
+    // Bare id: and non-numeric ns: prefixes are rejected.
+    for invalid_path in ["", "id:", "ns:", "ns:abc/file.txt", "ns:123abc/file.txt"] {
+        let mut input = base();
+        input.path = invalid_path.into();
+        assert_eq!(
+            input.request().err().unwrap().code,
+            "DROPBOX_INVALID_PATH",
+            "expected `{invalid_path}` to be rejected"
+        );
+    }
+
+    // Upload timeout scales from 60 s up to 120 s (host MAX_TIMEOUT) with body size.
+    assert_eq!(upload_timeout_ms(0), 60_000);
+    assert_eq!(upload_timeout_ms(10 * 1024 * 1024), 70_000);
+    assert_eq!(upload_timeout_ms(50 * 1024 * 1024), 110_000);
+    assert_eq!(upload_timeout_ms(MAX_UPLOAD_BYTES), 120_000);
+    assert_eq!(upload_timeout_ms(MAX_UPLOAD_BYTES * 2), 120_000);
+    assert_eq!(ok.configured_timeout_ms(), 60_000);
+
     let mut bad_b64 = base();
     bad_b64.content = "!!!not-base64!!!".into();
     assert_eq!(
@@ -619,6 +670,23 @@ fn download_file_request_and_response_decoding() {
         .find(|(k, _)| k == "Dropbox-API-Arg")
         .unwrap();
     assert!(arg.is_ascii());
+
+    // Trailing whitespace in download paths is preserved verbatim (matching get-metadata).
+    let (ws_req, _) = DownloadFileInput {
+        _connection: None,
+        path: "/reports/final.txt ".into(),
+        as_text: None,
+        max_bytes: None,
+    }
+    .request()
+    .unwrap();
+    let (_, ws_arg) = ws_req
+        .header_pairs()
+        .iter()
+        .find(|(k, _)| k == "Dropbox-API-Arg")
+        .unwrap();
+    let ws_parsed: Value = serde_json::from_str(ws_arg).unwrap();
+    assert_eq!(ws_parsed["path"], "/reports/final.txt ");
 
     let meta_json = serde_json::to_string(&FileMetadata {
         name: Some("café.txt".into()),

@@ -299,15 +299,63 @@ fn empty_and_null_success_bodies_decode_cleanly() {
     );
     assert_eq!(revoke_err.unwrap_err().code, "DROPBOX_OUTCOME_UNKNOWN");
 
-    // 401 and 403 from Dropbox itself.
-    let unauth = response(401, b"Invalid OAuth token", &[]);
-    assert_eq!(
-        decode_error(&unauth, "POST", "/2/users/get_current_account", "DROPBOX").code,
-        "DROPBOX_UNAUTHORIZED"
+    // HTTP 401 invalid token -> DROPBOX_UNAUTHORIZED.
+    let unauth_body = serde_json::to_vec(&json!({
+        "error_summary": "invalid_access_token/..",
+        "error": { ".tag": "invalid_access_token" }
+    }))
+    .unwrap();
+    let unauth = response(401, &unauth_body, &[("content-type", "application/json")]);
+    let unauth_err = decode_error(&unauth, "POST", "/2/users/get_current_account", "DROPBOX");
+    assert_eq!(unauth_err.code, "DROPBOX_UNAUTHORIZED");
+    assert_eq!(unauth_err.category, "permanent");
+
+    // HTTP 401 missing_scope (Dropbox's real status for missing OAuth scopes) -> DROPBOX_FORBIDDEN
+    // with the missing scope named in message and attributes.
+    let missing_scope_body = serde_json::to_vec(&json!({
+        "error_summary": "missing_scope/..",
+        "error": {
+            ".tag": "missing_scope",
+            "required_scope": "sharing.write"
+        }
+    }))
+    .unwrap();
+    let missing_scope = response(
+        401,
+        &missing_scope_body,
+        &[("content-type", "application/json")],
     );
-    let forbidden = response(403, b"missing_scope", &[]);
-    assert_eq!(
-        decode_error(&forbidden, "POST", "/2/files/list_folder", "DROPBOX").code,
-        "DROPBOX_FORBIDDEN"
+    let scope_err = decode_error(
+        &missing_scope,
+        "POST",
+        "/2/sharing/create_shared_link_with_settings",
+        "DROPBOX",
     );
+    assert_eq!(scope_err.code, "DROPBOX_FORBIDDEN");
+    assert_eq!(scope_err.category, "permanent");
+    assert!(
+        scope_err.message.contains("sharing.write")
+            && scope_err.message.contains("Permissions tab"),
+        "expected scope hint naming sharing.write, got: {}",
+        scope_err.message
+    );
+    assert_eq!(
+        scope_err.attributes.get("required_scope"),
+        Some(&Value::String("sharing.write".into()))
+    );
+
+    // HTTP 403 access errors (e.g. no_permission / team_access_denied) -> DROPBOX_FORBIDDEN.
+    let forbidden_body = serde_json::to_vec(&json!({
+        "error_summary": "access_error/no_permission/..",
+        "error": { ".tag": "no_permission" }
+    }))
+    .unwrap();
+    let forbidden = response(
+        403,
+        &forbidden_body,
+        &[("content-type", "application/json")],
+    );
+    let forbidden_err = decode_error(&forbidden, "POST", "/2/files/list_folder", "DROPBOX");
+    assert_eq!(forbidden_err.code, "DROPBOX_FORBIDDEN");
+    assert_eq!(forbidden_err.category, "permanent");
 }

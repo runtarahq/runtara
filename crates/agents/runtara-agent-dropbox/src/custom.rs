@@ -63,7 +63,7 @@ pub struct UploadFileInput {
 
     #[field(
         display_name = "Path",
-        description = "Destination file path in Dropbox, starting with `/` (e.g. `/Documents/report.txt`).",
+        description = "Destination file path in Dropbox starting with `/` (e.g. `/Documents/report.txt`), a file ID (`id:...`), or a namespace path (`ns:...`).",
         example = "/Documents/report.txt"
     )]
     pub path: String,
@@ -129,14 +129,43 @@ pub struct UploadFileInput {
     pub client_modified: Option<String>,
 }
 
+/// Checks whether `path` matches Dropbox's `WritePathOrId` grammar
+/// (`/...`, `id:...`, or `ns:<digits>[/...]`) without trimming or mutating it.
+fn is_valid_upload_path(path: &str) -> bool {
+    if path.starts_with('/') {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("id:") {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = path.strip_prefix("ns:") {
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+        return digits > 0 && (digits == rest.len() || rest.as_bytes()[digits] == b'/');
+    }
+    false
+}
+
+/// Scales the upload request timeout from 60 s up to the host's 120 s ceiling
+/// (+1 s per MiB) so large uploads near `MAX_UPLOAD_BYTES` do not hit a fixed
+/// 60 s deadline on moderate egress links.
+pub fn upload_timeout_ms(body_len: usize) -> u64 {
+    let mib = (body_len as u64) / (1024 * 1024);
+    kit::CONTENT_TIMEOUT_MS
+        .saturating_add(mib.saturating_mul(1_000))
+        .min(kit::MAX_CONTENT_TIMEOUT_MS)
+}
+
 impl UploadFileInput {
     /// Builds the `content.dropboxapi.com` upload request without sending it.
     pub fn request(&self) -> Result<kit::Request, AgentError> {
-        let path = self.path.trim();
-        if path.is_empty() || !path.starts_with('/') {
+        // Preserve the path verbatim: Dropbox treats trailing whitespace as part
+        // of the filename, so trimming could address a different file.
+        let path = self.path.as_str();
+        if !is_valid_upload_path(path) {
             return Err(AgentError::permanent(
                 "DROPBOX_INVALID_PATH",
-                "Upload `path` must start with `/` (e.g. `/Documents/report.txt`)",
+                "Upload `path` must start with `/`, `id:`, or `ns:<namespace_id>` \
+                 (e.g. `/Documents/report.txt`)",
             ));
         }
 
@@ -210,9 +239,11 @@ impl UploadFileInput {
             );
         }
 
+        let timeout_ms = upload_timeout_ms(bytes.len());
         let api_arg = kit::encode_dropbox_api_arg(&Value::Object(arg), PREFIX)?;
         Ok(kit::Request::new("POST", "/2/files/upload".to_string())
             .endpoint("content")
+            .timeout_ms(timeout_ms)
             .header("Dropbox-API-Arg", &api_arg)
             .raw_body(bytes, "application/octet-stream"))
     }
@@ -286,7 +317,9 @@ pub struct DownloadFileOutput {
 impl DownloadFileInput {
     /// Builds the `content.dropboxapi.com` download request without sending it.
     pub fn request(&self) -> Result<(kit::Request, usize), AgentError> {
-        let path = self.path.trim();
+        // Preserve the path verbatim: Dropbox treats trailing whitespace as part
+        // of the filename, so trimming could download a different file.
+        let path = self.path.as_str();
         if path.is_empty() {
             return Err(AgentError::permanent(
                 "DROPBOX_INVALID_PATH",

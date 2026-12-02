@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const TIMEOUT_MS: u64 = 30_000;
-const CONTENT_TIMEOUT_MS: u64 = 60_000;
+pub const CONTENT_TIMEOUT_MS: u64 = 60_000;
+pub const MAX_CONTENT_TIMEOUT_MS: u64 = 120_000;
 const ERROR_BODY_LIMIT: usize = 512;
 
 /// The JSON envelope the `#[capability]` macro passes back to the host.
@@ -331,6 +332,10 @@ impl Request {
         self.max_response_bytes
     }
 
+    pub fn configured_timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+
     pub fn body_bytes(&self) -> Option<&[u8]> {
         self.body.as_deref()
     }
@@ -346,6 +351,12 @@ impl Request {
     pub fn endpoint(mut self, name: &'static str) -> Self {
         self.endpoint = Some(name);
         self.timeout_ms = CONTENT_TIMEOUT_MS;
+        self
+    }
+
+    /// Overrides the per-request timeout in milliseconds.
+    pub fn timeout_ms(mut self, ms: u64) -> Self {
+        self.timeout_ms = ms;
         self
     }
 
@@ -613,6 +624,7 @@ struct DropboxErrorDetail {
     summary: Option<String>,
     user_message: Option<String>,
     retry_after_secs: Option<u64>,
+    required_scope: Option<String>,
 }
 
 fn parse_dropbox_error(body: &[u8]) -> Option<DropboxErrorDetail> {
@@ -629,13 +641,23 @@ fn parse_dropbox_error(body: &[u8]) -> Option<DropboxErrorDetail> {
         .pointer("/error/retry_after")
         .and_then(Value::as_u64)
         .or_else(|| parsed.get("retry_after").and_then(Value::as_u64));
-    if summary.is_none() && user_message.is_none() && retry_after_secs.is_none() {
+    let required_scope = parsed
+        .pointer("/error/required_scope")
+        .or_else(|| parsed.pointer("/error/missing_scope/required_scope"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if summary.is_none()
+        && user_message.is_none()
+        && retry_after_secs.is_none()
+        && required_scope.is_none()
+    {
         return None;
     }
     Some(DropboxErrorDetail {
         summary,
         user_message,
         retry_after_secs,
+        required_scope,
     })
 }
 
@@ -660,6 +682,7 @@ pub fn decode_error(
     let status = response.status;
     let detail = parse_dropbox_error(&response.body);
     let summary = detail.as_ref().and_then(|d| d.summary.as_deref());
+    let required_scope = detail.as_ref().and_then(|d| d.required_scope.as_deref());
     let retry_ms = retry_after_ms(&response.headers).or_else(|| {
         detail
             .as_ref()
@@ -688,6 +711,25 @@ pub fn decode_error(
             AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
         }
         500..=599 => outcome_unknown(prefix, message),
+        // Dropbox reports missing OAuth scopes on HTTP 401 (`AuthError.missing_scope`),
+        // not 403. Surface them as FORBIDDEN with the required scope name so workflows
+        // and users know to update app permissions/scopes rather than merely re-authing.
+        401 if summary.is_some_and(|s| summary_has_segment(s, "missing_scope"))
+            || required_scope.is_some() =>
+        {
+            let hint = match required_scope {
+                Some(scope) => format!(
+                    "Required Dropbox scope `{scope}` is missing — enable `{scope}` on your \
+                     Dropbox app's Permissions tab, include it in the connection's Scopes field, \
+                     and re-authorize the connection"
+                ),
+                None => "Required Dropbox scope is missing — enable the needed scope on your \
+                         Dropbox app's Permissions tab, include it in the connection's Scopes \
+                         field, and re-authorize the connection"
+                    .to_string(),
+            };
+            AgentError::permanent(format!("{prefix}_FORBIDDEN"), format!("{message}. {hint}"))
+        }
         401 => AgentError::permanent(
             format!("{prefix}_UNAUTHORIZED"),
             format!("{message}. Check or re-authorize the Dropbox connection in the console"),
@@ -695,8 +737,8 @@ pub fn decode_error(
         403 => AgentError::permanent(
             format!("{prefix}_FORBIDDEN"),
             format!(
-                "{message}. Verify the required scopes are enabled on your Dropbox app's \
-                 Permissions tab and re-authorize the connection"
+                "{message}. Dropbox denied access to this resource — check account permissions or \
+                 team policies"
             ),
         ),
         409 => match summary {
@@ -732,6 +774,9 @@ pub fn decode_error(
 
     if let Some(s) = summary {
         err = err.with_attr("error_summary", s);
+    }
+    if let Some(scope) = required_scope {
+        err = err.with_attr("required_scope", scope);
     }
     err.with_attr("status_code", status.to_string())
         .with_attr("path", path)
