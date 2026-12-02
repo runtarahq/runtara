@@ -15,6 +15,12 @@ work yet.
 
 Figures for both are in `lisp-compiler-baseline.md`.
 
+The module is made two ways. As a **bare module** it is run by a host that
+answers its imports: that is how every kind below is tested. As a
+**component** it is an artifact like any workflow's, run by the ordinary
+executor: that is the route a real run will take, and it is built in stages.
+See "As a component".
+
 ## The parts
 
 | Part | Where | What it does |
@@ -22,8 +28,10 @@ Figures for both are in `lisp-compiler-baseline.md`.
 | Runtime module | `crates/runtara-lisp-module` | The language's runtime, the durable plug over the run's checkpoints, and step events. Built for `wasm32-unknown-unknown`, staged as `runtara_lisp_module.wasm` |
 | Effect declarations | `runtara_workflows::lisp_declarations` | Tells the compiler what a workflow may call: every capability of every agent in the catalog, and the engine's own effects under `runtara.core` |
 | Forms | `runtara_workflows::lisp_forms` | What a call means when it is more than one call of an effect: retries, a child workflow run in place, a wait's handlers, the AI agent |
-| Module host | `runtara_component_host::lisp_module` | Instantiates the module and satisfies its imports |
-| Effects | `runtara_component_host::lisp_effects` | Answers each effect with the services every run is served |
+| Module host | `runtara_component_host::lisp_module` | Instantiates the bare module and satisfies its imports |
+| Effects | `runtara_component_host::lisp_effects` | Answers each effect of the bare module with the services every run is served |
+| Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
+| Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact |
 
 ## Trying it
 
@@ -35,10 +43,14 @@ RUNTARA_AGENT_COMPONENTS_DIR=target/agent-components cargo test -p runtara-workf
   --test direct_wasm_execute lisp_module::
 ```
 
-`runtara_workflows::lisp_compile::compile_lisp_workflow` makes a module in
-place of a component when `RUNTARA_LISP_LOWERING=module`, or inside
-`LispLowering::Module.scope(..)`. `WorkflowExecutor::prepare_lisp_module`
-and `execute_lisp_module` run one.
+`runtara_workflows::lisp_compile::compile_lisp_workflow` compiles with the
+Runtara Lisp compiler when `RUNTARA_LISP_LOWERING=module`, or inside
+`LispLowering::Module.scope(..)`, and makes a component: see "As a
+component". The tests of it are `lisp_component::` in the same test target.
+
+A bare module is made by `lisp_module::compile_lisp_module`, or written as a
+build's `workflow.wasm` by `lisp_compile::compile_lisp_workflow_to_module`.
+`WorkflowExecutor::prepare_lisp_module` and `execute_lisp_module` run one.
 
 ## What a workflow is written in
 
@@ -102,16 +114,111 @@ An agent is given its connection as the host's connection service describes
 it (`_connection`, with the integration it is of), as a workflow that is a
 component gives it: the model's agent reads its provider from there.
 
+## As a component
+
+The route a real run takes: the compiled module becomes a component of the
+world every workflow's logic has, so the executor, the runner and the
+sandbox run it as they run any workflow, and an agent will be composed into
+it by `wac` as today. It is built in stages. **Stage 1 is done: a workflow
+that calls no agent and does not suspend.**
+
+### How the artifact is made
+
+1. The workflow is compiled against `runtara_lisp_component.wasm`, with the
+   same effect declarations and forms as the bare module. That runtime
+   module exports a function for each effect it answers, named as the
+   effect's import (`runtara_effect.runtara.core/log`), and the compiler has
+   the workflow call it in place of an import.
+2. The compiler keeps three of the runtime module's exports in the linked
+   module: the entry `runtara:agent-workflow-agent/capabilities@1.0.0#invoke`,
+   its post-return, and `cabi_realloc`. The entry calls the workflow's `run`.
+3. The linked module is encoded as a component of the world
+   `runtara:lisp-logic/logic` (`crates/runtara-wit/wit-p3/lisp`): it imports
+   `runtara:api`'s `run`, `time`, `checkpoints`, `events` and `state` and
+   `wasi:random`, and exports the workflow's entry. Every import is lowered
+   synchronously and the entry is lifted synchronously: nothing in such a
+   workflow waits for anything but the answer of the call it is making.
+4. It is composed as any workflow is: the `runtara:api` component in front,
+   the run shim behind. The artifact exports `wasi:cli/run`. No stdlib is
+   composed or linked, and no agent.
+5. `artifact-metadata.json` is written beside it, as for any workflow: the
+   agents called (none), the memory floor, the shared components. There is
+   no manifest and no support report; the compiler's description
+   (`description.json`, and a custom section of the logic) stands where the
+   manifest does.
+
+### What a component does (stage 1)
+
+Each has a test in `crates/runtara-workflows/tests/lisp_component/mod.rs`,
+run through `WorkflowExecutor::prepare_path` and `execute_prepared_invoke`.
+
+| Kind | How |
+|---|---|
+| Conditionals, bindings, loops, mapping forms, the result | Compiled code |
+| A failure, `try` | Compiled code; a failure that is not caught is the run's error |
+| A log line | `runtara:api/events`: a `workflow_log` event |
+| The clock and random values | `runtara:api/time` and `wasi:random`, recorded |
+| The run's state | `runtara:api/state`, written once |
+| Checkpoints | `runtara:api/checkpoints`: a relaunch over the same checkpoints replays what was recorded |
+| Step events | `step_debug_start` and `step_debug_end`, when the run is debugged |
+
+The run's input is read as the way in use reads it: an object with `data`
+is `{data, variables}`, and anything else is the data itself.
+
+### What a component refuses
+
+A workflow with any of these does not compile under the switch, and says
+which. The message starts `a workflow compiled to a component by the module
+lowering cannot yet`:
+
+| Kind | The message goes on |
+|---|---|
+| An agent call, and with it retries and the AI agent | ``call an agent (`<agent>/<capability>`)`` |
+| A delay, a wait for a signal, a wait for other runs | ``use `runtara.core/<effect>`, which suspends the run`` |
+| Futures, a mapping form with `:parallelism` | ``run calls that overlap (a future, or a mapping form with `:parallelism`)`` |
+
+All of them work as a bare module.
+
+### What a component does not do yet
+
+- **A workflow's declared variables are not compiled in.** `(:variables ctx)`
+  reads what the run's input has. The environment adds the declared
+  defaults to a run's stored input from the image's metadata, so a real run
+  has them; a host that passes an input without them does not.
+- **A pause is not seen.** A lifecycle signal waiting at a checkpoint is
+  ignored: acting on one is a suspension, which is stage 3.
+- **A child workflow run in place** compiles where the child is itself one
+  of the kinds above, and has no test as a component.
+- **A service of the run's that fails** (a checkpoint, an event, the clock)
+  stops the workflow's effects and ends the run with `HOST_ERROR`; the
+  outcome that was being recorded is not kept.
+- **The image is not told apart.** The lowering is not in the tag that
+  identifies a compiled image (`direct_lowering_tag`), and the checkpoint
+  scopes of a child are not collapsed, since the artifact has no manifest
+  for the host to read them from (`shared_child_steps`).
+- **Only `compile_lisp_workflow` goes this way.** The compile service, the
+  compile sandbox and the server compile through `compile_request`, which
+  does not read the switch: that is stage 5.
+
+### The stages
+
+1. Done: no agent call.
+2. One agent call: the agent composed in, its `invoke` lowered
+   asynchronously, the workflow's code unwound and resumed around the wait
+   by Runtara's own asyncify pass (`direct_wasm/asyncify.rs`).
+3. Suspension: a delay, the waits, a pause, as the outcome a component
+   reports.
+4. Calls that overlap.
+5. The switch reaches the compile service and the sandbox.
+
 ## What does not work yet
 
-- **No production run goes this way.** The compile service, the compile
-  sandbox, the precompile worker and the embedded runner know components
-  only. `compile_lisp_workflow` and `WorkflowExecutor` are as far as the
-  switch reaches.
-- **A run in a process of its own (`runtara-run`) cannot.** That process
-  holds a guest and nothing else, and here an agent is called by the host:
-  whatever runs the module must be able to load agents. This needs a
-  decision before anything is built.
+- **No production run goes this way.** See "As a component" for how far the
+  route to one has got.
+- **As a bare module, a run in a process of its own (`runtara-run`)
+  cannot.** That process holds a guest and nothing else, and a bare
+  module's agents are called by the host. The component route is the answer
+  to this: the bare module stays the test harness.
 - **The AI agent** does not compile with either of these:
   - `:durable false` or `:breakpoint true`;
   - on a tool that is a child workflow, `:child-version` other than
