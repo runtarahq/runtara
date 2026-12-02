@@ -504,7 +504,11 @@ interprets one, and the browser evaluates none.
 the language's `lower_pure_expr`, compiles it with no effects declared
 (`runtara_compiler::pure::compile`) against the plain runtime module, the
 language's runtime with no plug and no imports (`runtara_rt_plain.wasm`,
-built and staged by `scripts/build-agent-components.sh`), and runs it in
+built and staged with its metadata by `scripts/build-agent-components.sh`,
+and so published in the component release). The engine reads it from where
+it compiles workflows: its installed release, unless
+`RUNTARA_DIRECT_WASM_COMPONENTS_DIR` names another directory; a process with
+neither reads the directory the environment names. It runs the module in
 wasmtime with no imports, under a limit on its fuel and on its memory. A
 module is kept for the same expression asked again (256 of them, then the
 cache starts again). It reads:

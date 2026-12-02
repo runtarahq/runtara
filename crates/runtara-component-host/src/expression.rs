@@ -18,7 +18,7 @@
 //!   any other free name is a field of the form, which is `data`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use runtara_lisp::pure_expr::{PureExprIr, PureLetBinding, PureLetPattern};
@@ -34,6 +34,17 @@ const EXPORT: &str = "evaluate";
 
 /// How many compiled expressions are kept before the cache starts again.
 const KEPT_MODULES: usize = 256;
+
+/// The directory the process compiles workflows from, where it names one.
+static INSTALLED: OnceLock<PathBuf> = OnceLock::new();
+
+/// Name the directory the process's evaluator reads the plain runtime module
+/// from: the one workflows are compiled from, which on a server is its
+/// installed component release. Set once, at boot, before anything is
+/// evaluated; a later call changes nothing.
+pub fn install_components_dir(dir: PathBuf) {
+    let _ = INSTALLED.set(dir);
+}
 
 /// What an expression is evaluated against.
 #[derive(Debug, Clone, Default)]
@@ -158,26 +169,34 @@ impl Evaluator {
         Self::new(runtime)
     }
 
-    /// The process's evaluator, over the components directory
+    /// An evaluator over the plain runtime module in `installed`, the
+    /// directory workflows are compiled from (a server's installed component
+    /// release); without one, in the directory the environment names
     /// (`RUNTARA_DIRECT_WASM_COMPONENTS_DIR`, else
-    /// `RUNTARA_AGENT_COMPONENTS_DIR`), made when first asked for.
+    /// `RUNTARA_AGENT_COMPONENTS_DIR`).
+    pub fn for_components(installed: Option<&Path>) -> Result<Self, ExpressionError> {
+        let dir = installed
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("RUNTARA_DIRECT_WASM_COMPONENTS_DIR").map(PathBuf::from))
+            .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR").map(PathBuf::from))
+            .or_else(workspace_components)
+            .ok_or_else(|| {
+                ExpressionError::Unavailable(
+                    "expressions are evaluated with the components directory, and \
+                     RUNTARA_AGENT_COMPONENTS_DIR is not set"
+                        .into(),
+                )
+            })?;
+        Self::from_dir(&dir)
+    }
+
+    /// The process's evaluator, over the directory [`install_components_dir`]
+    /// named, else the one the environment names ([`Self::for_components`]),
+    /// made when first asked for.
     pub fn shared() -> Result<&'static Evaluator, ExpressionError> {
         static SHARED: OnceLock<Result<Evaluator, ExpressionError>> = OnceLock::new();
         SHARED
-            .get_or_init(|| {
-                let dir = std::env::var_os("RUNTARA_DIRECT_WASM_COMPONENTS_DIR")
-                    .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR"))
-                    .map(std::path::PathBuf::from)
-                    .or_else(workspace_components);
-                let dir = dir.ok_or_else(|| {
-                    ExpressionError::Unavailable(
-                        "expressions are evaluated with the components directory, and \
-                         RUNTARA_AGENT_COMPONENTS_DIR is not set"
-                            .into(),
-                    )
-                })?;
-                Self::from_dir(&dir)
-            })
+            .get_or_init(|| Self::for_components(INSTALLED.get().map(PathBuf::as_path)))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -336,7 +355,7 @@ fn compile(
 
 /// Where a test finds the components when no directory is named: the
 /// workspace's staged components. Outside tests, none.
-fn workspace_components() -> Option<std::path::PathBuf> {
+fn workspace_components() -> Option<PathBuf> {
     cfg!(test).then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-components"))
 }
 

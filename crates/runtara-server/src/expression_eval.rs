@@ -202,4 +202,80 @@ mod tests {
         let answer = evaluate_json(json!({"source": "(/ 1 0)"})).await;
         assert!(!answer.success, "{answer:?}");
     }
+
+    /// A server compiles from its installed component release, and so does
+    /// an expression: the components build stages the plain runtime module
+    /// with the metadata that puts it in a release, and the evaluator finds
+    /// it in the release's directory, whatever the environment names.
+    #[tokio::test]
+    async fn an_expression_is_compiled_with_the_runtime_module_of_the_installed_release() {
+        use runtara_component_host::expression::PLAIN_RUNTIME_FILE;
+        use runtara_environment::artifacts::{FilesystemArtifactStore, release};
+        use std::path::{Path, PathBuf};
+
+        let staged = std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-components")
+            });
+        let wasm = staged.join(PLAIN_RUNTIME_FILE);
+        if !wasm.is_file() {
+            eprintln!(
+                "SKIPPED: {PLAIN_RUNTIME_FILE} not staged; run scripts/build-agent-components.sh"
+            );
+            return;
+        }
+        let meta = wasm.with_extension("meta.json");
+        assert!(
+            meta.is_file(),
+            "{} has no metadata, and is left out of a release",
+            wasm.display()
+        );
+        // A release published from the staged runtime module, and
+        // materialized as a server materializes the one it compiles from.
+        let bundle = tempfile::tempdir().unwrap();
+        for file in [&wasm, &meta] {
+            std::fs::copy(file, bundle.path().join(file.file_name().unwrap())).unwrap();
+        }
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = FilesystemArtifactStore::new(store_dir.path());
+        let index = release::publish_dir(&store, bundle.path(), "expressions")
+            .await
+            .unwrap();
+        assert!(
+            index
+                .components
+                .iter()
+                .any(|entry| entry.id == "runtara_rt_plain"),
+            "{index:?}"
+        );
+        let release_dir = store_dir
+            .path()
+            .join("releases")
+            .join(index.digest().as_str());
+        release::materialize(&store, &index, &release_dir)
+            .await
+            .unwrap();
+
+        let evaluator = Evaluator::for_components(Some(&release_dir)).unwrap();
+        assert_eq!(
+            evaluator
+                .evaluate(
+                    "(reduce + 0 (:items data))",
+                    &ExpressionInput {
+                        data: json!({"items": [1, 2, 3]}),
+                        ..Default::default()
+                    },
+                    Limits::default()
+                )
+                .unwrap(),
+            json!(6)
+        );
+        // A directory with no runtime module is no fallback to another.
+        let empty = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            Evaluator::for_components(Some(empty.path())),
+            Err(ExpressionError::Unavailable(_))
+        ));
+    }
 }

@@ -3308,6 +3308,13 @@ async fn start_as_platform(
     } = common_start(&pool).await?;
     let _guard = root_span.enter();
 
+    // An expression the engine evaluates is compiled with the plain runtime
+    // module from where workflows are compiled from: the installed release,
+    // unless a directory overrides it. Before anything is evaluated.
+    if let Some(dir) = config::direct_wasm_components_dir() {
+        runtara_component_host::expression::install_components_dir(dir);
+    }
+
     // Admission admits work the runner must then execute, and an admitted
     // request holds its reservation until it terminates or parks. A ceiling
     // well above the runner's own bound therefore cannot raise throughput --

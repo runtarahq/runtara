@@ -36,6 +36,10 @@ def component_names(workspace: Path) -> list[str]:
         # that becomes a component. It has metadata so that it is published
         # in the server's component release, which a compile reads it from.
         "runtara_lisp_component",
+        # The plain runtime module, which an expression the engine evaluates
+        # is compiled with. It has metadata for the same reason: the engine
+        # finds it in the release it compiles from.
+        "runtara_rt_plain",
     ]
 
 
@@ -51,9 +55,6 @@ TOOLS = [
     # The runtime module of a workflow compiled to a bare core module, which
     # tests run against a host that answers its imports.
     "runtara_lisp_module.wasm",
-    # The plain runtime module, which an expression the engine evaluates is
-    # compiled with.
-    "runtara_rt_plain.wasm",
 ]
 
 
