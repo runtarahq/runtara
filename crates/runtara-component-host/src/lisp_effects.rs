@@ -65,7 +65,40 @@ pub struct AgentCall<'a> {
     pub input: Value,
     /// The id of the connection the call uses.
     pub connection: Option<String>,
+    /// What the host's connection service says of that connection: which
+    /// integration it is of, and nothing secret. `None` where the host has
+    /// no such service; the agent is then given the id alone.
+    pub described: Option<Value>,
     pub timeout: Duration,
+}
+
+/// `input` with the connection an agent is to use: its id, and what the
+/// host's connection service says of it under `_connection`, as a workflow
+/// that is a component gives an agent its connection. An agent that serves
+/// several integrations reads which one from there. No parameter of the
+/// connection is passed: the host's outbound service attaches its secrets.
+fn connection_input(mut input: Value, connection_id: &str, mut described: Value) -> Value {
+    if let Value::Object(descriptor) = &mut described {
+        // The connection service speaks camelCase; an agent reads snake_case.
+        for (snake_case, camel_case) in [
+            ("connection_id", "connectionId"),
+            ("integration_id", "integrationId"),
+            ("connection_subtype", "connectionSubtype"),
+        ] {
+            if !descriptor.contains_key(snake_case)
+                && let Some(value) = descriptor.remove(camel_case)
+            {
+                descriptor.insert(snake_case.to_string(), value);
+            }
+        }
+        descriptor.insert("connection_id".to_string(), json!(connection_id));
+        descriptor.insert("parameters".to_string(), json!({}));
+    }
+    if let Value::Object(fields) = &mut input {
+        fields.insert("connection_id".to_string(), json!(connection_id));
+        fields.insert("_connection".to_string(), described);
+    }
+    input
 }
 
 #[async_trait::async_trait]
@@ -75,20 +108,31 @@ impl AgentCalls for ComponentDispatcherService {
     }
 
     async fn call(&self, call: AgentCall<'_>) -> Result<AgentEnded, String> {
+        let (input, connection) = match (call.connection, call.described) {
+            // The connection as the host's connection service describes it.
+            (Some(connection_id), Some(described @ Value::Object(_))) => (
+                connection_input(call.input, &connection_id, described),
+                None,
+            ),
+            // An agent is given a connection's id and nothing of it: the
+            // host's outbound service resolves it for the tenant.
+            (connection, _) => (
+                call.input,
+                connection.map(|connection_id| ResolvedConnection {
+                    connection_id,
+                    integration_id: String::new(),
+                    connection_subtype: None,
+                    parameters: json!({}),
+                    rate_limit_config: None,
+                }),
+            ),
+        };
         let request = TestCapabilityRequest {
             tenant_id: call.run.binding.tenant_id.clone(),
             agent_id: call.agent.to_string(),
             capability_id: call.capability.to_string(),
-            input: call.input,
-            // An agent is given a connection's id and nothing of it: the
-            // host's outbound service resolves it for the tenant.
-            connection: call.connection.map(|connection_id| ResolvedConnection {
-                connection_id,
-                integration_id: String::new(),
-                connection_subtype: None,
-                parameters: json!({}),
-                rate_limit_config: None,
-            }),
+            input,
+            connection,
         };
         self.invoke_agent_for(&request, call.timeout, Some(call.run))
             .await
@@ -178,6 +222,28 @@ impl RuntaraModuleHost {
             .now_ms(self.binding())
             .await
             .map_err(|error| host_failure("the clock could not be read", error))
+    }
+
+    /// What the host's connection service says of `connection_id`, for the
+    /// agent that is to use it; `None` where the host has no such service.
+    async fn described(&self, connection_id: &str) -> Result<Option<Value>, EffectAnswer> {
+        match self
+            .api
+            .describe_connection(self.binding(), connection_id)
+            .await
+        {
+            Ok(described) => serde_json::from_slice(&described)
+                .map(Some)
+                .map_err(|error| host_failure("a connection's description is not JSON", error)),
+            Err(refused) if refused.code == runtara_workflow_api::ErrorCode::Unavailable => {
+                Ok(None)
+            }
+            Err(refused) => Err(error(
+                "CONNECTION_NOT_RESOLVED",
+                format!("the connection `{connection_id}` could not be resolved: {refused}"),
+                "permanent",
+            )),
+        }
     }
 
     /// The canonical key of a state step: what the state service takes as
@@ -599,6 +665,14 @@ impl RuntaraModuleHost {
             }
             timeout = timeout.min(left);
         }
+        let connection = call.options["connection"].as_str().map(str::to_string);
+        let described = match &connection {
+            Some(connection_id) => match self.described(connection_id).await {
+                Ok(described) => described,
+                Err(answer) => return answer,
+            },
+            None => None,
+        };
         let ended = self
             .agents
             .call(AgentCall {
@@ -606,7 +680,8 @@ impl RuntaraModuleHost {
                 agent,
                 capability,
                 input: call.input.clone(),
-                connection: call.options["connection"].as_str().map(str::to_string),
+                connection,
+                described,
                 timeout,
             })
             .await;
@@ -722,5 +797,37 @@ impl ModuleHost for RuntaraModuleHost {
             }
         };
         self.event(kind, payload).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_is_given_its_connection_as_the_connection_service_describes_it() {
+        let input = connection_input(
+            json!({"prompt": "hi"}),
+            "conn-1",
+            json!({
+                "connectionId": "conn-1",
+                "integrationId": "openai_api_key",
+                "connectionSubtype": "project",
+                "parameters": {"api_key": "never passed on"},
+            }),
+        );
+        assert_eq!(
+            input,
+            json!({
+                "prompt": "hi",
+                "connection_id": "conn-1",
+                "_connection": {
+                    "connection_id": "conn-1",
+                    "integration_id": "openai_api_key",
+                    "connection_subtype": "project",
+                    "parameters": {},
+                },
+            })
+        );
     }
 }
