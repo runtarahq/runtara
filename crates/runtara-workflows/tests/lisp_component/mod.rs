@@ -1117,6 +1117,417 @@ fn the_ai_agent_is_a_loop_of_calls_and_a_relaunch_asks_its_model_nothing() {
 }
 
 // ---------------------------------------------------------------------------
+// Steps, as a server's views of a run name them
+// ---------------------------------------------------------------------------
+
+use runtara_component_host::lisp_module::{ModuleDescription, ModuleStep, scope_id};
+
+/// The steps the artifact says it has: read out of the artifact itself, as
+/// the engine reads them when it registers the image, and the same as the
+/// description the compile wrote beside it.
+fn steps_of(built: &Built) -> Vec<ModuleStep> {
+    let artifact = fs::read(&built.compiled.binary_path).expect("the artifact is readable");
+    let description = runtara_component_host::workflow_manifest::lisp_description(&artifact)
+        .expect("the artifact carries the compiler's description");
+    let beside: Value = serde_json::from_slice(
+        &fs::read(built.compiled.build_dir.join("description.json")).expect("description.json"),
+    )
+    .expect("the description is JSON");
+    assert_eq!(description, beside);
+    ModuleDescription::steps_of(&description).expect("the description names its steps")
+}
+
+/// The step each node of the canvas says a run compiled to a module reports
+/// for it.
+fn canvas_steps(source: &str) -> std::collections::BTreeSet<String> {
+    use runtara_dsl::lisp_steps::flow_projection::{
+        FlowProjectionOptions, StepNaming, project_flow_graph_with_options,
+    };
+    let workflow = runtara_dsl::lisp_steps::parse_workflow(source).expect("parses");
+    let options = FlowProjectionOptions {
+        step_naming: StepNaming::Module,
+        ..FlowProjectionOptions::default()
+    };
+    project_flow_graph_with_options(&workflow, Some(source), None, &options)
+        .nodes
+        .into_iter()
+        .filter_map(|node| node.runtime_step_id)
+        .collect()
+}
+
+/// One step event of a run: what it was, the step, and the pass it was in.
+type Reported = (&'static str, String, Option<String>);
+
+/// Every step event the run made, in order, each checked against the steps
+/// the artifact names:
+///
+/// - the step is one of them, with that step's kind;
+/// - the pass is the one the step's path and the event's indices give, and
+///   the pass around it is that with its last entry gone;
+/// - the pass is matched to the step's loops by the rule the server matches
+///   a scope to a step of the way in use by.
+fn reported(host: &CheckpointingRuntimeHost, steps: &[ModuleStep]) -> Vec<Reported> {
+    let events: Vec<(String, Vec<u8>)> = host.custom_events.lock().unwrap().clone();
+    let mut reported = Vec::new();
+    for (kind, payload) in events {
+        let what = match kind.as_str() {
+            "step_debug_start" => "start",
+            "step_debug_end" => "end",
+            "workflow_log" => "log",
+            _ => continue,
+        };
+        let event: Value = serde_json::from_slice(&payload).expect("an event is JSON");
+        let step_id = event["step_id"].as_str().expect("an event names its step");
+        let step = steps
+            .iter()
+            .find(|step| step.step_id == step_id)
+            .unwrap_or_else(|| {
+                panic!("the run reports `{step_id}`, which is no step of {steps:?}")
+            });
+        if what != "log" {
+            assert_eq!(event["step_type"], step.kind.as_str(), "{event}");
+        }
+        let indices: Vec<u32> = event["loop_indices"]
+            .as_array()
+            .expect("an event has its path")
+            .iter()
+            .map(|index| index.as_u64().expect("an index") as u32)
+            .collect();
+        let (scope, parent) = step.scopes(&indices);
+        assert_eq!(event["scope_id"], json!(scope), "{event}");
+        assert_eq!(event["parent_scope_id"], json!(parent), "{event}");
+        if what != "log" {
+            assert_eq!(indices.len(), step.path.len(), "{event}");
+        }
+        if let Some(scope) = &scope {
+            let loops: Vec<(String, String)> = step
+                .path
+                .iter()
+                .map(|counted_in| {
+                    (
+                        "While".to_string(),
+                        counted_in.clone().unwrap_or_else(|| "run".to_string()),
+                    )
+                })
+                .collect();
+            assert!(
+                runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path(
+                    scope, &loops, None, None
+                ),
+                "{scope} against {loops:?}"
+            );
+            assert_eq!(
+                scope_id(&step.path, &indices[..step.path.len()]).as_ref(),
+                Some(scope)
+            );
+        }
+        reported.push((what, step_id.to_string(), scope));
+    }
+    reported
+}
+
+/// Each step that started in a pass ended in it, once: a start and an end
+/// are paired by the step and the pass, as the store pairs them.
+fn assert_paired(reported: &[Reported]) {
+    let of = |what: &str| -> Vec<(String, Option<String>)> {
+        reported
+            .iter()
+            .filter(|(kind, ..)| *kind == what)
+            .map(|(_, step, scope)| (step.clone(), scope.clone()))
+            .collect()
+    };
+    let (mut started, mut ended) = (of("start"), of("end"));
+    started.sort();
+    ended.sort();
+    assert_eq!(started, ended);
+    let unique: std::collections::BTreeSet<_> = started.iter().cloned().collect();
+    assert_eq!(unique.len(), started.len(), "{started:?}");
+}
+
+const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
+(def config {:name "views" :state {:k {:type :integer}}})
+(defn run [data]
+  (do
+    (if (:flag data)
+      (wf/log :info "a")
+      (wf/log :info "b"))
+    (let [rows ^{:name "Every row"} (mapv (fn [n]
+                       (loop [k 0]
+                         (if (< k n)
+                           (do (wf/set-state {:k k} {:id "note"}) (recur (inc k)))
+                           k)))
+                     (:items data))
+          caught (try
+                   (fn [] (fail {:code "BOOM" :message "boom" :category :permanent}))
+                   (fn [err] (wf/log :error "caught")))
+          last (wf/rand-int (:bound data) {:id "last"})]
+      {:rows rows})))"#;
+
+#[test]
+fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
+    let executor = executor();
+    let built = build(VIEWED);
+    let steps = steps_of(&built);
+    let named: Vec<(&str, &str, Option<&str>)> = steps
+        .iter()
+        .map(|step| {
+            (
+                step.step_id.as_str(),
+                step.kind.as_str(),
+                step.name.as_deref(),
+            )
+        })
+        .collect();
+    // A conditional, a `try` and a `fail` are no steps; a loop and a mapping
+    // form are, and each step knows the steps whose passes it is inside.
+    assert_eq!(
+        named,
+        [
+            ("Call:2", "Log", None),
+            ("Call:3", "Log", None),
+            ("rows", "Each", Some("Every row")),
+            ("While:4", "Loop", None),
+            ("note", "SetState", None),
+            ("Call:6", "Log", None),
+            ("last", "Journal", None),
+        ]
+    );
+    let path = |id: &str| {
+        steps
+            .iter()
+            .find(|step| step.step_id == id)
+            .map(|step| step.path.clone())
+            .unwrap()
+    };
+    assert_eq!(path("rows"), []);
+    assert_eq!(path("While:4"), [Some("rows".to_string())]);
+    assert_eq!(
+        path("note"),
+        [Some("rows".to_string()), Some("While:4".to_string())]
+    );
+    // The canvas names the same steps, and no other.
+    let ids: std::collections::BTreeSet<String> =
+        steps.iter().map(|step| step.step_id.clone()).collect();
+    assert_eq!(canvas_steps(VIEWED), ids);
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    host.debug_mode
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let input = json!({"flag": true, "items": [2, 1], "bound": 10});
+    assert_eq!(
+        completed(launch(&executor, &built, host.clone(), input)),
+        json!({"rows": [2, 1]})
+    );
+    let reported = reported(&host, &steps);
+    assert_paired(&reported);
+    let started: Vec<(&str, Option<&str>)> = reported
+        .iter()
+        .filter(|(what, ..)| *what == "start")
+        .map(|(_, step, scope)| (step.as_str(), scope.as_deref()))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("Call:2", None),
+            ("rows", None),
+            ("While:4", Some("sc_rows_0")),
+            ("note", Some("sc_rows_0_While:4_0")),
+            ("note", Some("sc_rows_0_While:4_1")),
+            ("While:4", Some("sc_rows_1")),
+            ("note", Some("sc_rows_1_While:4_0")),
+            ("Call:6", None),
+            ("last", None),
+        ]
+    );
+    // A log line is in the pass its step is in.
+    let logged: Vec<&str> = reported
+        .iter()
+        .filter(|(what, ..)| *what == "log")
+        .map(|(_, step, _)| step.as_str())
+        .collect();
+    assert_eq!(logged, ["Call:2", "Call:6"]);
+}
+
+/// The step a run failed at ends with its error, under the id the artifact
+/// names it by: what a server reads the failed step from.
+#[test]
+fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
+    let executor = executor();
+    let built = build(VIEWED);
+    let steps = steps_of(&built);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    host.debug_mode
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // The last step is given no bound to draw under: it fails, and the run
+    // with it.
+    let input = json!({"flag": false, "items": [], "bound": 0});
+    let (error, _) = failed(launch(&executor, &built, host.clone(), input));
+    assert_eq!(error.code, "RAND_INT_INVALID_BOUND");
+    let reported = reported(&host, &steps);
+    assert_paired(&reported);
+    let ended = events_of(&host, "step_debug_end");
+    let failed_steps: Vec<&str> = ended
+        .iter()
+        .filter(|event| event["outputs"]["_error"] == true)
+        .map(|event| event["step_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(failed_steps, ["last"]);
+    assert_eq!(
+        ended.last().unwrap()["outputs"]["error"]["code"],
+        "RAND_INT_INVALID_BOUND"
+    );
+    // The branch not taken and the loop's body were not run, and say nothing.
+    let ran: std::collections::BTreeSet<&str> =
+        reported.iter().map(|(_, step, _)| step.as_str()).collect();
+    assert_eq!(ran, ["Call:3", "Call:6", "last", "rows"].into());
+}
+
+#[test]
+fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_names() {
+    let harness = Harness::new();
+    let parent = r#"(ns demo.parent (:require [runtara.core :as wf] [workflow.pricing :as pricing]))
+(def config {:name "parent"})
+(defn run [data]
+  (let [first (pricing/run {:n 1})
+        rest (mapv (fn [n] (pricing/run {:n n} {:id "each-price"})) (:ns data))]
+    {:first (:doubled first) :rest (count rest)}))"#;
+    let child = r#"(ns workflow.pricing (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "pricing"})
+(defn run [data]
+  (let [page (http/http-request {:url (str "https://service.test/price/" (:n data))})]
+    (do (wf/log :info "priced") {:doubled (* 2 (:n data))})))"#;
+    let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
+    let built = harness.build_with(parent, &children);
+    let steps = steps_of(&built);
+    let named: Vec<(&str, &str)> = steps
+        .iter()
+        .map(|step| (step.step_id.as_str(), step.kind.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("first", "workflow.pricing/run"),
+            ("first/page", "Agent"),
+            ("first/Call:1", "Log"),
+            ("rest", "Each"),
+            ("each-price", "workflow.pricing/run"),
+            ("each-price/page", "Agent"),
+            ("each-price/Call:1", "Log"),
+        ]
+    );
+    // The canvas draws the calls of the child and the mapping form; a
+    // child's own steps are under its call.
+    assert_eq!(
+        canvas_steps(parent),
+        ["each-price", "first", "rest"].map(str::to_string).into()
+    );
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    host.debug_mode
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({"ns": [5, 6]}))),
+        json!({"first": 2, "rest": 2})
+    );
+    let reported = reported(&host, &steps);
+    assert_paired(&reported);
+    let started: Vec<(&str, Option<&str>)> = reported
+        .iter()
+        .filter(|(what, ..)| *what == "start")
+        .map(|(_, step, scope)| (step.as_str(), scope.as_deref()))
+        .collect();
+    assert_eq!(
+        started,
+        [
+            ("first", None),
+            ("first/page", None),
+            ("first/Call:1", None),
+            ("rest", None),
+            ("each-price", Some("sc_rest_0")),
+            ("each-price/page", Some("sc_rest_0")),
+            ("each-price/Call:1", Some("sc_rest_0")),
+            ("each-price", Some("sc_rest_1")),
+            ("each-price/page", Some("sc_rest_1")),
+            ("each-price/Call:1", Some("sc_rest_1")),
+        ]
+    );
+}
+
+#[test]
+fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let source = r#"(ns demo.ai (:require [runtara.core :as wf]))
+(def config {:name "ai"})
+(defn run [data]
+  (wf/ai-agent
+    {:connection (:llm data) :model "model-a" :system "Use the tools." :user "echo seven"
+     :tools {:echo {:tool-type :agent :agent-id "testkit" :capability-id "return-input"
+                    :description "Say a value back"}}}
+    {:id "assistant"}))"#;
+    let built = harness.build(source);
+    let steps = steps_of(&built);
+    let ids: Vec<&str> = steps.iter().map(|step| step.step_id.as_str()).collect();
+    assert_eq!(ids[0], "assistant", "{ids:?}");
+    assert!(ids.contains(&"assistant.turn"), "{ids:?}");
+    assert!(ids.contains(&"assistant.tool.echo"), "{ids:?}");
+    // Every step of the agent is the agent's own, under its id.
+    assert!(
+        ids.iter()
+            .all(|id| *id == "assistant" || id.starts_with("assistant.")),
+        "{ids:?}"
+    );
+    assert_eq!(canvas_steps(source), ["assistant".to_string()].into());
+
+    let message = |message: Value| {
+        json!({
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+    };
+    *provider.answers.lock().unwrap() = [
+        message(
+            json!({"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "echo", "arguments": "{\"value\":7}"},
+            }]}),
+        ),
+        message(json!({"role": "assistant", "content": "seven"})),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    host.debug_mode
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let output = completed(harness.launch(&built, &host, json!({"llm": "openai_api_key:test"})));
+    assert_eq!(output["iterations"], 2, "{output}");
+    let reported = reported(&host, &steps);
+    assert_paired(&reported);
+    // A turn is a pass of the agent's loop, and a tool call a pass inside it.
+    let started = |id: &str| -> Vec<Option<String>> {
+        reported
+            .iter()
+            .filter(|(what, step, _)| *what == "start" && step == id)
+            .map(|(_, _, scope)| scope.clone())
+            .collect()
+    };
+    assert_eq!(started("assistant"), [None]);
+    assert_eq!(started("assistant.turn").len(), 2);
+    assert_eq!(started("assistant.tool.echo").len(), 1);
+    for scope in started("assistant.turn")
+        .into_iter()
+        .chain(started("assistant.tool.echo"))
+    {
+        assert!(
+            scope
+                .as_deref()
+                .is_some_and(|s| s.starts_with("sc_assistant_")),
+            "{scope:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Parallel bodies
 // ---------------------------------------------------------------------------
 
