@@ -5036,7 +5036,7 @@ mod tests {
         assert_eq!(refused.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(refused.code(), "invalid_step");
         let said = refused.to_string();
-        assert!(said.contains("compiled to a module"), "{said}");
+        assert!(said.contains("do not record what a retry"), "{said}");
         assert!(said.contains("cannot be retried from a step"), "{said}");
 
         // An image that records the module's effect sites says what a retry
