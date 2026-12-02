@@ -1883,7 +1883,11 @@ impl Persistence for InMemoryPersistence {
                 }),
             }
         };
+        let record_targets = &plan.record_targets;
         let is_checkpoint_target = |cid: &str| -> bool {
+            if crate::persistence::RetryRecordsCleared::is_target(record_targets, cid) {
+                return true;
+            }
             if use_scopes {
                 checkpoint_scope::checkpoint_matches_targets(cid, target_scopes)
             } else {
@@ -1891,6 +1895,8 @@ impl Persistence for InMemoryPersistence {
                     .is_some_and(|sid| target_steps.contains(sid.as_str()))
             }
         };
+        // What the passes of the cleared checkpoints recorded elsewhere.
+        let mut cleared = crate::persistence::RetryRecordsCleared::default();
 
         // 1. Archive existing paired step records for target steps before truncating events.
         let paired = pair_records(&store, instance_id, vocabulary);
@@ -1976,6 +1982,9 @@ impl Persistence for InMemoryPersistence {
                 return true;
             }
             let doomed = plan.from_step == 1 || is_checkpoint_target(&cp.checkpoint_id);
+            if doomed {
+                cleared.note(record_targets, &cp.checkpoint_id);
+            }
             if doomed && checkpoint_scope::is_state_checkpoint_kind(&cp.checkpoint_id) {
                 let op_id = checkpoint_scope::state_operation_id_hash(&cp.checkpoint_id);
                 if op_id != BASELINE_STATE_OPERATION_ID {
@@ -1984,6 +1993,13 @@ impl Persistence for InMemoryPersistence {
             }
             !doomed
         });
+        state_ops.extend(
+            cleared
+                .state_operation_ids
+                .iter()
+                .filter(|op| op.as_str() != BASELINE_STATE_OPERATION_ID)
+                .cloned(),
+        );
         let remaining_checkpoint_id = store
             .checkpoints
             .iter()
@@ -2101,7 +2117,7 @@ impl Persistence for InMemoryPersistence {
             if plan.from_step == 1 {
                 return false;
             }
-            !is_checkpoint_target(cid)
+            !(is_checkpoint_target(cid) || cleared.signal_ids.contains(cid))
         });
         store.input_requests.retain(|(iid, _), req| {
             if iid != instance_id {
@@ -2110,7 +2126,8 @@ impl Persistence for InMemoryPersistence {
             if plan.from_step == 1 {
                 return false;
             }
-            !is_checkpoint_target(&req.spec.signal_id)
+            !(is_checkpoint_target(&req.spec.signal_id)
+                || cleared.signal_ids.contains(&req.spec.signal_id))
         });
         store.instance_waits.retain(|(waiter, wait_id), _| {
             if waiter != instance_id {
@@ -2119,7 +2136,7 @@ impl Persistence for InMemoryPersistence {
             if plan.from_step == 1 {
                 return false;
             }
-            !is_checkpoint_target(wait_id)
+            !(is_checkpoint_target(wait_id) || cleared.wait_ids.contains(wait_id))
         });
 
         // 6. Reset instance status to Suspended with ManualResume so LaunchKind::Resume
@@ -2530,6 +2547,14 @@ mod tests {
     async fn in_memory_backend_satisfies_the_run_state_contract() {
         let backend = InMemoryPersistence::new();
         crate::persistence::conformance::run_state::run_all(&backend).await;
+    }
+
+    /// A retry over records kept under keys of the run's own, on the
+    /// in-memory backend.
+    #[tokio::test]
+    async fn in_memory_backend_satisfies_the_retry_records_contract() {
+        let backend = InMemoryPersistence::new();
+        crate::persistence::conformance::retry_records::run_all(&backend).await;
     }
 
     /// Durable instance waits, on the in-memory backend.
@@ -2950,6 +2975,7 @@ mod tests {
                     target_step_ids: vec!["step-2".into()],
                     target_step_scopes: vec![],
                     state_operation_ids: vec![],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -2967,6 +2993,7 @@ mod tests {
                     target_step_ids: vec!["step-2".into()],
                     target_step_scopes: vec![],
                     state_operation_ids: vec![],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -2986,6 +3013,7 @@ mod tests {
                     target_step_ids: vec!["step-2".into()],
                     target_step_scopes: vec![],
                     state_operation_ids: vec![],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -3095,6 +3123,7 @@ mod tests {
                     target_step_ids: vec!["s1".to_string()],
                     target_step_scopes: vec![],
                     state_operation_ids: vec![],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -3175,6 +3204,7 @@ mod tests {
                     target_step_ids: vec!["loop".to_string()],
                     target_step_scopes: vec![],
                     state_operation_ids: vec![],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -3273,6 +3303,7 @@ mod tests {
                     target_step_ids: vec!["loop".to_string()],
                     target_step_scopes: vec![],
                     state_operation_ids: vec![],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -3453,6 +3484,7 @@ mod tests {
                         },
                     ],
                     state_operation_ids: vec![loop_op],
+                    record_targets: vec![],
                     retried_at: Utc::now(),
                 },
                 &vocabulary,
@@ -3618,6 +3650,7 @@ mod tests {
                             loop_path: vec![],
                         }],
                         state_operation_ids: vec![],
+                        record_targets: vec![],
                         retried_at: Utc::now(),
                     },
                     &vocabulary,

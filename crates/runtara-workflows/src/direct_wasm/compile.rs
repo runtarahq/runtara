@@ -986,8 +986,11 @@ pub fn direct_lowering_tag() -> String {
         // `v3`: a module compiled under `track_events` carries the setting
         // and reports its steps on every run; one made before reported them
         // only when debugged.
+        // `v4`: the description says which step a step is inside, and an
+        // image keeps the module's effect sites: what a retry from a step
+        // names the run's records by.
         lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v3", lowering.tag())
+            format!("{tag},lisp-lowering={}-v4", lowering.tag())
         }
     }
 }

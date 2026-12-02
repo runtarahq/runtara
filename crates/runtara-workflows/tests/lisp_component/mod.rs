@@ -24,6 +24,15 @@ use serde_json::json;
 /// An executor of this module's own, with a state service: the run's state
 /// is kept by the executor's, and a test must not read another's.
 fn executor() -> WorkflowExecutor {
+    executor_keeping_state_in(Arc::new(
+        runtara_component_host::run_state_host::EphemeralRunStateHost::new(Default::default()),
+    ))
+}
+
+/// [`executor`], with the state service a test gives it.
+fn executor_keeping_state_in(
+    state: Arc<dyn runtara_component_host::RunStateHost>,
+) -> WorkflowExecutor {
     let engine = runtara_component_host::build_engine(&runtara_component_host::EngineConfig {
         incremental_cache: true,
         ..Default::default()
@@ -32,9 +41,7 @@ fn executor() -> WorkflowExecutor {
     runtara_component_host::spawn_epoch_ticker(Arc::clone(&engine));
     let executor = WorkflowExecutor::new(engine).expect("the executor builds");
     executor
-        .set_run_state_host(Arc::new(
-            runtara_component_host::run_state_host::EphemeralRunStateHost::new(Default::default()),
-        ))
+        .set_run_state_host(state)
         .expect("the run state host is set once");
     executor
 }
@@ -496,7 +503,15 @@ impl Harness {
 
     /// A harness whose agents' requests reach `outbound`.
     fn over(outbound: Arc<dyn OutboundHttpHost>, service: Arc<Service>) -> Self {
-        let executor = executor();
+        Self::with(executor(), outbound, service)
+    }
+
+    /// A harness over an executor a test made.
+    fn with(
+        executor: WorkflowExecutor,
+        outbound: Arc<dyn OutboundHttpHost>,
+        service: Arc<Service>,
+    ) -> Self {
         executor
             .set_outbound_http(outbound)
             .expect("the outbound service is set once");
@@ -1759,6 +1774,266 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         "compilation failed: a workflow compiled to a component by the module lowering cannot \
          yet call a workflow published as an agent (`testkit/return-input`)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// A retry from a step
+// ---------------------------------------------------------------------------
+
+/// A state service that keeps each write under its operation id, as the
+/// store does, so that a retry can clear the writes it names.
+#[derive(Default)]
+struct StateWrites {
+    writes: Mutex<Vec<(String, serde_json::Map<String, Value>)>>,
+}
+
+impl StateWrites {
+    fn state(&self) -> Value {
+        let mut state = serde_json::Map::new();
+        for (_, patch) in self.writes.lock().unwrap().iter() {
+            for (key, value) in patch {
+                if value.is_null() {
+                    state.remove(key);
+                } else {
+                    state.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Value::Object(state)
+    }
+}
+
+#[async_trait::async_trait]
+impl runtara_component_host::RunStateHost for StateWrites {
+    async fn set(
+        &self,
+        _authority: &runtara_component_host::run_state_host::RunStateAuthority,
+        operation_id: &str,
+        patch: serde_json::Map<String, Value>,
+    ) -> Result<(), runtara_component_host::run_state_host::RunStateError> {
+        let mut writes = self.writes.lock().unwrap();
+        if !writes.iter().any(|(written, _)| written == operation_id) {
+            writes.push((operation_id.to_string(), patch));
+        }
+        Ok(())
+    }
+
+    async fn get(
+        &self,
+        _authority: &runtara_component_host::run_state_host::RunStateAuthority,
+    ) -> Result<serde_json::Map<String, Value>, runtara_component_host::run_state_host::RunStateError>
+    {
+        match self.state() {
+            Value::Object(state) => Ok(state),
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// What a retry from the step `from` clears of a run of `built`, as a server
+/// names it from the image's record of the same description
+/// (`runtara-server`'s `lisp_module_steps::ModuleRecord::retry`): the first
+/// step run again, and the records.
+fn retried_from(
+    built: &Built,
+    from: &str,
+    instance_id: &str,
+) -> (String, Vec<runtara_core::persistence::RetryRecordTarget>) {
+    use runtara_component_host::lisp_module::{first_retried_step, retried_records};
+    let artifact = fs::read(&built.compiled.binary_path).expect("the artifact is readable");
+    let description = runtara_component_host::workflow_manifest::lisp_description(&artifact)
+        .expect("the artifact carries the compiler's description");
+    let steps = ModuleDescription::steps_of(&description).expect("steps");
+    let parents: Vec<Option<u32>> = steps.iter().map(|step| step.parent).collect();
+    let step_ids: Vec<String> = steps.iter().map(|step| step.step_id.clone()).collect();
+    let sites: Vec<(String, Option<u32>)> = description["sites"]
+        .as_array()
+        .expect("sites")
+        .iter()
+        .map(|site| {
+            (
+                site["effect"].as_str().expect("an effect").to_string(),
+                site["group"].as_u64().map(|group| group as u32),
+            )
+        })
+        .collect();
+    let from = step_ids
+        .iter()
+        .position(|id| id == from)
+        .unwrap_or_else(|| panic!("no step `{from}` in {step_ids:?}"));
+    let first = first_retried_step(&parents, from);
+    let targets = retried_records(&step_ids, &sites, first, instance_id)
+        .into_iter()
+        .map(|records| runtara_core::persistence::RetryRecordTarget {
+            checkpoint_prefix: records.checkpoint_prefix,
+            state_key: records.state_key,
+            signal_id: records.signal_id,
+            wait_key: records.wait_key,
+        })
+        .collect();
+    (step_ids[first].clone(), targets)
+}
+
+/// A run that failed is retried from a step by clearing what it recorded of
+/// the outermost step around that one and of every step after it, as the
+/// store does when a server asks (`Persistence::prepare_retry_from_step`
+/// with the plan's `record_targets`): launched again, the run replays what
+/// is left and runs the rest again.
+#[test]
+fn a_retry_from_a_step_runs_again_what_was_cleared_and_replays_what_was_not() {
+    use runtara_core::persistence::RetryRecordsCleared;
+    let service = Arc::new(Service::default());
+    let state = Arc::new(StateWrites::default());
+    let harness = Harness::with(
+        executor_keeping_state_in(state.clone()),
+        service.clone(),
+        service,
+    );
+    let built = harness.build(
+        r#"(ns demo.retried (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "retried" :state {:n {:type :integer} :done {:type :boolean}}})
+(defn run [data]
+  (let [before (http/http-request {:url "https://service.test/before"} {:id "before" :max-retries 0})
+        _ (wf/set-state {:done false} {:id "began"})
+        rows (mapv (fn [n]
+                     (let [_ (wf/set-state {:n n} {:id "note"})
+                           page (http/http-request {:url (str "https://service.test/row/" n)}
+                                                   {:id "page" :max-retries 0})]
+                       (:status_code page)))
+                   (:items data))
+        after (http/http-request {:url "https://service.test/after"} {:id "after" :max-retries 0})]
+    {:rows rows :after (:status_code after)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"items": [1, 2]});
+
+    // The call of the second row fails, and the run with it.
+    harness.service.answer_with(&[200, 200, 500]);
+    let (error, details) = failed(harness.launch(&built, &host, input.clone()));
+    assert_eq!(error.code, "HTTP_5XX");
+    assert_eq!(details["stepId"], "page");
+    assert_eq!(harness.service.sent(), 3);
+    assert_eq!(state.state(), json!({"done": false, "n": 2}));
+    assert_eq!(state.writes.lock().unwrap().len(), 3);
+    // Launched again as it is, it replays what it recorded to the same
+    // failure, and calls nothing.
+    let (error, _) = failed(harness.launch(&built, &host, input.clone()));
+    assert_eq!(error.code, "HTTP_5XX");
+    assert_eq!(harness.service.sent(), 0);
+
+    // Retried from the call that failed: the mapping form it is in is run
+    // again whole, and the step after it. What was recorded before is kept.
+    let (first, targets) = retried_from(&built, "page", "the-run");
+    assert_eq!(first, "rows");
+    let mut cleared = RetryRecordsCleared::default();
+    let mut gone = Vec::new();
+    host.checkpoints.lock().unwrap().retain(|id, _| {
+        if !RetryRecordsCleared::is_target(&targets, id) {
+            return true;
+        }
+        cleared.note(&targets, id);
+        gone.push(id.clone());
+        false
+    });
+    gone.sort();
+    let kept: std::collections::BTreeSet<String> =
+        host.checkpoints.lock().unwrap().keys().cloned().collect();
+    // The steps before: the call, and the first write of the state.
+    assert_eq!(
+        kept,
+        ["e/0", "e/1", "g/0", "g/1"].map(str::to_string).into(),
+        "cleared {gone:?}"
+    );
+    // The mapping form and both its passes: each pass's write and call, the
+    // second of which recorded its failure.
+    assert_eq!(
+        gone,
+        [
+            "e/2/0", "e/2/1", "e/3/0", "e/3/1", "g/2", "g/3/0", "g/3/1", "g/4/0", "g/4/1"
+        ]
+    );
+    // The state each pass wrote is named by the pass, under the operation id
+    // the state service kept it by.
+    assert_eq!(cleared.state_operation_ids.len(), 2);
+    {
+        let mut writes = state.writes.lock().unwrap();
+        writes.retain(|(operation, _)| !cleared.state_operation_ids.contains(operation));
+        assert_eq!(writes.len(), 1, "{writes:?}");
+    }
+    assert_eq!(state.state(), json!({"done": false}));
+
+    harness.service.answer_with(&[200, 200, 200]);
+    assert_eq!(
+        completed(harness.launch(&built, &host, input.clone())),
+        json!({"rows": [200, 200], "after": 200})
+    );
+    // Both rows and the step after them: the call before them was not made
+    // again.
+    let asked: Vec<String> = harness
+        .service
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| match &request.destination {
+            Destination::Public(url) => url.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "https://service.test/row/1",
+            "https://service.test/row/2",
+            "https://service.test/after"
+        ]
+    );
+    assert_eq!(harness.service.sent(), 3);
+    assert_eq!(state.state(), json!({"done": false, "n": 2}));
+    assert_eq!(state.writes.lock().unwrap().len(), 3);
+}
+
+/// The request a wait for a signal makes, and the wait a wait for other runs
+/// makes, are under the ids a retry names them by for the pass they were
+/// made on.
+#[test]
+fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
+    use runtara_core::persistence::RetryRecordsCleared;
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.waits (:require [runtara.core :as wf]))
+(def config {:name "waits"})
+(defn run [data]
+  (mapv (fn [n]
+          (let [ended (wf/wait-for-instances (:runs data) {:id "others"})
+                answer (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"})]
+            n))
+        (:items data)))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"items": [7, 8], "runs": ["run-a"]});
+    let first = run(&harness.executor, &built, host.clone(), input.clone());
+    let [wait_id] = first.instance_waits.as_slice() else {
+        panic!("{:?}", first.instance_waits);
+    };
+    harness.other_runs.end("run-a", json!({"ok": true}));
+    let signal = match suspended(harness.launch(&built, &host, input)).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    // The run's id is the last part of the request's.
+    let parts: Value = serde_json::from_str(signal.strip_prefix("runtara:v2:").expect("a key"))
+        .expect("a key is JSON");
+    let instance_id = parts[4][2].as_str().expect("the run's id");
+
+    let (_, targets) = retried_from(&built, "ask", instance_id);
+    let mut cleared = RetryRecordsCleared::default();
+    let recorded: Vec<String> = host.checkpoints.lock().unwrap().keys().cloned().collect();
+    for id in &recorded {
+        cleared.note(&targets, id);
+    }
+    assert_eq!(cleared.signal_ids, [signal].into(), "{recorded:?}");
+    assert_eq!(cleared.wait_ids, [wait_id.clone()].into(), "{recorded:?}");
 }
 
 // ---------------------------------------------------------------------------

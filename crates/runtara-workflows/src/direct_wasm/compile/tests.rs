@@ -118,7 +118,7 @@ fn the_lisp_lowering_is_part_of_the_lowering_tag() {
     let module = LispLowering::Module.scope(super::direct_lowering_tag);
     assert_ne!(manifest, module);
     assert!(!manifest.contains("lisp-lowering"), "{manifest}");
-    assert_eq!(module, format!("{manifest},lisp-lowering=module-v3"));
+    assert_eq!(module, format!("{manifest},lisp-lowering=module-v4"));
 }
 
 /// The runtime-omit lever is opt-in, and stays that way now that the

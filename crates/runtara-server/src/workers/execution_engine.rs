@@ -3194,10 +3194,11 @@ impl ExecutionEngine {
             return Err(ExecutionError::NotFailed(info.status.as_str().to_string()));
         }
 
-        // What a retry clears is named by the keys of the way in use. A run
-        // compiled to a module records under its plug's own, so it is refused
-        // here, before anything of the run is changed. An image that cannot
-        // be read is refused too: its lowering is not known.
+        // What a retry clears is named by the keys the run recorded under. A
+        // run compiled to a module records under its plug's own, which its
+        // image names; one whose image does not is refused here, before
+        // anything of the run is changed. An image that cannot be read is
+        // refused too: its lowering is not known.
         let image = client
             .get_image(&info.image_id, tenant_id)
             .await
@@ -3207,7 +3208,7 @@ impl ExecutionEngine {
                     info.image_id
                 ))
             })?;
-        retry_is_possible_for(image.as_ref())?;
+        let module = retried_module_of(image.as_ref())?;
 
         let (parsed_wf_id, parsed_ver) =
             workflow_info_from_image_name(&info.image_name).unwrap_or_else(|| (String::new(), 0));
@@ -3218,9 +3219,17 @@ impl ExecutionEngine {
             parsed_wf_id
         };
 
-        let (graph_def, ordered_steps) = self
-            .resolve_definition_and_ordered_steps(tenant_id, &workflow_id, parsed_ver)
-            .await;
+        // A run compiled to a module names its steps as the module does.
+        let (graph_def, ordered_steps) = match &module {
+            Some(module) => (
+                None,
+                crate::api::services::lisp_module_steps::ordered_module_steps(&module.steps),
+            ),
+            None => {
+                self.resolve_definition_and_ordered_steps(tenant_id, &workflow_id, parsed_ver)
+                    .await
+            }
+        };
         let summaries = Self::list_all_step_summaries(client, instance_id)
             .await
             .unwrap_or_default();
@@ -3243,16 +3252,35 @@ impl ExecutionEngine {
             from_step,
         )?;
 
+        // For a run compiled to a module, what is run again is the outermost
+        // step around the one asked for and every step after it, and what is
+        // cleared is what its plug recorded of them.
+        let module_retry = match &module {
+            Some(module) => Some(module.retry(from_step, instance_id).ok_or_else(|| {
+                ExecutionError::InvalidStep(format!(
+                    "Step {from_step} does not exist in the workflow's module"
+                ))
+            })?),
+            None => None,
+        };
         let (target_steps, target_step_ids) = crate::api::services::spaces::reachable_retry_steps(
             graph_def.as_ref(),
             &ordered_steps,
-            from_step,
+            module_retry
+                .as_ref()
+                .map_or(from_step, |retry| retry.first_step),
         );
+        let record_targets = module_retry
+            .map(|retry| retry.record_targets)
+            .unwrap_or_default();
         let target_step_scopes = crate::api::services::spaces::retry_step_targets(&target_steps);
 
-        let needs_loop_events = target_steps
-            .iter()
-            .any(|s| s.step_type == "SetState" && !s.loop_path.is_empty());
+        // A module's state writes are found from the records cleared, by the
+        // store: none is named here.
+        let needs_loop_events = module.is_none()
+            && target_steps
+                .iter()
+                .any(|s| s.step_type == "SetState" && !s.loop_path.is_empty());
         let ancestry = if needs_loop_events && ancestry.is_none() {
             Some(Self::fetch_scope_ancestry(client, instance_id).await)
         } else {
@@ -3287,7 +3315,7 @@ impl ExecutionEngine {
         };
 
         let mut state_ops_set: HashSet<String> = HashSet::new();
-        for s in &target_steps {
+        for s in target_steps.iter().filter(|_| module.is_none()) {
             if s.step_type == "SetState" {
                 if s.loop_path.is_empty() {
                     for op in crate::api::services::spaces::set_state_operation_ids(
@@ -3351,6 +3379,7 @@ impl ExecutionEngine {
                 target_step_ids,
                 target_step_scopes,
                 state_operation_ids,
+                record_targets,
             })
             .await
             .map_err(|e| ExecutionError::DatabaseError(format!("Failed to retry instance: {e}")))?
@@ -4144,20 +4173,27 @@ fn admission_outcome(result: &Result<EnqueuedExecution, ExecutionError>) -> &'st
     }
 }
 
-/// Whether a run of `image` can be retried from a step: one compiled to a
-/// module cannot yet (`lisp_module_steps::RETRY_REFUSED`).
+/// What the image of a run to retry keeps of its module: `None` for a run
+/// compiled the way in use, which is retried by the keys of that way. A run
+/// compiled to a module whose image does not record what a retry clears is
+/// refused (`lisp_module_steps::RETRY_REFUSED`).
+fn retried_module_of(
+    image: Option<&crate::runtime_types::ImageSummary>,
+) -> Result<Option<crate::api::services::lisp_module_steps::ModuleRecord>, ExecutionError> {
+    match image.and_then(crate::api::services::lisp_module_steps::record_of_image) {
+        Some(module) if module.sites.is_none() => Err(ExecutionError::InvalidStep(
+            crate::api::services::lisp_module_steps::RETRY_REFUSED.to_string(),
+        )),
+        module => Ok(module),
+    }
+}
+
+/// Whether a run of `image` can be retried from a step.
+#[cfg(test)]
 fn retry_is_possible_for(
     image: Option<&crate::runtime_types::ImageSummary>,
 ) -> Result<(), ExecutionError> {
-    if image
-        .and_then(crate::api::services::lisp_module_steps::steps_of_image)
-        .is_some()
-    {
-        return Err(ExecutionError::InvalidStep(
-            crate::api::services::lisp_module_steps::RETRY_REFUSED.to_string(),
-        ));
-    }
-    Ok(())
+    retried_module_of(image).map(|_| ())
 }
 
 fn validate_retry_from_step(
@@ -4978,8 +5014,9 @@ mod tests {
         assert_eq!((failed, executed.len()), (None, 0));
     }
 
-    /// A run compiled to a module is not retried from a step: it is refused
-    /// before anything of it is changed, and says why.
+    /// A run compiled to a module whose image does not record what a retry
+    /// clears is not retried from a step: it is refused before anything of it
+    /// is changed, and says why. One whose image does is retried.
     #[test]
     fn a_retry_of_a_run_compiled_to_a_module_is_refused_and_says_why() {
         use crate::api::services::lisp_module_steps::{IMAGE_RECORD, viewed_steps};
@@ -4991,6 +5028,9 @@ mod tests {
             created_at: chrono::Utc::now(),
             metadata: Some(json!({ "workflow": workflow })),
         };
+        let the_way_in_use = |image: &dyn Fn(Value) -> crate::runtime_types::ImageSummary| {
+            image(json!({"loweringMode": "x,lisp-lowering=module-v1"}))
+        };
         let compiled_to_a_module = image(json!({ IMAGE_RECORD: {"steps": viewed_steps()} }));
         let refused = retry_is_possible_for(Some(&compiled_to_a_module)).unwrap_err();
         assert_eq!(refused.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -4999,9 +5039,20 @@ mod tests {
         assert!(said.contains("compiled to a module"), "{said}");
         assert!(said.contains("cannot be retried from a step"), "{said}");
 
+        // An image that records the module's effect sites says what a retry
+        // clears, and its run is retried by the module's steps.
+        let recorded = image(json!({ IMAGE_RECORD: {"steps": viewed_steps(), "sites": []} }));
+        let module = retried_module_of(Some(&recorded)).unwrap().unwrap();
+        assert_eq!(module.steps.len(), viewed_steps().len());
+        assert!(
+            retried_module_of(Some(&the_way_in_use(&image)))
+                .unwrap()
+                .is_none()
+        );
+
         // An image of the way in use is retried as it was, whatever the
         // switch says now, and so is a run whose image is gone.
-        let the_way_in_use = image(json!({"loweringMode": "x,lisp-lowering=module-v1"}));
+        let the_way_in_use = the_way_in_use(&image);
         assert!(retry_is_possible_for(Some(&the_way_in_use)).is_ok());
         assert!(retry_is_possible_for(None).is_ok());
     }

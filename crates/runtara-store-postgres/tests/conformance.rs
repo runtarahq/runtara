@@ -45,6 +45,15 @@ async fn postgres_backend_passes_conformance_sequence() {
     runtara_core::persistence::conformance::run_claim_by_tenant_sequence(&backend).await;
 }
 
+/// A retry over records kept under keys of the run's own clears what the
+/// in-memory backend clears.
+#[tokio::test]
+async fn postgres_backend_satisfies_the_retry_records_contract() {
+    let (pool, _container) = postgres_test_pool().await;
+    let backend = PostgresPersistence::new(pool);
+    runtara_core::persistence::conformance::retry_records::run_all(&backend).await;
+}
+
 /// Parallel wakers racing for one instance must produce a single winner.
 ///
 /// Multi-threaded on purpose: a current-thread runtime serializes the

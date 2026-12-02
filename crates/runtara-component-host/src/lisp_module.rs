@@ -94,6 +94,121 @@ pub struct ModuleStep {
     /// whose loop, mapping form or parallel bodies count it; `None` where no
     /// step is around that form.
     pub path: Vec<Option<String>>,
+    /// The place, among the module's steps, of the step this one is directly
+    /// inside; `None` for a step no other is around, and for a description
+    /// written before a step said.
+    pub parent: Option<u32>,
+}
+
+/// What stands in a [`RetriedRecords`] key for the pass a checkpoint was
+/// recorded on (`runtara_core::persistence::RETRY_RECORD_PASS`).
+pub const RECORD_PASS: &str = "{path}";
+
+/// What a run compiled to a module recorded of one place, for a retry from a
+/// step to clear: the checkpoints under a prefix, and for each of them what
+/// the same pass recorded elsewhere, under a key in which [`RECORD_PASS`]
+/// stands for the pass (`runtara_core::persistence::RetryRecordTarget`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RetriedRecords {
+    pub checkpoint_prefix: String,
+    /// The key of the state write a `set-state` made.
+    pub state_key: Option<String>,
+    /// The signal id of the request a wait for a signal made.
+    pub signal_id: Option<String>,
+    /// The key of the wait a wait for other runs made.
+    pub wait_key: Option<String>,
+}
+
+/// The first of the steps a retry from the step at `from` runs again: the
+/// outermost step around it. A step's recorded outcome stands for those of
+/// the steps inside it, so a step is run again only with every step around
+/// it; and the steps are listed in the program's order, a step before those
+/// inside it, so everything from that outermost step on is at or after the
+/// step in the program. It is the rule of the way in use, which clears a
+/// step's whole root step and every root step after it.
+pub fn first_retried_step(parents: &[Option<u32>], from: usize) -> usize {
+    let mut first = from;
+    // A parent is earlier in the list; anything else is no parent.
+    while let Some(parent) = parents
+        .get(first)
+        .copied()
+        .flatten()
+        .map(|parent| parent as usize)
+        .filter(|parent| *parent < first)
+    {
+        first = parent;
+    }
+    first
+}
+
+/// What a run recorded of the steps from `first` on, each by its place among
+/// the module's steps: `step_ids` names every step, and `sites` every effect
+/// site by its effect and the step it is in. `instance_id` is the run's.
+///
+/// The keys are those `runtara-lisp-component` writes: the durable plug's
+/// `g/<step>` and `e/<site>`, the runtime module's own `lisp/delay/<site>`
+/// and `lisp/wait/<site>`, and the canonical keys it gives the state service,
+/// the input service and the wait service (its `state_key` and `wait_key`).
+/// A site in no step is not cleared: nothing says where in the program it is.
+pub fn retried_records(
+    step_ids: &[String],
+    sites: &[(String, Option<u32>)],
+    first: usize,
+    instance_id: &str,
+) -> Vec<RetriedRecords> {
+    let prefix = crate::run_state_host::DURABLE_KEY_V2_PREFIX;
+    let text = |text: &str| Value::String(text.to_string()).to_string();
+    let mut records: Vec<RetriedRecords> = (first..step_ids.len())
+        .map(|step| RetriedRecords {
+            checkpoint_prefix: format!("g/{step}"),
+            ..Default::default()
+        })
+        .collect();
+    for (site, (effect, step)) in sites.iter().enumerate() {
+        let Some(step_id) = step
+            .map(|step| step as usize)
+            .filter(|step| *step >= first)
+            .and_then(|step| step_ids.get(step))
+        else {
+            continue;
+        };
+        let step_id = text(step_id);
+        let mut outcome = RetriedRecords {
+            checkpoint_prefix: format!("e/{site}"),
+            ..Default::default()
+        };
+        match effect.as_str() {
+            "runtara.core/set-state" => {
+                outcome.state_key = Some(format!(
+                    r#"{prefix}["state","",[],[{RECORD_PASS}],[[],{step_id}]]"#
+                ));
+            }
+            "runtara.core/delay" => records.push(RetriedRecords {
+                checkpoint_prefix: format!("lisp/delay/{site}"),
+                ..Default::default()
+            }),
+            "runtara.core/wait-for-signal" | "runtara.core/wait-request" => {
+                records.push(RetriedRecords {
+                    checkpoint_prefix: format!("lisp/wait/{site}"),
+                    signal_id: Some(format!(
+                        r#"{prefix}["wait","",[],[{RECORD_PASS}],[[],{step_id},{}]]"#,
+                        text(instance_id)
+                    )),
+                    ..Default::default()
+                });
+            }
+            "runtara.core/wait-for-instances" => records.push(RetriedRecords {
+                checkpoint_prefix: format!("lisp/wait/{site}"),
+                wait_key: Some(format!(
+                    r#"{prefix}["wait-instances","",[],[{RECORD_PASS}],[[],{step_id}]]"#
+                )),
+                ..Default::default()
+            }),
+            _ => {}
+        }
+        records.push(outcome);
+    }
+    records
 }
 
 /// The id of the pass a step is in: `sc_<step>_<index>` for each entry of its
@@ -180,6 +295,7 @@ impl ModuleDescription {
                 kind: text(step, "kind")?,
                 name: step["name"].as_str().map(str::to_string),
                 path,
+                parent: step["parent"].as_u64().map(|parent| parent as u32),
             });
         }
         Ok(steps)

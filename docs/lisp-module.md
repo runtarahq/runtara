@@ -291,7 +291,7 @@ use. With it set:
 | A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
 | The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
 | The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
-| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v3` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
+| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v4` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`, `v4` since a step says which step it is inside and an image keeps the module's effect sites: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
 | The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
 | The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
@@ -335,7 +335,7 @@ it is inside (`path`), and that is what each reader takes its steps from:
 | A step in a loop | A step is reported once a pass, in the pass's scope: `scope_id` is `sc_<step>_<index>` for each entry of the step's path, outermost first, where `<step>` is the loop, the mapping form or the step around parallel bodies that counts the entry (`run` for futures at the root), and `parent_scope_id` is the scope around it. The store pairs a start with its end by step and scope, and the server matches a scope to a step's loops, as for the way in use; a step's passes are counted in `iterationStats` |
 | The failed step (`workers/execution_engine.rs`) | Found over the module's steps. A step that fails ends with its error, and so do the loop and the mapping form it is in; the failed step is the innermost |
 | The canvas (`runtara_dsl::lisp_steps::flow_projection`) | `FlowProjectionOptions::step_naming` (`stepNaming` in the browser's options) is `manifest` by default and `module` for such a run. Under `module` a node's `runtimeStepId` is the node's own id for a call, a mapping form and a loop, and absent for a conditional, a `try`, a `fail` and the output: the compiler names a step as the canvas names its node, so nothing is mirrored. `source_map::step_source_map_named` and `step_notes_named` follow it, and the MCP tools that show where a run's step is in the source ask the engine which naming the run has |
-| A retry from a step | Refused for such a run, before anything of it is changed, with `invalid_step` (422) and the reason. See below |
+| A retry from a step | The run's records are cleared by the keys its plug wrote, named from the image's record of the module's steps and effect sites, and the run is launched again. See "A retry from a step" |
 | A dry run | Not built this way: its build is refused under the switch (see "What a component refuses"). `dry_run_prepare` names effects by the steps of the way in use, which is what a dry run is compiled with wherever it runs |
 
 Tested: `lisp_component::tests` in `runtara-workflows` (the canvas against
@@ -347,20 +347,71 @@ steps and the AI agent's), and the server's tests of its views over the
 steps of the same workflow (`lisp_module_steps`, `step_summaries`,
 `execution_engine`).
 
-What is still missing:
+### A retry from a step
 
-- **A retry from a step.** A retry clears what the run recorded of the
-  step and of everything after it, by the keys of the way in use
-  (`runtara:v2:..`, matched in `runtara_core`'s `checkpoint_scope`). A
-  module's plug records an effect under `e/<site>/<path>` and a step under
-  `g/<group>/<path>`, a state write under the state service's own key, and
-  what a delay or a wait keeps under `lisp/<what>/<site>/<path>`. Clearing
-  those needs the image to keep each step's group and sites, a delete by
-  those keys in the store beside the one by scope, and a rule for what is
-  after a step: the plug replays the program from its start, so it is every
-  record of a later group, and of an enclosing loop's later passes. None of
-  it is built, so the retry is refused: left as it was it would clear
-  nothing and replay the run to the same failure.
+A run compiled the way in use is retried by clearing what it recorded of a
+step and of what follows, under canonical keys (`runtara:v2:..`, matched in
+`runtara_core`'s `checkpoint_scope`). A module's plug records under keys of
+its own, and a retry of such a run clears those:
+
+| Record | Key | Cleared by |
+|---|---|---|
+| A step's outcome | `g/<step>/<path>`, the step's place among the module's steps | Prefix `g/<step>` |
+| An effect's outcome | `e/<site>/<path>` | Prefix `e/<site>` |
+| When a delay is due, when a wait ends | `lisp/delay/<site>/<path>`, `lisp/wait/<site>/<path>` | Prefix |
+| A state write | The state service's, under the hash of `runtara:v2:["state","",[],[<path>],[[],"<step>"]]` | For each `e/<site>/<path>` cleared of a `set-state` site, the write of that pass |
+| A wait's request | `runtara:v2:["wait","",[],[<path>],[[],"<step>","<run>"]]` | For each `lisp/wait/<site>/<path>` cleared, the request and its signal |
+| A wait for other runs | The hash of `runtara:v2:["wait-instances","",[],[<path>],[[],"<step>"]]` | The same |
+| Step events, and the attempts kept of them | By step and scope | As for the way in use: the scopes are the same shape |
+
+**What is cleared** is the rule of the way in use, which clears the whole
+root step a step is in and every root step after it: here the outermost step
+around the one asked for (a loop or a mapping form with every pass, a child
+workflow with every step of its own), and every step after it in the
+program. The plug replays a run from its start and takes each recorded
+outcome where there is one, and a step's recorded outcome stands for those
+of the steps inside it, so what is cleared is exactly what runs again. The
+compiler's description says which step a step is directly inside (`parent`)
+and lists the steps in the program's order, a step before those inside it.
+
+**How it is named.** When an image is registered the engine keeps, with the
+module's steps, each step's `parent` and the module's effect sites
+(`workflow.lispModule.sites`). A retry reads them
+(`lisp_module_steps::ModuleRecord::retry`,
+`runtara_component_host::lisp_module::retried_records`) and hands the store
+a list of record targets beside the step targets it always had
+(`runtara_core::persistence::RetryRecordTarget` in the plan of
+`prepare_retry_from_step`): a checkpoint prefix, and the keys of what the
+same pass recorded elsewhere with `{path}` for the pass. The store finds the
+passes from the checkpoints it deletes, in the same transaction, in Postgres
+and in memory alike. No table or column changed.
+
+What it does not do:
+
+- **An image recorded before its sites were kept** (`lisp-lowering` before
+  `module-v4`) cannot name the records, and a retry of its run is refused
+  with `invalid_step` (422) as before.
+- **An effect site in no step** is not cleared, unless the retry is from the
+  first step, which clears every checkpoint: nothing says where in the
+  program such a site is. Every call Runtara's forms and a workflow's own
+  calls make is in a step.
+- **Two steps with one id** (a form that uses a function's body twice) are
+  told apart by their place for the checkpoints, and not for the events.
+
+Tested: `runtara-core`'s conformance case `retry_records` on the in-memory
+store and on Postgres (`runtara-store-postgres --features
+db-integration-tests --test conformance`), the server's naming of the
+records over a module with a loop, a child and both waits
+(`lisp_module_steps::tests`), and two tests of `lisp_component::` in
+`direct_wasm_execute`: a real run that failed in a mapping form is cleared
+by those targets and launched again, makes the calls of the mapping form and
+of the step after it again and not the one before, and writes its state
+again; and the ids of a pass's waits are the ids the run gave them. Not
+run: a retry through a server's API over a real database.
+
+### What a run's views still lack
+
+
 - **A step's inputs.** The plug is told a group began before the call in
   it is made, so a start event has no inputs. A step's duration is there:
   the store takes it from the times of its two events.

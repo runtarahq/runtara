@@ -2821,6 +2821,10 @@ pub mod paired;
 /// closure names, on the root and the fenced child path.
 pub mod scope_collapse;
 
+/// A retry from a step over records kept under keys of the run's own: the
+/// checkpoints under a prefix, and what each pass recorded elsewhere.
+pub mod retry_records;
+
 /// External outcomes are fenced against launches: the first publication
 /// wins, a published outcome refuses the child's launch, and an existing
 /// instance row refuses the publication.
