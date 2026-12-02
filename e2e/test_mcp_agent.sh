@@ -61,7 +61,7 @@ import sys, json
 d = json.load(sys.stdin)
 ct = d['connectionType']
 assert ct['integrationId'] == 'mcp'
-field_names = {f['name'] for f in ct['fields']}
+field_names = set(ct['formDefinition']['fields'])
 expected = {'url', 'auth_mode', 'bearer_token', 'api_key_header', 'api_key_value',
             'extra_headers', 'tool_hints', 'tool_scope'}
 missing = expected - field_names

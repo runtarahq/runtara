@@ -188,7 +188,7 @@ CHAT=$(api POST "/workflows/${ANSWER_WF}/conversations/moved-chat/messages?wait=
 api PUT "/workflows/${ANSWER_WF}/conversations/moved-chat" '{"title":"Moved with its tenant"}' >/dev/null
 NAP_WF=$(compiled Nap "${NAP}")
 NAP_RUN=$(api POST "/workflows/${NAP_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId')
-until_status "${NAP_RUN}" waiting 30
+until_status "${NAP_RUN}" suspended 30
 RESP=$(api POST /triggers "{\"workflow_id\": \"${ANSWER_WF}\", \"trigger_type\": \"HTTP\", \"active\": true}")
 TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty')
 [ -n "${TRIGGER}" ] || { print_error "trigger create failed: ${RESP:0:300}"; exit 1; }
