@@ -395,7 +395,7 @@ def build_error_source(name: str = "wf-error", code: str = "E2E_FAILURE") -> Wor
     """A workflow whose only step (`fail`) fails with a transient error."""
     return workflow_source(
         name,
-        f"""(wf/fail {{:id "fail" :name "Fail Step" :code {edn(code)}
+        f"""(fail {{:id "fail" :name "Fail Step" :code {edn(code)}
             :message "Intentional E2E failure" :category :transient :severity :warning}})""",
     )
 
@@ -543,7 +543,7 @@ def build_obm_rw_source(
         body = f"""(let [write_row {write}]
     (if (= (:succeed data) true)
       {{:ok true}}
-      (wf/fail {{:id "fail" :name "Fail" :code "OBM_WRITER_FAIL"
+      (fail {{:id "fail" :name "Fail" :code "OBM_WRITER_FAIL"
                 :message "Simulated failure after write" :category :transient :severity :warning}})))"""
     else:
         body = f"""(let [write_row {write}

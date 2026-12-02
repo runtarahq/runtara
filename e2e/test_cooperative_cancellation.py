@@ -288,7 +288,7 @@ class TestServer:
    :durable true})
 
 (defn run [data]
-  (let [outcome (wf/try
+  (let [outcome (try
                   (fn []
                     (http/http-request {:url @FETCH@ :timeout_ms 90000}
                                        {:id "fetch" :max-retries 3}))

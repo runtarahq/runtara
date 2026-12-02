@@ -165,7 +165,7 @@ failure_source = """(ns workflow.operations-e2e-failure
   {:name @NAME@})
 
 (defn run [data]
-  (wf/fail {:category :transient
+  (fail {:category :transient
             :code "TEMPORARY_FAILURE"
             :message "Intentional E2E failure to verify Replay"
             :severity :warning
