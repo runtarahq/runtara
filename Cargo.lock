@@ -6216,6 +6216,8 @@ name = "runtara-validation-wasm"
 version = "12.0.0"
 dependencies = [
  "runtara-dsl",
+ "runtara-lisp",
+ "runtara-lisp-analysis",
  "runtara-workflows",
  "serde",
  "serde_json",

@@ -1,22 +1,39 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! UI-agnostic browser WASM bindings for the Runtara DSL 4.0 Lisp PoC.
+//! UI-agnostic browser WASM bindings for Runtara Lisp workflows.
 //!
 //! Exposes parsing, static validation, canonical formatting, pure expression
 //! evaluation, `FlowGraphView` + `LayoutSidecar` projection, sidecar pruning,
 //! typed AST edits (`apply_ui_edit`), and metadata extraction so any frontend
 //! (code editor, structured flow canvas, or hybrid) can consume the exact Rust
 //! implementation without writing a JS Lisp parser or formatter.
+//!
+//! The language is the Runtara Lisp language's own (`runtara_lisp`,
+//! `runtara_lisp_analysis`); what Runtara makes of a workflow written in it
+//! (its steps, its settings, the canvas, the visual edits) is
+//! `runtara_dsl::lisp_steps`, and a workflow is checked as the server checks
+//! it (`runtara_workflows::lisp_check`).
 
 use std::collections::BTreeMap;
 
-use runtara_dsl::lisp::{
-    Diagnostic, DiagnosticSeverity, EvalContext, FlowGraphView, FlowProjectionOptions,
-    LayoutSidecar, LineIndex, RequireKind, SourceSpanView, UiEdit, apply_ui_edit,
-    attach_diagnostic_node_ids, build_repl_step_context, eval_pure_expr, find_node_at_offset,
-    format_workflow, get_terminal_errors, parse_expr, parse_workflow,
-    project_flow_graph_with_options, prune_sidecar, validate_workflow,
+use runtara_dsl::agent_meta::AgentCatalog;
+use runtara_dsl::lisp_steps::flow_projection::{
+    FlowGraphView, FlowProjectionOptions, attach_diagnostic_node_ids, find_node_at_offset,
+    project_flow_graph_with_options, prune_sidecar,
 };
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_dsl::lisp_steps::repl_wrap::build_repl_step_context;
+use runtara_dsl::lisp_steps::settings::read_settings;
+use runtara_dsl::lisp_steps::summary::get_terminal_errors;
+use runtara_dsl::lisp_steps::ui_edits::{UiEdit, apply_ui_edit};
+use runtara_dsl::lisp_steps::{CORE_NAMESPACE, WORKFLOW_NAMESPACE_PREFIX};
+use runtara_lisp::ast::{LayoutSidecar, LispWorkflow, RequireKind};
+use runtara_lisp::{
+    Diagnostic, DiagnosticSeverity, EvalContext, LineIndex, SourceSpanView, eval_pure_expr,
+    parse_expr,
+};
+use runtara_lisp_analysis::format_workflow;
+use runtara_workflows::lisp_check::check_lisp_workflow_against;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -99,6 +116,12 @@ struct EvalContextInput {
     run: Value,
     #[serde(default, alias = "locals")]
     bindings: BTreeMap<String, Value>,
+}
+
+/// Everything wrong with `wf` and everything worth a warning: the language's
+/// rules, Runtara's settings and Runtara's steps, as the server checks them.
+fn validate_workflow(wf: &LispWorkflow, catalog: Option<&AgentCatalog>) -> Vec<Diagnostic> {
+    check_lisp_workflow_against(wf, catalog)
 }
 
 /// Parse, validate against the cached agent catalog, extract terminal errors,
@@ -478,24 +501,24 @@ pub fn extract_lisp_workflow_metadata_json(source: &str) -> String {
         }
     };
     let terminal_errors = get_terminal_errors(&wf);
-    let required_agents: Vec<&str> = wf
-        .requires
-        .iter()
-        .filter(|r| matches!(r.kind, RequireKind::Agent))
-        .map(|r| r.namespace.as_str())
+    // A namespace of effects is the engine's own, another workflow, or an
+    // agent.
+    let effects = || {
+        wf.requires
+            .iter()
+            .filter(|r| matches!(r.kind, RequireKind::Effects))
+            .map(|r| r.namespace.as_str())
+            .filter(|namespace| *namespace != CORE_NAMESPACE)
+    };
+    let required_agents: Vec<&str> = effects()
+        .filter(|namespace| !namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX))
         .collect();
-    let child_workflows: Vec<&str> = wf
-        .requires
-        .iter()
-        .filter_map(|r| match &r.kind {
-            RequireKind::Workflow { .. } => Some(
-                r.namespace
-                    .strip_prefix("workflow.")
-                    .unwrap_or(r.namespace.as_str()),
-            ),
-            _ => None,
-        })
+    let child_workflows: Vec<&str> = effects()
+        .filter_map(|namespace| namespace.strip_prefix(WORKFLOW_NAMESPACE_PREFIX))
         .collect();
+    // Runtara's settings are the header keys the language leaves unread; a
+    // header that does not read has none here, and validation says why.
+    let settings = read_settings(&wf).unwrap_or_default();
     to_json_string(&json!({
         "success": true,
         "metadata": {
@@ -504,14 +527,14 @@ pub fn extract_lisp_workflow_metadata_json(source: &str) -> String {
             "description": wf.description,
             "inputKeys": wf.inputs.keys().collect::<Vec<_>>(),
             "outputKeys": wf.outputs.keys().collect::<Vec<_>>(),
-            "stateKeys": wf.state.keys().collect::<Vec<_>>(),
+            "stateKeys": settings.state.keys().collect::<Vec<_>>(),
             "variableKeys": wf.variables.keys().collect::<Vec<_>>(),
             "requiredAgents": required_agents,
             "childWorkflows": child_workflows,
             "terminalErrors": terminal_errors,
-            "durable": wf.durable,
-            "keepLatestPerLabel": wf.keep_latest_per_label,
-            "carryStateForward": wf.carry_state_forward,
+            "durable": settings.durable,
+            "keepLatestPerLabel": settings.keep_latest_per_label,
+            "carryStateForward": settings.carry_state_forward,
         }
     }))
 }
@@ -715,11 +738,13 @@ mod tests {
         assert_eq!(bad["diagnostics"][0]["code"], "L010");
         assert!(bad["diagnostics"][0]["span"]["startLine"].as_u64().unwrap() >= 1);
         assert!(bad["diagnostics"][0]["span"]["endCol"].as_u64().unwrap() >= 1);
+        // The hint is the language's: it knows no effect by name.
         assert!(
             bad["diagnostics"][0]["hint"]
                 .as_str()
                 .unwrap()
-                .contains("wf/set-state")
+                .contains("no mutable state"),
+            "{bad}"
         );
     }
 
@@ -728,7 +753,8 @@ mod tests {
         let _guard = crate::tests::CATALOG_TEST_LOCK.lock().unwrap();
         let _ = init_agent_catalog(LISP_TEST_CATALOG);
 
-        // 1. E135 validation diagnostic links to nodeId with SourceSpanView
+        // 1. A step Runtara cannot read is a diagnostic linked to its nodeId, with a
+        //    SourceSpanView
         let bad_state_src = r#"(ns demo.bad-state
   (:require [runtara.core :as wf]))
 
@@ -738,7 +764,7 @@ mod tests {
    :state {:stage {:type :string}}})
 
 (defn run [data]
-  (let [_ (wf/set-state {:undeclared "x"} {:id "bad-state"})]
+  (let [_ (wf/set-state {:stage "x"} {:id "bad-state" :retries 3})]
     {:ok true}))"#;
         let val_bad: Value =
             serde_json::from_str(&validate_lisp_workflow_json(bad_state_src, None, None)).unwrap();
@@ -746,7 +772,11 @@ mod tests {
         assert_eq!(val_bad["valid"], false);
         let diags = val_bad["diagnostics"].as_array().unwrap();
         assert!(!diags.is_empty());
-        assert_eq!(diags[0]["code"], "E135");
+        assert_eq!(diags[0]["code"], "L021", "{val_bad}");
+        assert!(
+            diags[0]["message"].as_str().unwrap().contains(":retries"),
+            "{val_bad}"
+        );
         assert_eq!(diags[0]["nodeId"], "bad-state");
         assert!(diags[0]["span"]["startLine"].as_u64().unwrap() > 1);
         assert!(
@@ -937,9 +967,9 @@ mod tests {
 
 (defn run [data]
   (let [ai (wf/ai-agent
-             {:id "ai-1"
-              :system "sys"
-              :user (mk-prompt (:name data))})]
+             {:system "sys"
+              :user (mk-prompt (:name data))}
+             {:id "ai-1"})]
     ai))"#;
 
         let sidecar_no_pos = r#"{"schemaVersion":1,"nodes":{"ai-1":{"collapsed":true}}}"#;
@@ -1021,9 +1051,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(edited["success"], true);
+        // Only the edited step is written again, as the formatter writes a
+        // call: its options under its arguments. The layout and the comments
+        // around it stay as they were.
         assert_eq!(
             edited["source"].as_str().unwrap(),
-            src.replace("(wf/delay 5", "(wf/delay 6")
+            src.replace(
+                "(wf/delay 5 {:id \"b\"})",
+                "(wf/delay 6\n            {:id \"b\"})"
+            )
         );
 
         let noted: Value = serde_json::from_str(&apply_lisp_ui_edit_json(

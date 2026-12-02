@@ -10,13 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use runtara_lisp::Spanned;
-use runtara_lisp::ast::{LetPattern, LispSchemaField, LispWorkflow};
+use runtara_lisp::ast::{Expr, LetPattern, LispSchemaField, LispWorkflow, PureOp};
 use serde_json::{Map, Value, json};
 
 use super::kernel::{Await, Control, Effect, KExpr, Lit, expand};
 use super::model::{LispAiTool, LispChildVersion};
+use super::read::read_fail;
 use super::settings::{parse_lifetime_secs, read_settings};
 use crate::agent_meta::canonical_agent_id;
+use crate::{ErrorCategory, ErrorSeverity, TerminalErrorInfo};
 
 /// One child workflow a workflow runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -396,6 +398,159 @@ pub fn metadata_summary_json(workflow: &LispWorkflow) -> Value {
     Value::Object(out)
 }
 
+/// Every `fail` a run of `workflow` can end in, among its steps and the
+/// branches they are in: one inside a mapping form, a loop or a function
+/// given to a call (a wait's `:on-wait`) is marked as coming from a subgraph,
+/// and one under a `try` that handles every error is none.
+pub fn get_terminal_errors(workflow: &LispWorkflow) -> Vec<TerminalErrorInfo> {
+    let mut out = Vec::new();
+    collect_terminal_errors(&workflow.body, None, false, false, &mut out);
+    out
+}
+
+fn collect_terminal_errors(
+    expr: &Spanned<Expr>,
+    binding_name: Option<&str>,
+    from_subgraph: bool,
+    caught_by_catch_all: bool,
+    out: &mut Vec<TerminalErrorInfo>,
+) {
+    let mut under = |child: &Spanned<Expr>, name: Option<&str>, subgraph: bool, caught: bool| {
+        collect_terminal_errors(child, name, subgraph, caught, out);
+    };
+    match &expr.node {
+        Expr::PureCall {
+            op: PureOp::Fail,
+            args,
+        } if args.len() == 1 => {
+            if !caught_by_catch_all && let Ok(error) = read_fail(&args[0], expr.span) {
+                let message = match &error.message.node {
+                    Expr::Str(text) => text.clone(),
+                    other => runtara_lisp_analysis::format_expr(other),
+                };
+                out.push(TerminalErrorInfo {
+                    step_id: error
+                        .id
+                        .as_deref()
+                        .or(binding_name)
+                        .unwrap_or("error")
+                        .to_string(),
+                    step_name: error.name.clone(),
+                    code: error.code.clone(),
+                    message,
+                    category: match error.category {
+                        ErrorCategory::Transient => "transient".to_string(),
+                        ErrorCategory::Permanent => "permanent".to_string(),
+                    },
+                    severity: match error.severity.unwrap_or_default() {
+                        ErrorSeverity::Info => "info".to_string(),
+                        ErrorSeverity::Warning => "warning".to_string(),
+                        ErrorSeverity::Error => "error".to_string(),
+                        ErrorSeverity::Critical => "critical".to_string(),
+                    },
+                    from_subgraph,
+                });
+            }
+        }
+        Expr::Let { bindings, body } => {
+            for binding in bindings {
+                under(
+                    &binding.value,
+                    binding.pattern.single_name(),
+                    from_subgraph,
+                    caught_by_catch_all,
+                );
+            }
+            under(body, binding_name, from_subgraph, caught_by_catch_all);
+        }
+        Expr::Do(exprs) => {
+            for e in exprs {
+                under(e, None, from_subgraph, caught_by_catch_all);
+            }
+        }
+        Expr::Parallel { branches } => {
+            for branch in branches {
+                under(
+                    &branch.value,
+                    Some(&branch.name.node),
+                    from_subgraph,
+                    caught_by_catch_all,
+                );
+            }
+        }
+        Expr::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            under(
+                then_branch,
+                binding_name,
+                from_subgraph,
+                caught_by_catch_all,
+            );
+            if let Some(otherwise) = else_branch {
+                under(otherwise, binding_name, from_subgraph, caught_by_catch_all);
+            }
+        }
+        Expr::Case {
+            arms, else_branch, ..
+        } => {
+            for (_, arm) in arms {
+                under(arm, binding_name, from_subgraph, caught_by_catch_all);
+            }
+            if let Some(otherwise) = else_branch {
+                under(otherwise, binding_name, from_subgraph, caught_by_catch_all);
+            }
+        }
+        Expr::Cond { arms, else_branch } => {
+            for (_, arm) in arms {
+                under(arm, binding_name, from_subgraph, caught_by_catch_all);
+            }
+            if let Some(otherwise) = else_branch {
+                under(otherwise, binding_name, from_subgraph, caught_by_catch_all);
+            }
+        }
+        Expr::Try {
+            body,
+            catch_arms,
+            else_branch,
+            ..
+        } => {
+            under(
+                body,
+                None,
+                from_subgraph,
+                caught_by_catch_all || else_branch.is_some(),
+            );
+            for (_, handler) in catch_arms {
+                under(handler, binding_name, from_subgraph, caught_by_catch_all);
+            }
+            if let Some(otherwise) = else_branch {
+                under(otherwise, binding_name, from_subgraph, caught_by_catch_all);
+            }
+        }
+        Expr::Split(split) => under(&split.body, None, true, caught_by_catch_all),
+        // `fail` is a function to the language: a mapping whose function
+        // only fails is a pure one.
+        Expr::Coll { body, .. } => under(body, None, true, caught_by_catch_all),
+        Expr::Loop(looped) => under(&looped.body, None, true, caught_by_catch_all),
+        // A function given to a call: a wait's `:on-wait`.
+        Expr::Call(call) => {
+            for value in call
+                .args
+                .iter()
+                .chain(call.options.iter().map(|(_, value)| value))
+            {
+                if let Expr::Fn { body, .. } = &value.node {
+                    under(body, None, true, caught_by_catch_all);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +659,44 @@ mod tests {
         assert_eq!(meta["labelRequired"], true);
         assert_eq!(meta["steps"], json!({}));
         assert!(meta.get("keepLatestPerLabel").is_none());
+    }
+
+    #[test]
+    fn the_errors_a_run_can_end_in_are_its_fails_that_nothing_handles() {
+        let workflow = super::super::parse_workflow(
+            r#"(ns demo (:require [runtara.core :as wf] [http :as http]))
+(defn run [data]
+  (let [checked (if (:ok data)
+                  (http/ping)
+                  (fail {:id "refused" :name "Refused" :code "NOT_OK" :message "not ok"
+                         :category :transient :severity :warning}))
+        handled (try (fn [] (fail {:code "INNER" :message "inner"}))
+                     (fn [err] nil))
+        each (mapv (fn [item] (if item item (fail {:code "EMPTY" :message (str "no " item)})))
+                   (:items data))
+        answer (wf/wait-for-signal {:timeout-ms 5}
+                 {:on-wait (fn [request] (fail {:code "NO_NOTIFY" :message "cannot notify"}))})]
+    checked))"#,
+        )
+        .unwrap();
+        let errors = get_terminal_errors(&workflow);
+        let seen: Vec<(&str, &str, bool)> = errors
+            .iter()
+            .map(|e| (e.step_id.as_str(), e.code.as_str(), e.from_subgraph))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("refused", "NOT_OK", false),
+                ("error", "EMPTY", true),
+                ("error", "NO_NOTIFY", true),
+            ]
+        );
+        assert_eq!(errors[0].step_name.as_deref(), Some("Refused"));
+        assert_eq!(
+            (errors[0].category.as_str(), errors[0].severity.as_str()),
+            ("transient", "warning")
+        );
+        assert_eq!(errors[1].message, "(str \"no \" item)");
     }
 }
