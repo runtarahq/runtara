@@ -520,6 +520,9 @@ struct CheckpointingRuntimeHost {
     pending_signal: std::sync::atomic::AtomicBool,
     /// Whether the run reports its steps. A test that reads them sets it.
     debug_mode: std::sync::atomic::AtomicBool,
+    /// What each operation keeps for an agent that suspended, by the
+    /// operation's hash and its attempt.
+    operation_continuations: Mutex<HashMap<(String, u32), Vec<u8>>>,
 }
 
 impl CheckpointingRuntimeHost {
@@ -538,6 +541,7 @@ impl CheckpointingRuntimeHost {
             next_input_response: Mutex::new(None),
             pending_signal: std::sync::atomic::AtomicBool::new(false),
             debug_mode: std::sync::atomic::AtomicBool::new(false),
+            operation_continuations: Mutex::new(HashMap::new()),
         }
     }
 
@@ -622,6 +626,40 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
     }
     fn debug_mode_enabled(&self) -> Result<bool, String> {
         Ok(self.debug_mode.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    async fn operation_continuation_load(
+        &self,
+        op_hash: String,
+        attempt: u32,
+    ) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .operation_continuations
+            .lock()
+            .unwrap()
+            .get(&(op_hash, attempt))
+            .cloned())
+    }
+    async fn operation_continuation_store(
+        &self,
+        op_hash: String,
+        attempt: u32,
+        state: Vec<u8>,
+    ) -> Result<(), String> {
+        self.operation_continuations
+            .lock()
+            .unwrap()
+            .insert((op_hash, attempt), state);
+        Ok(())
+    }
+    async fn operation_wait_close(&self, _op_hash: String) -> Result<(), String> {
+        Ok(())
+    }
+    async fn operation_release(&self, op_hash: String) -> Result<(), String> {
+        self.operation_continuations
+            .lock()
+            .unwrap()
+            .retain(|(kept, _), _| *kept != op_hash);
+        Ok(())
     }
     async fn breakpoint_pause(&self) -> Result<(), String> {
         Ok(())

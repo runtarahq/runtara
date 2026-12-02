@@ -991,8 +991,10 @@ pub fn direct_lowering_tag() -> String {
         // names the run's records by.
         // `v5`: an agent's `invoke` is lowered asynchronously, so the calls
         // of parallel bodies overlap and a call is cut short at its limit.
+        // `v6`: an agent that suspends is called inside an operation, and
+        // the runtime module keeps its own records under other keys.
         lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v5", lowering.tag())
+            format!("{tag},lisp-lowering={}-v6", lowering.tag())
         }
     }
 }

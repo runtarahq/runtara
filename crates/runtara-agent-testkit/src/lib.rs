@@ -131,6 +131,49 @@ pub fn delay_in_ms(input: DelayInMsInput) -> Result<u64, String> {
     Ok(input.delay_value)
 }
 
+#[derive(Debug, Deserialize, CapabilityInput)]
+#[capability_input(display_name = "Park Input")]
+pub struct ParkInput {
+    #[field(
+        display_name = "Value",
+        description = "The JSON value to give back once the call is made again"
+    )]
+    pub value: Value,
+
+    #[field(
+        display_name = "Wake at",
+        description = "When to be called again, in milliseconds since the Unix epoch"
+    )]
+    pub wake_at: u64,
+}
+
+/// Suspends on its first call, keeping `value` as the state to be given
+/// back, and completes with it when it is called again: what a test of a
+/// workflow that calls an agent that suspends needs of one.
+#[capability(
+    module = "testkit",
+    display_name = "Park",
+    description = "Suspends until a time, then returns the input value",
+    side_effects = false,
+    suspends = true
+)]
+pub async fn park(
+    input: ParkInput,
+    context: &runtara_agent_suspension::SuspendContext,
+) -> Result<runtara_agent_suspension::Suspendable<Value>, String> {
+    use runtara_agent_suspension::{Suspendable, Wake};
+    Ok(match context.continuation() {
+        None => Suspendable::Suspended {
+            wakes: vec![Wake::At(input.wake_at)],
+            state: serde_json::to_vec(&input.value).map_err(|e| e.to_string())?,
+        },
+        Some(kept) => Suspendable::Completed(serde_json::json!({
+            "value": serde_json::from_slice::<Value>(kept).map_err(|e| e.to_string())?,
+            "resumed": true,
+        })),
+    })
+}
+
 #[capability(
     module = "testkit",
     display_name = "Calculate",
@@ -465,6 +508,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
         &__CAPABILITY_META_DELAY_IN_MS,
         &__CAPABILITY_META_CALCULATE,
         &__CAPABILITY_META_GET_CURRENT_ISO_DATETIME,
+        &__CAPABILITY_META_PARK,
     ];
     let input_types: HashMap<&'static str, &'static InputTypeMeta> = [
         (
@@ -479,6 +523,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             "GetCurrentIsoDatetimeInput",
             &__INPUT_META_GetCurrentIsoDatetimeInput,
         ),
+        ("ParkInput", &__INPUT_META_ParkInput),
     ]
     .into_iter()
     .collect();
@@ -515,5 +560,7 @@ runtara_agent_macro::agent_component!(
         delay_in_ms,
         calculate,
         get_current_iso_datetime,
+        park,
     ],
+    suspending = [park],
 );

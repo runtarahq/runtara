@@ -18,4 +18,5 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rand = "0.8"
 runtara-agent-macro = { workspace = true }
+runtara-agent-suspension = { path = "../runtara-agent-suspension" }
 runtara-dsl = { workspace = true }

@@ -17,7 +17,9 @@
 //! import to call ([`component_effect_declarations`]).
 //!
 //! What this route cannot compile yet (`docs/lisp-module.md`) is refused, and
-//! says which: an agent that suspends, and a workflow published as an agent.
+//! says which: a workflow published as an agent. An agent that may suspend
+//! is called inside an operation of the run's: the module carries which
+//! effects those are ([`ComponentSettings`]).
 //! The calls of parallel bodies overlap: an agent's effect is declared with a
 //! `start` import, which the runtime module answers beside `runtara.wait` and
 //! `runtara.take`, over the agent's `invoke` lowered asynchronously.
@@ -74,9 +76,19 @@ pub struct ComponentSettings {
 }
 
 impl ComponentSettings {
-    fn carried(self) -> Option<String> {
-        self.track_events
-            .then(|| serde_json::json!({"trackEvents": true}).to_string())
+    /// The text a module carries: the settings that are on, and the effects
+    /// of the workflow whose agent may suspend (`suspending`, each
+    /// `<agent>/<capability>`), which the runtime module calls inside an
+    /// operation. `None` where there is nothing to say.
+    fn carried(self, suspending: &[String]) -> Option<String> {
+        let mut carried = serde_json::Map::new();
+        if self.track_events {
+            carried.insert("trackEvents".into(), true.into());
+        }
+        if !suspending.is_empty() {
+            carried.insert("suspending".into(), suspending.into());
+        }
+        (!carried.is_empty()).then(|| serde_json::Value::Object(carried).to_string())
     }
 }
 
@@ -136,6 +148,22 @@ pub fn compile_lisp_component_module(
     // answers.
     let mut refused = Vec::new();
 
+    // The effects of this workflow whose agent may suspend: the runtime
+    // module, which knows no agent, is told which they are.
+    let mut suspending = Vec::new();
+    body.walk(&mut |expression| {
+        if let runtara_lisp_forms::GExpr::Effect(call) = expression
+            && call.effect.namespace() != CORE_NAMESPACE
+            && declarations
+                .get(call.effect.namespace(), call.effect.member())
+                .is_some_and(|declared| declared.may_suspend)
+        {
+            suspending.push(call.effect.to_string());
+        }
+    });
+    suspending.sort();
+    suspending.dedup();
+
     let kept = kept_exports();
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     let compiled = compile_kernel_carrying(
@@ -144,7 +172,7 @@ pub fn compile_lisp_component_module(
         &declarations,
         runtime_module,
         &kept,
-        settings.carried().as_deref(),
+        settings.carried(&suspending).as_deref(),
     )
     .map_err(|e| e.to_string())?;
 
@@ -157,9 +185,8 @@ pub fn compile_lisp_component_module(
             refused.push(format!("use `{effect}`"));
         }
     }
-    // An agent that suspends hands its caller a continuation to keep, which
-    // the runtime module does not do.
-    let mut suspending = Vec::new();
+    // Where the run may suspend: at an effect of the engine's that waits, and
+    // at a call of an agent that may suspend.
     let mut suspends_at = Vec::new();
     for site in &compiled.description.sites {
         let Some(declared) = runtara_lisp::EffectName::parse(&site.effect)
@@ -170,22 +197,12 @@ pub fn compile_lisp_component_module(
         if !declared.may_suspend {
             continue;
         }
-        if declared.name.namespace() != CORE_NAMESPACE {
-            suspending.push(format!("`{}`", declared.name));
-        } else if let Some(step) = site
+        if let Some(step) = site
             .group
             .and_then(|group| compiled.description.steps.get(group as usize))
         {
             suspends_at.push((step.step_id.clone(), step.kind.clone()));
         }
-    }
-    if !suspending.is_empty() {
-        suspending.sort();
-        suspending.dedup();
-        refused.push(format!(
-            "call an agent that suspends ({})",
-            suspending.join(", ")
-        ));
     }
     // A workflow published as an agent is a component of the way in use, in
     // a tenant's own directory, and one that may park is run as a child run:

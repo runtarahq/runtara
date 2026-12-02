@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 runtara-lisp-rt = { workspace = true }
 runtara-plug-durable = { workspace = true }
+runtara-agent-suspension = { path = "../runtara-agent-suspension" }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

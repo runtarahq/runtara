@@ -1826,8 +1826,6 @@ fn a_parallel_body_that_suspends_does_not_stop_the_others() {
 
 #[test]
 fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
-    // An agent that suspends: none of the bundle's does, so one's metadata
-    // is made to say it does.
     let agents = tempfile::tempdir().unwrap();
     fs::copy(
         shared_components_dir().join("runtara_agent_testkit.wasm"),
@@ -1848,17 +1846,28 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         meta.to_string(),
     )
     .unwrap();
-    let suspending = refused(
+    // An agent that suspends was refused, and is not any more: it compiles,
+    // and the artifact says its run may suspend at the call
+    // (`an_agent_that_suspends_is_given_back_what_it_kept_when_the_run_is_launched_again`
+    // runs one).
+    let temp = tempfile::tempdir().expect("tempdir");
+    let compiled = compile_in(
         r#"(ns demo.parks (:require [testkit :as tk]))
 (def config {:name "parks"})
 (defn run [data]
-  {:echo (tk/return-input {:value (:x data)})})"#,
+  {:echo (tk/return-input {:value (:x data)} {:id "echo"})})"#,
+        &temp.path().join("build"),
         vec![agents.path().to_path_buf()],
-    );
+    )
+    .expect("a workflow that calls an agent that suspends compiles");
+    let metadata: Value = serde_json::from_slice(
+        &fs::read(compiled.build_dir.join("artifact-metadata.json")).expect("metadata"),
+    )
+    .expect("metadata is JSON");
+    assert_eq!(metadata["workflowAgentSafety"]["maySuspendOrSleep"], true);
     assert_eq!(
-        suspending,
-        "compilation failed: a workflow compiled to a component by the module lowering cannot \
-         yet call an agent that suspends (`testkit/return-input`)"
+        metadata["workflowAgentSafety"]["parkingSites"][0]["stepId"], "echo",
+        "{metadata}"
     );
 
     // A workflow published as an agent: its metadata says which workflow it
@@ -1884,6 +1893,84 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         "compilation failed: a workflow compiled to a component by the module lowering cannot \
          yet call a workflow published as an agent (`testkit/return-input`)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// An agent that suspends
+// ---------------------------------------------------------------------------
+
+/// An agent that suspends is called inside an operation of the run's, which
+/// keeps the state the agent asks to be given back: the run suspends until
+/// the time the agent named, and launched again it gives the agent that
+/// state, where the agent completes.
+#[test]
+fn an_agent_that_suspends_is_given_back_what_it_kept_when_the_run_is_launched_again() {
+    const SOURCE: &str = r#"(ns demo.parked (:require [testkit :as tk] [http :as http]))
+(def config {:name "parked"})
+(defn run [data]
+  (let [before (http/http-request {:url "https://service.test/before"} {:id "before"})
+        parked (tk/park {:value {:n (:n data)} :wake_at (:at data)}
+                        {:id "parked" :timeout-ms (:limit data)})
+        after (http/http-request {:url "https://service.test/after"} {:id "after"})]
+    {:parked parked :after (:status_code after)}))"#;
+    let harness = Harness::new();
+    let built = harness.build(SOURCE);
+    // The artifact says where its run may suspend.
+    let metadata: Value = serde_json::from_slice(
+        &fs::read(built.compiled.build_dir.join("artifact-metadata.json")).expect("metadata"),
+    )
+    .expect("metadata is JSON");
+    let parks: Vec<&str> = metadata["workflowAgentSafety"]["parkingSites"]
+        .as_array()
+        .expect("parking sites")
+        .iter()
+        .filter_map(|site| site["stepId"].as_str())
+        .collect();
+    assert!(parks.contains(&"parked"), "{parks:?}");
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let at = wall_clock_ms() + 600_000;
+    let input = json!({"n": 7, "at": at, "limit": 3_600_000});
+    // The agent suspends: the run suspends until the time it named, and the
+    // run keeps what the agent asked to be given back.
+    let wakes = suspended(harness.launch(&built, &host, input.clone()));
+    assert!(
+        matches!(wakes.as_slice(), [WorkflowWake::At(due)] if *due == at),
+        "{wakes:?}"
+    );
+    assert_eq!(harness.service.sent(), 1);
+    let kept: Vec<Vec<u8>> = host
+        .operation_continuations
+        .lock()
+        .unwrap()
+        .values()
+        .cloned()
+        .collect();
+    assert_eq!(kept, [br#"{"n":7}"#.to_vec()]);
+
+    // Launched again, as when the time has come: the agent is given what it
+    // kept and completes, and the call before it is not made again.
+    assert_eq!(
+        completed(harness.launch(&built, &host, input.clone())),
+        json!({"parked": {"value": {"n": 7}, "resumed": true}, "after": 200})
+    );
+    assert_eq!(harness.service.sent(), 1);
+    // Its outcome is recorded, and the operation keeps nothing more.
+    assert!(host.operation_continuations.lock().unwrap().is_empty());
+    assert_eq!(
+        completed(harness.launch(&built, &host, input)),
+        json!({"parked": {"value": {"n": 7}, "resumed": true}, "after": 200})
+    );
+    assert_eq!(harness.service.sent(), 0);
+
+    // A suspension that would only wake to find the call's time up fails
+    // the call instead, and keeps nothing.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (error, details) =
+        failed(harness.launch(&built, &host, json!({"n": 7, "at": at, "limit": 500})));
+    assert_eq!(error.code, "AGENT_TIMEOUT");
+    assert_eq!(details["stepId"], "parked");
+    assert!(host.operation_continuations.lock().unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -2144,6 +2231,53 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
     }
     assert_eq!(cleared.signal_ids, [signal].into(), "{recorded:?}");
     assert_eq!(cleared.wait_ids, [wait_id.clone()].into(), "{recorded:?}");
+
+    // The same holds for a wait at the root, on no pass, and for one two
+    // loops deep: whatever the run kept of the wait is one of the records a
+    // retry clears.
+    for (source, items) in [
+        (
+            r#"(ns demo.root (:require [runtara.core :as wf]))
+(def config {:name "root"})
+(defn run [data]
+  (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"}))"#,
+            json!(null),
+        ),
+        (
+            r#"(ns demo.deep (:require [runtara.core :as wf]))
+(def config {:name "deep"})
+(defn run [data]
+  (mapv (fn [row]
+          (mapv (fn [n] (wf/wait-for-signal {:timeout-ms 60000 :action {:key "review"}} {:id "ask"}))
+                row))
+        (:items data)))"#,
+            json!([[1, 2], [3]]),
+        ),
+    ] {
+        let built = harness.build(source);
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        let signal =
+            match suspended(harness.launch(&built, &host, json!({"items": items}))).as_slice() {
+                [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+                other => panic!("{other:?}"),
+            };
+        let parts: Value = serde_json::from_str(signal.strip_prefix("runtara:v2:").expect("a key"))
+            .expect("a key is JSON");
+        let (_, targets) = retried_from(&built, "ask", parts[4][2].as_str().expect("the run"));
+        let recorded: Vec<String> = host.checkpoints.lock().unwrap().keys().cloned().collect();
+        let mut cleared = RetryRecordsCleared::default();
+        for id in &recorded {
+            if id.starts_with("lisp/") {
+                assert!(RetryRecordsCleared::is_target(&targets, id), "{id}");
+            }
+            cleared.note(&targets, id);
+        }
+        assert!(
+            recorded.iter().any(|id| id.starts_with("lisp/wait/")),
+            "{recorded:?}"
+        );
+        assert_eq!(cleared.signal_ids, [signal].into(), "{recorded:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------

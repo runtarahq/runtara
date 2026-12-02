@@ -21,6 +21,7 @@ world logic {
     import runtara:api/waits@1.0.0;
     import runtara:api/state@1.0.0;
     import runtara:api/connections@1.0.0;
+    import runtara:api/operations@1.0.0;
     import wasi:random/random@0.2.3;
     export runtara:agent-workflow-agent/capabilities@1.0.0;
 }

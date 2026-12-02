@@ -51,6 +51,11 @@ pub use runtara_lisp_rt::abi;
 /// under which `true` says the workflow reports its steps as events.
 pub const CARRIED_TRACK_EVENTS: &str = "trackEvents";
 
+/// The key under which that object lists the effects whose agent may
+/// suspend (`<agent>/<capability>`): each is called inside an operation of
+/// the run's, which keeps what the agent asks to be given back.
+pub const CARRIED_SUSPENDING: &str = "suspending";
+
 #[cfg(target_arch = "wasm32")]
 mod bindings {
     wit_bindgen::generate!({
@@ -85,7 +90,7 @@ mod module {
     };
     use crate::bindings::runtara::api::types::ApiError;
     use crate::bindings::runtara::api::{
-        checkpoints, connections, events, inputs, run, signals, state, time, waits,
+        checkpoints, connections, events, inputs, operations, run, signals, state, time, waits,
     };
     use crate::bindings::wasi::random::random::get_random_u64;
 
@@ -101,9 +106,12 @@ mod module {
         /// work. From then on nothing is recorded and no effect is answered,
         /// and the run ends with this.
         static FAULT: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// Whether the run's steps are reported: what the workflow was
-        /// compiled with, read once from what its module carries.
-        static TRACKED: Cell<Option<bool>> = const { Cell::new(None) };
+        /// What the workflow was compiled with, read once from what its
+        /// module carries.
+        static SETTINGS: RefCell<Option<Settings>> = const { RefCell::new(None) };
+        /// The operations to release once the outcome of the call each was
+        /// entered for is recorded: the call's place, and the operation.
+        static RELEASES: RefCell<Vec<(u32, Vec<u32>, String)>> = const { RefCell::new(Vec::new()) };
         /// A pause or a cancel was acted on: the run is to stop at its next
         /// call.
         static STOPPING: Cell<bool> = const { Cell::new(false) };
@@ -188,12 +196,33 @@ mod module {
     /// the first step is entered. A workflow compiled without it makes no
     /// call of the host for a step's events.
     fn tracked() -> bool {
-        TRACKED.get().unwrap_or_else(|| {
-            let tracked = tables::carried()
-                .and_then(|carried| serde_json::from_str::<Value>(&carried).ok())
-                .is_some_and(|carried| carried[crate::CARRIED_TRACK_EVENTS] == true);
-            TRACKED.set(Some(tracked));
-            tracked
+        settings(|settings| settings.track_events)
+    }
+
+    /// The settings a workflow is compiled with and carries here.
+    struct Settings {
+        track_events: bool,
+        /// The effects whose agent may suspend.
+        suspending: Vec<String>,
+    }
+
+    fn settings<T>(read: impl FnOnce(&Settings) -> T) -> T {
+        SETTINGS.with(|settings| {
+            let mut settings = settings.borrow_mut();
+            read(settings.get_or_insert_with(|| {
+                let carried = tables::carried()
+                    .and_then(|carried| serde_json::from_str::<Value>(&carried).ok())
+                    .unwrap_or(Value::Null);
+                Settings {
+                    track_events: carried[crate::CARRIED_TRACK_EVENTS] == true,
+                    suspending: carried[crate::CARRIED_SUSPENDING]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|effect| effect.as_str().map(str::to_string))
+                        .collect(),
+                }
+            }))
         })
     }
 
@@ -277,7 +306,25 @@ mod module {
         }
 
         fn after_effect(&mut self, site: Place<'_>, settled: Settled<'_>) -> After {
-            self.durable.after_effect(site, settled)
+            let after = self.durable.after_effect(site, settled);
+            // The outcome of a call made inside an operation is recorded:
+            // what the operation kept is no longer needed.
+            let released: Vec<String> = RELEASES.with(|releases| {
+                let mut releases = releases.borrow_mut();
+                let (done, kept) = std::mem::take(&mut *releases)
+                    .into_iter()
+                    .partition(|(id, path, _)| *id == site.id && path.as_slice() == site.path);
+                *releases = kept;
+                done.into_iter()
+                    .map(|(_, _, operation)| operation)
+                    .collect()
+            });
+            for operation in released {
+                if let Err(refused) = operations::release(&operation) {
+                    fault("an operation could not be released", &refused);
+                }
+            }
+            after
         }
 
         fn group_enter(&mut self, group: Place<'_>) -> GroupEnter {
@@ -311,6 +358,18 @@ mod module {
     // The engine's own effects
     // ------------------------------------------------------------------
 
+    /// The key of what this module keeps of a call across launches:
+    /// `lisp/<what>/<site>`, and each entry of the call's path after it, as
+    /// the durable plug writes a place (`e/<site>/<entry>/..`). A retry from
+    /// a step clears by these (`runtara_component_host::lisp_module::retried_records`).
+    fn place_key(what: &str, site: u32, path: &[u32]) -> String {
+        let mut key = format!("lisp/{what}/{site}");
+        for entry in path {
+            key.push_str(&format!("/{entry}"));
+        }
+        key
+    }
+
     /// A call of an effect, as the workflow made it.
     struct Call {
         /// The effect's name, `namespace/member`.
@@ -329,8 +388,7 @@ mod module {
         /// A key for what is kept of this call across launches: the same for
         /// the same place on the same pass, and for no other.
         fn key(&self, what: &str) -> String {
-            let path: Vec<String> = self.path.iter().map(u32::to_string).collect();
-            format!("lisp/{what}/{}/{}", self.site, path.join("."))
+            place_key(what, self.site, &self.path)
         }
 
         fn step_id(&self, default: &'static str) -> &str {
@@ -1000,7 +1058,14 @@ mod module {
     /// How an agent's call ended.
     enum Ended {
         Completed(Vec<u8>),
-        Suspended,
+        /// The agent asks to be called again: at the soonest of these times,
+        /// with this state. `only_times` is false where it named a wake that
+        /// is no time, which no agent may.
+        Suspended {
+            at: Vec<u64>,
+            only_times: bool,
+            state: Vec<u8>,
+        },
         Failed(ErrorInfo),
     }
 
@@ -1077,13 +1142,21 @@ mod module {
             if at.u8(8) == 0 {
                 return Ended::Completed(at.bytes(12));
             }
-            // A suspension: its wakes (32 bytes each, a signal's id or a
-            // wait's from byte 8) and its state are freed, unread.
+            // A suspension: its wakes (32 bytes each: a time from byte 8,
+            // or a signal's id or a wait's there, which is freed) and its
+            // state.
             let (wakes, count) = (at.u32(12) as *mut u8, at.u32(16) as usize);
+            let (mut times, mut only_times) = (Vec::new(), true);
             for index in 0..count {
                 let wake = Lowered(wakes.add(index * 32));
-                if matches!(wake.u8(0), 1 | 3) {
-                    drop(wake.bytes(8));
+                match wake.u8(0) {
+                    0 => times.push(wake.u64(8)),
+                    tag => {
+                        only_times = false;
+                        if matches!(tag, 1 | 3) {
+                            drop(wake.bytes(8));
+                        }
+                    }
                 }
             }
             if count != 0 {
@@ -1092,8 +1165,11 @@ mod module {
                     std::alloc::Layout::from_size_align_unchecked(count * 32, 8),
                 );
             }
-            drop(at.bytes(20));
-            Ended::Suspended
+            Ended::Suspended {
+                at: times,
+                only_times,
+                state: at.bytes(20),
+            }
         }
     }
 
@@ -1180,6 +1256,10 @@ mod module {
         /// When the call's time is up, in the clock's milliseconds, and how
         /// long it was given.
         limit: Option<(u64, u64)>,
+        /// The operation the call was entered in, for an agent that may
+        /// suspend, and the call's place.
+        operation: Option<String>,
+        place: (u32, Vec<u32>),
         /// What `invoke` was given and where it writes its result: kept
         /// until the call has returned.
         _capability: Box<str>,
@@ -1200,21 +1280,135 @@ mod module {
         static NEXT_TICKET: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// What an agent's call gave, from how it ended.
-    fn agent_answer(ended: Ended, agent: &str, capability: &str) -> Answer {
-        match ended {
-            Ended::Completed(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|reason| host_failure("the agent's output is not JSON", reason)),
-            Ended::Failed(info) => Err(Stop::Error(agent_error(info, agent, capability))),
-            Ended::Suspended => Err(error(
-                "AGENT_SUSPENSION_NOT_SUPPORTED",
-                format!(
-                    "`{agent}/{capability}` asked to be parked, which a workflow compiled to a \
-                     component cannot do yet"
-                ),
-                "permanent",
-            )),
+    /// A suspension that leaves less than this before the call's time is up
+    /// would only wake to time out: the call fails instead.
+    const SUSPENSION_MARGIN_MS: u64 = 1_000;
+
+    /// Leave an operation: the call it was entered for has ended. One that
+    /// failed keeps nothing, so another attempt starts afresh.
+    fn leave(operation: &str, failed: bool) -> Result<(), Stop> {
+        operations::exit(operation, failed)
+            .map_err(|refused| host_failure("an operation could not be left", refusal(&refused)))
+    }
+
+    impl Running {
+        /// What the call gave, from how it ended.
+        ///
+        /// An agent that may suspend was called inside an operation
+        /// (`runtara:api/operations`), as the way in use calls one. Where it
+        /// suspends, the operation keeps the state it asks to be given back,
+        /// and the run suspends until the soonest time it named, or until
+        /// the call's time is up; launched again, the run comes back to this
+        /// call, enters the operation and gives the agent that state. Where
+        /// it completes, the operation is left, and released once the
+        /// outcome is recorded. Where it fails, the operation is left with
+        /// nothing kept.
+        fn ended(&self, ended: Ended, now: Option<u64>) -> Answer {
+            let (agent, capability) = (self.agent.as_str(), self.capability.as_str());
+            let Some(operation) = self.operation.as_deref() else {
+                return match ended {
+                    Ended::Completed(bytes) => serde_json::from_slice(&bytes)
+                        .map_err(|reason| host_failure("the agent's output is not JSON", reason)),
+                    Ended::Failed(info) => Err(Stop::Error(agent_error(info, agent, capability))),
+                    // The agent's metadata does not say it suspends, so the
+                    // call was entered in no operation.
+                    Ended::Suspended { .. } => Err(error(
+                        runtara_agent_suspension::AGENT_UNEXPECTED_SUSPEND,
+                        format!(
+                            "`{agent}/{capability}` asked to be called again later, and its \
+                             metadata does not say it suspends"
+                        ),
+                        "permanent",
+                    )),
+                };
+            };
+            match ended {
+                Ended::Completed(bytes) => {
+                    leave(operation, false)?;
+                    RELEASES.with(|releases| {
+                        releases.borrow_mut().push((
+                            self.place.0,
+                            self.place.1.clone(),
+                            operation.to_string(),
+                        ));
+                    });
+                    serde_json::from_slice(&bytes)
+                        .map_err(|reason| host_failure("the agent's output is not JSON", reason))
+                }
+                Ended::Failed(info) => {
+                    leave(operation, true)?;
+                    Err(Stop::Error(agent_error(info, agent, capability)))
+                }
+                Ended::Suspended {
+                    at,
+                    only_times,
+                    state,
+                } => {
+                    let refused = |code: &str, message: String, category: &str| {
+                        leave(operation, true)?;
+                        Err(Stop::Error(json!({
+                            "code": code,
+                            "message": message,
+                            "category": category,
+                            "severity": "error",
+                            "retryable": false,
+                            "agentId": agent,
+                            "capabilityId": capability,
+                        })))
+                    };
+                    let Some(soonest) = at.iter().copied().min().filter(|_| only_times) else {
+                        return refused(
+                            runtara_agent_suspension::AGENT_INVALID_SUSPENSION,
+                            format!(
+                                "`{agent}/{capability}` suspended and named no time to be \
+                                 called again at, or a wake that is no time"
+                            ),
+                            "permanent",
+                        );
+                    };
+                    // An agent that may suspend always has a limit.
+                    let (due, timeout) = self.limit.unwrap_or((u64::MAX, 0));
+                    let now = match now {
+                        Some(now) => now,
+                        None => clock()?,
+                    };
+                    if due.saturating_sub(now) <= SUSPENSION_MARGIN_MS {
+                        return refused(
+                            "AGENT_TIMEOUT",
+                            format!(
+                                "`{agent}/{capability}` suspended with its {timeout} ms all \
+                                 but up"
+                            ),
+                            "transient",
+                        );
+                    }
+                    let wakes: Vec<operations::Wake> =
+                        at.iter().map(|at| operations::Wake::At(*at)).collect();
+                    if let Err(error) = operations::suspend(operation, &state, &wakes) {
+                        return refused(
+                            runtara_agent_suspension::AGENT_INVALID_SUSPENSION,
+                            format!(
+                                "the suspension of `{agent}/{capability}` was refused: {}",
+                                refusal(&error)
+                            ),
+                            "permanent",
+                        );
+                    }
+                    // When the call's time is up is kept with the run: a
+                    // relaunch counts from the first call, not from its own.
+                    let key = deadline_key(self.place.0, &self.place.1);
+                    checkpoint_put(&key, due.to_string().as_bytes()).map_err(|refused| {
+                        host_failure("a call's deadline could not be recorded", refusal(&refused))
+                    })?;
+                    Err(Stop::NotYet(vec![wake_at(soonest.min(due))]))
+                }
+            }
         }
+    }
+
+    /// Where a suspended call's deadline is kept: the call's place.
+    fn deadline_key(site: u32, path: &[u32]) -> String {
+        place_key("deadline", site, path)
     }
 
     /// Start `(<agent>/<capability> {..inputs} {:connection .. :timeout-ms ..})`:
@@ -1231,10 +1425,18 @@ mod module {
                     "permanent",
                 ));
             };
+            // An agent that may suspend is called inside an operation, and
+            // always has a time limit: its time may run over many launches.
+            let suspends = settings(|settings| {
+                settings
+                    .suspending
+                    .iter()
+                    .any(|effect| *effect == call.effect)
+            });
             // The sooner of the call's own limit and the deadline it is under.
             let own = call.options["timeout-ms"].as_u64();
             let mut limit = None;
-            if own.is_some() || call.expiry.is_some() {
+            if own.is_some() || call.expiry.is_some() || suspends {
                 let now = clock()?;
                 let mut timeout = own.unwrap_or(DEFAULT_AGENT_TIMEOUT_MS);
                 if let Some(expiry) = call.expiry {
@@ -1249,6 +1451,15 @@ mod module {
                     timeout = timeout.min(left);
                 }
                 limit = Some((now.saturating_add(timeout), timeout));
+            }
+            // A call that suspended before keeps the time it was first given.
+            if suspends && let Some((due, timeout)) = limit {
+                let recorded = checkpoints::get(&deadline_key(call.site, &call.path))
+                    .map_err(|refused| {
+                        host_failure("a call's deadline could not be read", refusal(&refused))
+                    })?
+                    .and_then(|bytes| serde_json::from_slice::<u64>(&bytes).ok());
+                limit = Some((recorded.unwrap_or(due), timeout));
             }
             let input = match call.options["connection"].as_str() {
                 Some(connection_id) => {
@@ -1274,6 +1485,41 @@ mod module {
                 }
                 None => call.input.clone(),
             };
+            // The operation is the call's place, under the key the way in
+            // use gives an agent's step. What it kept of an earlier launch is
+            // the agent's to have back, in place of anything the workflow
+            // put under that name.
+            let mut input = input;
+            let mut operation = None;
+            if suspends {
+                let key = format!(
+                    "{DURABLE_KEY_PREFIX}{}",
+                    json!(["agent", "", [], call.path, [[], call.step_id("agent")]])
+                );
+                let entered = operations::enter(&key, 1, true).map_err(|refused| {
+                    error(
+                        runtara_agent_suspension::SUSPENSION_UNSUPPORTED,
+                        format!(
+                            "`{agent}/{capability}` may suspend, and its operation could not \
+                             be entered: {}",
+                            refusal(&refused)
+                        ),
+                        "permanent",
+                    )
+                })?;
+                if let Value::Object(fields) = &mut input {
+                    match &entered.continuation {
+                        Some(kept) => fields.insert(
+                            runtara_agent_suspension::OPERATION_INPUT_KEY.to_string(),
+                            json!({
+                                "continuation": runtara_agent_suspension::encode_continuation(kept),
+                            }),
+                        ),
+                        None => fields.remove(runtara_agent_suspension::OPERATION_INPUT_KEY),
+                    };
+                }
+                operation = Some(entered.operation_id);
+            }
             let name: Box<str> = capability.into();
             let input: Box<[u8]> = input.to_string().into_bytes().into();
             let mut result = Box::new(InvokeResult([0; 88]));
@@ -1294,6 +1540,8 @@ mod module {
                 agent: agent.to_string(),
                 capability: capability.to_string(),
                 limit,
+                operation,
+                place: (call.site, call.path.clone()),
                 _capability: name,
                 _input: input,
                 result,
@@ -1326,8 +1574,13 @@ mod module {
             // SAFETY: the caller's promise.
             let ended = unsafe { ended(&self.result) };
             match (self.limit, now) {
-                (Some((due, _)), Some(now)) if now > due => Err(self.timed_out()),
-                _ => agent_answer(ended, &self.agent, &self.capability),
+                (Some((due, _)), Some(now)) if now > due => {
+                    if let Some(operation) = self.operation.as_deref() {
+                        leave(operation, true)?;
+                    }
+                    Err(self.timed_out())
+                }
+                _ => self.ended(ended, now),
             }
         }
 
@@ -1356,6 +1609,9 @@ mod module {
                     drop(ended(&self.result));
                 }
                 subtask_drop(self.subtask);
+            }
+            if let Some(operation) = self.operation.as_deref() {
+                leave(operation, true)?;
             }
             Err(self.timed_out())
         }

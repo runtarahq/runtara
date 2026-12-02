@@ -146,8 +146,8 @@ pub fn first_retried_step(parents: &[Option<u32>], from: usize) -> usize {
 /// site by its effect and the step it is in. `instance_id` is the run's.
 ///
 /// The keys are those `runtara-lisp-component` writes: the durable plug's
-/// `g/<step>` and `e/<site>`, the runtime module's own `lisp/delay/<site>`
-/// and `lisp/wait/<site>`, and the canonical keys it gives the state service,
+/// `g/<step>` and `e/<site>`, the runtime module's own `lisp/delay/<site>`,
+/// `lisp/wait/<site>` and `lisp/deadline/<site>`, and the canonical keys it gives the state service,
 /// the input service and the wait service (its `state_key` and `wait_key`).
 /// A site in no step is not cleared: nothing says where in the program it is.
 pub fn retried_records(
@@ -202,6 +202,12 @@ pub fn retried_records(
                 wait_key: Some(format!(
                     r#"{prefix}["wait-instances","",[],[{RECORD_PASS}],[[],{step_id}]]"#
                 )),
+                ..Default::default()
+            }),
+            // An agent's call: where one that suspended keeps when its
+            // time is up.
+            agent if !agent.starts_with("runtara.core/") => records.push(RetriedRecords {
+                checkpoint_prefix: format!("lisp/deadline/{site}"),
                 ..Default::default()
             }),
             _ => {}
