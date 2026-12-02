@@ -63,7 +63,41 @@ fn harness() -> Harness {
 
 impl Harness {
     /// Compile `source` for a dry run keeping `real` agents real, and store it.
+    ///
+    /// A dry-run build is made the way in use. Compiled by the Runtara Lisp
+    /// compiler (`RUNTARA_LISP_LOWERING=module`, `docs/lisp-module.md`) one
+    /// is refused, which is checked here, and the build is then made the way
+    /// in use, so that what a dry run does is tested whatever the switch
+    /// says.
     async fn build(&self, source: &str, real: &[&str]) -> runtara_artifact_store::Digest {
+        use runtara_workflows::lisp_module::LispLowering;
+        let dry_run = DryRunCompile {
+            real_agents: real.iter().map(|agent| agent.to_string()).collect(),
+        };
+        if LispLowering::current() == LispLowering::Module {
+            let refused = self
+                .compile(source, Some(dry_run.clone()))
+                .expect_err("a dry-run build is refused under the module lowering");
+            assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported, "{refused}");
+        }
+        let built = LispLowering::Manifest
+            .scope(|| self.compile(source, Some(dry_run)))
+            .expect("the dry-run build compiles");
+        self.store(&built).await
+    }
+
+    /// Compile `source` as deploy compiles it, in the lowering the process
+    /// is set to, and store it.
+    async fn build_for_a_run(&self, source: &str) -> runtara_artifact_store::Digest {
+        let built = self.compile(source, None).expect("the workflow compiles");
+        self.store(&built).await
+    }
+
+    fn compile(
+        &self,
+        source: &str,
+        dry_run: Option<DryRunCompile>,
+    ) -> std::io::Result<runtara_workflows::NativeCompilationResult> {
         let components = components_dir();
         let catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components)
             .expect("the built agents' catalog");
@@ -71,7 +105,7 @@ impl Harness {
             .dir
             .path()
             .join(format!("build-{}", uuid::Uuid::new_v4().simple()));
-        let built = compile_lisp_workflow_direct(
+        compile_lisp_workflow_direct(
             LispCompilationInput {
                 tenant_id: "tenant-dry".into(),
                 workflow_id: "dry".into(),
@@ -81,9 +115,7 @@ impl Harness {
                 child_workflows: Vec::new(),
                 agent_catalog: Some(Arc::new(catalog)),
                 agent_slug: None,
-                dry_run: Some(DryRunCompile {
-                    real_agents: real.iter().map(|agent| agent.to_string()).collect(),
-                }),
+                dry_run,
             },
             runtara_workflows::DirectWorkflowCompileOptions {
                 output_dir: output,
@@ -93,7 +125,12 @@ impl Harness {
                 stdlib: Some(DirectStdlibMode::Fused),
             },
         )
-        .expect("the dry-run build compiles");
+    }
+
+    async fn store(
+        &self,
+        built: &runtara_workflows::NativeCompilationResult,
+    ) -> runtara_artifact_store::Digest {
         let bytes = std::fs::read(&built.binary_path).expect("the composed workflow");
         self.artifacts
             .put(&bytes)
@@ -185,6 +222,22 @@ async fn a_value_mock_answers_the_agent_call() {
         trace[0].input,
         json!({"data": "abc", "algorithm": "sha256"})
     );
+}
+
+/// A workflow that is no dry run, compiled in the lowering the process is
+/// set to, runs on the embedded runner: under `RUNTARA_LISP_LOWERING=module`
+/// that is an artifact of the Runtara Lisp compiler, run unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_embedded_runner() {
+    let h = harness();
+    let artifact = h.build_for_a_run(HASH_ONE).await;
+    let tested = h.run(artifact, json!({"text": "abc"}), None).await.unwrap();
+    let (output, trace) = completed(tested);
+    assert_eq!(
+        output["hash"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "{output}"
+    );
+    assert!(trace.is_empty(), "{trace:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

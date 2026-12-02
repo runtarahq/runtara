@@ -1287,6 +1287,30 @@ fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
         "compilation failed: a workflow compiled to a component by the module lowering cannot \
          yet call an agent that suspends (`testkit/return-input`)"
     );
+
+    // A workflow published as an agent: its metadata says which workflow it
+    // runs.
+    for capability in meta["capabilities"].as_array_mut().unwrap() {
+        capability["suspends"] = json!(false);
+        capability["workflowRun"] = json!({"workflowId": "priced", "version": 2});
+    }
+    fs::write(
+        agents.path().join("runtara_agent_testkit.meta.json"),
+        meta.to_string(),
+    )
+    .unwrap();
+    let published = refused(
+        r#"(ns demo.calls (:require [testkit :as tk]))
+(def config {:name "calls"})
+(defn run [data]
+  {:echo (tk/return-input {:value (:x data)})})"#,
+        vec![agents.path().to_path_buf()],
+    );
+    assert_eq!(
+        published,
+        "compilation failed: a workflow compiled to a component by the module lowering cannot \
+         yet call a workflow published as an agent (`testkit/return-input`)"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1407,6 +1431,17 @@ fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
         runtara_component_host::workflow_manifest::shared_child_steps(&wasm),
         Some(Default::default())
     );
+
+    // The precompile worker makes of it what it makes of any workflow.
+    let precompiled = runtara_component_host::precompile::precompile_artifact(
+        &runtara_component_host::precompile::PrecompileRequest::for_artifact(
+            [7; runtara_component_host::precompile::PRECOMPILE_NONCE_BYTES],
+            &compiled.binary_path,
+        )
+        .expect("a precompile request"),
+    )
+    .expect("the artifact precompiles");
+    assert!(!precompiled.serialized_component().is_empty());
 
     // And the ordinary executor runs it.
     let harness = Harness::new();

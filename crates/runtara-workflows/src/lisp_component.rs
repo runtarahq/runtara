@@ -17,8 +17,9 @@
 //! import to call ([`component_effect_declarations`]).
 //!
 //! What this route cannot compile yet (`docs/lisp-module.md`) is refused, and
-//! says which: an agent that suspends. The calls of parallel bodies are made
-//! one after another: no effect is declared with a `start` import.
+//! says which: an agent that suspends, and a workflow published as an agent.
+//! The calls of parallel bodies are made one after another: no effect is
+//! declared with a `start` import.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -150,6 +151,29 @@ pub fn compile_lisp_component_module(
         refused.push(format!(
             "call an agent that suspends ({})",
             suspending.join(", ")
+        ));
+    }
+    // A workflow published as an agent is a component of the way in use, in
+    // a tenant's own directory, and one that may park is run as a child run:
+    // neither is composed here.
+    let mut published: Vec<String> = compiled
+        .description
+        .sites
+        .iter()
+        .filter_map(|site| runtara_lisp::EffectName::parse(&site.effect))
+        .filter(|name| {
+            catalog
+                .capability(name.namespace(), name.member())
+                .is_some_and(|capability| capability.workflow_run.is_some())
+        })
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if !published.is_empty() {
+        published.sort();
+        published.dedup();
+        refused.push(format!(
+            "call a workflow published as an agent ({})",
+            published.join(", ")
         ));
     }
     if !refused.is_empty() {
