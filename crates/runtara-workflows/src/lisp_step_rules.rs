@@ -38,7 +38,7 @@ use runtara_dsl::step_context_rules::{
     step_context_rule,
 };
 use runtara_lisp::ast::{Expr, LispWorkflow, Parallelism};
-use runtara_lisp::{Diagnostic, EvalContext, Span, Spanned, eval_pure_expr};
+use runtara_lisp::{Diagnostic, Span, Spanned};
 use serde_json::Value;
 
 /// Where an expression stands.
@@ -288,7 +288,9 @@ impl Rules<'_> {
         ids: &mut Ids,
     ) {
         let keeps_checkpoint = match &expr.node {
-            Expr::Split(_) | Expr::Loop(_) => true,
+            Expr::Split(_) => true,
+            // A loop with no effect in it is an expression, not a step.
+            Expr::Loop(looped) => looped.is_effectful(),
             Expr::Call(call) => match read_step(call, expr.span) {
                 Ok(StepNode::Effect(Effect::Log(log))) => log.breakpoint == Some(true),
                 Ok(StepNode::Effect(Effect::Fail(fail))) => fail.breakpoint == Some(true),
@@ -551,12 +553,27 @@ impl Rules<'_> {
     }
 }
 
-/// The value of an expression that reads nothing of a run.
+/// The value of an expression that reads nothing of a run: the language's
+/// constant folding (a literal, or an operator on folded values that gives a
+/// scalar), and a vector, set or map written out of such values. Anything
+/// else is known only when the run gives it.
 fn constant(expr: &Expr) -> Option<Value> {
     if reads_a_name(expr) || expr.is_effectful() {
         return None;
     }
-    eval_pure_expr(expr, &EvalContext::default()).ok()
+    match expr {
+        Expr::Vector(items) | Expr::Set(items) => items
+            .iter()
+            .map(|item| constant(&item.node))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array),
+        Expr::Map(entries) => entries
+            .iter()
+            .map(|(key, value)| Some((key.node.as_str().to_string(), constant(&value.node)?)))
+            .collect::<Option<serde_json::Map<_, _>>>()
+            .map(Value::Object),
+        _ => runtara_lisp_analysis::fold_constant(expr),
+    }
 }
 
 fn reads_a_name(expr: &Expr) -> bool {

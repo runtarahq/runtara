@@ -46,14 +46,10 @@ pub mod run_label;
 // Path utilities
 pub mod paths;
 
-/// The pure expression tree and its evaluator: the Runtara Lisp language's,
-/// under the names Runtara's crates have always used.
+/// The pure expression tree: the Runtara Lisp language's, under the name
+/// Runtara's crates have always used. It is evaluated by compiling it.
 pub mod pure_expr {
     pub use runtara_lisp::pure_expr::*;
-}
-/// The language's operators, one function each.
-pub mod pure_eval {
-    pub use runtara_lisp::pure_eval::*;
 }
 /// The language's values.
 pub mod pure_value {

@@ -14,8 +14,6 @@
 //! `runtara_dsl::lisp_steps`, and a workflow is checked as the server checks
 //! it (`runtara_workflows::lisp_check`).
 
-use std::collections::BTreeMap;
-
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_dsl::lisp_steps::flow_projection::{
     FlowGraphView, FlowProjectionOptions, attach_diagnostic_node_ids, find_node_at_offset,
@@ -28,14 +26,11 @@ use runtara_dsl::lisp_steps::summary::get_terminal_errors;
 use runtara_dsl::lisp_steps::ui_edits::{UiEdit, apply_ui_edit};
 use runtara_dsl::lisp_steps::{CORE_NAMESPACE, WORKFLOW_NAMESPACE_PREFIX};
 use runtara_lisp::ast::{LayoutSidecar, LispWorkflow, RequireKind};
-use runtara_lisp::{
-    Diagnostic, DiagnosticSeverity, EvalContext, LineIndex, SourceSpanView, eval_pure_expr,
-    parse_expr,
-};
+use runtara_lisp::{Diagnostic, DiagnosticSeverity, LineIndex, SourceSpanView};
 use runtara_lisp_analysis::format_workflow;
 use runtara_workflows::lisp_check::check_lisp_workflow_against;
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 use crate::{cached_catalog, to_json_string};
@@ -101,21 +96,6 @@ struct FindNodeAtOffsetResponse {
     node_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     span: Option<SourceSpanView>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EvalContextInput {
-    #[serde(default)]
-    form: Option<Value>,
-    #[serde(default)]
-    data: Value,
-    #[serde(default)]
-    variables: Value,
-    #[serde(default)]
-    run: Value,
-    #[serde(default, alias = "locals")]
-    bindings: BTreeMap<String, Value>,
 }
 
 /// Everything wrong with `wf` and everything worth a warning: the language's
@@ -443,46 +423,23 @@ pub fn build_repl_step_context_json(source: &str, node_id: &str) -> String {
     }
 }
 
-/// Evaluate a pure Runtara Lisp expression against JSON context data.
-///
-/// Pass `{"form": {...}}` for form-mode sibling resolution (`:visible-when` /
-/// `:required-when`), or `{"data": ..., "variables": ..., "run": ..., "bindings": ...}`
-/// for workflow expression evaluation.
+/// Expressions are not evaluated in the browser: the server compiles one and
+/// runs it in a sandbox, `POST /api/runtime/expressions/evaluate`, which
+/// takes the same context (`data`, `variables`, `run`, `bindings`, or `form`
+/// for a schema field's condition). Kept so that a caller is told where to
+/// go rather than finding the export gone.
 #[wasm_bindgen(js_name = evaluateLispExpressionJson)]
-pub fn evaluate_lisp_expression_json(expr_source: &str, context_json: &str) -> String {
-    let input = match serde_json::from_str::<EvalContextInput>(context_json) {
-        Ok(c) => c,
-        Err(e) => {
-            return to_json_string(&json!({
-                "success": false,
-                "error": format!("Failed to parse evaluation context JSON: {e}")
-            }));
-        }
-    };
-    let li = LineIndex::new(expr_source);
-    let expr = match parse_expr(expr_source) {
-        Ok(e) => e,
-        Err(diag) => {
-            let dv = DiagnosticView::from_diag(&li, &diag);
-            return to_json_string(&json!({
-                "success": false,
-                "diagnostic": dv,
-                "error": diag.to_string()
-            }));
-        }
-    };
-    let ctx = if let Some(form_data) = input.form {
-        EvalContext::form(form_data)
-    } else {
-        let mut ctx = EvalContext::workflow(input.data, input.variables, input.run);
-        ctx.locals = input.bindings;
-        ctx
-    };
-    match eval_pure_expr(&expr.node, &ctx) {
-        Ok(value) => to_json_string(&json!({ "success": true, "value": value })),
-        Err(err) => to_json_string(&json!({ "success": false, "error": err.to_string() })),
-    }
+pub fn evaluate_lisp_expression_json(_expr_source: &str, _context_json: &str) -> String {
+    to_json_string(&json!({
+        "success": false,
+        "error": EVALUATED_ON_THE_SERVER,
+    }))
 }
+
+/// What [`evaluate_lisp_expression_json`] answers.
+const EVALUATED_ON_THE_SERVER: &str = "expressions are evaluated on the server: \
+     POST /api/runtime/expressions/evaluate with {source, data, variables, run, bindings} \
+     or {source, form}";
 
 /// Extract structured workflow metadata (name, description, schemas, variables,
 /// requires, child workflow references, terminal errors) directly from Lisp source.
@@ -564,6 +521,7 @@ fn parse_optional_options(options_json: Option<&str>) -> Result<FlowProjectionOp
 mod tests {
     use super::*;
     use crate::init_agent_catalog;
+    use serde_json::Value;
 
     const LISP_TEST_CATALOG: &str = r#"[
         {
@@ -674,49 +632,14 @@ mod tests {
         assert!(pruned_sidecar["nodes"]["resp"].is_object());
         assert!(pruned_sidecar["nodes"].get("stale_step").is_none());
 
-        // 5. Pure expression evaluation (form mode & workflow mode)
-        let eval_form: Value = serde_json::from_str(&evaluate_lisp_expression_json(
+        // 5. Expressions are evaluated on the server.
+        let eval: Value = serde_json::from_str(&evaluate_lisp_expression_json(
             r#"(= (:role form) "admin")"#,
             r#"{"form": {"role": "admin"}}"#,
         ))
         .unwrap();
-        assert_eq!(eval_form, json!({"success": true, "value": true}));
-
-        let eval_wf: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(-> (:items data) second :id)"#,
-            r#"{"data": {"items": [{"id": "a"}, {"id": "b"}]}}"#,
-        ))
-        .unwrap();
-        assert_eq!(eval_wf, json!({"success": true, "value": "b"}));
-
-        let eval_kw_filter: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(->> (:items data) (filter :active) first :id)"#,
-            r#"{"data": {"items": [{"id": "a", "active": false}, {"id": "b", "active": true}]}}"#,
-        ))
-        .unwrap();
-        assert_eq!(eval_kw_filter, json!({"success": true, "value": "b"}));
-
-        let eval_pure_ops: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(-> (:order data) (dissoc :tmp) (update :qty inc) (assoc :total (* (:price (:order data)) (inc (:qty (:order data))))))"#,
-            r#"{"data": {"order": {"price": 15, "qty": 2, "tmp": 1}}}"#,
-        ))
-        .unwrap();
-        assert_eq!(
-            eval_pure_ops,
-            json!({"success": true, "value": {"price": 15, "qty": 3, "total": 45}})
-        );
-
-        let eval_pure_core: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(let [[hi & rest] (reverse (sort-by :v (:rows data)))
-                     total (reduce + 0 (mapv :v (:rows data)))]
-                 {:top (:v hi) :restCount (count rest) :total total})"#,
-            r#"{"data": {"rows": [{"v": 10}, {"v": 30}, {"v": 20}]}}"#,
-        ))
-        .unwrap();
-        assert_eq!(
-            eval_pure_core,
-            json!({"success": true, "value": {"top": 30, "restCount": 2, "total": 60}})
-        );
+        assert_eq!(eval["success"], false);
+        assert!(eval["error"].as_str().unwrap().contains("on the server"));
 
         // 6. Native Lisp metadata extraction
         let meta: Value =

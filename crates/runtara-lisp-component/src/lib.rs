@@ -1368,7 +1368,7 @@ mod module {
             waits::poll(&key, 0)
         };
         // A wait the host refuses fails the step with the host's reason in
-        // its code, as the way in use names one: `INSTANCE_WAIT_NOT_FOUND`
+        // its code, as a refused wait has always been named: `INSTANCE_WAIT_NOT_FOUND`
         // for a run that does not exist, `INSTANCE_WAIT_NOT_CHILD` for one
         // that is not the caller's. Only `unavailable` may be tried again.
         let wait = read.map(|wait| outcome_json(&wait)).map_err(|refused| {

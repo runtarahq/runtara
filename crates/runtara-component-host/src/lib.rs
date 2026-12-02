@@ -24,6 +24,7 @@ pub use outbound_http::OutboundHttpHost;
 pub mod dispatcher;
 pub mod dry_run;
 pub mod engine;
+pub mod expression;
 pub mod host_state;
 pub mod instance_wait_host;
 pub use instance_wait_host::InstanceWaitHost;

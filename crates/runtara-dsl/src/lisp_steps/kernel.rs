@@ -116,8 +116,15 @@ pub enum KExpr {
     Effect(Effect),
     Await(Await),
     Control(Control),
-    /// `(recur args...)` while a `loop` expands; the loop's tail rewrite replaces every one,
-    /// so no expanded workflow contains it.
+    /// A `loop` with no effect in it, which is a pure expression and not a step: the
+    /// bindings, as a `let`'s, and a body whose tails are its value or a [`KExpr::Recur`]
+    /// that starts the next pass.
+    Loop {
+        bindings: Vec<LetBinding<KExpr>>,
+        body: Box<Spanned<KExpr>>,
+    },
+    /// `(recur args...)`. In a loop that is a step, the loop's tail rewrite replaces every
+    /// one; in a pure [`KExpr::Loop`] it stays, in tail position.
     Recur(Vec<Spanned<KExpr>>),
 }
 
@@ -128,7 +135,7 @@ impl KExpr {
             Self::Lit(_) | Self::Ref(_) => false,
             Self::Vector(items) | Self::Set(items) => items.iter().any(|i| i.node.is_effectful()),
             Self::Map(entries) => entries.iter().any(|(_, v)| v.node.is_effectful()),
-            Self::Let { bindings, body } => {
+            Self::Let { bindings, body } | Self::Loop { bindings, body } => {
                 bindings.iter().any(|b| {
                     b.value.node.is_effectful()
                         || b.pattern
@@ -183,7 +190,7 @@ impl KExpr {
             Self::Lit(_) | Self::Ref(_) => {}
             Self::Vector(items) | Self::Set(items) => out.extend(items),
             Self::Map(entries) => out.extend(entries.iter().map(|(_, v)| v)),
-            Self::Let { bindings, body } => {
+            Self::Let { bindings, body } | Self::Loop { bindings, body } => {
                 for b in bindings {
                     pattern(&mut out, &b.pattern);
                     out.push(&b.value);
@@ -653,6 +660,10 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
                 span,
             )),
         }),
+        Expr::Loop(l) if !l.is_effectful() => KExpr::Loop {
+            bindings: l.bindings.iter().map(expand_binding).collect(),
+            body: exb(&l.body),
+        },
         Expr::Loop(l) => KExpr::Control(Control::While(expand_loop(l, span))),
         Expr::Recur(args) => KExpr::Recur(args.iter().map(ex).collect()),
         Expr::Split(s) => KExpr::Control(Control::Split(SplitExpr {
@@ -1213,6 +1224,15 @@ pub fn render(e: &KExpr) -> String {
         ),
         KExpr::Let { bindings, body } => format!(
             "(let [{}] {})",
+            bindings
+                .iter()
+                .map(|b| format!("{} {}", pattern(&b.pattern), render(&b.value.node)))
+                .collect::<Vec<_>>()
+                .join(" "),
+            render(&body.node)
+        ),
+        KExpr::Loop { bindings, body } => format!(
+            "(loop [{}] {})",
             bindings
                 .iter()
                 .map(|b| format!("{} {}", pattern(&b.pattern), render(&b.value.node)))
@@ -1847,6 +1867,35 @@ mod tests {
         assert_eq!(
             render(&k("(cond (:a data) 1 :else 2)")),
             "(if (:a data) 1 2)"
+        );
+    }
+
+    /// A `loop` with no effect in it is a pure expression, not a step: it keeps its `recur`,
+    /// and the flow graph shows no loop node for it.
+    #[test]
+    fn a_pure_loop_is_an_expression_and_not_a_step() {
+        let source = "(loop [i 0 acc 0] (if (< i 3) (recur (inc i) (+ acc i)) acc))";
+        assert_eq!(render(&k(source)), source);
+        let KExpr::Loop { body, .. } = k(source) else {
+            panic!("{source}")
+        };
+        let mut recurs = 0;
+        super::super::summary::each_node(&body, None, &mut |node, _| {
+            recurs += usize::from(matches!(node, KExpr::Recur(_)));
+        });
+        assert_eq!(recurs, 1);
+        let workflow = runtara_lisp::parse::parse_workflow(&format!(
+            "(ns workflow.t (:require [runtara.core :as wf]))\n(defn run [data]\n  (let [n {source}] {{:n n}}))"
+        ))
+        .expect("parses");
+        let graph = super::super::flow_projection::project_flow_graph(&workflow, None);
+        assert!(
+            !graph
+                .nodes
+                .iter()
+                .any(|node| matches!(node.kind, super::super::flow_projection::FlowNodeKind::Loop)),
+            "{:?}",
+            graph.nodes
         );
     }
 

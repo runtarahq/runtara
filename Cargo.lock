@@ -5702,12 +5702,14 @@ dependencies = [
  "runtara-agent-trusted",
  "runtara-agent-xlsx",
  "runtara-artifact-store",
+ "runtara-compiler",
  "runtara-connections",
  "runtara-control-contract",
  "runtara-database-contract",
  "runtara-dsl",
  "runtara-lisp",
  "runtara-object-store",
+ "runtara-rt-plain",
  "runtara-tenant-scope",
  "runtara-wit",
  "runtara-workflow-api",
@@ -5997,7 +5999,6 @@ dependencies = [
 name = "runtara-lisp-rt"
 version = "0.0.0"
 dependencies = [
- "indexmap 2.14.0",
  "jiff",
  "libm",
  "num-bigint",
@@ -6038,6 +6039,13 @@ dependencies = [
 
 [[package]]
 name = "runtara-plug-durable"
+version = "0.0.0"
+dependencies = [
+ "runtara-lisp-rt",
+]
+
+[[package]]
+name = "runtara-rt-plain"
 version = "0.0.0"
 dependencies = [
  "runtara-lisp-rt",

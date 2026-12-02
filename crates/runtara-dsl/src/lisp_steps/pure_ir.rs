@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Lowering of pure Lisp expressions to [`PureExprIr`].
 //!
-//! There is one evaluator for pure expressions, [`crate::pure_expr::eval_pure_ir`], and this is
-//! the one way to reach it from the AST: a surface expression is expanded into the kernel
-//! ([`super::kernel`]) and lowered from there. The workflow compiler (`runtara-workflows`' Lisp
-//! lowering) and the client-side evaluator ([`super::eval`]) both lower through
-//! [`expr_to_pure_ir`]; they differ only in how a free name (`data`, a step binding, ...)
-//! resolves, which the caller supplies.
+//! A pure expression is evaluated in one place, a compiled module (`runtara-component-host`'s
+//! `expression`, through the language's own lowering). This lowering reads Runtara's kernel
+//! ([`super::kernel`]) instead: a surface expression is expanded there and lowered from there,
+//! and a free name (`data`, a step binding, ...) resolves as the caller supplies.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -163,6 +161,22 @@ pub fn kernel_to_pure_ir(
                 body: Box::new(lower(&body.node, &inner)?),
             }
         }
+        KExpr::Loop { bindings, body } => {
+            let mut inner = locals.clone();
+            let mut ir_bindings = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                let value = lower(&b.value.node, &inner)?;
+                let pattern = let_pattern_to_pure_ir(&b.pattern, resolve, &mut inner)?;
+                ir_bindings.push(PureLetBinding { pattern, value });
+            }
+            PureExprIr::Loop {
+                bindings: ir_bindings,
+                body: Box::new(lower(&body.node, &inner)?),
+            }
+        }
+        KExpr::Recur(args) => PureExprIr::Recur {
+            args: lower_all(args, locals)?,
+        },
         KExpr::Coll {
             op,
             f,

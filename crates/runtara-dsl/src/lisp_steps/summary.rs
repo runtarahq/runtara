@@ -57,7 +57,7 @@ pub fn each_spanned_node<'a>(
         KExpr::Lit(_) | KExpr::Ref(_) => {}
         KExpr::Vector(items) | KExpr::Set(items) | KExpr::Recur(items) => all(&mut items.iter(), f),
         KExpr::Map(entries) => all(&mut entries.iter().map(|(_, value)| value), f),
-        KExpr::Let { bindings, body } => {
+        KExpr::Let { bindings, body } | KExpr::Loop { bindings, body } => {
             for binding in bindings {
                 let name = match &binding.pattern {
                     LetPattern::Ident(name) => Some(name.node.as_str()),

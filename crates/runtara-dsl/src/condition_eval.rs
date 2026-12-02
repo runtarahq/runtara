@@ -199,18 +199,6 @@ fn resolve_mapping_value_from_json(serialized: &Value, context: &Value) -> Value
                 resolved
             }
         }
-        "expr" => {
-            let Some(expr_json) = object.get("expr") else {
-                return Value::Null;
-            };
-            let Ok(ir) = serde_json::from_value::<crate::pure_expr::PureExprIr>(expr_json.clone())
-            else {
-                return Value::Null;
-            };
-            let locals = std::collections::BTreeMap::new();
-            let resolve = |path: &str| value_by_path(context, path);
-            crate::pure_expr::eval_pure_ir(&ir, &resolve, &locals).unwrap_or(Value::Null)
-        }
         _ => Value::Null,
     }
 }

@@ -51,6 +51,9 @@ TOOLS = [
     # The runtime module of a workflow compiled to a bare core module, which
     # tests run against a host that answers its imports.
     "runtara_lisp_module.wasm",
+    # The plain runtime module, which an expression the engine evaluates is
+    # compiled with.
+    "runtara_rt_plain.wasm",
 ]
 
 

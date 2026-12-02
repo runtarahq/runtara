@@ -175,6 +175,14 @@ echo "==> runtara-lisp-module"
 cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-module
 cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_module.wasm" "$out_dir/runtara_lisp_module.wasm"
 
+# The plain runtime module: the language's runtime and nothing else. An
+# expression the engine evaluates outside a run (a dry run's function mock,
+# the editor's evaluation) is compiled with it and run with no imports
+# (runtara_component_host::expression).
+echo "==> runtara-rt-plain"
+cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-rt-plain
+cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_rt_plain.wasm" "$out_dir/runtara_rt_plain.wasm"
+
 # The runtime module of every workflow that runs: the compiler links it into
 # the component of the workflow's world (runtara_workflows::lisp_component).
 # The same runtime, with the run's services reached through runtara:api and
