@@ -665,16 +665,21 @@ Each suite below runs with `RUNTARA_LISP_LOWERING` unset and set to
 
 | Suite | Tests | What it shows under the switch |
 |---|---|---|
-| `runtara-workflows --test direct_wasm_execute` | 66, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
-| `runtara-workflows --lib` | 551 | A compile request, with no filesystem, makes the artifact; a dry-run request is refused; the canvas names a module's steps as the lowering does |
+| `runtara-workflows --test direct_wasm_execute` | 75, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
+| `runtara-workflows --lib` | 567 | A compile request, with no filesystem, makes the artifact, a dry-run build among them; the canvas names a module's steps as the lowering does |
 | `runtara-lisp-cli` (`differential_wasm`) | 5 | The REPL and a compiled workflow agree. Both are compiled this way under the switch, so it compares the route with itself |
 | `runtara-runner-executor --test executor_runner` | 12 | A workflow compiled this way runs in a real `runtara-run` placed on an executor |
 | `runtara-environment --test dry_run_test` | 15 | A workflow compiled this way runs on the embedded runner, and so does a dry-run build of one, answered by its mocks |
-| `runtara-server --lib` | 1289 | Nothing there compiles Lisp through the switch but the tag; its views of a run compiled to a module are tested over a module's steps, whatever the switch says |
+| `runtara-server --lib` | 1290 | Nothing there compiles Lisp through the switch but the tag; its views of a run compiled to a module are tested over a module's steps, whatever the switch says |
 | `runtara-server --lib --features compiler-sandbox-tests` | 5 | The compiler as a WASI command in the sandbox makes the bytes a compile in this process makes, and fails as it does |
 
 Each was run again after the views of a run took their steps from its
 image. `dry_run_test` needs no database.
+
+After a published workflow became a child run and a dry run was built this
+way, these were run again: `direct_wasm_execute` both ways, `dry_run_test`
+both ways, and `runtara-workflows --lib` and `runtara-server --lib` with the
+switch unset. The other suites of the table were not.
 
 Where a test reads what only one lowering has, it says so and reads the
 other's: the checkpoint keys of recorded values (`runtara:v2:["journal"..`
