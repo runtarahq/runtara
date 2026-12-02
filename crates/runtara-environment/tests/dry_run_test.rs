@@ -62,26 +62,17 @@ fn harness() -> Harness {
 }
 
 impl Harness {
-    /// Compile `source` for a dry run keeping `real` agents real, and store it.
-    ///
-    /// A dry-run build is made the way in use. Compiled by the Runtara Lisp
-    /// compiler (`RUNTARA_LISP_LOWERING=module`, `docs/lisp-module.md`) one
-    /// is refused, which is checked here, and the build is then made the way
-    /// in use, so that what a dry run does is tested whatever the switch
-    /// says.
+    /// Compile `source` for a dry run keeping `real` agents real, in the
+    /// lowering the process is set to (`RUNTARA_LISP_LOWERING`,
+    /// `docs/lisp-module.md`), and store it. A mock is keyed by the id of the
+    /// step it answers, which both lowerings give a call bound by a `let` or
+    /// given an `:id`: the name it is bound to, or that id.
     async fn build(&self, source: &str, real: &[&str]) -> runtara_artifact_store::Digest {
-        use runtara_workflows::lisp_module::LispLowering;
         let dry_run = DryRunCompile {
             real_agents: real.iter().map(|agent| agent.to_string()).collect(),
         };
-        if LispLowering::current() == LispLowering::Module {
-            let refused = self
-                .compile(source, Some(dry_run.clone()))
-                .expect_err("a dry-run build is refused under the module lowering");
-            assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported, "{refused}");
-        }
-        let built = LispLowering::Manifest
-            .scope(|| self.compile(source, Some(dry_run)))
+        let built = self
+            .compile(source, Some(dry_run))
             .expect("the dry-run build compiles");
         self.store(&built).await
     }
