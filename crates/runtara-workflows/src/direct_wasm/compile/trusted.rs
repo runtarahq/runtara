@@ -122,87 +122,6 @@ pub(super) fn pin_called_workflow_agents(
     append_missing_pins(wasm, pins)
 }
 
-/// Pin a linked artifact to the stdlib it was built against, so the host
-/// links exactly that one (see `runtara_wit::stdlib_link::pin`). Every logic
-/// instance in a run shares the run's stdlib, so a staged workflow-agent
-/// linked against a different stdlib is refused: it must be republished.
-/// A fused workflow-agent carries its own stdlib and no pin.
-pub(super) fn pin_linked_stdlib(
-    wasm: &mut Vec<u8>,
-    stdlib_sha256: &str,
-    agent_components: &[ResolvedComponentDependency],
-) -> Result<(), DirectCompileError> {
-    let pin = runtara_wit::stdlib_link::pin(stdlib_sha256);
-    for dep in agent_components {
-        let bytes = crate::compile_fs::read(&dep.wasm_path)?;
-        for name in top_level_imports(&bytes)? {
-            if let Some(pinned) = runtara_wit::stdlib_link::pinned_sha256(&name)
-                && pinned != stdlib_sha256
-            {
-                return Err(DirectCompileError::Component(format!(
-                    "workflow-agent `{}` was linked against workflow stdlib {pinned}, not \
-                     {stdlib_sha256}; republish it",
-                    dep.package
-                )));
-            }
-        }
-    }
-    // A linked workflow-agent's pin already bubbled up through composition.
-    if top_level_imports(wasm)?.contains(&pin) {
-        return Ok(());
-    }
-    let types = wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
-        .validate_all(wasm)
-        .map_err(|e| DirectCompileError::Component(e.to_string()))?;
-    let index = types.as_ref().component_type_count();
-    append_pins(wasm, index, std::iter::once(pin.as_str()));
-    Ok(())
-}
-
-/// A fused artifact carries its own stdlib, so a workflow-agent published
-/// linked, which imports the stdlib from the host, cannot be composed into
-/// one: a runner that links no stdlib into a run could not run it. It must
-/// be republished. `agents` are the composed agents, by package and path.
-pub(super) fn refuse_linked_agents<'a>(
-    agents: impl IntoIterator<Item = (&'a str, &'a std::path::Path)>,
-) -> Result<(), DirectCompileError> {
-    for (package, path) in agents {
-        let bytes = crate::compile_fs::read(path)?;
-        if top_level_imports(&bytes)?.iter().any(|name| {
-            name == runtara_wit::stdlib_link::JSON
-                || runtara_wit::stdlib_link::pinned_sha256(name).is_some()
-        }) {
-            return Err(DirectCompileError::Component(format!(
-                "workflow-agent `{package}` was published with the workflow stdlib linked, \
-                 and this workflow composes the stdlib in; republish it"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// The names `wasm` imports at the top level.
-fn top_level_imports(wasm: &[u8]) -> Result<Vec<String>, DirectCompileError> {
-    let mut depth = 0usize;
-    let mut names = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        match payload.map_err(|e| DirectCompileError::Component(e.to_string()))? {
-            wasmparser::Payload::ModuleSection { .. }
-            | wasmparser::Payload::ComponentSection { .. } => depth += 1,
-            wasmparser::Payload::End(_) => depth = depth.saturating_sub(1),
-            wasmparser::Payload::ComponentImportSection(reader) if depth == 0 => {
-                for import in reader {
-                    let import =
-                        import.map_err(|e| DirectCompileError::Component(e.to_string()))?;
-                    names.push(import.name.0.to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(names)
-}
-
 /// A published workflow-agent keeps the pins of the trusted and control
 /// built-in versions it was composed against; nothing restages it when the
 /// operator upgrades one. A parent composed from it would pin a version no
@@ -371,29 +290,6 @@ mod tests {
             }
         }
         assert!(found);
-    }
-
-    #[test]
-    fn a_fused_workflow_refuses_an_agent_published_linked() {
-        let dir = tempfile::tempdir().unwrap();
-        let fused = dir.path().join("runtara_agent_fused.wasm");
-        std::fs::write(&fused, wasm_encoder::Component::new().finish()).unwrap();
-        let mut wasm = wasm_encoder::Component::new().finish();
-        let pin = runtara_wit::stdlib_link::pin(&"c".repeat(64));
-        append_pins(&mut wasm, 0, std::iter::once(pin.as_str()));
-        let linked = dir.path().join("runtara_agent_linked.wasm");
-        std::fs::write(&linked, wasm).unwrap();
-
-        refuse_linked_agents([("fused", fused.as_path())]).unwrap();
-        let error =
-            refuse_linked_agents([("fused", fused.as_path()), ("linked", linked.as_path())])
-                .unwrap_err()
-                .to_string();
-        assert!(
-            error.contains("`linked` was published with the workflow stdlib linked")
-                && error.contains("republish it"),
-            "{error}"
-        );
     }
 
     #[test]

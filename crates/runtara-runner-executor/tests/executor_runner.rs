@@ -618,7 +618,6 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
     };
     use runtara_environment::runner::{TestElsewhere, TestedElsewhere};
     use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
-    use runtara_workflows::direct_wasm::DirectStdlibMode;
 
     let stdlib_path = components_dir().join("runtara_workflow_stdlib.wasm");
     let stdlib_bytes = std::fs::read(&stdlib_path).unwrap_or_else(|_| {
@@ -707,7 +706,6 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
             components_dir: components_dir(),
             extra_component_dirs: vec![],
             source_checksum: None,
-            stdlib: Some(DirectStdlibMode::Linked),
         },
     )
     .expect("compile linked REPL workflow");
@@ -784,7 +782,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
     use runtara_workflows::compile_request::{
         DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
     };
-    use runtara_workflows::direct_wasm::DirectStdlibMode;
 
     let deployment = deployment().await;
     let catalog =
@@ -818,7 +815,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             components_dir: components_dir(),
             extra_component_dirs: vec![],
             source_checksum: None,
-            stdlib: Some(DirectStdlibMode::Fused),
         },
     )
     .expect("the dry-run build compiles");

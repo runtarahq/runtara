@@ -160,8 +160,8 @@ mod retry_budget;
 /// Workflow validation for security and correctness.
 pub mod validation;
 
-/// Workflow feature analysis for direct-emitter planning and gating.
-pub mod workflow_features;
+/// A graph step's kind and breakpoint, for validation.
+mod workflow_features;
 
 // Re-export main types
 #[cfg(all(
@@ -187,9 +187,6 @@ pub use validation::{
     LispClosureChild, LispClosureValidationInput, LispIssue, MissingInputField, ValidationError,
     ValidationResult, validate_closure_request, validate_lisp_workflow_closure, validate_workflow,
     validate_workflow_closure, validate_workflow_with_children,
-};
-pub use workflow_features::{
-    ChildWorkflowReference, WorkflowFeature, WorkflowFeatureSummary, analyze_workflow_features,
 };
 
 // Re-export DSL types for convenience

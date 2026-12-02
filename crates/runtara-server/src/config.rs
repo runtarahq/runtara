@@ -647,21 +647,16 @@ pub fn get() -> &'static Config {
     CONFIG.get().expect("Config must be initialized before use")
 }
 
-/// New compilation always uses standard component composition.
-/// The tag is the one this process's compiles get: in its runner's stdlib
-/// mode, so an artifact built in another mode reads as stale and rebuilds.
+/// The tag this process's compiles get: an image made under another reads as
+/// stale and rebuilds.
 pub fn workflow_lowering_tag() -> String {
-    lowering_tag(crate::compile_executor::workflow_stdlib())
+    runtara_workflows::direct_lowering_tag()
 }
 
 /// The ids a dry run's effects are keyed by: the step ids the Runtara Lisp
 /// compiler gives a workflow's steps (`docs/lisp-module.md`).
 pub fn dry_run_step_naming() -> runtara_dsl::lisp_steps::flow_projection::StepNaming {
     runtara_dsl::lisp_steps::flow_projection::StepNaming::Module
-}
-
-fn lowering_tag(stdlib: runtara_workflows::direct_wasm::DirectStdlibMode) -> String {
-    stdlib.scope(runtara_workflows::direct_lowering_tag)
 }
 
 /// Initialize the global configuration for a unit test, if nothing has yet.
@@ -1061,22 +1056,6 @@ pub fn valkey_admission_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn production_lowering_identity_uses_standard_composition() {
-        let actual = workflow_lowering_tag();
-        assert_eq!(actual, runtara_workflows::direct_lowering_tag());
-        assert!(actual.contains("agent-composition=standard-v1"));
-    }
-
-    #[test]
-    fn the_lowering_tag_names_the_stdlib_mode_of_the_runner() {
-        use runtara_workflows::direct_wasm::DirectStdlibMode;
-        // An artifact built linked reads as stale to a server whose runner
-        // links no stdlib, and rebuilds.
-        assert!(lowering_tag(DirectStdlibMode::Fused).contains(",stdlib=fused,"));
-        assert!(lowering_tag(DirectStdlibMode::Linked).contains(",stdlib=linked,"));
-    }
 
     /// The admission ceiling exists to bound work the runner will execute, so
     /// it must stay anchored to the runner's own bound. These drifted apart

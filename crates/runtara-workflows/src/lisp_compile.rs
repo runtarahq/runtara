@@ -11,7 +11,7 @@ use runtara_dsl::agent_meta::{AgentCatalog, AgentInfo, canonical_agent_id};
 use sha2::{Digest, Sha256};
 
 use crate::compile::{NativeCompilationResult, WorkflowCompilerMode};
-use crate::direct_wasm::{DirectStdlibMode, default_lisp_variables};
+use crate::direct_wasm::default_lisp_variables;
 
 /// One discovered agent component under a hierarchical agents directory.
 #[derive(Debug, Clone)]
@@ -35,8 +35,9 @@ pub struct DiscoveredLispAgent {
 pub struct LispCompileOptions {
     /// Directory where build artifacts and the composed `workflow.wasm` are written.
     pub output_dir: PathBuf,
-    /// Directory containing shared runtime components (`runtara_workflow_stdlib.wasm`,
-    /// `runtara_api_component.wasm`, and their `.meta.json` sidecars).
+    /// Directory containing the shared components (`runtara_lisp_component.wasm`,
+    /// `runtara_api_component.wasm`, `runtara_workflow_api_run.wasm`, and the
+    /// `.meta.json` sidecars).
     pub runtime_components_dir: PathBuf,
     /// One or more hierarchical agent directories (`<id>.wasm` or `<ns>/<id>.wasm` + `.meta.json`).
     pub agents_dirs: Vec<PathBuf>,
@@ -48,8 +49,6 @@ pub struct LispCompileOptions {
     pub version: u32,
     /// Enable debug step-event tracking.
     pub track_events: bool,
-    /// Stdlib linking mode (`Fused` for self-contained artifacts, `Linked` for host-linked stdlib).
-    pub stdlib: Option<DirectStdlibMode>,
 }
 
 /// Discover all `<id>.wasm` + `<id>.meta.json` and `<ns>/<id>.wasm` + `<ns>/<id>.meta.json`
@@ -166,11 +165,7 @@ pub fn compile_lisp_workflow(
 }
 
 fn stage_shared_runtime(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
-    for base in [
-        "runtara_workflow_stdlib",
-        "runtara_api_component",
-        "runtara_workflow_api_run",
-    ] {
+    for base in ["runtara_api_component", "runtara_workflow_api_run"] {
         for ext in ["wasm", "meta.json"] {
             let src = src_dir.join(format!("{base}.{ext}"));
             if src.exists() {

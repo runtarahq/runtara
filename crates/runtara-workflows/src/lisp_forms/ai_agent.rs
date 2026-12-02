@@ -22,26 +22,23 @@
 //! What the call was written with is read by `runtara_dsl::lisp_steps`, as
 //! for the manifest lowering, so both read the same options the same way.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
-use runtara_dsl::agent_meta::canonical_agent_id;
+use runtara_dsl::agent_meta::{AgentCatalog, canonical_agent_id};
 use runtara_dsl::lisp_steps::model::{
     AiAgentExpr, Effect, LispAiTool, LispChildVersion, LispCompactionStrategy,
     LispWaitForSignalAction, StepNode,
 };
 use runtara_dsl::lisp_steps::read::{StepExpr, read_step};
-use runtara_lisp::ast::EffectCallExpr;
+use runtara_lisp::ast::{EffectCallExpr, LispSchemaField};
 use runtara_lisp::{Span, Spanned, parse_workflow};
 use runtara_lisp_forms::{
     Arg, FormCall, GBinding, GExpr, GPattern, LowerError, Step, lower_workflow_with,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{RuntaraForms, WORKFLOW_NAMESPACE_PREFIX, lit};
-use crate::direct_wasm::lisp_lower::{
-    build_agent_tool_def, lisp_schema_to_json_schema, serialize_schema_map,
-};
 use crate::lisp_module::CORE_NAMESPACE;
 
 /// The agent that asks a model, and its capabilities the form calls.
@@ -876,4 +873,186 @@ impl RuntaraForms<'_> {
             Err(diagnostic) => Err(refused(format!("is not written right: {diagnostic}"))),
         }
     }
+}
+/// The tool the model is offered for a capability: its name, what it does
+/// and the inputs the model may give, less those the workflow fixes.
+fn build_agent_tool_def(
+    tool_name: &str,
+    description: Option<&str>,
+    catalog: Option<&AgentCatalog>,
+    agent_id: &str,
+    capability_id: &str,
+    fixed_keys: HashSet<String>,
+) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    let mut desc = description.map(str::to_string);
+    if let Some(cap) = catalog.and_then(|c| c.capability(agent_id, capability_id)) {
+        if desc.is_none()
+            && let Some(cap_desc) = &cap.description
+            && !cap_desc.is_empty()
+        {
+            desc = Some(cap_desc.clone());
+        }
+        for input in &cap.inputs {
+            if input.name == "_connection" || fixed_keys.contains(&input.name) {
+                continue;
+            }
+            let mut prop = Map::new();
+            prop.insert(
+                "type".to_string(),
+                Value::String(match input.type_name.as_str() {
+                    "integer" => "integer".to_string(),
+                    "number" => "number".to_string(),
+                    "boolean" => "boolean".to_string(),
+                    "array" => "array".to_string(),
+                    "object" => "object".to_string(),
+                    _ => "string".to_string(),
+                }),
+            );
+            if let Some(d) = &input.description {
+                prop.insert("description".to_string(), Value::String(d.clone()));
+            }
+            properties.insert(input.name.clone(), Value::Object(prop));
+            if input.required {
+                required.push(Value::String(input.name.clone()));
+            }
+        }
+    }
+    json!({
+        "name": tool_name,
+        "description": desc.unwrap_or_else(|| format!("{agent_id}/{capability_id}")),
+        "parameters": {
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        }
+    })
+}
+
+/// A schema as the host reads it: each field with its type and settings.
+fn serialize_schema_map(fields: &BTreeMap<String, LispSchemaField>) -> Value {
+    let mut map = Map::new();
+    for (k, f) in fields {
+        map.insert(k.clone(), serialize_schema_field(f));
+    }
+    Value::Object(map)
+}
+
+fn serialize_schema_field(f: &LispSchemaField) -> Value {
+    let mut obj = Map::new();
+    obj.insert(
+        "type".to_string(),
+        Value::String(f.field_type.as_str().to_string()),
+    );
+    if let Some(d) = &f.description {
+        obj.insert("description".to_string(), Value::String(d.clone()));
+    }
+    obj.insert("required".to_string(), Value::Bool(f.required));
+    if let Some(d) = &f.default {
+        obj.insert("default".to_string(), d.clone());
+    }
+    if let Some(e) = &f.example {
+        obj.insert("example".to_string(), e.clone());
+    }
+    if let Some(items) = &f.items {
+        obj.insert("items".to_string(), serialize_schema_field(items));
+    }
+    if let Some(ev) = &f.enum_values {
+        obj.insert("enum".to_string(), Value::Array(ev.clone()));
+    }
+    if let Some(int) = &f.integration {
+        obj.insert("integration".to_string(), Value::String(int.clone()));
+    }
+    if let Some(l) = &f.label {
+        obj.insert("label".to_string(), Value::String(l.clone()));
+    }
+    if let Some(p) = &f.placeholder {
+        obj.insert("placeholder".to_string(), Value::String(p.clone()));
+    }
+    if let Some(o) = f.order {
+        obj.insert("order".to_string(), Value::from(o));
+    }
+    if let Some(fmt) = &f.format {
+        let normalized = if fmt == "date-time" {
+            "datetime"
+        } else {
+            fmt.as_str()
+        };
+        obj.insert("format".to_string(), Value::String(normalized.to_string()));
+    }
+    if let Some(min) = f.min {
+        obj.insert("min".to_string(), json!(min));
+    }
+    if let Some(max) = f.max {
+        obj.insert("max".to_string(), json!(max));
+    }
+    if let Some(pat) = &f.pattern {
+        obj.insert("pattern".to_string(), Value::String(pat.clone()));
+    }
+    if let Some(props) = &f.properties {
+        obj.insert("properties".to_string(), serialize_schema_map(props));
+    }
+    if let Some(n) = f.nullable {
+        obj.insert("nullable".to_string(), Value::Bool(n));
+    }
+    // A field condition the server checks when the value is submitted (the
+    // ones `to_field_condition` maps; any other draws L042 at validation).
+    for (key, condition) in [
+        ("visibleWhen", f.visible_when.as_ref()),
+        ("requiredWhen", f.required_when.as_ref()),
+    ] {
+        if let Some(condition) = condition.and_then(|c| c.to_field_condition()) {
+            obj.insert(key.to_string(), condition);
+        }
+    }
+    Value::Object(obj)
+}
+
+/// A schema as a JSON Schema object, which a model is given.
+fn lisp_schema_to_json_schema(fields: &BTreeMap<String, LispSchemaField>) -> Value {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for (name, field) in fields {
+        properties.insert(name.clone(), lisp_field_to_json_schema(field));
+        if field.required {
+            required.push(Value::String(name.clone()));
+        }
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+fn lisp_field_to_json_schema(field: &LispSchemaField) -> Value {
+    let mut obj = Map::new();
+    let ty = match field.field_type.as_str() {
+        "connection" => "string",
+        "file" => "object",
+        other => other,
+    };
+    obj.insert("type".to_string(), Value::String(ty.to_string()));
+    if let Some(desc) = &field.description {
+        obj.insert("description".to_string(), Value::String(desc.clone()));
+    }
+    if let Some(ev) = &field.enum_values {
+        obj.insert("enum".to_string(), Value::Array(ev.clone()));
+    }
+    if let Some(items) = &field.items {
+        obj.insert("items".to_string(), lisp_field_to_json_schema(items));
+    }
+    if let Some(props) = &field.properties {
+        let sub = lisp_schema_to_json_schema(props);
+        if let Some(sub_obj) = sub.as_object() {
+            for (k, v) in sub_obj {
+                if k != "type" {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    Value::Object(obj)
 }

@@ -93,10 +93,6 @@ pub struct DirectWorkflowCompileOptions {
     pub extra_component_dirs: Vec<PathBuf>,
     /// Optional checksum of the original workflow DSL source.
     pub source_checksum: Option<String>,
-    /// How the workflow reaches the stdlib: the mode its runner runs
-    /// artifacts in. `None` compiles in the process's
-    /// ([`crate::direct_wasm::DirectStdlibMode::current`]).
-    pub stdlib: Option<crate::direct_wasm::DirectStdlibMode>,
 }
 
 /// Compiler path used to produce a workflow artifact.
@@ -152,15 +148,7 @@ pub struct NativeCompilationResult {
 
 pub(crate) fn direct_compile_error_to_io(err: DirectCompileError) -> io::Error {
     match err {
-        DirectCompileError::Manifest(err) => io::Error::new(io::ErrorKind::InvalidData, err),
         DirectCompileError::Serialize(err) => io::Error::new(io::ErrorKind::InvalidData, err),
-        DirectCompileError::Unsupported { report } => io::Error::new(
-            io::ErrorKind::Unsupported,
-            DirectCompileError::Unsupported { report }.to_string(),
-        ),
-        err @ DirectCompileError::InvalidRetryBudget { .. } => {
-            io::Error::new(io::ErrorKind::InvalidInput, err)
-        }
         DirectCompileError::Io(err) => err,
         DirectCompileError::Component(err) => io::Error::other(err),
         // Kept typed: the server downcasts it to record the stale pins.

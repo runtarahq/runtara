@@ -22,7 +22,6 @@ use runtara_environment::runner::{
 use runtara_workflows::compile_request::{
     DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
 };
-use runtara_workflows::direct_wasm::DirectStdlibMode;
 use serde_json::{Value, json};
 
 fn components_dir() -> PathBuf {
@@ -111,7 +110,6 @@ impl Harness {
                 components_dir: components,
                 extra_component_dirs: Vec::new(),
                 source_checksum: None,
-                stdlib: Some(DirectStdlibMode::Fused),
             },
         )
     }

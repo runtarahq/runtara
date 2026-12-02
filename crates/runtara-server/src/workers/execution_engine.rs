@@ -5269,56 +5269,9 @@ mod tests {
     }
 
     #[test]
-    fn failed_step_and_retry_align_with_compiled_manifests_across_seven_lisp_patterns() {
+    fn failed_step_and_retry_across_seven_lisp_patterns() {
         use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
         use crate::runtime_types::{StepStatus, StepSummary};
-
-        let compile_steps = |src: &str, id: &str| -> std::collections::HashSet<String> {
-            let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-                runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                    workflow_id: id.to_string(),
-                    version: 1,
-                    source_checksum: Some("test".to_string()),
-                    workflow: parsed,
-                    child_workflows: vec![],
-                    agent_id_map: std::collections::HashMap::new(),
-                    output_dir: tmp.path().to_path_buf(),
-                    track_events: true,
-                    agent_catalog: None,
-                    agent_slug: None,
-                },
-                runtara_workflows::direct_wasm::WorkflowRole::Root,
-                true,
-            )
-            .expect("compile");
-            let manifest: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(&compiled.manifest_path).expect("manifest"),
-            )
-            .expect("json");
-            let mut ids = std::collections::HashSet::new();
-            for s in manifest
-                .pointer("/graph/steps")
-                .and_then(|v| v.as_array())
-                .unwrap()
-            {
-                if let Some(id_str) = s.get("id").and_then(|v| v.as_str()) {
-                    ids.insert(id_str.to_string());
-                }
-                if let Some(sub) = s
-                    .pointer("/nestedGraphs/0/graph/steps")
-                    .and_then(|v| v.as_array())
-                {
-                    for ns in sub {
-                        if let Some(id_str) = ns.get("id").and_then(|v| v.as_str()) {
-                            ids.insert(id_str.to_string());
-                        }
-                    }
-                }
-            }
-            ids
-        };
 
         let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| StepSummary {
             step_id: step_id.to_string(),
@@ -5344,9 +5297,7 @@ mod tests {
   (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
       (wf/set-state {:x 1})))
 "#;
-        let m = compile_steps(do_if, "do_if");
         let ord = ordered_workflow_steps(None, Some(do_if));
-        assert!(m.contains("cond_2") && m.contains("log_3") && m.contains("set_state_5"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5366,9 +5317,7 @@ mod tests {
 (ns wf.tail-if-pure (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(tail_if_pure, "tail_if_pure");
         let ord = ordered_workflow_steps(None, Some(tail_if_pure));
-        assert!(m.contains("set_state_3"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5384,9 +5333,7 @@ mod tests {
 (ns wf.tail-if-both (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(tail_if_both, "tail_if_both");
         let ord = ordered_workflow_steps(None, Some(tail_if_both));
-        assert!(m.contains("set_state_4"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5405,9 +5352,7 @@ mod tests {
         (= (:x data) 2) (wf/log :info "2")
         :else (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(cond_multi, "cond_multi");
         let ord = ordered_workflow_steps(None, Some(cond_multi));
-        assert!(m.contains("cond_1") && m.contains("cond_4") && m.contains("set_state_7"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5428,9 +5373,7 @@ mod tests {
     "b" (wf/log :info "b")
     (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(case_multi, "case_multi");
         let ord = ordered_workflow_steps(None, Some(case_multi));
-        assert!(m.contains("cond_1") && m.contains("cond_4") && m.contains("set_state_7"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5448,9 +5391,7 @@ mod tests {
 (defn run [data]
   (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
 "#;
-        let m = compile_steps(try_fail, "try_fail");
         let ord = ordered_workflow_steps(None, Some(try_fail));
-        assert!(m.contains("log_4") && m.contains("log_2"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5467,9 +5408,7 @@ mod tests {
 (defn run [data]
   ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
 "#;
-        let m = compile_steps(split_tail_if, "split_tail_if");
         let ord = ordered_workflow_steps(None, Some(split_tail_if));
-        assert!(m.contains("sp") && m.contains("cond_1") && m.contains("set_state_4"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[

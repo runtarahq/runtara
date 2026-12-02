@@ -234,7 +234,6 @@ mod tests {
             components_dir: nowhere.path().to_path_buf(),
             extra_component_dirs: vec![],
             source_checksum: None,
-            stdlib: None,
         };
         runtara_workflows::compile_request::request_lisp(&input, &options)
             .expect("a compile request")

@@ -19,14 +19,14 @@ use super::artifact_metadata::{
 use super::{
     DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION,
     DIRECT_WORKFLOW_INVOKE_ABI_VERSION, DirectArtifactFileMetadata, DirectArtifactMetadata,
-    DirectCompileError, append_component_custom_section, component_error,
-    compose_workflow_component_in_process, sha256_hex, trusted_artifact_pins,
+    DirectCompileError, WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation,
+    append_component_custom_section, component_error, compose_workflow_component_in_process,
+    sha256_hex, trusted_artifact_pins,
 };
 use crate::direct_wasm::component::{
-    DirectStdlibMode, RUNTARA_API_COMPONENT_REQUIREMENT, WORKFLOW_API_ADAPTER_REQUIREMENTS,
-    agent_component, emit_wac_with_mocks, http_guest_wac,
+    RUNTARA_API_COMPONENT_REQUIREMENT, WORKFLOW_API_ADAPTER_REQUIREMENTS, agent_component,
+    dry_run_mock_package, workflow_wac,
 };
-use crate::direct_wasm::manifest::DIRECT_WORKFLOW_MANIFEST_VERSION;
 
 /// The custom section the logic component carries the compiler's description
 /// of the workflow in: its steps, effect sites and imports, as JSON.
@@ -185,19 +185,10 @@ pub fn compose_lisp_component(
     crate::compile_fs::write(&logic_path, &logic)?;
     crate::compile_fs::write(build_dir.join("description.json"), input.description)?;
 
-    // The composition any workflow has, with no stdlib: each agent's
-    // component wired to the logic's import of it, the `runtara:api`
-    // component serving the logic, and the run shim turning its entry into
-    // `wasi:cli/run`.
-    let wac_source = DirectStdlibMode::Linked
-        .scope(|| {
-            http_guest_wac(
-                &emit_wac_with_mocks(input.agents, &Default::default(), input.mocked),
-                true,
-                true,
-            )
-        })
-        .map_err(component_error)?;
+    // Each agent's component wired to the logic's import of it, the
+    // `runtara:api` component serving the logic, and the run shim turning
+    // its entry into `wasi:cli/run`.
+    let wac_source = workflow_wac(input.agents, input.mocked);
     crate::compile_fs::write(build_dir.join("workflow.wac"), &wac_source)?;
 
     let mut requirements = WORKFLOW_API_ADAPTER_REQUIREMENTS.to_vec();
@@ -239,7 +230,7 @@ pub fn compose_lisp_component(
                 runtara_wit::dry_run::with_agent_id(&mock, agent).map_err(component_error)?;
             let path = build_dir.join(format!("dry-run-mock-{agent}.wasm"));
             crate::compile_fs::write(&path, &copy)?;
-            overrides.insert(super::dry_run_mock_package(agent), path);
+            overrides.insert(dry_run_mock_package(agent), path);
         }
     }
     let mut composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
@@ -264,29 +255,23 @@ pub fn compose_lisp_component(
         entry_abi: "invoke".to_string(),
         // Where the run may suspend. Nothing keeps the workflow from being
         // published as an agent: one is always called as a child run.
-        workflow_agent_safety: crate::direct_wasm::WorkflowAgentSafetyReport {
+        workflow_agent_safety: WorkflowAgentSafetyReport {
             may_suspend_or_sleep: !input.suspends_at.is_empty(),
             violations: Vec::new(),
             parking_sites: input
                 .suspends_at
                 .iter()
-                .map(
-                    |(step_id, kind)| crate::direct_wasm::WorkflowAgentSafetyViolation {
-                        path: format!("root.{step_id}"),
-                        step_id: step_id.clone(),
-                        step_type: kind.clone(),
-                        feature: "suspension".to_string(),
-                        reason: format!("the step `{step_id}` may suspend the run"),
-                    },
-                )
+                .map(|(step_id, kind)| WorkflowAgentSafetyViolation {
+                    path: format!("root.{step_id}"),
+                    step_id: step_id.clone(),
+                    step_type: kind.clone(),
+                    feature: "suspension".to_string(),
+                    reason: format!("the step `{step_id}` may suspend the run"),
+                })
                 .collect(),
         },
-        manifest_version: DIRECT_WORKFLOW_MANIFEST_VERSION,
         template_major_version: crate::compile::TEMPLATE_MAJOR_VERSION.to_string(),
-        // There is no manifest and no support report. The description is
-        // what stands where the manifest does.
-        manifest_checksum: sha256_hex(input.description),
-        support_report_checksum: String::new(),
+        description_checksum: sha256_hex(input.description),
         workflow_logic_wasm: DirectArtifactFileMetadata {
             filename: "workflow-logic.wasm".to_string(),
             sha256: sha256_hex(&logic),

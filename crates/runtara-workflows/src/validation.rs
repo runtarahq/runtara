@@ -2935,123 +2935,6 @@ impl ClosureValidationReport {
     }
 }
 
-/// Save-time backstop: run the compiler's own support gate on a graph that
-/// passed every other check, so a shape the emitter cannot lower is rejected
-/// at save with the compiler's reason instead of only at compile (E138).
-/// `children` is the closure keyed by call-site step id, as the compiler sees
-/// it; a child's own unsupported shapes are reported on the child, so the
-/// embed features that only repeat them are skipped here.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-fn report_unsupported_graph_shapes(
-    graph: &ExecutionGraph,
-    children: &[crate::compile::ChildWorkflowInput],
-    result: &mut ValidationResult,
-) {
-    if result.has_errors() {
-        return;
-    }
-    let report =
-        crate::direct_wasm::analyze_direct_wasm_support_with_child_workflows(graph, children);
-    let mut seen = HashSet::new();
-    for feature in report.unsupported {
-        if feature.feature.starts_with("embed-workflow")
-            || !seen.insert((feature.step_id.clone(), feature.feature.clone()))
-        {
-            continue;
-        }
-        result.errors.push(ValidationError::UnsupportedGraphShape {
-            step_id: feature.step_id,
-            feature: feature.feature,
-            reason: feature.reason,
-        });
-    }
-}
-
-/// Every EmbedWorkflow call site in `graph` (Split/While bodies included)
-/// paired with the child graph it runs, in the compiler's input shape.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-fn collect_closure_call_sites(
-    graph: &ExecutionGraph,
-    children_map: &HashMap<String, ExecutionGraph>,
-    out: &mut Vec<crate::compile::ChildWorkflowInput>,
-) {
-    for (step_id, step) in &graph.steps {
-        match step {
-            Step::EmbedWorkflow(embed) => {
-                if let Some(child) = children_map.get(&embed.child_workflow_id) {
-                    out.push(crate::compile::ChildWorkflowInput {
-                        step_id: step_id.clone(),
-                        workflow_id: embed.child_workflow_id.clone(),
-                        version_requested: "latest".to_string(),
-                        version_resolved: 0,
-                        execution_graph: child.clone(),
-                    });
-                }
-            }
-            Step::Split(split_step) => {
-                collect_closure_call_sites(&split_step.subgraph, children_map, out)
-            }
-            Step::While(while_step) => {
-                collect_closure_call_sites(&while_step.subgraph, children_map, out)
-            }
-            _ => {}
-        }
-    }
-}
-
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-fn report_closure_unsupported_shapes(
-    root: &ExecutionGraph,
-    root_result: &mut ValidationResult,
-    children: &[ClosureChildGraph],
-    child_reports: &mut [ChildValidationReport],
-    children_map: &HashMap<String, ExecutionGraph>,
-) {
-    let mut call_sites = Vec::new();
-    collect_closure_call_sites(root, children_map, &mut call_sites);
-    let mut seen = HashSet::new();
-    for child in children {
-        if seen.insert((child.workflow_id.as_str(), child.version)) {
-            collect_closure_call_sites(&child.execution_graph, children_map, &mut call_sites);
-        }
-    }
-    report_unsupported_graph_shapes(root, &call_sites, root_result);
-    for report in child_reports {
-        if let Some(child) = children
-            .iter()
-            .find(|c| c.workflow_id == report.workflow_id && c.version == report.version)
-        {
-            report_unsupported_graph_shapes(
-                &child.execution_graph,
-                &call_sites,
-                &mut report.result,
-            );
-        }
-    }
-}
-
-#[cfg(not(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-)))]
-fn report_closure_unsupported_shapes(
-    _root: &ExecutionGraph,
-    _root_result: &mut ValidationResult,
-    _children: &[ClosureChildGraph],
-    _child_reports: &mut [ChildValidationReport],
-    _children_map: &HashMap<String, ExecutionGraph>,
-) {
-}
-
 /// Recursively validate a workflow and its full static child closure.
 ///
 /// Every graph in the closure — the root and each unique child at any
@@ -3162,14 +3045,6 @@ pub fn validate_workflow_closure(
             .errors
             .push(ValidationError::DuplicateEmbedStepId { step_id });
     }
-    report_closure_unsupported_shapes(
-        root,
-        &mut root_result,
-        children,
-        &mut child_reports,
-        &children_map,
-    );
-
     ClosureValidationReport {
         root: root_result,
         children: child_reports,
@@ -9911,8 +9786,6 @@ mod tests {
             "other_search",
         ] {
             let graph = mcp_with_ordinary_tool(label, false);
-            let support = crate::direct_wasm::analyze_direct_wasm_support(&graph);
-            assert!(support.supported, "{label}: {support:?}");
             let result = validate_workflow(&graph, &test_catalog());
             assert!(
                 !result.errors.iter().any(|error| matches!(
@@ -20079,35 +19952,6 @@ mod edge_shape_tests {
                 {"fromStep": "ai", "toStep": "h1", "label": "onError", "condition": cond(), "priority": 2},
                 {"fromStep": "ai", "toStep": "h2", "label": "onError", "condition": cond(), "priority": 1}]}));
         assert!(codes.is_empty(), "{codes:?}");
-    }
-
-    /// The backstop reports the compiler's own reason for a shape no targeted
-    /// rule names, and stays quiet once another error explains the graph.
-    #[test]
-    fn the_support_gate_backstop_reports_only_otherwise_valid_graphs() {
-        let graph: ExecutionGraph = serde_json::from_value(json!({"entryPoint": "c", "steps": {
-            "c": {"stepType": "Conditional", "id": "c", "condition": cond()}, "t": fin("t")},
-            "executionPlan": [{"fromStep": "c", "toStep": "t", "label": "true"}]}))
-        .unwrap();
-        let mut clean = ValidationResult::default();
-        report_unsupported_graph_shapes(&graph, &[], &mut clean);
-        assert!(!clean.errors.is_empty());
-        assert!(clean.errors.iter().all(|error| error.code() == "E138"));
-        assert!(
-            clean.errors[0]
-                .to_string()
-                .contains("compiler cannot build")
-        );
-
-        let mut explained = ValidationResult::default();
-        explained
-            .errors
-            .push(ValidationError::ConditionalMissingBranch {
-                step_id: "c".into(),
-                branch: "false".into(),
-            });
-        report_unsupported_graph_shapes(&graph, &[], &mut explained);
-        assert_eq!(explained.errors.len(), 1);
     }
 }
 

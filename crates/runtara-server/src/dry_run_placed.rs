@@ -231,11 +231,6 @@ pub async fn dry_run(
 
     // Compile as deploy would, with the dry-run mock in place of every agent
     // not run for real.
-    let stdlib_mode = if runner.links_workflow_stdlib() {
-        runtara_workflows::direct_wasm::DirectStdlibMode::current()
-    } else {
-        runtara_workflows::direct_wasm::DirectStdlibMode::Fused
-    };
     let components_dir = crate::config::direct_wasm_components_dir().ok_or_else(|| {
         ReplEvalError::ServiceUnavailable("no components directory is configured".into())
     })?;
@@ -275,7 +270,6 @@ pub async fn dry_run(
             .into_iter()
             .collect(),
         source_checksum: None,
-        stdlib: Some(stdlib_mode),
     };
     let compile_start = Instant::now();
     let built = tokio::task::spawn_blocking(move || {

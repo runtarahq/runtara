@@ -923,7 +923,6 @@ fn a_child_workflow_runs_in_place_and_the_lowering_is_chosen_where_lisp_is_compi
         tenant_id: "lisp-module".to_string(),
         version: 1,
         track_events: false,
-        stdlib: None,
     };
     // The entry that writes a bare module as a build's artifact. Under the
     // module lowering `compile_lisp_workflow` makes a component

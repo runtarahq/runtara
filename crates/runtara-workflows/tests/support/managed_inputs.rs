@@ -59,17 +59,6 @@ impl ManagedInputs {
         }
     }
 
-    pub(super) fn respond_when_registered(&self, signal: &str, payload: &[u8]) {
-        let value = serde_json::from_slice(payload).expect("response JSON");
-        assert!(
-            self.replies
-                .lock()
-                .unwrap()
-                .insert(signal.into(), value)
-                .is_none()
-        );
-    }
-
     /// Register like a production host: a guest deadline minted against
     /// `host_now_ms` is rebased onto persistence time. `None` keeps it absolute.
     pub(super) async fn register(
@@ -150,15 +139,6 @@ impl ManagedInputs {
             .get_input(TENANT, &self.instance, &request_id(signal))
             .await
             .unwrap()
-    }
-
-    pub(super) async fn requests(&self) -> Vec<InputRequest> {
-        let signals = self.registered.lock().unwrap().clone();
-        let mut requests = Vec::new();
-        for signal in signals {
-            requests.push(self.request(&signal).await);
-        }
-        requests
     }
 }
 

@@ -1,10 +1,10 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Interactive REPL session for Runtara Lisp (DSL 4.0) backed exclusively by
-//! ephemeral `DirectStdlibMode::Linked` WASM compilation and Wasmtime execution.
+//! ephemeral WASM compilation and Wasmtime execution.
 //!
 //! Every expression, `(def name expr)`, inline `(ns ...)` workflow, and `:run`
-//! executes inside the exact same WASM sandbox and `runtara-workflow-stdlib`
+//! executes inside the exact same WASM sandbox and runtime module
 //! as compiled production workflows — zero host-side interpreter divergence.
 
 use std::collections::{BTreeMap, HashMap};
@@ -18,14 +18,13 @@ use runtara_dsl::lisp_steps::repl_wrap::{
 };
 use runtara_lisp::ast::{DataType, RequireKind};
 use runtara_lisp::{DiagnosticSeverity, parse_require_specs};
-use runtara_workflows::direct_wasm::DirectStdlibMode;
 use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use serde_json::{Value, json};
 
 use crate::wasm_repl::{WasmReplExecutor, read_child_lisp_sources};
 
 /// Stateful REPL session executing every evaluation inside an isolated
-/// `DirectStdlibMode::Linked` WASM sandbox.
+/// WASM sandbox.
 pub struct ReplSession {
     pub agents_dirs: Vec<PathBuf>,
     pub runtime_components_dir: Option<PathBuf>,
@@ -388,7 +387,6 @@ impl ReplSession {
                         tenant_id: "local".to_string(),
                         version: 1,
                         track_events: false,
-                        stdlib: Some(DirectStdlibMode::Fused),
                     },
                 )?;
                 std::fs::copy(&res.binary_path, &out_file)
@@ -421,7 +419,7 @@ const HELP_TEXT: &str = r#"Runtara Lisp WASM REPL commands (`wf` -> `runtara.cor
   (def x (+ 1 2))                        Bind a session local variable
   (defn- helper [x] (* x 2))             Register a pure file-local helper
   (utils/country-name-to-iso-code {:country_name "Poland"})  Call a required WASM agent in the sandbox
-  (ns my.wf ...) (defn run [data] ...)   Compile & run a workflow inline in Linked WASM
+  (ns my.wf ...) (defn run [data] ...)   Compile & run a workflow inline in WASM
   :agents                                List discovered agent namespaces & capabilities
   :doc <ns>[/<cap>]                      Show agent or capability input schema
   :data [json]                           Show or set `data` input object

@@ -2253,7 +2253,7 @@ mod tests {
     }
 
     #[test]
-    fn assemble_run_steps_aligns_with_compiled_manifests_across_seven_lisp_patterns() {
+    fn assemble_run_steps_across_seven_lisp_patterns() {
         let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| {
             crate::runtime_types::StepSummary {
                 step_id: step_id.to_string(),
@@ -2272,32 +2272,6 @@ mod tests {
                 settled_at_ms: None,
             }
         };
-        let assert_manifest_has = |src: &str, id: &str, expected: &[&str]| {
-            let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-                runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                    workflow_id: id.to_string(),
-                    version: 1,
-                    source_checksum: Some("test".to_string()),
-                    workflow: parsed,
-                    child_workflows: vec![],
-                    agent_id_map: HashMap::new(),
-                    output_dir: tmp.path().to_path_buf(),
-                    track_events: true,
-                    agent_catalog: None,
-                    agent_slug: None,
-                },
-                runtara_workflows::direct_wasm::WorkflowRole::Root,
-                true,
-            )
-            .expect("compile");
-            let text = std::fs::read_to_string(&compiled.manifest_path).expect("manifest");
-            for step_id in expected {
-                assert!(text.contains(step_id), "{id} manifest missing {step_id}");
-            }
-        };
-
         // 1. do_if
         let do_if = r#"
 (ns wf.do-if (:require [runtara.core :as wf]))
@@ -2305,7 +2279,6 @@ mod tests {
   (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
       (wf/set-state {:x 1})))
 "#;
-        assert_manifest_has(do_if, "do_if", &["cond_2", "log_3", "log_4", "set_state_5"]);
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2339,7 +2312,6 @@ mod tests {
 (ns wf.tail-if-pure (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(tail_if_pure, "tail_if_pure", &["cond_1", "set_state_3"]);
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2362,11 +2334,6 @@ mod tests {
 (ns wf.tail-if-both (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(
-            tail_if_both,
-            "tail_if_both",
-            &["cond_1", "log_2", "set_state_4"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2391,11 +2358,6 @@ mod tests {
         (= (:x data) 2) (wf/log :info "2")
         :else (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(
-            cond_multi,
-            "cond_multi",
-            &["cond_1", "cond_4", "set_state_7"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2422,11 +2384,6 @@ mod tests {
     "b" (wf/log :info "b")
     (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(
-            case_multi,
-            "case_multi",
-            &["cond_1", "cond_4", "set_state_7"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2450,7 +2407,6 @@ mod tests {
 (defn run [data]
   (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
 "#;
-        assert_manifest_has(try_fail, "try_fail", &["log_4", "log_2"]);
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2475,11 +2431,6 @@ mod tests {
 (defn run [data]
   ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
 "#;
-        assert_manifest_has(
-            split_tail_if,
-            "split_tail_if",
-            &["sp", "cond_1", "set_state_4"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,

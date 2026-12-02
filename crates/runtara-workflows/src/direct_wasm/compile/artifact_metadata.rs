@@ -15,13 +15,9 @@
 use std::path::{Path, PathBuf};
 
 use super::super::child_workflows::DirectChildWorkflowDependencyMetadata;
-use super::super::component::{
-    DirectAgentComponentRequirement, DirectComponentArtifacts, DirectSharedComponentRequirement,
-};
+use super::super::component::{DirectAgentComponentRequirement, DirectSharedComponentRequirement};
 use super::super::error::DirectCompileError;
-use super::super::manifest::DIRECT_WORKFLOW_MANIFEST_VERSION;
-use super::super::support::WorkflowAgentSafetyReport;
-use super::{DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION, sha256_hex};
+use super::sha256_hex;
 use runtara_dsl::agent_meta::capability_tags;
 
 /// Metadata sidecar for direct workflow artifacts.
@@ -45,20 +41,15 @@ pub struct DirectArtifactMetadata {
     /// registration records this for operator inventory, but execution always
     /// verifies the actual export.
     pub entry_abi: String,
-    /// Static proof describing whether this graph can safely be published as a
-    /// synchronous workflow-agent. Kept on every artifact so a staged agent's
-    /// non-suspending certification has an auditable source.
+    /// Where the run may suspend.
     #[serde(default)]
     pub workflow_agent_safety: WorkflowAgentSafetyReport,
-    /// Direct workflow manifest schema version.
-    pub manifest_version: u32,
     /// Major version of the workflow compiler/template.
     pub template_major_version: String,
-    /// SHA-256 checksum embedded in the direct manifest.
-    pub manifest_checksum: String,
-    /// SHA-256 checksum of `support-report.json`.
-    pub support_report_checksum: String,
-    /// Workflow-logic component emitted directly from the DSL.
+    /// SHA-256 checksum of the compiler's description of the workflow
+    /// (`description.json`).
+    pub description_checksum: String,
+    /// The workflow's logic component.
     pub workflow_logic_wasm: DirectArtifactFileMetadata,
     /// Final statically composed `workflow.wasm`, when composition has run.
     pub composed_wasm: Option<DirectArtifactFileMetadata>,
@@ -66,14 +57,44 @@ pub struct DirectArtifactMetadata {
     /// in bytes: the floor of its memory setting. Absent until composition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_floor_bytes: Option<u64>,
-    /// Shared stdlib/runtime components required for static composition.
+    /// Shared components required for static composition.
     pub shared_components: Vec<DirectComponentDependencyMetadata>,
     /// Agent components required for static composition.
     pub agent_components: Vec<DirectComponentDependencyMetadata>,
-    /// Preloaded child workflows that will be statically inlined by the direct
-    /// emitter once `EmbedWorkflow` lowering is enabled.
+    /// The child workflows compiled into the module.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_workflows: Vec<DirectChildWorkflowDependencyMetadata>,
+}
+
+/// Where a workflow's run may suspend. Nothing keeps a workflow from being
+/// published as an agent: one is always called as a child run.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAgentSafetyReport {
+    /// Whether the run may suspend.
+    pub may_suspend_or_sleep: bool,
+    /// Always empty: kept for the readers of an artifact's metadata.
+    pub violations: Vec<WorkflowAgentSafetyViolation>,
+    /// Every step at which the run may suspend: what is behind
+    /// `may_suspend_or_sleep`.
+    #[serde(default)]
+    pub parking_sites: Vec<WorkflowAgentSafetyViolation>,
+}
+
+/// One step at which a run may suspend.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAgentSafetyViolation {
+    /// The step's path, rooted at `root`.
+    pub path: String,
+    /// The step's id.
+    pub step_id: String,
+    /// The step's kind.
+    pub step_type: String,
+    /// Short stable classification key.
+    pub feature: String,
+    /// Why the run may suspend there.
+    pub reason: String,
 }
 
 /// File identity captured in direct artifact metadata.
@@ -152,90 +173,6 @@ pub(super) struct ResolvedComponentDependency {
     pub(super) package: String,
     pub(super) wasm_path: PathBuf,
     pub(super) metadata: DirectComponentDependencyMetadata,
-}
-
-pub(super) struct InitialArtifactMetadataInput<'a> {
-    pub(super) workflow_id: &'a str,
-    pub(super) workflow_version: u32,
-    pub(super) source_checksum: Option<&'a str>,
-    pub(super) manifest_checksum: &'a str,
-    pub(super) support_report_checksum: &'a str,
-    pub(super) workflow_logic_checksum: &'a str,
-    pub(super) workflow_logic_size: usize,
-    pub(super) direct_abi_version: u32,
-    pub(super) entry_abi: &'a str,
-    pub(super) workflow_agent_safety: &'a WorkflowAgentSafetyReport,
-    pub(super) component_artifacts: &'a DirectComponentArtifacts,
-    pub(super) child_workflows: &'a [DirectChildWorkflowDependencyMetadata],
-}
-
-pub(super) fn initial_artifact_metadata(
-    input: InitialArtifactMetadataInput<'_>,
-) -> DirectArtifactMetadata {
-    DirectArtifactMetadata {
-        schema_version: DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION,
-        artifact_kind: "direct-workflow-component".to_string(),
-        workflow_id: input.workflow_id.to_string(),
-        workflow_version: input.workflow_version,
-        source_checksum: input.source_checksum.map(str::to_string),
-        direct_abi_version: input.direct_abi_version,
-        entry_abi: input.entry_abi.to_string(),
-        workflow_agent_safety: input.workflow_agent_safety.clone(),
-        manifest_version: DIRECT_WORKFLOW_MANIFEST_VERSION,
-        template_major_version: crate::compile::TEMPLATE_MAJOR_VERSION.to_string(),
-        manifest_checksum: input.manifest_checksum.to_string(),
-        support_report_checksum: input.support_report_checksum.to_string(),
-        workflow_logic_wasm: DirectArtifactFileMetadata {
-            filename: "workflow-logic.wasm".to_string(),
-            sha256: input.workflow_logic_checksum.to_string(),
-            size_bytes: input.workflow_logic_size as u64,
-        },
-        composed_wasm: None,
-        memory_floor_bytes: None,
-        shared_components: input
-            .component_artifacts
-            .shared_components
-            .iter()
-            .map(unresolved_shared_component_metadata)
-            .collect(),
-        agent_components: input
-            .component_artifacts
-            .agent_components
-            .iter()
-            .map(unresolved_agent_component_metadata)
-            .collect(),
-        child_workflows: input.child_workflows.to_vec(),
-    }
-}
-
-fn unresolved_shared_component_metadata(
-    component: &DirectSharedComponentRequirement,
-) -> DirectComponentDependencyMetadata {
-    DirectComponentDependencyMetadata {
-        kind: "shared".to_string(),
-        agent_id: None,
-        package: component.package.to_string(),
-        package_with_version: component.package_with_version.to_string(),
-        wasm_filename: component.bundle_wasm_filename.to_string(),
-        wasm: None,
-        meta_filename: component.bundle_meta_filename.to_string(),
-        meta: None,
-    }
-}
-
-fn unresolved_agent_component_metadata(
-    component: &DirectAgentComponentRequirement,
-) -> DirectComponentDependencyMetadata {
-    DirectComponentDependencyMetadata {
-        kind: "agent".to_string(),
-        agent_id: Some(component.agent_id.clone()),
-        package: component.package.clone(),
-        package_with_version: component.package_with_version.clone(),
-        wasm_filename: component.bundle_wasm_filename.clone(),
-        wasm: None,
-        meta_filename: component.bundle_meta_filename.clone(),
-        meta: None,
-    }
 }
 
 pub(super) fn resolve_shared_component_dependencies(

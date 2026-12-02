@@ -7688,30 +7688,6 @@ mod tests {
     ^{:id "my_split" :name "My Split"} (map-indexed (fn [idx item] ^{:id "inner_while" :name "Inner While"} (loop [prev nil i 0] (if (and (< i 10) (< i 2)) (recur (wf/set-state {:k item :i i} {:id "inner_set" :name "Inner Set"}) (inc i)) prev))) (:items data))
     ^{:name "Auto While"} (loop [prev nil i 0] (if (and (< i 10) (< i 1)) (recur (wf/set-state {:done true} {:name "Auto Set"}) (inc i)) prev))))
 "#;
-        let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-            runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                workflow_id: "wf-lisp-loops".to_string(),
-                version: 1,
-                source_checksum: Some("test-checksum".to_string()),
-                workflow: parsed,
-                child_workflows: vec![],
-                agent_id_map: HashMap::new(),
-                output_dir: tmp.path().to_path_buf(),
-                track_events: true,
-                agent_catalog: None,
-                agent_slug: None,
-            },
-            runtara_workflows::direct_wasm::WorkflowRole::Root,
-            true,
-        )
-        .expect("compile_direct_lisp_workflow");
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(&compiled.manifest_path).expect("read manifest.json"),
-        )
-        .expect("parse manifest.json");
-
         let ordered = ordered_workflow_steps(None, Some(src));
         // Each loop's body is an `if`: continue with `recur`, or end. Its condition is a step.
         let shape: Vec<(&str, &str, &str)> = ordered
@@ -7759,46 +7735,10 @@ mod tests {
             ordered[6].loop_path,
             vec![("While".to_string(), "while_1".to_string())]
         );
-
-        // Verify parity against the compiler's own manifest graph & nested subgraphs.
-        let manifest_steps = manifest
-            .pointer("/graph/steps")
-            .and_then(Value::as_array)
-            .expect("manifest.graph.steps");
-        let root_split = manifest_steps
-            .iter()
-            .find(|s| s["id"] == "my_split")
-            .expect("manifest has my_split");
-        assert_eq!(root_split["stepType"], "Split");
-        let split_sub_steps = root_split
-            .pointer("/nestedGraphs/0/graph/steps")
-            .and_then(Value::as_array)
-            .expect("split nested steps");
-        let inner_while = split_sub_steps
-            .iter()
-            .find(|s| s["id"] == "inner_while")
-            .expect("split subgraph has inner_while");
-        assert_eq!(inner_while["stepType"], "While");
-        let while_sub_steps = inner_while
-            .pointer("/nestedGraphs/0/graph/steps")
-            .and_then(Value::as_array)
-            .expect("while nested steps");
-        assert!(while_sub_steps.iter().any(|s| s["id"] == "inner_set"));
-
-        let auto_while = manifest_steps
-            .iter()
-            .find(|s| s["id"] == "while_1")
-            .expect("manifest has auto while_1");
-        assert_eq!(auto_while["stepType"], "While");
-        let auto_while_steps = auto_while
-            .pointer("/nestedGraphs/0/graph/steps")
-            .and_then(Value::as_array)
-            .expect("auto while nested steps");
-        assert!(auto_while_steps.iter().any(|s| s["id"] == "set_state_2"));
     }
 
     #[test]
-    fn ordered_workflow_steps_aligns_let_bound_if_with_lisp_lower() {
+    fn ordered_workflow_steps_lists_a_let_bound_if() {
         let src = r#"
 (ns wf.let-if-probe
   (:require [runtara.core :as wf]))
@@ -7809,118 +7749,14 @@ mod tests {
                    (wf/set-state {:branch "else"}))]
     (wf/log :info (str decision))))
 "#;
-        let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-            runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                workflow_id: "wf-let-if".to_string(),
-                version: 1,
-                source_checksum: Some("test-checksum".to_string()),
-                workflow: parsed,
-                child_workflows: vec![],
-                agent_id_map: HashMap::new(),
-                output_dir: tmp.path().to_path_buf(),
-                track_events: true,
-                agent_catalog: None,
-                agent_slug: None,
-            },
-            runtara_workflows::direct_wasm::WorkflowRole::Root,
-            true,
-        )
-        .expect("compile_direct_lisp_workflow");
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(&compiled.manifest_path).expect("read manifest.json"),
-        )
-        .expect("parse manifest.json");
-        let manifest_steps = manifest
-            .pointer("/graph/steps")
-            .and_then(Value::as_array)
-            .expect("manifest.graph.steps");
-
         let ordered = ordered_workflow_steps(None, Some(src));
         let step_ids: Vec<&str> = ordered.iter().map(|s| s.step_id.as_str()).collect();
         assert_eq!(step_ids, ["cond_1", "set_state_2", "set_state_3", "log_4"]);
         assert_eq!(ordered[0].step_type, "Conditional");
-
-        for expected_id in step_ids {
-            assert!(
-                manifest_steps.iter().any(|s| s["id"] == expected_id),
-                "manifest steps missing {expected_id}: {manifest_steps:?}"
-            );
-        }
-        assert!(
-            manifest_steps
-                .iter()
-                .any(|s| s["id"] == "decision" && s["stepType"] == "BindExpr"),
-            "manifest should reserve `decision` as BindExpr: {manifest_steps:?}"
-        );
-    }
-
-    fn compile_manifest_for_test(src: &str, workflow_id: &str) -> Value {
-        let parsed = runtara_lisp::parse_workflow(src).expect("valid lisp");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-            runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                workflow_id: workflow_id.to_string(),
-                version: 1,
-                source_checksum: Some("test-checksum".to_string()),
-                workflow: parsed,
-                child_workflows: vec![],
-                agent_id_map: HashMap::new(),
-                output_dir: tmp.path().to_path_buf(),
-                track_events: true,
-                agent_catalog: None,
-                agent_slug: None,
-            },
-            runtara_workflows::direct_wasm::WorkflowRole::Root,
-            true,
-        )
-        .expect("compile_direct_lisp_workflow");
-        serde_json::from_str(
-            &std::fs::read_to_string(&compiled.manifest_path).expect("read manifest.json"),
-        )
-        .expect("parse manifest.json")
-    }
-
-    fn non_plumbing_manifest_steps(graph: &Value) -> std::collections::BTreeMap<String, String> {
-        graph
-            .get("steps")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, v)| {
-                        let st = v.get("stepType").and_then(Value::as_str).unwrap_or("");
-                        if matches!(st, "Finish" | "BindExpr") {
-                            None
-                        } else {
-                            Some((k.clone(), st.to_string()))
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                graph
-                    .get("steps")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| {
-                                let id = v.get("id").and_then(Value::as_str)?;
-                                let st = v.get("stepType").and_then(Value::as_str)?;
-                                if matches!(st, "Finish" | "BindExpr") {
-                                    None
-                                } else {
-                                    Some((id.to_string(), st.to_string()))
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            })
     }
 
     #[test]
-    fn ordered_workflow_steps_aligns_all_seven_lisp_control_flow_patterns_with_manifest() {
+    fn ordered_workflow_steps_lists_all_seven_lisp_control_flow_patterns() {
         type PatternCase<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
         let cases: &[PatternCase<'_>] = &[
             (
@@ -8041,24 +7877,12 @@ mod tests {
         ];
 
         for &(label, src, expected) in cases {
-            let manifest = compile_manifest_for_test(src, label);
             let ordered = ordered_workflow_steps(None, Some(src));
             let actual: Vec<(&str, &str)> = ordered
                 .iter()
                 .map(|s| (s.step_id.as_str(), s.step_type.as_str()))
                 .collect();
             assert_eq!(actual, expected, "mismatch for {label}");
-
-            let manifest_map =
-                non_plumbing_manifest_steps(manifest.pointer("/graph").expect("manifest.graph"));
-            let ordered_map: std::collections::BTreeMap<String, String> = ordered
-                .iter()
-                .map(|s| (s.step_id.clone(), s.step_type.clone()))
-                .collect();
-            assert_eq!(
-                ordered_map, manifest_map,
-                "1:1 manifest parity failed for {label}"
-            );
         }
 
         // Pattern 7: split_tail_if (nested Split subgraph in tail position)
@@ -8070,7 +7894,6 @@ mod tests {
         (wf/log :info "ok")
         (wf/set-state {:bad item}))) (:items data)))
 "#;
-        let split_manifest = compile_manifest_for_test(split_tail_if_src, "split_tail_if");
         let split_ordered = ordered_workflow_steps(None, Some(split_tail_if_src));
         let split_actual: Vec<(&str, &str)> = split_ordered
             .iter()
@@ -8085,23 +7908,6 @@ mod tests {
                 ("set_state_4", "SetState"),
             ]
         );
-        let root_steps = split_manifest
-            .pointer("/graph/steps")
-            .and_then(Value::as_array)
-            .expect("root manifest steps");
-        let sp = root_steps
-            .iter()
-            .find(|s| s["id"] == "sp")
-            .expect("sp in manifest");
-        let nested_graph = sp
-            .pointer("/nestedGraphs/0/graph")
-            .expect("sp nested graph");
-        let nested_map = non_plumbing_manifest_steps(nested_graph);
-        let ordered_nested_map: std::collections::BTreeMap<String, String> = split_ordered[1..]
-            .iter()
-            .map(|s| (s.step_id.clone(), s.step_type.clone()))
-            .collect();
-        assert_eq!(ordered_nested_map, nested_map);
     }
 
     #[test]
@@ -8139,53 +7945,8 @@ mod tests {
         assert_eq!(all_inspected.step_count, 6);
     }
 
-    type ManifestStepTuple = (Vec<(String, String)>, String, String);
-
-    fn collect_manifest_steps_with_loop_path(
-        graph: &Value,
-        loop_path: &[(String, String)],
-        out: &mut Vec<ManifestStepTuple>,
-    ) {
-        let steps_iter: Vec<(String, &Value)> =
-            if let Some(m) = graph.get("steps").and_then(Value::as_object) {
-                m.iter().map(|(k, v)| (k.clone(), v)).collect()
-            } else if let Some(arr) = graph.get("steps").and_then(Value::as_array) {
-                arr.iter()
-                    .filter_map(|v| {
-                        let id = v.get("id").and_then(Value::as_str)?.to_string();
-                        Some((id, v))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        for (id, step) in steps_iter {
-            let step_type = step
-                .get("stepType")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if matches!(step_type.as_str(), "Finish" | "BindExpr") {
-                continue;
-            }
-            out.push((loop_path.to_vec(), id.clone(), step_type.clone()));
-            if let Some(nested) = step.get("nestedGraphs").and_then(Value::as_array) {
-                for ng in nested {
-                    let role = ng.get("role").and_then(Value::as_str).unwrap_or("");
-                    if let Some(sub_graph) = ng.get("graph") {
-                        let mut child_path = loop_path.to_vec();
-                        if matches!(role, "split.subgraph" | "while.subgraph") {
-                            child_path.push((step_type.clone(), id.clone()));
-                        }
-                        collect_manifest_steps_with_loop_path(sub_graph, &child_path, out);
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
-    fn ordered_workflow_steps_matches_manifest_on_catch_cont_on_wait_try_and_ai_agent_tools() {
+    fn ordered_workflow_steps_lists_catch_cont_on_wait_try_and_ai_agent_tools() {
         let cases: &[(&str, &str)] = &[
             (
                 "do_try",
@@ -8290,7 +8051,6 @@ mod tests {
         ];
 
         for &(label, src) in cases {
-            let manifest = compile_manifest_for_test(src, label);
             let ordered = ordered_workflow_steps(None, Some(src));
 
             for (idx, step) in ordered.iter().enumerate() {
@@ -8300,25 +8060,6 @@ mod tests {
                     "step numbers must be contiguous 1..=N for {label}"
                 );
             }
-
-            let mut manifest_tuples = Vec::new();
-            collect_manifest_steps_with_loop_path(
-                manifest.pointer("/graph").expect("manifest.graph"),
-                &[],
-                &mut manifest_tuples,
-            );
-            manifest_tuples.sort();
-
-            let mut ordered_tuples: Vec<ManifestStepTuple> = ordered
-                .iter()
-                .map(|s| (s.loop_path.clone(), s.step_id.clone(), s.step_type.clone()))
-                .collect();
-            ordered_tuples.sort();
-
-            assert_eq!(
-                ordered_tuples, manifest_tuples,
-                "1:1 (loop_path, step_id, step_type) parity failed for {label}"
-            );
         }
 
         // Verify natural ordering and specific details on key cases:

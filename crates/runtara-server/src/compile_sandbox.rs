@@ -296,7 +296,6 @@ mod tests {
                     .into(),
                 extra_component_dirs: vec![],
                 source_checksum: Some("a-checksum".into()),
-                stdlib: None,
             }
         }
 

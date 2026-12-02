@@ -151,7 +151,6 @@ pub async fn test(
             .into_iter()
             .collect(),
         source_checksum: None,
-        stdlib: Some(crate::compile_executor::workflow_stdlib()),
     };
     let built = tokio::task::spawn_blocking(move || {
         crate::compile_executor::compile_lisp(compile_input, options)

@@ -37,8 +37,9 @@ Compile a workflow JSON file into a composed workflow.wasm component.
 
 OPTIONS:
     --workflow <path>        Path to workflow JSON file (required)
-    --components-dir <dir>   Directory with prebuilt stdlib/runtime/agent
-                             components and their meta.json sidecars
+    --components-dir <dir>   Directory with the runtime module, the prebuilt
+                             shared and agent components and their
+                             meta.json sidecars
                              (default: $RUNTARA_DIRECT_WASM_COMPONENTS_DIR,
                              then $RUNTARA_AGENT_COMPONENTS_DIR)
     --child <id>=<path>      Execution graph for child workflow <id>
@@ -63,9 +64,7 @@ OPTIONS:
                              recursive: the full platform validator runs on
                              this workflow and every --child graph, matching
                              the server's save gate.
-    --no-validate            Skip validation before compiling (the
-                             direct-emitter support gate still applies)
-    --analyze                Print the direct-emitter support report as JSON
+    --no-validate            Skip validation before compiling
     --debug                  Enable step-event tracking in the artifact
     --verbose                Show compilation progress
     --help                   Show this help message
@@ -101,7 +100,6 @@ struct Args {
     build_dir: Option<PathBuf>,
     validate_only: bool,
     no_validate: bool,
-    analyze_only: bool,
     track_events: bool,
     verbose: bool,
 }
@@ -120,7 +118,6 @@ fn parse_args() -> Result<Args, String> {
     let mut build_dir: Option<PathBuf> = None;
     let mut validate_only = false;
     let mut no_validate = false;
-    let mut analyze_only = false;
     let mut track_events = false;
     let mut verbose = false;
 
@@ -176,7 +173,6 @@ fn parse_args() -> Result<Args, String> {
             "--build-dir" => build_dir = Some(PathBuf::from(take_value(&mut i, "--build-dir")?)),
             "--validate" => validate_only = true,
             "--no-validate" => no_validate = true,
-            "--analyze" => analyze_only = true,
             "--debug" => track_events = true,
             "--verbose" => verbose = true,
             other => return Err(format!("Unknown option: {other}")),
@@ -198,7 +194,6 @@ fn parse_args() -> Result<Args, String> {
         build_dir,
         validate_only,
         no_validate,
-        analyze_only,
         track_events,
         verbose,
     })
@@ -368,24 +363,6 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
         }
     }
 
-    if args.analyze_only {
-        let summary = runtara_workflows::direct_wasm::analyze_lisp_workflow_features(
-            &root_wf,
-            &HashMap::new(),
-        );
-        let report = runtara_workflows::direct_wasm::DirectWorkflowSupportReport {
-            supported: true,
-            unsupported: Vec::new(),
-            feature_summary: summary,
-        };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("Failed to serialize support report: {e}"))?
-        );
-        return Ok(());
-    }
-
     let mut hasher = Sha256::new();
     hasher.update(b"lisp\0");
     hasher.update(root_source.as_bytes());
@@ -424,7 +401,6 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
             extra_component_dirs: args.extra_components_dirs.clone(),
             components_dir,
             source_checksum: Some(source_checksum),
-            stdlib: None,
         },
     )
     .map_err(|e| format!("Compilation failed: {e}"))?;

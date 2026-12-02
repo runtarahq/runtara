@@ -9,9 +9,8 @@
 //! (`runtara_workflows::compile_request` turns a compile elsewhere's outcome
 //! and failure back into both).
 
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
-use runtara_workflows::direct_wasm::DirectStdlibMode;
 use runtara_workflows::{DirectWorkflowCompileOptions, NativeCompilationResult};
 
 /// Compiles a workflow. Called on a blocking thread.
@@ -33,7 +32,6 @@ pub trait CompileExecutor: Send + Sync {
         components_dir: &std::path::Path,
         extra_component_dirs: &[std::path::PathBuf],
         source_checksum: Option<String>,
-        stdlib: DirectStdlibMode,
     ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
         compile_lisp_published_agent_in_process(
             input,
@@ -41,7 +39,6 @@ pub trait CompileExecutor: Send + Sync {
             components_dir,
             extra_component_dirs,
             source_checksum,
-            stdlib,
         )
     }
 }
@@ -52,7 +49,6 @@ pub(crate) fn compile_lisp_published_agent_in_process(
     components_dir: &std::path::Path,
     extra_component_dirs: &[std::path::PathBuf],
     source_checksum: Option<String>,
-    stdlib: DirectStdlibMode,
 ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
     // What is published is the artifact a run of the workflow has: a caller
     // runs it as a child run.
@@ -63,7 +59,6 @@ pub(crate) fn compile_lisp_published_agent_in_process(
             components_dir: components_dir.to_path_buf(),
             extra_component_dirs: extra_component_dirs.to_vec(),
             source_checksum,
-            stdlib: Some(stdlib),
         },
     )
 }
@@ -151,7 +146,6 @@ impl<C: Compiler> CompileExecutor for Untrusted<C> {
         components_dir: &std::path::Path,
         extra_component_dirs: &[std::path::PathBuf],
         source_checksum: Option<String>,
-        stdlib: DirectStdlibMode,
     ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
         use runtara_workflows::compile_request::{self, GuestOutcome};
         let (request, by_digest) = compile_request::request_lisp_published_agent(
@@ -159,7 +153,6 @@ impl<C: Compiler> CompileExecutor for Untrusted<C> {
             components_dir,
             extra_component_dirs,
             source_checksum.clone(),
-            stdlib,
         )?;
         let (outcome, made) = self.0.compile(
             &input.tenant_id,
@@ -187,7 +180,6 @@ impl<C: Compiler> CompileExecutor for Untrusted<C> {
                     components_dir: components_dir.to_path_buf(),
                     extra_component_dirs: extra_component_dirs.to_vec(),
                     source_checksum,
-                    stdlib: Some(stdlib),
                 };
                 Err(compile_request::apply_failure(failure, &options))
             }
@@ -200,34 +192,6 @@ static EXECUTOR: OnceLock<Arc<dyn CompileExecutor>> = OnceLock::new();
 /// Compile workflows with `executor` from now on. Set once, at boot.
 pub fn set_compile_executor(executor: Arc<dyn CompileExecutor>) {
     let _ = EXECUTOR.set(executor);
-}
-
-static WORKFLOW_STDLIB: RwLock<Option<DirectStdlibMode>> = RwLock::new(None);
-
-/// Compile workflows for a runner that does or does not link the stdlib into
-/// a run ([`runtara_environment::runner::Runner::links_workflow_stdlib`]).
-/// Set at boot, from the runner.
-pub(crate) fn set_runner_links_stdlib(links: bool) -> DirectStdlibMode {
-    let mode = stdlib_for_runner(links);
-    *WORKFLOW_STDLIB.write().expect("workflow stdlib") = Some(mode);
-    mode
-}
-
-fn stdlib_for_runner(links: bool) -> DirectStdlibMode {
-    if links {
-        DirectStdlibMode::current()
-    } else {
-        DirectStdlibMode::Fused
-    }
-}
-
-/// How this process compiles workflows to reach the stdlib: as its runner
-/// runs them, or the process's default before a runner is built.
-pub(crate) fn workflow_stdlib() -> DirectStdlibMode {
-    WORKFLOW_STDLIB
-        .read()
-        .expect("workflow stdlib")
-        .unwrap_or_else(DirectStdlibMode::current)
 }
 
 /// The executor set for this process, if one is.
@@ -243,15 +207,5 @@ pub(crate) fn compile_lisp(
     match EXECUTOR.get().map(Arc::as_ref) {
         Some(executor) => executor.compile_lisp(input, options),
         None => runtara_workflows::compile_request::compile_lisp_workflow_direct(input, options),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn workflows_compile_with_the_stdlib_composed_in_for_a_runner_that_links_none() {
-        assert_eq!(stdlib_for_runner(false), DirectStdlibMode::Fused);
-        assert_eq!(stdlib_for_runner(true), DirectStdlibMode::current());
     }
 }

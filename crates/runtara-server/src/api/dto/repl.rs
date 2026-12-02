@@ -89,7 +89,6 @@ pub struct ReplEvalResponse {
     pub error: Option<String>,
     pub compile_ms: f64,
     pub exec_ms: f64,
-    pub stdlib_mode: String,
 }
 
 /// Structured error returned by `Engine::eval_lisp_repl`.

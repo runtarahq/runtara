@@ -3,37 +3,17 @@
 //! Shared error type for direct workflow compilation.
 //!
 //! One `DirectCompileError` enum threaded through every stage, with `From` impls
-//! so the multi-stage flow can use `?` freely. `Unsupported` (the support gate
-//! rejected the graph) is a hard compile failure carrying the boxed per-feature
-//! report — the generated fallback compiler was deleted, so there is nothing to
-//! drop down to; callers surface the report to the user. `Component(String)`
-//! is intentionally loose because the wrapped `wit-component`/`wac` errors share no
+//! so the multi-stage flow can use `?` freely. `Component(String)` is
+//! intentionally loose because the wrapped `wit-component`/`wac` errors share no
 //! common Rust type to preserve.
 
 use std::fmt;
 
-use super::manifest::DirectManifestError;
-use super::support::{DirectWorkflowSupportReport, UnsupportedWorkflowFeature};
-
-/// Errors returned by the opt-in direct compiler.
+/// Errors returned when a workflow's artifact is made.
 #[derive(Debug)]
 pub enum DirectCompileError {
-    /// Manifest construction failed.
-    Manifest(DirectManifestError),
-    /// Support report serialization failed.
+    /// Artifact metadata serialization failed.
     Serialize(serde_json::Error),
-    /// The current direct compiler cannot emit this workflow yet.
-    Unsupported {
-        /// Deterministic support report with exact unsupported features.
-        report: Box<DirectWorkflowSupportReport>,
-    },
-    /// Retry configuration cannot fit the initial attempt and retries in u32.
-    InvalidRetryBudget {
-        /// Step owning the invalid retry configuration.
-        step_id: String,
-        /// Rejected number of retries.
-        max_retries: u64,
-    },
     /// Filesystem write or metadata read failed.
     Io(std::io::Error),
     /// Component-model artifact emission failed.
@@ -61,26 +41,12 @@ pub enum DirectCompileError {
 impl fmt::Display for DirectCompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DirectCompileError::Manifest(err) => write!(f, "{err}"),
             DirectCompileError::Serialize(err) => {
                 write!(
                     f,
                     "failed to serialize direct workflow artifact metadata: {err}"
                 )
             }
-            DirectCompileError::Unsupported { report } => write!(
-                f,
-                "direct workflow compiler does not support this graph yet: {}",
-                unsupported_summary(&report.unsupported)
-            ),
-            DirectCompileError::InvalidRetryBudget {
-                step_id,
-                max_retries,
-            } => write!(
-                f,
-                "Step '{step_id}': {}",
-                crate::retry_budget::retry_count_message(*max_retries)
-            ),
             DirectCompileError::Io(err) => {
                 write!(f, "direct workflow artifact write failed: {err}")
             }
@@ -102,12 +68,6 @@ impl fmt::Display for DirectCompileError {
 
 impl std::error::Error for DirectCompileError {}
 
-impl From<DirectManifestError> for DirectCompileError {
-    fn from(value: DirectManifestError) -> Self {
-        Self::Manifest(value)
-    }
-}
-
 impl From<serde_json::Error> for DirectCompileError {
     fn from(value: serde_json::Error) -> Self {
         Self::Serialize(value)
@@ -118,19 +78,4 @@ impl From<std::io::Error> for DirectCompileError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
     }
-}
-
-fn unsupported_summary(unsupported: &[UnsupportedWorkflowFeature]) -> String {
-    if unsupported.is_empty() {
-        return "no unsupported features reported".to_string();
-    }
-
-    unsupported
-        .iter()
-        .map(|feature| {
-            let step = feature.step_id.as_deref().unwrap_or("<graph>");
-            format!("{step}:{}", feature.feature)
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
 }

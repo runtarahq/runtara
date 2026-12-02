@@ -429,9 +429,6 @@ pub struct DirectCompilationSettings {
     /// Additional agent-component search dirs (per-tenant workflow-agent
     /// staging) consulted after `components_dir` during composition.
     pub extra_component_dirs: Vec<PathBuf>,
-    /// How workflows reach the stdlib: the mode this process's runner runs
-    /// artifacts in.
-    pub stdlib: runtara_workflows::direct_wasm::DirectStdlibMode,
 }
 
 /// Build direct compilation settings from the process configuration.
@@ -439,7 +436,6 @@ pub fn direct_compilation_settings_from_config() -> DirectCompilationSettings {
     DirectCompilationSettings {
         components_dir: crate::config::direct_wasm_components_dir(),
         extra_component_dirs: Vec::new(),
-        stdlib: crate::compile_executor::workflow_stdlib(),
     }
 }
 
@@ -480,7 +476,6 @@ fn compile_lisp_workflow_direct_only(
     source_checksum: String,
     components_dir: Option<PathBuf>,
     extra_component_dirs: Vec<PathBuf>,
-    stdlib: runtara_workflows::direct_wasm::DirectStdlibMode,
 ) -> std::io::Result<NativeCompilationResult> {
     let Some(components_dir) = components_dir else {
         return Err(std::io::Error::new(
@@ -494,7 +489,6 @@ fn compile_lisp_workflow_direct_only(
         components_dir,
         extra_component_dirs,
         source_checksum: Some(source_checksum),
-        stdlib: Some(stdlib),
     };
     match crate::compile_executor::compile_lisp(input.clone(), options) {
         Ok(result) => {
@@ -826,7 +820,6 @@ impl CompilationService {
             direct_compilation: DirectCompilationSettings {
                 components_dir: None,
                 extra_component_dirs: Vec::new(),
-                stdlib: crate::compile_executor::workflow_stdlib(),
             },
         }
     }
@@ -1194,7 +1187,6 @@ impl CompilationService {
                 compile_source_checksum,
                 direct_compilation.components_dir,
                 extra_component_dirs,
-                direct_compilation.stdlib,
             ),
         })
         .await
@@ -1692,7 +1684,6 @@ impl CompilationService {
         if tenant_staging.is_dir() {
             extra_dirs.push(tenant_staging);
         }
-        let stdlib = self.direct_compilation.stdlib;
 
         let (info, result) = if let Some(src) = lisp_source {
             let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src).map_err(|d| {
@@ -1772,7 +1763,6 @@ impl CompilationService {
                             &components_dir,
                             &extra_dirs,
                             Some(source_checksum),
-                            stdlib,
                         )
                         .map_err(|error| error.to_string());
                 }
@@ -1782,7 +1772,6 @@ impl CompilationService {
                     &components_dir,
                     &extra_dirs,
                     Some(source_checksum),
-                    stdlib,
                 )
                 .map_err(|error| error.to_string())
             })
@@ -2527,18 +2516,14 @@ mod tests {
         );
         assert_eq!(direct_artifact["entryAbi"], "invoke");
         assert_eq!(metadata["workflow"]["directWasm"]["entryAbi"], "invoke");
-        assert_eq!(
-            direct_artifact["manifestVersion"],
-            serde_json::json!(runtara_workflows::direct_wasm::DIRECT_WORKFLOW_MANIFEST_VERSION)
-        );
-        assert_eq!(direct_artifact["manifestChecksum"], "manifest-sha256");
+        assert_eq!(direct_artifact["descriptionChecksum"], "description-sha256");
         assert_eq!(
             direct_artifact["sharedComponents"][0]["package"],
-            "runtara:workflow-stdlib"
+            "runtara:api-component"
         );
         assert_eq!(
             direct_artifact["sharedComponents"][0]["wasm"]["sha256"],
-            "stdlib-sha256"
+            "api-sha256"
         );
         assert_eq!(
             direct_artifact["agentComponents"][0]["agentId"],
@@ -2720,21 +2705,19 @@ mod tests {
             entry_abi: "invoke".to_string(),
             workflow_agent_safety:
                 runtara_workflows::direct_wasm::WorkflowAgentSafetyReport::default(),
-            manifest_version: runtara_workflows::direct_wasm::DIRECT_WORKFLOW_MANIFEST_VERSION,
             template_major_version: runtara_workflows::TEMPLATE_MAJOR_VERSION.to_string(),
-            manifest_checksum: "manifest-sha256".to_string(),
-            support_report_checksum: "support-sha256".to_string(),
+            description_checksum: "description-sha256".to_string(),
             workflow_logic_wasm: wasm("workflow-logic.wasm", "logic-sha256"),
             composed_wasm: Some(wasm("workflow.wasm", "composed-sha256")),
             memory_floor_bytes: None,
             shared_components: vec![DirectComponentDependencyMetadata {
                 kind: "shared".to_string(),
                 agent_id: None,
-                package: "runtara:workflow-stdlib".to_string(),
-                package_with_version: "runtara:workflow-stdlib@1.0.0".to_string(),
-                wasm_filename: "runtara_workflow_stdlib.wasm".to_string(),
-                wasm: Some(wasm("runtara_workflow_stdlib.wasm", "stdlib-sha256")),
-                meta_filename: "runtara_workflow_stdlib.meta.json".to_string(),
+                package: "runtara:api-component".to_string(),
+                package_with_version: "runtara:api@1.0.0".to_string(),
+                wasm_filename: "runtara_api_component.wasm".to_string(),
+                wasm: Some(wasm("runtara_api_component.wasm", "api-sha256")),
+                meta_filename: "runtara_api_component.meta.json".to_string(),
                 meta: None,
             }],
             agent_components: vec![DirectComponentDependencyMetadata {

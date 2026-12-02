@@ -11,8 +11,7 @@
 //!    [`crate::engine::approvals`] so tampered/unapproved children never run.
 //! 4. Run full closure validation (through `validation_placed` / `validation_sandbox`).
 //! 5. Enforce tenant agent allowlist entitlements and static connection ownership.
-//! 6. Compile via [`crate::compile_executor::compile_lisp`] (`DirectStdlibMode::Linked`
-//!    whenever the runner links the workflow stdlib) in the existing compile sandbox.
+//! 6. Compile via [`crate::compile_executor::compile_lisp`] in the existing compile sandbox.
 //! 7. Execute inside the workflow runner via [`Runner::test_elsewhere`] under tight
 //!    REPL memory/timeout bounds, with sealed host credentials and in-memory state.
 //!
@@ -159,18 +158,7 @@ pub(crate) fn check_rate_limit(tenant_id: &str) -> Result<(), ReplEvalError> {
     Ok(())
 }
 
-fn stdlib_mode_label(mode: runtara_workflows::direct_wasm::DirectStdlibMode) -> String {
-    match mode {
-        runtara_workflows::direct_wasm::DirectStdlibMode::Linked => "linked".to_owned(),
-        runtara_workflows::direct_wasm::DirectStdlibMode::Fused => "fused".to_owned(),
-    }
-}
-
-fn failed_diagnostics_response(
-    diagnostics: Vec<Diagnostic>,
-    error: String,
-    stdlib_mode: String,
-) -> ReplEvalResponse {
+fn failed_diagnostics_response(diagnostics: Vec<Diagnostic>, error: String) -> ReplEvalResponse {
     ReplEvalResponse {
         success: false,
         value: None,
@@ -182,7 +170,6 @@ fn failed_diagnostics_response(
         error: Some(error),
         compile_ms: 0.0,
         exec_ms: 0.0,
-        stdlib_mode,
     }
 }
 
@@ -206,15 +193,6 @@ pub async fn eval_lisp_repl(
 ) -> Result<ReplEvalResponse, ReplEvalError> {
     check_rate_limit(tenant_id)?;
 
-    let stdlib_mode = match PLACED.get() {
-        Some(p) if p.runner.links_workflow_stdlib() => {
-            runtara_workflows::direct_wasm::DirectStdlibMode::current()
-        }
-        Some(_) => runtara_workflows::direct_wasm::DirectStdlibMode::Fused,
-        None => crate::compile_executor::workflow_stdlib(),
-    };
-    let stdlib_label = stdlib_mode_label(stdlib_mode);
-
     // 1. Wrap REPL snippet / (def ...) / (defn- ...) / inline workflow.
     let session_ctx = ReplSessionContext {
         requires: req.requires.clone(),
@@ -229,7 +207,7 @@ pub async fn eval_lisp_repl(
         Ok(wrapped) => wrapped,
         Err(diag) => {
             let msg = diag.to_string();
-            return Ok(failed_diagnostics_response(vec![diag], msg, stdlib_label));
+            return Ok(failed_diagnostics_response(vec![diag], msg));
         }
     };
 
@@ -246,7 +224,6 @@ pub async fn eval_lisp_repl(
             error: None,
             compile_ms: 0.0,
             exec_ms: 0.0,
-            stdlib_mode: stdlib_label,
         });
     }
 
@@ -255,7 +232,7 @@ pub async fn eval_lisp_repl(
         Ok(wf) => wf,
         Err(diag) => {
             let msg = diag.to_string();
-            return Ok(failed_diagnostics_response(vec![diag], msg, stdlib_label));
+            return Ok(failed_diagnostics_response(vec![diag], msg));
         }
     };
     check_ephemeral_primitives(&parsed_root)?;
@@ -356,7 +333,7 @@ pub async fn eval_lisp_repl(
             .map(|e| format!("[{}] {}", e.code(), e))
             .collect::<Vec<_>>()
             .join("; ");
-        return Ok(failed_diagnostics_response(diags, summary, stdlib_label));
+        return Ok(failed_diagnostics_response(diags, summary));
     }
 
     // 5. Tenant per-agent entitlement allowlist check.
@@ -406,7 +383,7 @@ pub async fn eval_lisp_repl(
         .await
         .map_err(|_| ReplEvalError::ServiceUnavailable("REPL runner is shutting down".into()))?;
 
-    // 8. Compile in the existing sandboxed compiler (DirectStdlibMode::Linked when supported).
+    // 8. Compile in the existing sandboxed compiler.
     let components_dir = crate::config::direct_wasm_components_dir().ok_or_else(|| {
         ReplEvalError::ServiceUnavailable("no components directory is configured".into())
     })?;
@@ -442,7 +419,6 @@ pub async fn eval_lisp_repl(
             .into_iter()
             .collect(),
         source_checksum: None,
-        stdlib: Some(stdlib_mode),
     };
 
     let compile_start = Instant::now();
@@ -556,7 +532,6 @@ pub async fn eval_lisp_repl(
                 error: None,
                 compile_ms,
                 exec_ms,
-                stdlib_mode: stdlib_label,
             })
         }
         TestedElsewhere::Failed { code, message, .. } => {
@@ -576,7 +551,6 @@ pub async fn eval_lisp_repl(
                 error: Some(err_msg),
                 compile_ms,
                 exec_ms,
-                stdlib_mode: stdlib_label,
             })
         }
     }

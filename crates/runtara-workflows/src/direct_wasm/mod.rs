@@ -1,89 +1,38 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Production direct WebAssembly compiler.
+//! The artifact of a compiled workflow.
 //!
-//! Separate from `direct_wasm_poc`: the PoC proves core Wasm can be emitted, while
-//! this module owns the production compiler that turns a workflow DSL graph into a
-//! runnable WASI component *without* `rustc` — emitting the core module byte-by-byte
-//! and composing it with prebuilt shared + per-agent components.
-//!
-//! Pipeline:
-//! `manifest` flattens the DSL graph into a normalized, integer-addressable IR;
-//! `support` gates whether that graph is fully lowerable (else the caller falls
-//! back to the generated compiler); `plan` shapes it into a structured run-plan
-//! tree; `static_data` lays the constants into linear memory; and `compile` emits
-//! the core Wasm and composes it (via `wac`) into the final `workflow.wasm`.
-//! `component` supplies the WIT world + `wac` recipe those depend on, while
-//! `child_workflows` and `error` are supporting concerns.
+//! The Runtara Lisp compiler makes a workflow's core module
+//! ([`crate::lisp_component`]). `compile` encodes it as the workflow's logic
+//! component, composes it (via `wac`) with the prebuilt shared and per-agent
+//! components into the final `workflow.wasm`, and writes the artifact's
+//! metadata. `component` supplies the composition document and the names of
+//! the components; `child_workflows` and `error` are supporting concerns.
 
-#[cfg(feature = "compiler")]
-mod asyncify;
-#[cfg(feature = "compiler")]
 mod child_workflows;
-#[cfg(feature = "compiler")]
 pub mod compile;
-#[cfg(feature = "compiler")]
 pub mod component;
-#[cfg(feature = "compiler")]
 mod error;
-mod graph_order;
-#[cfg(feature = "compiler")]
-pub mod lisp_lower;
-pub mod manifest;
-#[cfg(feature = "compiler")]
-mod plan;
-#[cfg(feature = "compiler")]
-mod static_data;
-pub mod support;
 
-#[cfg(feature = "compiler")]
-pub use compile::{
-    AGENT_IMPORT_ALLOWLIST, AgentImportKind, DIRECT_WORKFLOW_ABI_SECTION,
-    DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION,
-    DIRECT_WORKFLOW_MANIFEST_SECTION, DIRECT_WORKFLOW_SUPPORT_SECTION, DRY_RUN_MOCK_WASM,
-    DirectArtifactFileMetadata, DirectArtifactMetadata, DirectChildWorkflowDependencyMetadata,
-    DirectCompilationInput, DirectCompilationResult, DirectComponentDependencyMetadata,
-    DirectComponentSidecarMetadata, DryRunCompile, bundled_trusted_pin,
-    check_agent_component_imports, compile_direct_lisp_workflow, compile_direct_lisp_workflow_with,
-    compose_direct_workflow, compose_direct_workflow_with_extra_dirs, set_composition_validated,
-    staged_dependency_is_stale, trusted_artifact_pins,
+pub use child_workflows::{
+    DirectLispChildWorkflowInput, default_lisp_variables, resolve_lisp_child_workflows,
 };
-#[cfg(feature = "compiler")]
+pub use compile::{
+    AGENT_IMPORT_ALLOWLIST, AgentImportKind, DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME,
+    DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION, DRY_RUN_MOCK_WASM, DirectArtifactFileMetadata,
+    DirectArtifactMetadata, DirectChildWorkflowDependencyMetadata,
+    DirectComponentDependencyMetadata, DirectComponentSidecarMetadata, DryRunCompile,
+    WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation, bundled_trusted_pin,
+    check_agent_component_imports, set_composition_validated, staged_dependency_is_stale,
+    trusted_artifact_pins,
+};
 pub use compile::{
     ComposedLispComponent, LISP_DESCRIPTION_SECTION, LispComponentInput, compose_lisp_component,
     encode_lisp_logic,
 };
-#[cfg(feature = "compiler")]
 pub use component::{
-    DIRECT_SHARED_COMPONENT_REQUIREMENTS, DIRECT_WORKFLOW_LOGIC_PACKAGE,
-    DirectAgentComponentRequirement, DirectComponentArtifacts, DirectSharedComponentRequirement,
-    DirectStdlibMode, RUNTARA_API_COMPONENT_REQUIREMENT, WORKFLOW_API_ADAPTER_REQUIREMENTS,
-    WorkflowRole, emit_direct_component_artifacts, emit_direct_component_artifacts_configured,
+    DIRECT_SHARED_COMPONENT_REQUIREMENTS, DirectAgentComponentRequirement,
+    DirectSharedComponentRequirement, RUNTARA_API_COMPONENT_REQUIREMENT,
+    WORKFLOW_API_ADAPTER_REQUIREMENTS,
 };
-#[cfg(feature = "compiler")]
 pub use error::DirectCompileError;
-#[cfg(feature = "compiler")]
-pub use lisp_lower::{
-    DirectLispChildWorkflowInput, DirectLispCompilationInput, analyze_lisp_workflow_agent_safety,
-    analyze_lisp_workflow_features, default_lisp_variables, resolve_lisp_child_workflows,
-};
-pub use manifest::{
-    DIRECT_WORKFLOW_MANIFEST_VERSION, DirectChildWorkflowGraphManifest, DirectConditionManifest,
-    DirectEdgeManifest, DirectGraphManifest, DirectManifestChildWorkflowInput, DirectManifestError,
-    DirectNestedGraphManifest, DirectStepManifest, DirectWorkflowManifest,
-};
-pub use support::{
-    DirectWorkflowSupportReport, UnsupportedWorkflowFeature, WorkflowAgentSafetyReport,
-    WorkflowAgentSafetyViolation, analyze_direct_wasm_support,
-    analyze_direct_wasm_support_with_child_workflows, analyze_workflow_agent_safety,
-};
-
-/// Component id of parallel-pool member `n`
-/// — shared naming between the emitter, the world WIT, and the wac script.
-pub(crate) fn split_parallel_pool_member_component_id(base: &str, member: u32) -> String {
-    if member == 0 {
-        base.to_string()
-    } else {
-        format!("{base}-par{member}")
-    }
-}

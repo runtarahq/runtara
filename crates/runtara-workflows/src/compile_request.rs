@@ -28,7 +28,7 @@ use crate::compile::{
     ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult, WorkflowCompilerMode,
 };
 use crate::compile_fs::{MemoryFs, in_memory};
-use crate::direct_wasm::{DirectCompileError, DirectStdlibMode};
+use crate::direct_wasm::DirectCompileError;
 
 /// Where the compiler sees the shared and agent components.
 const COMPONENTS: &str = "/components";
@@ -132,10 +132,6 @@ pub struct CompileRequest {
     /// The extra component directories, in order (a tenant's staged
     /// workflow-agents), each by file name: each file's SHA-256.
     pub extra_components: Vec<BTreeMap<String, String>>,
-    /// How the workflow reaches the stdlib: the mode its runner runs the
-    /// artifact in. A request without one compiles in the compiler's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stdlib: Option<DirectStdlibMode>,
     /// Whether the outcome may name a file that lies in the composed
     /// component as it is by where it lies ([`CompileOutcome::files_in_artifact`]),
     /// rather than carry it again.
@@ -329,7 +325,6 @@ pub fn request_lisp(
             source_checksum: options.source_checksum.clone(),
             components,
             extra_components,
-            stdlib: Some(options.stdlib.unwrap_or_else(DirectStdlibMode::current)),
             agent_catalog_sha256: None,
             files_in_artifact: false,
             dry_run: input.dry_run.clone(),
@@ -344,7 +339,6 @@ pub fn request_lisp_published_agent(
     components_dir: &Path,
     extra_component_dirs: &[PathBuf],
     source_checksum: Option<String>,
-    stdlib: DirectStdlibMode,
 ) -> io::Result<(CompileRequest, BTreeMap<String, PathBuf>)> {
     let mut paths = BTreeMap::new();
     let components = listed(components_dir, &mut paths)?;
@@ -366,7 +360,6 @@ pub fn request_lisp_published_agent(
             source_checksum,
             components,
             extra_components,
-            stdlib: Some(stdlib),
             agent_catalog_sha256: None,
             files_in_artifact: false,
             dry_run: None,
@@ -490,9 +483,7 @@ fn compile_lisp_workflow_as_component_here(
             workflow_id: child.workflow_id.clone(),
             version_requested: child.version_requested.clone(),
             version_resolved: child.version_resolved,
-            // A child has no manifest: its source stands where one does.
-            manifest_checksum: sha256_hex(child.lisp_source.as_bytes()),
-            feature_summary: Default::default(),
+            source_checksum: sha256_hex(child.lisp_source.as_bytes()),
         })
         .collect();
     let build_dir = options.output_dir.join(format!(
@@ -574,8 +565,7 @@ pub fn compile(
     request: CompileRequest,
     fetch: impl Fn(&str) -> io::Result<Vec<u8>> + Send + Sync + 'static,
 ) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
-    let stdlib = request.stdlib.unwrap_or_else(DirectStdlibMode::current);
-    stdlib.scope(|| compile_in_mode(request, fetch, false))
+    compile_in_mode(request, fetch, false)
 }
 
 /// [`compile`] with a `fetch` that answers only bytes whose SHA-256 is the
@@ -585,8 +575,7 @@ pub fn compile_verified(
     request: CompileRequest,
     fetch: impl Fn(&str) -> io::Result<Vec<u8>> + Send + Sync + 'static,
 ) -> Result<(CompileOutcome, Vec<u8>), CompileFailure> {
-    let stdlib = request.stdlib.unwrap_or_else(DirectStdlibMode::current);
-    stdlib.scope(|| compile_in_mode(request, fetch, true))
+    compile_in_mode(request, fetch, true)
 }
 
 /// Takes `request`'s inline agent catalog out, to be served as a file by its
@@ -673,7 +662,6 @@ fn compile_in_mode(
             components_dir: PathBuf::from(COMPONENTS),
             extra_component_dirs: extra_dirs,
             source_checksum: request.source_checksum,
-            stdlib: request.stdlib,
         };
         let result = in_memory(memory.clone(), || {
             compile_lisp_workflow_direct(input, options)
@@ -1113,7 +1101,10 @@ mod digest_tests {
             .parent()
             .unwrap();
         let components_dir = workspace_root.join("target/wasm32-wasip2/release");
-        if !components_dir.join("runtara_workflow_stdlib.wasm").exists() {
+        if !components_dir
+            .join(crate::lisp_component::RUNTIME_MODULE_FILE)
+            .exists()
+        {
             return;
         }
         let out_dir = tempfile::tempdir().unwrap();
@@ -1139,7 +1130,6 @@ mod digest_tests {
             components_dir: components_dir.clone(),
             extra_component_dirs: Vec::new(),
             source_checksum: Some("chk1".to_string()),
-            stdlib: Some(DirectStdlibMode::Fused),
         };
         let (req, by_digest) = request_lisp(&input, &opts).unwrap();
         let (outcome, wasm) = compile(req, move |digest| {
@@ -1152,14 +1142,9 @@ mod digest_tests {
         assert!(!wasm.is_empty());
         assert_eq!(outcome.binary_size, wasm.len());
 
-        let (pub_req, pub_digests) = request_lisp_published_agent(
-            &input,
-            &components_dir,
-            &[],
-            Some("chk1".to_string()),
-            DirectStdlibMode::Fused,
-        )
-        .unwrap();
+        let (pub_req, pub_digests) =
+            request_lisp_published_agent(&input, &components_dir, &[], Some("chk1".to_string()))
+                .unwrap();
         let (pub_outcome, pub_wasm) = compile(pub_req, move |digest| {
             let path = pub_digests
                 .get(digest)
@@ -1212,7 +1197,6 @@ mod digest_tests {
             components_dir: components_dir.clone(),
             extra_component_dirs: Vec::new(),
             source_checksum: None,
-            stdlib: Some(DirectStdlibMode::Fused),
         };
         let (req, by_digest) = request_lisp(&input, &opts).unwrap();
         let wire: CompileRequest =

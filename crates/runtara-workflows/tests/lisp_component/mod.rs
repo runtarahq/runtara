@@ -71,7 +71,6 @@ fn compile_tracking(
         tenant_id: "lisp-component".to_string(),
         version: 1,
         track_events,
-        stdlib: None,
     };
     compile_lisp_workflow(source, &HashMap::new(), options)
 }
@@ -631,7 +630,6 @@ impl Harness {
             tenant_id: "lisp-component".to_string(),
             version: 1,
             track_events,
-            stdlib: None,
         };
         let compiled = compile_lisp_workflow(source, children, options)
             .unwrap_or_else(|error| panic!("{error}\n{source}"));
@@ -639,10 +637,6 @@ impl Harness {
             _temp: temp,
             compiled,
         }
-    }
-
-    fn refused(&self, source: &str) -> String {
-        refused(source, vec![self.agents.path().to_path_buf()])
     }
 
     fn launch(
@@ -2311,7 +2305,6 @@ fn request_options(output: &Path) -> runtara_workflows::DirectWorkflowCompileOpt
         components_dir: shared_components_dir(),
         extra_component_dirs: Vec::new(),
         source_checksum: Some("the-source".into()),
-        stdlib: None,
     }
 }
 
@@ -3134,7 +3127,6 @@ fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refus
         &bundle,
         &[],
         Some("the-source".into()),
-        runtara_workflows::direct_wasm::DirectStdlibMode::current(),
     )
     .expect("a publish request");
     let wire: CompileRequest =
