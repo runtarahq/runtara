@@ -1367,9 +1367,39 @@ mod module {
         } else {
             waits::poll(&key, 0)
         };
-        let wait = read
-            .map(|wait| outcome_json(&wait))
-            .map_err(|refused| error("WAIT_REFUSED", refusal(&refused), "permanent"))?;
+        // A wait the host refuses fails the step with the host's reason in
+        // its code, as the way in use names one: `INSTANCE_WAIT_NOT_FOUND`
+        // for a run that does not exist, `INSTANCE_WAIT_NOT_CHILD` for one
+        // that is not the caller's. Only `unavailable` may be tried again.
+        let wait = read.map(|wait| outcome_json(&wait)).map_err(|refused| {
+            let reason = if !refused.code.is_empty()
+                && refused
+                    .code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+            {
+                refused.code.as_str()
+            } else {
+                "failed"
+            };
+            let transient = reason == "unavailable";
+            let mut error = json!({
+                "code": format!("INSTANCE_WAIT_{}", reason.to_ascii_uppercase().replace('-', "_")),
+                "message": format!(
+                    "WaitForInstances step '{}': {}",
+                    call.step_id("wait"),
+                    refused.message
+                ),
+                "category": if transient { "transient" } else { "permanent" },
+                "severity": "error",
+                "retryable": transient,
+                "attributes": {"wait_error": reason},
+            });
+            if let Some(after) = refused.retry_after_ms {
+                error["retryAfterMs"] = json!(after);
+            }
+            Stop::Error(error)
+        })?;
         if wait["resolution"].is_null() {
             // The host names the wait by an id of its own, which is what
             // wakes the run.

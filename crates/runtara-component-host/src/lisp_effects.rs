@@ -165,6 +165,37 @@ fn error(code: &str, message: impl Into<String>, category: &str) -> EffectAnswer
     }))
 }
 
+/// A wait for other runs that the host refused, as the step's error: the
+/// host's reason in the code, `INSTANCE_WAIT_NOT_FOUND` for a run that does
+/// not exist, `INSTANCE_WAIT_NOT_CHILD` for one that is not the caller's, and
+/// the reason itself in `attributes.wait_error`. Only `unavailable` may be
+/// tried again.
+fn instance_wait_refused(step_id: &str, refused: &runtara_workflow_api::ApiError) -> Value {
+    let code = refused.code.as_str();
+    let reason = if !code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+    {
+        code
+    } else {
+        "failed"
+    };
+    let transient = reason == "unavailable";
+    let mut error = json!({
+        "code": format!("INSTANCE_WAIT_{}", reason.to_ascii_uppercase().replace('-', "_")),
+        "message": format!("WaitForInstances step '{step_id}': {}", refused.message),
+        "category": if transient { "transient" } else { "permanent" },
+        "severity": "error",
+        "retryable": transient,
+        "attributes": {"wait_error": reason},
+    });
+    if let Some(after) = refused.retry_after_ms {
+        error["retryAfterMs"] = json!(after);
+    }
+    error
+}
+
 /// The host could not do what the effect needs: not the workflow's fault,
 /// and not something another attempt is known to fix.
 fn host_failure(what: &str, reason: impl std::fmt::Display) -> EffectAnswer {
@@ -609,7 +640,13 @@ impl RuntaraModuleHost {
         };
         let wait = match read {
             Ok(wait) => wait,
-            Err(refused) => return error("WAIT_REFUSED", refused.to_string(), "permanent"),
+            Err(refused) => {
+                let step_id = call
+                    .step
+                    .as_ref()
+                    .map_or("wait", |step| step.step_id.as_str());
+                return EffectAnswer::Error(instance_wait_refused(step_id, &refused));
+            }
         };
         if wait["resolution"].is_null() {
             // The host names the wait by an id of its own, which is what

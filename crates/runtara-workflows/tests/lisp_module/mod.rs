@@ -340,9 +340,20 @@ impl AgentCalls for Counting {
 pub(super) struct OtherRuns {
     ended: Mutex<Vec<InstanceWaitOutcome>>,
     waits: Mutex<HashMap<String, InstanceWaitRequest>>,
+    /// The runs a wait may not name, and what the host says of a wait that
+    /// names one.
+    refused: Mutex<HashMap<String, InstanceWaitError>>,
 }
 
 impl OtherRuns {
+    /// A wait that names `instance_id` is refused with `error`.
+    pub(super) fn refuse(&self, instance_id: &str, error: InstanceWaitError) {
+        self.refused
+            .lock()
+            .unwrap()
+            .insert(instance_id.to_string(), error);
+    }
+
     pub(super) fn end(&self, instance_id: &str, output: Value) {
         self.ended.lock().unwrap().push(InstanceWaitOutcome {
             instance_id: instance_id.to_string(),
@@ -391,6 +402,11 @@ impl InstanceWaitHost for OtherRuns {
         wait_id: &str,
         request: InstanceWaitRequest,
     ) -> Result<InstanceWaitPoll, InstanceWaitError> {
+        let refused = self.refused.lock().unwrap();
+        if let Some(error) = request.instance_ids.iter().find_map(|id| refused.get(id)) {
+            return Err(error.clone());
+        }
+        drop(refused);
         let poll = self.read(&request);
         self.waits
             .lock()
@@ -1059,6 +1075,31 @@ fn a_wait_for_other_runs_suspends_until_they_have_ended() {
         json!({"resolution": "satisfied", "finished": 2})
     );
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+}
+
+/// A wait the host refuses fails its step with the host's reason in the
+/// code, as the component's runtime module names it.
+#[test]
+fn a_wait_the_host_refuses_fails_with_the_host_s_reason() {
+    use runtara_component_host::instance_wait_host::InstanceWaitErrorCode;
+    let harness = Harness::new();
+    let module = harness.compile(
+        r#"(ns demo.refused (:require [runtara.core :as wf]))
+(def config {:name "refused"})
+(defn run [data]
+  (try (fn [] (wf/wait-for-instances (:runs data) {:id "others"}))
+       (fn [err] {:code (:code err) :category (:category err)
+                  :reason (get-in err [:attributes :wait_error])})))"#,
+    );
+    harness.other_runs.refuse(
+        "outsider",
+        InstanceWaitError::new(InstanceWaitErrorCode::NotChild, "not yours"),
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({"runs": ["outsider"]})))),
+        json!({"code": "INSTANCE_WAIT_NOT_CHILD", "category": "permanent", "reason": "not-child"})
+    );
 }
 
 /// An AI agent's workflow: `AGENT` is the map `wf/ai-agent` is called with.

@@ -1180,6 +1180,67 @@ fn a_wait_for_other_runs_suspends_until_they_have_ended() {
     assert_eq!(*host.released.lock().unwrap(), first.instance_waits);
 }
 
+/// A wait the host refuses fails its step with the host's reason in the
+/// code, `INSTANCE_WAIT_<REASON>`, and the reason itself among the error's
+/// attributes. Only `unavailable` may be tried again, and says when.
+#[test]
+fn a_wait_the_host_refuses_fails_with_the_host_s_reason() {
+    use runtara_component_host::instance_wait_host::{
+        InstanceWaitError, InstanceWaitErrorCode as C,
+    };
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.refused (:require [runtara.core :as wf]))
+(def config {:name "refused"})
+(defn run [data]
+  (try (fn [] (wf/wait-for-instances (:runs data) {:id "others"}))
+       (fn [err] {:code (:code err) :category (:category err) :retryable (:retryable err)
+                  :reason (get-in err [:attributes :wait_error]) :message (:message err)
+                  :after (:retryAfterMs err)})))"#,
+    );
+    for (reason, code) in [
+        (C::Invalid, "INSTANCE_WAIT_INVALID"),
+        (C::Denied, "INSTANCE_WAIT_DENIED"),
+        (C::NotChild, "INSTANCE_WAIT_NOT_CHILD"),
+        (C::NotFound, "INSTANCE_WAIT_NOT_FOUND"),
+        (C::TooLarge, "INSTANCE_WAIT_TOO_LARGE"),
+        (C::ReplayConflict, "INSTANCE_WAIT_REPLAY_CONFLICT"),
+        (C::Closed, "INSTANCE_WAIT_CLOSED"),
+        (C::Unavailable, "INSTANCE_WAIT_UNAVAILABLE"),
+    ] {
+        let target = format!("run-{}", reason.as_str());
+        let refusal = if reason == C::Unavailable {
+            InstanceWaitError::unavailable("not now")
+        } else {
+            InstanceWaitError::new(reason, format!("{target} is refused"))
+        };
+        harness.other_runs.refuse(&target, refusal);
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        let caught = completed(harness.launch(&built, &host, json!({"runs": [target]})));
+        let transient = reason == C::Unavailable;
+        assert_eq!(caught["code"], code, "{caught}");
+        assert_eq!(
+            caught["category"],
+            if transient { "transient" } else { "permanent" },
+            "{caught}"
+        );
+        assert_eq!(caught["retryable"], transient, "{caught}");
+        assert_eq!(caught["reason"], reason.as_str(), "{caught}");
+        let message = caught["message"].as_str().unwrap_or_default();
+        assert!(
+            message.starts_with("WaitForInstances step 'others': "),
+            "{caught}"
+        );
+        if transient {
+            assert_eq!(caught["after"], 1_000, "{caught}");
+            assert!(message.contains("not now"), "{caught}");
+        } else {
+            assert!(caught["after"].is_null(), "{caught}");
+            assert!(message.contains(&target), "{caught}");
+        }
+    }
+}
+
 #[test]
 fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
     let harness = Harness::new();
