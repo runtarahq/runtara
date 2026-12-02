@@ -104,7 +104,7 @@ fn answer(
             eval_ms,
         }),
         Err(ExpressionError::Parse(diagnostic)) => Ok(EvaluateExpressionResponse {
-            diagnostic: Some(diagnostic.clone()),
+            diagnostic: Some((*diagnostic).clone()),
             ..failed(diagnostic.to_string(), Some("parse"))
         }),
         Err(ExpressionError::Invalid(error)) => Ok(failed(error, Some("invalid"))),

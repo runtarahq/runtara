@@ -69,7 +69,7 @@ impl Default for Limits {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExpressionError {
     /// The text is not an expression: the parser's diagnostic.
-    Parse(runtara_lisp::Diagnostic),
+    Parse(Box<runtara_lisp::Diagnostic>),
     /// The expression makes an effect, or did not compile.
     Invalid(String),
     /// The expression ran and failed: its reason.
@@ -94,11 +94,14 @@ impl std::fmt::Display for ExpressionError {
 
 impl std::error::Error for ExpressionError {}
 
+/// An expression's source, the names bound from outside, and whether it is a form's.
+type ModuleKey = (String, Vec<String>, bool);
+
 /// Compiles expressions and runs them.
 pub struct Evaluator {
     engine: Engine,
     runtime: Vec<u8>,
-    modules: Mutex<HashMap<(String, Vec<String>, bool), Module>>,
+    modules: Mutex<HashMap<ModuleKey, Module>>,
 }
 
 /// What a store may grow to, and whether it asked for more.
@@ -295,7 +298,7 @@ fn compile(
     names: &[String],
     form: bool,
 ) -> Result<Vec<u8>, ExpressionError> {
-    let parsed = parse_expr(source).map_err(ExpressionError::Parse)?;
+    let parsed = parse_expr(source).map_err(|d| ExpressionError::Parse(Box::new(d)))?;
     let mut context = if form {
         EvalContext::form(Value::Null)
     } else {
