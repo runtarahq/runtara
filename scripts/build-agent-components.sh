@@ -196,6 +196,16 @@ cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_module.wasm" "$o
 echo "==> runtara-lisp-component"
 cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-component
 cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_component.wasm" "$out_dir/runtara_lisp_component.wasm"
+# With its metadata it is published in the server's component release, which
+# is what a compile under the module lowering reads it from. It is a core
+# module, not a component: nothing composes it, the compiler links it in.
+emit_workflow_component_meta \
+    "runtara-lisp-component" \
+    "runtara:lisp-component" \
+    "lisp-runtime-module" \
+    "run" \
+    "$out_dir/runtara_lisp_component.wasm" \
+    "$out_dir/runtara_lisp_component.meta.json"
 
 # Test fixture for the workflow API entry (runtara-component-host's
 # workflow_api_entry tests). Built here so CI has it before the component
