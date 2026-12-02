@@ -134,6 +134,9 @@ pub struct AcceptInvitationRequest {
 pub struct AcceptedInvitation {
     pub tenant: String,
     pub role: MemberRole,
+    /// The space the invitation said they work in: where they start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
 }
 
 /// Plain JSON error body for `/api/runtime/people*` routes.

@@ -707,6 +707,7 @@ pub async fn accept(
             return Ok(AcceptedInvitation {
                 tenant: tenant.to_owned(),
                 role: member_role(role),
+                space_id,
             });
         }
         return Err(MembersError::conflict(
@@ -747,7 +748,7 @@ pub async fn accept(
         Some(existing) if rank(existing) > rank(invited) => existing,
         _ => invited,
     };
-    let spaces = serde_json::json!(space_id.into_iter().collect::<Vec<_>>());
+    let spaces = serde_json::json!(space_id.iter().collect::<Vec<_>>());
     sqlx::query(
         "INSERT INTO workspace_members (org_id, user_id, email, name, role, space_ids, invited_by) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) \
@@ -794,6 +795,7 @@ pub async fn accept(
     Ok(AcceptedInvitation {
         tenant: tenant.to_owned(),
         role: member_role(role),
+        space_id,
     })
 }
 
