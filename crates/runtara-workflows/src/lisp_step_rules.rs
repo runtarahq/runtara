@@ -330,9 +330,12 @@ impl Rules<'_> {
     fn step(&mut self, step: &StepNode<Expr>, at: Span, scope: &Scope) {
         // L030: what a step is given is a value. A step among it is refused
         // here as it is in any other value: the lowering to a graph computes
-        // a step's inputs without running steps.
+        // a step's inputs without running steps. The lowering to a module
+        // runs such a step as a step of its own, so nothing is refused there.
+        let to_a_graph =
+            crate::lisp_module::LispLowering::current() != crate::lisp_module::LispLowering::Module;
         for value in values_of(step) {
-            if value.node.is_effectful() {
+            if to_a_graph && value.node.is_effectful() {
                 self.found.push(
                     Diagnostic::error(
                         "L030",
@@ -1079,6 +1082,10 @@ mod tests {
 
     #[test]
     fn what_a_step_is_given_is_computed_without_steps() {
+        // The lowering to a module runs such a step; the rule is the graph's.
+        if crate::lisp_module::LispLowering::current() == crate::lisp_module::LispLowering::Module {
+            return;
+        }
         let fetch = r#"(http/http-request {:url "x"})"#;
         let state = r#"{:name "x" :state {:stage {:type :string}}}"#;
         for (config, body) in [
