@@ -38,11 +38,13 @@ scoped README files, examples.
   Under the switch `compile_lisp_workflow` makes a component of the
   workflow's world, which the ordinary executor runs
   (`runtara-workflows`' `lisp_component`, linked with
-  `crates/runtara-lisp-component`, whose world is in `runtara-wit`): so far
-  for a workflow that calls no agent and does not suspend. That runtime
-  module answers the engine's own effects through `runtara:api`; an effect
-  it answers must do what `lisp_effects` does for the bare module, which is
-  how the lowering's other kinds are tested.
+  `crates/runtara-lisp-component`, whose world is in `runtara-wit`), with
+  the agents it calls composed in: so far for a workflow whose calls are
+  made one after another. That runtime module answers the engine's own
+  effects through `runtara:api`, and every agent's call through the
+  agent's `invoke`, which the compiler hands it; an effect it answers must
+  do what `lisp_effects` does for the bare module, which is how calls that
+  overlap are still tested.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.

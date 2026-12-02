@@ -10,8 +10,8 @@ work yet.
 |---|---|---|
 | What the compiler makes | A manifest that the stdlib interprets, in a component composed with the stdlib and the agents | A core module that calls one imported function for each effect |
 | Where the language lives | `runtarahq/runtara-compiler` | `runtarahq/runtara-compiler` |
-| Where an agent runs | Inside the workflow's artifact | In a store of its own, called by the host |
-| What records a step | Guest code, through `runtara:api` | The module's plug, through two imports |
+| Where an agent runs | Inside the workflow's artifact | As a component: inside the workflow's artifact. As a bare module: in a store of its own, called by the host |
+| What records a step | Guest code, through `runtara:api` | The module's plug: through `runtara:api` as a component, through two imports as a bare module |
 
 Figures for both are in `lisp-compiler-baseline.md`.
 
@@ -30,8 +30,8 @@ See "As a component".
 | Forms | `runtara_workflows::lisp_forms` | What a call means when it is more than one call of an effect: retries, a child workflow run in place, a wait's handlers, the AI agent |
 | Module host | `runtara_component_host::lisp_module` | Instantiates the bare module and satisfies its imports |
 | Effects | `runtara_component_host::lisp_effects` | Answers each effect of the bare module with the services every run is served |
-| Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
-| Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact |
+| Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects and every agent's call answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
+| Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact with the agents it calls |
 
 ## Trying it
 
@@ -118,39 +118,69 @@ component gives it: the model's agent reads its provider from there.
 
 The route a real run takes: the compiled module becomes a component of the
 world every workflow's logic has, so the executor, the runner and the
-sandbox run it as they run any workflow, and an agent will be composed into
-it by `wac` as today. It is built in stages. **Stage 1 is done: a workflow
-that calls no agent and does not suspend.**
+sandbox run it as they run any workflow, with its agents composed into it by
+`wac` as today. It is built in stages. **Stages 1 to 3 are done: a workflow
+whose calls are made one after another.** Calls that overlap are refused.
 
 ### How the artifact is made
 
 1. The workflow is compiled against `runtara_lisp_component.wasm`, with the
-   same effect declarations and forms as the bare module. That runtime
-   module exports a function for each effect it answers, named as the
-   effect's import (`runtara_effect.runtara.core/log`), and the compiler has
-   the workflow call it in place of an import.
-2. The compiler keeps three of the runtime module's exports in the linked
+   same forms as the bare module and declarations that differ in how an
+   agent is reached (`lisp_declarations::component_effect_declarations`).
+   That runtime module exports a function for each effect it answers, named
+   as the effect's import (`runtara_effect.runtara.core/log`), and the
+   compiler has the workflow call it in place of an import.
+2. An agent's call is answered by one function of the runtime module,
+   `runtara_effect.agent`, whatever the agent. The runtime module is built
+   once and imports no agent. Each agent effect is declared with the
+   function its call is handed: the agent's own `invoke`
+   (`runtara:agent-<id>/capabilities@1.0.0`, lowered synchronously). The
+   compiler imports it into the workflow's module, holds it in the function
+   table, and gives the call its place there; the runtime module calls it
+   through a function pointer and reads the result it wrote. Which agent
+   and capability a call is, the function reads from the call's site.
+3. The compiler keeps three of the runtime module's exports in the linked
    module: the entry `runtara:agent-workflow-agent/capabilities@1.0.0#invoke`,
    its post-return, and `cabi_realloc`. The entry calls the workflow's `run`.
-3. The linked module is encoded as a component of the world
-   `runtara:lisp-logic/logic` (`crates/runtara-wit/wit-p3/lisp`): it imports
-   `runtara:api`'s `run`, `time`, `checkpoints`, `events` and `state` and
-   `wasi:random`, and exports the workflow's entry. Every import is lowered
-   synchronously and the entry is lifted synchronously: nothing in such a
-   workflow waits for anything but the answer of the call it is making.
-4. It is composed as any workflow is: the `runtara:api` component in front,
-   the run shim behind. The artifact exports `wasi:cli/run`. No stdlib is
-   composed or linked, and no agent.
-5. `artifact-metadata.json` is written beside it, as for any workflow: the
-   agents called (none), the memory floor, the shared components. There is
-   no manifest and no support report; the compiler's description
+4. The linked module is encoded as a component. Its world is that of the
+   runtime module, `runtara:lisp-logic/logic` (`crates/runtara-wit/wit-p3/lisp`:
+   `runtara:api`'s `run`, `time`, `signals`, `checkpoints`, `events`,
+   `inputs`, `waits`, `state` and `connections`, and `wasi:random`, with
+   the workflow's entry exported), and one import more for each agent the
+   module imports: a world made for the workflow when it is compiled.
+5. It is composed as any workflow is: each agent's component wired to the
+   import of it, the `runtara:api` component in front, the run shim behind.
+   The artifact exports `wasi:cli/run`. No stdlib is composed or linked.
+6. `artifact-metadata.json` is written beside it, as for any workflow: the
+   agents composed (`agentComponents`, each with its id and the digests of
+   its component and its metadata), the versions of trusted agents pinned,
+   where the run may suspend, the memory floor, the shared components.
+   There is no manifest and no support report; the compiler's description
    (`description.json`, and a custom section of the logic) stands where the
    manifest does.
 
-### What a component does (stage 1)
+### Nothing is unwound
+
+Every import is lowered synchronously, an agent's `invoke` included, and the
+entry is lifted synchronously. While a call is answered the workflow's code
+is blocked where it stands, in wasmtime's own stack for it: an agent that
+takes its time, and one that itself reaches the host, answer as they would
+anywhere. So the code needs no pass that unwinds and resumes it (the way in
+use has one, `direct_wasm/asyncify.rs`, because its calls overlap), and the
+entry is plain Rust.
+
+A run that suspends does not keep its stack either. The effect that cannot
+answer in this launch says so, the workflow's `run` ends with what would
+wake it, and the entry reports the outcome `suspended` with those wakes. The
+next launch runs the workflow from the top over the same checkpoints, and
+the plug answers every step that was recorded.
+
+### What a component does
 
 Each has a test in `crates/runtara-workflows/tests/lisp_component/mod.rs`,
 run through `WorkflowExecutor::prepare_path` and `execute_prepared_invoke`.
+An effect does what `runtara_component_host::lisp_effects` does for the bare
+module, with the run's services reached through `runtara:api`.
 
 | Kind | How |
 |---|---|
@@ -161,6 +191,16 @@ run through `WorkflowExecutor::prepare_path` and `execute_prepared_invoke`.
 | The run's state | `runtara:api/state`, written once |
 | Checkpoints | `runtara:api/checkpoints`: a relaunch over the same checkpoints replays what was recorded |
 | Step events | `step_debug_start` and `step_debug_end`, when the run is debugged |
+| An agent call | The agent's component, composed into the artifact. Its result is recorded, so a relaunch does not call it again. Its error is the step's, with `agentId`, `capabilityId` and `stepId`, and `try` catches it |
+| `:connection` | The agent is given the connection's id, and under `_connection` what `runtara:api/connections` says of it, with no parameter of it. A connection the run does not have fails the call with `CONNECTION_NOT_RESOLVED` |
+| `:timeout-ms` | A call that took longer fails with `STEP_TIMEOUT`, which another attempt may fix. The call is not cut short: see below |
+| Retries | The same form as the bare module's: `:max-retries`, `:retry-delay-ms`, and the delay between attempts is a delay like any other |
+| A delay | Waited out inside the launch when under a second (`runtara:api/time`'s `sleep`), else the run suspends until it is due. When it is due is kept with the run |
+| A wait for a signal | A managed input (`runtara:api/inputs`); the run suspends on it. `:on-wait` and `:on-timeout` are the same form |
+| A wait for other runs | `runtara:api/waits`; the run suspends until they have ended. The executor reports the wait beside the run's other wakes |
+| A pause | The lifecycle command `checkpoints.put` reports is acknowledged (`runtara:api/signals`), and the run suspends at its next call until it is resumed |
+| A child workflow | The form: the child's body in place, with calls of its own |
+| The AI agent | The form: a loop of calls of `ai-tools` and of its tools, each recorded |
 
 The run's input is read as the way in use reads it: an object with `data`
 is `{data, variables}`, and anything else is the data itself.
@@ -173,22 +213,33 @@ lowering cannot yet`:
 
 | Kind | The message goes on |
 |---|---|
-| An agent call, and with it retries and the AI agent | ``call an agent (`<agent>/<capability>`)`` |
-| A delay, a wait for a signal, a wait for other runs | ``use `runtara.core/<effect>`, which suspends the run`` |
 | Futures, a mapping form with `:parallelism` | ``run calls that overlap (a future, or a mapping form with `:parallelism`)`` |
+| A capability whose metadata says it suspends | ``call an agent that suspends (`<agent>/<capability>`)`` |
 
-All of them work as a bare module.
+Calls that overlap work as a bare module. An agent that suspends works in
+neither: one that does so without saying it does fails its step with
+`AGENT_SUSPENSION_NOT_SUPPORTED`.
 
 ### What a component does not do yet
 
+- **A call is not cut short at its time limit.** The workflow's code is
+  blocked until the agent answers, so a call past its `:timeout-ms`, or past
+  the deadline it is under, fails only once the agent has answered, and what
+  the agent did is done. The bare module's host drops the call at its limit.
+  The time is read only for a call that names a limit or is under a
+  deadline; any other has no limit of its own.
+- **A pause or a cancel is seen only where the run writes a checkpoint**,
+  not while a call is being answered or a short delay waited out. The way in
+  use looks every second while it waits.
+- **An agent that traps ends the run.** It shares the run's store. The bare
+  module's host calls an agent in a store of its own and gives the workflow
+  an error.
+- **A workflow published as an agent is not composed.** An agent is one of
+  the bundle's.
 - **A workflow's declared variables are not compiled in.** `(:variables ctx)`
   reads what the run's input has. The environment adds the declared
   defaults to a run's stored input from the image's metadata, so a real run
   has them; a host that passes an input without them does not.
-- **A pause is not seen.** A lifecycle signal waiting at a checkpoint is
-  ignored: acting on one is a suspension, which is stage 3.
-- **A child workflow run in place** compiles where the child is itself one
-  of the kinds above, and has no test as a component.
 - **A service of the run's that fails** (a checkpoint, an event, the clock)
   stops the workflow's effects and ends the run with `HOST_ERROR`; the
   outcome that was being recorded is not kept.
@@ -203,12 +254,13 @@ All of them work as a bare module.
 ### The stages
 
 1. Done: no agent call.
-2. One agent call: the agent composed in, its `invoke` lowered
-   asynchronously, the workflow's code unwound and resumed around the wait
-   by Runtara's own asyncify pass (`direct_wasm/asyncify.rs`).
-3. Suspension: a delay, the waits, a pause, as the outcome a component
-   reports.
-4. Calls that overlap.
+2. Done: agent calls, one after another.
+3. Done: suspension. A delay, the waits, a pause, as the outcome a
+   component reports.
+4. Calls that overlap. A call lowered synchronously blocks the whole
+   workflow, so this needs an agent's `invoke` lowered asynchronously and a
+   wait on several calls at once, behind the `start`, `wait` and `take` the
+   compiler already emits. The same wait can cut a call short at its limit.
 5. The switch reaches the compile service and the sandbox.
 
 ## What does not work yet
@@ -246,7 +298,8 @@ All of them work as a bare module.
 - **A child workflow** is only run in place. Its inputs are not checked
   against its `:inputs`, its errors are not wrapped as a child's, its
   version is not chosen, and it shares the parent's state.
-- **An agent that suspends** is refused.
+- **An agent that suspends** fails its step, and as a component is refused
+  when it is compiled if its metadata says it suspends.
 - **Runtara's header settings are not read**: `:durable`, the state schema,
   the rate-limit budget, the label settings and the time limits.
 - **Every run is durable**, and writes two checkpoints a step.
