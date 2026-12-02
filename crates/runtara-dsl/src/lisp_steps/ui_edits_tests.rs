@@ -4197,3 +4197,32 @@ mod notes {
         assert!(out.contains("ag (map-indexed (fn [i item]"), "{out}");
     }
 }
+
+/// A `fail` that is no binding's value has an id of its own, `fail:N`, so
+/// the canvas can say which one an edit is for.
+#[test]
+fn a_fail_that_stands_alone_is_a_node_an_edit_can_name() {
+    let source = r#"(ns t.bare-fail (:require [runtara.core :as wf]))
+(def config {:name "Bare fail"})
+(defn run [data]
+  (if (:bad data)
+    (fail {:category :permanent :code "BAD" :message "no"})
+    (wf/log :info "fine")))"#;
+    let wf = parse_workflow(source).unwrap();
+    let graph = project_flow_graph(&wf, None);
+    assert!(
+        graph.nodes.iter().any(|node| node.id == "fail:1"),
+        "{:?}",
+        graph.nodes.iter().map(|n| &n.id).collect::<Vec<_>>()
+    );
+    let edit: UiEdit = serde_json::from_value(json!({
+        "op": "updateStepConfig",
+        "nodeId": "fail:1",
+        "errorCode": "WORSE"
+    }))
+    .unwrap();
+    let edited = apply_ui_edit(source, edit).unwrap();
+    assert!(edited.contains(r#":code "WORSE""#), "{edited}");
+    assert!(!edited.contains(r#":code "BAD""#), "{edited}");
+    parse_workflow(&edited).unwrap();
+}
