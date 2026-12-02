@@ -6,15 +6,21 @@
 // The compiler composes the `runtara:api` component in front of it and the
 // run shim behind it, as it does for any workflow.
 //
-// A stage of the route in `docs/lisp-module.md`: no agent is imported yet.
+// No agent is imported here: the runtime module is built once and knows none.
+// The compiler adds each agent a workflow calls to the world it encodes that
+// workflow's module against (`runtara_workflows::direct_wasm::compose_lisp_component`).
 package runtara:lisp-logic@1.0.0;
 
 world logic {
     import runtara:api/run@1.0.0;
     import runtara:api/time@1.0.0;
+    import runtara:api/signals@1.0.0;
     import runtara:api/checkpoints@1.0.0;
     import runtara:api/events@1.0.0;
+    import runtara:api/inputs@1.0.0;
+    import runtara:api/waits@1.0.0;
     import runtara:api/state@1.0.0;
+    import runtara:api/connections@1.0.0;
     import wasi:random/random@0.2.3;
     export runtara:agent-workflow-agent/capabilities@1.0.0;
 }
