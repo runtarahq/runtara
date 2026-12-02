@@ -54,6 +54,22 @@ pub(crate) fn compile_lisp_published_agent_in_process(
     source_checksum: Option<String>,
     stdlib: DirectStdlibMode,
 ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
+    // Under the module lowering what is published is the artifact a run of
+    // the workflow has: a caller runs it as a child run.
+    if runtara_workflows::lisp_module::LispLowering::current()
+        == runtara_workflows::lisp_module::LispLowering::Module
+    {
+        return runtara_workflows::compile_request::compile_lisp_published_agent_as_component(
+            input,
+            DirectWorkflowCompileOptions {
+                output_dir: output_dir.to_path_buf(),
+                components_dir: components_dir.to_path_buf(),
+                extra_component_dirs: extra_component_dirs.to_vec(),
+                source_checksum,
+                stdlib: Some(stdlib),
+            },
+        );
+    }
     let root_wf = runtara_lisp::parse_workflow(&input.lisp_source).map_err(|d| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

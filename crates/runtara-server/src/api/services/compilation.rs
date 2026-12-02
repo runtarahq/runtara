@@ -1696,6 +1696,12 @@ impl CompilationService {
         }
         let stdlib = self.direct_compilation.stdlib;
 
+        // Under the module lowering a published workflow is always run as a
+        // child run of its caller, whether or not it may suspend: nothing of
+        // it is composed into a caller.
+        let child_run = runtara_workflows::lisp_module::LispLowering::current()
+            == runtara_workflows::lisp_module::LispLowering::Module;
+
         let (safety, info, result) = if let Some(src) = lisp_source {
             let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src).map_err(|d| {
                 ServiceError::CompilationError(format!("Failed to parse Lisp workflow: {d}"))
@@ -1747,7 +1753,9 @@ impl CompilationService {
                 &std::collections::HashMap::new(),
                 agent_catalog.as_deref(),
             );
-            if let Some(violation) = safety.violations.first() {
+            // What keeps a workflow from being composed into its caller
+            // keeps none from being run as a child run of it.
+            if let Some(violation) = safety.violations.first().filter(|_| !child_run) {
                 return Err(ServiceError::WorkflowAuthoringError(format!(
                     "workflow cannot be published as an agent at {} ({}/{}): {}; run it as a top-level workflow or remove that path",
                     violation.path, violation.step_type, violation.feature, violation.reason,
@@ -1836,12 +1844,13 @@ impl CompilationService {
 
         // A caller runs a workflow-agent that may park as a child run of its
         // own: it needs the version it runs, and that version's root image.
-        let parks = safety.may_suspend_or_sleep;
-        if result
-            .artifact_metadata
-            .workflow_agent_safety
-            .may_suspend_or_sleep
-            != parks
+        let parks = child_run || safety.may_suspend_or_sleep;
+        if !child_run
+            && result
+                .artifact_metadata
+                .workflow_agent_safety
+                .may_suspend_or_sleep
+                != parks
         {
             return Err(ServiceError::CompilationError(
                 "Agent publish failed: the compiled agent does not match whether its workflow parks"
@@ -1861,7 +1870,7 @@ impl CompilationService {
                 .await
                 .map_err(|error| {
                     ServiceError::CompilationError(format!(
-                        "the agent parks, so it runs as a child run of its own, \
+                        "the agent runs as a child run of its own, \
                          and compiling its run failed: {error}"
                     ))
                 })?;

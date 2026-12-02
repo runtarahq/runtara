@@ -205,9 +205,15 @@ pub fn retried_records(
                 ..Default::default()
             }),
             // An agent's call: where one that suspended keeps when its
-            // time is up.
+            // time is up, and where a call of a workflow published as an
+            // agent keeps which child run it started, with the wait it
+            // registered on that child. With the record gone, the call
+            // starts another child.
             agent if !agent.starts_with("runtara.core/") => records.push(RetriedRecords {
                 checkpoint_prefix: format!("lisp/deadline/{site}"),
+                wait_key: Some(format!(
+                    r#"{prefix}["agent","",[],[{RECORD_PASS}],[[],{step_id}]]"#
+                )),
                 ..Default::default()
             }),
             _ => {}

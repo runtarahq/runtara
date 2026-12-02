@@ -2753,39 +2753,97 @@ const NAP: &str = r#"(ns workflow.nap (:require [runtara.core :as wf]))
   (do (wf/delay (:ms data) {:id "sleep"})
       {:slept (:ms data)}))"#;
 
+/// What a server stages for a workflow it publishes as an agent, written to
+/// `staging`: the artifact the publish compile made, and the metadata that
+/// says which workflow a call of the agent runs.
+fn stage_published(
+    staging: &Path,
+    slug: &str,
+    workflow_id: &str,
+    version: u32,
+    published: &runtara_workflows::compile_request::PublishedAgent,
+    inputs: Value,
+) -> runtara_dsl::agent_meta::AgentInfo {
+    use runtara_dsl::agent_meta::{WorkflowRunTarget, with_workflow_run, workflow_agent_info};
+    let snake = slug.replace('-', "_");
+    fs::copy(
+        &published.wasm_path,
+        staging.join(format!("runtara_agent_{snake}.wasm")),
+    )
+    .expect("the published artifact is staged");
+    let inputs = serde_json::from_value(inputs).expect("an input schema");
+    let info = with_workflow_run(
+        workflow_agent_info(slug, slug, "", &inputs, &Default::default()),
+        WorkflowRunTarget {
+            workflow_id: workflow_id.to_string(),
+            version,
+            parks: true,
+        },
+    );
+    fs::write(
+        staging.join(format!("runtara_agent_{snake}.meta.json")),
+        serde_json::to_vec(&info).expect("metadata serializes"),
+    )
+    .expect("the metadata is staged");
+    info
+}
+
+/// What publishing a workflow as an agent compiles, in this process.
+fn publish_compile(
+    slug: &str,
+    workflow_id: &str,
+    version: u32,
+    source: &str,
+    catalog: runtara_dsl::agent_meta::AgentCatalog,
+    options: runtara_workflows::DirectWorkflowCompileOptions,
+) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
+    use runtara_workflows::compile_request::{
+        LispCompilationInput, compile_lisp_published_agent_as_component,
+    };
+    LispLowering::Module.scope(|| {
+        compile_lisp_published_agent_as_component(
+            LispCompilationInput {
+                tenant_id: "lisp-component".into(),
+                workflow_id: workflow_id.into(),
+                version,
+                lisp_source: source.into(),
+                track_events: false,
+                child_workflows: Vec::new(),
+                agent_catalog: Some(Arc::new(catalog)),
+                agent_slug: Some(slug.into()),
+                dry_run: None,
+            },
+            options,
+        )
+    })
+}
+
 impl Harness {
     /// Publish `source` as the agent `slug`, which runs version `version` of
-    /// the workflow `workflow_id`: what a server stages for a published
-    /// workflow is put among the agents, the workflow's own artifact and the
-    /// metadata that says which workflow a call of it runs.
+    /// the workflow `workflow_id`: compiled as a server compiles a workflow
+    /// it publishes, and staged among the agents.
     fn publish(&self, slug: &str, workflow_id: &str, version: u32, source: &str) {
-        use runtara_dsl::agent_meta::{WorkflowRunTarget, with_workflow_run, workflow_agent_info};
-        let built = self.build(source);
-        let snake = slug.replace('-', "_");
-        fs::copy(
-            &built.compiled.binary_path,
-            self.agents
-                .path()
-                .join(format!("runtara_agent_{snake}.wasm")),
+        let temp = tempfile::tempdir().expect("tempdir");
+        let catalog =
+            runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&shared_components_dir())
+                .expect("the staged agents' metadata reads");
+        let published = publish_compile(
+            slug,
+            workflow_id,
+            version,
+            source,
+            catalog,
+            request_options(temp.path()),
         )
-        .expect("the published artifact is staged");
-        let inputs = serde_json::from_value(json!({"ms": {"type": "integer", "required": true}}))
-            .expect("an input schema");
-        let info = with_workflow_run(
-            workflow_agent_info(slug, slug, "", &inputs, &Default::default()),
-            WorkflowRunTarget {
-                workflow_id: workflow_id.to_string(),
-                version,
-                parks: true,
-            },
+        .unwrap_or_else(|error| panic!("{error}\n{source}"));
+        stage_published(
+            self.agents.path(),
+            slug,
+            workflow_id,
+            version,
+            &published,
+            json!({"ms": {"type": "integer", "required": true}}),
         );
-        fs::write(
-            self.agents
-                .path()
-                .join(format!("runtara_agent_{snake}.meta.json")),
-            serde_json::to_vec(&info).expect("metadata serializes"),
-        )
-        .expect("the metadata is staged");
     }
 }
 
@@ -3038,4 +3096,181 @@ fn a_child_run_there_is_no_room_for_is_started_when_there_is() {
         json!({"slept": 5})
     );
     assert_eq!(harness.children.started().len(), 1);
+}
+
+/// What is published is the artifact a run of the workflow has, and it says
+/// which versions of the trusted built-ins the workflow was published
+/// against. A caller is not composed with it, and pins those versions all the
+/// same; when the bundle has another version of one, the caller's compile is
+/// refused until the workflow is published again. A compiler elsewhere makes
+/// the same artifact.
+#[test]
+fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refused() {
+    use runtara_dsl::agent_meta::AgentCatalog;
+    use runtara_workflows::compile_request::{
+        CompileRequest, LispCompilationInput, apply_published_agent, compile,
+        compile_lisp_workflow_direct, request_lisp_published_agent,
+    };
+    use runtara_workflows::direct_wasm::{
+        DirectCompileError, bundled_trusted_pin, trusted_artifact_pins,
+    };
+    const SIGNER: &str = r#"(ns workflow.signer (:require [s3-storage :as s3]))
+(def config {:name "signer"})
+(defn run [data]
+  (let [sign (s3/storage-generate-presigned-url
+               {:bucket "uploads" :key "report.csv" :operation "download"}
+               {:connection "files" :max-retries 0})]
+    {:url (:url sign)}))"#;
+    const CALLER: &str = r#"(ns demo.caller (:require [signer :as signer]))
+(def config {:name "caller"})
+(defn run [data]
+  (let [call (signer/run {} {:max-retries 0})]
+    {:url (:url call)}))"#;
+    let bundle = shared_components_dir();
+    let catalog = || AgentCatalog::from_meta_dir(&bundle).expect("the bundle's metadata reads");
+    let pin = bundled_trusted_pin(&bundle, "s3-storage").expect("the bundle has s3-storage");
+
+    // Published: a workflow component like any run's, pinned to the trusted
+    // built-in it calls.
+    let publish_dir = tempfile::tempdir().expect("tempdir");
+    let published = publish_compile(
+        "signer",
+        "wf-signer",
+        2,
+        SIGNER,
+        catalog(),
+        request_options(publish_dir.path()),
+    )
+    .expect("the workflow is compiled to be published");
+    let artifact = fs::read(&published.wasm_path).expect("the published artifact");
+    assert!(runtara_component_host::lifecycle::require_workflow_entry(&artifact).is_ok());
+    assert_eq!(
+        trusted_artifact_pins(&artifact).expect("its pins"),
+        [pin.clone()].into()
+    );
+    // It is not one of the artifacts a server restages for their waits.
+    let marker = b"[cancellable]";
+    assert!(!artifact.windows(marker.len()).any(|w| w == marker));
+
+    // A compiler elsewhere, sent the publish request, makes the same.
+    let (request, by_digest) = LispLowering::Module
+        .scope(|| {
+            request_lisp_published_agent(
+                &LispCompilationInput {
+                    tenant_id: "lisp-component".into(),
+                    workflow_id: "wf-signer".into(),
+                    version: 2,
+                    lisp_source: SIGNER.into(),
+                    track_events: false,
+                    child_workflows: Vec::new(),
+                    agent_catalog: Some(Arc::new(catalog())),
+                    agent_slug: Some("signer".into()),
+                    dry_run: None,
+                },
+                &bundle,
+                &[],
+                Some("the-source".into()),
+                runtara_workflows::direct_wasm::DirectStdlibMode::current(),
+            )
+        })
+        .expect("a publish request");
+    assert_eq!(request.lisp_lowering, Some(LispLowering::Module));
+    let wire: CompileRequest =
+        serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+    let (outcome, wasm) = compile(wire, move |digest| {
+        fs::read(by_digest.get(digest).expect("a file the request named"))
+    })
+    .unwrap_or_else(|failure| panic!("{}", failure.message));
+    let elsewhere = tempfile::tempdir().expect("tempdir");
+    let applied = apply_published_agent(outcome, &wasm, "wf-signer", 2, elsewhere.path())
+        .expect("the publish build is written");
+    assert_eq!(
+        fs::read(&applied.wasm_path).expect("the artifact"),
+        artifact
+    );
+
+    // Staged where a server stages it, with the metadata that names the run.
+    let staging = tempfile::tempdir().expect("tempdir");
+    let info = stage_published(
+        staging.path(),
+        "signer",
+        "wf-signer",
+        2,
+        &published,
+        json!({}),
+    );
+    let caller = |components: &Path| {
+        let mut agents = catalog().agents().to_vec();
+        agents.push(info.clone());
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut options = request_options(temp.path());
+        options.components_dir = components.to_path_buf();
+        options.extra_component_dirs = vec![staging.path().to_path_buf()];
+        let compiled = LispLowering::Module.scope(|| {
+            compile_lisp_workflow_direct(
+                LispCompilationInput {
+                    tenant_id: "lisp-component".into(),
+                    workflow_id: "caller".into(),
+                    version: 1,
+                    lisp_source: CALLER.into(),
+                    track_events: true,
+                    child_workflows: Vec::new(),
+                    agent_catalog: Some(Arc::new(AgentCatalog::from_agents(agents))),
+                    agent_slug: None,
+                    dry_run: None,
+                },
+                options,
+            )
+        });
+        compiled.map(|compiled| (metadata_of(&compiled), compiled.trusted_pins))
+    };
+
+    // The caller composes nothing of the published workflow, and pins what
+    // it was published against.
+    let (metadata, pins) = caller(&bundle).expect("the caller compiles");
+    assert_eq!(metadata["agentComponents"], json!([]), "{metadata}");
+    assert_eq!(pins, [pin.clone()]);
+
+    // A bundle with another version of the built-in: the published workflow
+    // is stale, and the caller says which workflow to publish again.
+    let upgraded = tempfile::tempdir().expect("tempdir");
+    for entry in fs::read_dir(&bundle).expect("the bundle") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().expect("a name").to_owned();
+        if name == "runtara_agent_s3_storage.meta.json" {
+            let mut meta: Value =
+                serde_json::from_slice(&fs::read(&path).expect("metadata")).expect("JSON");
+            meta["description"] = json!("another version");
+            fs::write(upgraded.path().join(&name), meta.to_string()).expect("written");
+        } else if path.is_file() {
+            std::os::unix::fs::symlink(&path, upgraded.path().join(&name)).expect("linked");
+        }
+    }
+    assert_ne!(
+        bundled_trusted_pin(upgraded.path(), "s3-storage").expect("a pin"),
+        pin
+    );
+    let error = caller(upgraded.path()).expect_err("the published workflow is stale");
+    match error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<DirectCompileError>())
+    {
+        Some(DirectCompileError::StaleTrustedDependency {
+            dependency,
+            agent,
+            pins,
+            ..
+        }) => {
+            assert_eq!(dependency, "signer");
+            assert_eq!(agent, "s3-storage");
+            assert_eq!(pins, &[pin]);
+        }
+        other => panic!("{other:?}: {error}"),
+    }
+    assert!(
+        error
+            .to_string()
+            .contains("published workflow-agent `signer`"),
+        "{error}"
+    );
 }

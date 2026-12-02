@@ -588,6 +588,13 @@ mod tests {
             target("lisp/wait/5").wait_key.as_deref(),
             Some(r#"runtara:v2:["wait-instances","",[],[{path}],[[],"others"]]"#)
         );
+        // A call of a workflow published as an agent keeps which child it
+        // started where an agent's call keeps its deadline, and waits for
+        // the child under the call's own key.
+        assert_eq!(
+            target("lisp/deadline/3").wait_key.as_deref(),
+            Some(r#"runtara:v2:["agent","",[],[{path}],[[],"first/page"]]"#)
+        );
         let mut cleared = runtara_core::persistence::RetryRecordsCleared::default();
         cleared.note(&retry.record_targets, "e/1/0/2");
         cleared.note(&retry.record_targets, "lisp/wait/2/0/2");

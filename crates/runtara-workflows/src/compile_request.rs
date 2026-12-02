@@ -387,8 +387,7 @@ pub fn request_lisp_published_agent(
             agent_catalog_sha256: None,
             files_in_artifact: false,
             dry_run: None,
-            // A workflow published as an agent is compiled the way in use.
-            lisp_lowering: None,
+            lisp_lowering: requested_lowering(),
         },
         paths,
     ))
@@ -659,6 +658,35 @@ fn compile_lisp_workflow_as_component_here(
     })
 }
 
+/// Compiles a workflow to publish as an agent under the module lowering
+/// ([`LispLowering::Module`]).
+///
+/// A workflow compiled that way calls a published workflow as a child run,
+/// so no component of the published workflow is composed into a caller, and
+/// none is made here that could be. What is published is the artifact a run
+/// of the workflow has: a caller's compile reads from it which versions of
+/// the trusted built-ins the published workflow was published against. It is
+/// compiled without step events, as a workflow published as an agent is.
+pub fn compile_lisp_published_agent_as_component(
+    mut input: LispCompilationInput,
+    options: DirectWorkflowCompileOptions,
+) -> io::Result<PublishedAgent> {
+    input.track_events = false;
+    input.dry_run = None;
+    let compiled = compile_lisp_workflow_as_component(input, options)?;
+    let metadata = crate::compile_fs::read(
+        compiled
+            .build_dir
+            .join(crate::direct_wasm::DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME),
+    )?;
+    Ok(PublishedAgent {
+        wasm_path: compiled.binary_path,
+        wasm_size: compiled.binary_size,
+        artifact_metadata: serde_json::from_slice(&metadata)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
+    })
+}
+
 /// Compiles `request` with no filesystem: each component is fetched by its
 /// SHA-256 through `fetch` the first time the compile reads it, and checked
 /// against it. Answers what the compile made and the composed component, or
@@ -747,7 +775,12 @@ fn compile_in_mode(
             Ok(bytes)
         }),
     );
-    if request.role == CompileRole::PublishedAgent {
+    // Under the module lowering a workflow published as an agent is its own
+    // run's artifact ([`compile_lisp_published_agent_as_component`]), which
+    // the compile below makes.
+    if request.role == CompileRole::PublishedAgent
+        && LispLowering::current() != LispLowering::Module
+    {
         return compile_published_agent(request, extra_dirs, memory, by_reference);
     }
     if let Some(lisp_source) = request.lisp_source {
