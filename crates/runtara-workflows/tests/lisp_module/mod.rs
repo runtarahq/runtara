@@ -65,7 +65,37 @@ struct Asked {
     capability: String,
     input: Value,
     connection: Option<String>,
+    /// What the host's connection service said of the connection.
+    described: Option<Value>,
     timeout: Duration,
+}
+
+/// The host's connection service, as a test has it: every connection is of
+/// the integration its id names, and one named `absent` does not exist.
+struct Connections;
+
+#[async_trait::async_trait]
+impl runtara_component_host::ConnectionResolverHost for Connections {
+    async fn describe(&self, _tenant: &str, connection_id: String) -> Result<Vec<u8>, String> {
+        if connection_id == "absent" {
+            return Err("there is no such connection".to_string());
+        }
+        Ok(json!({
+            "connectionId": connection_id,
+            "integrationId": format!("kind-of-{connection_id}"),
+        })
+        .to_string()
+        .into_bytes())
+    }
+
+    async fn resolve_resource(
+        &self,
+        _tenant: &str,
+        _connection_id: String,
+        _request: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        Err("a test's connections have no resources".to_string())
+    }
 }
 
 /// Stand-ins for the agents an AI agent calls that need a service outside
@@ -213,6 +243,7 @@ impl Scripted {
             capability: call.capability.to_string(),
             input: input.clone(),
             connection: call.connection.clone(),
+            described: call.described.clone(),
             timeout: call.timeout,
         });
         Some(answer)
@@ -371,6 +402,9 @@ impl Harness {
                 ),
             ))
             .expect("the run state host is set once");
+        executor
+            .set_connection_resolver(Arc::new(Connections))
+            .expect("the connection service is set once");
         let other_runs = Arc::new(OtherRuns::default());
         executor
             .set_instance_wait_host(other_runs.clone())
@@ -1006,7 +1040,13 @@ fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
     );
     let turns = model.asked("chat-turn");
     assert_eq!(turns.len(), 1);
+    // The model's agent is given the connection, and which integration it
+    // is of: that is how it knows which provider to ask.
     assert_eq!(turns[0].connection.as_deref(), Some("conn-llm"));
+    assert_eq!(
+        turns[0].described,
+        Some(json!({"connectionId": "conn-llm", "integrationId": "kind-of-conn-llm"}))
+    );
     let asked = &turns[0].input;
     assert_eq!(asked["system_prompt"], "Be brief.");
     assert_eq!(asked["user_prompt"], "say hello");
@@ -1021,6 +1061,18 @@ fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
     // model, which has nothing more to say, is not asked.
     assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
     assert_eq!(harness.model_turns(), 1);
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+
+    // A connection the host does not have fails the turn before the model's
+    // agent is called.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let absent = input(json!({"prompt": "say hello", "llm": "absent"}));
+    match harness.launch(&module, host, absent) {
+        InvokeExit::Failed(error) => {
+            assert_eq!(error.code, "CONNECTION_NOT_RESOLVED", "{error:?}");
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
 }
 
@@ -1047,6 +1099,7 @@ fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
         ModelSays::Answer(json!("11 and 20")),
     ]);
     let host = Arc::new(CheckpointingRuntimeHost::new());
+    host.debug_mode.store(true, Ordering::SeqCst);
     let asked_with = input(json!({"prompt": "compute", "x": 10}));
 
     // A pause is waiting when the first turn is recorded: the run stops with
@@ -1102,8 +1155,35 @@ fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
     );
 
     // Launched again, nothing is asked or called.
-    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(
+        completed(harness.launch(&module, host.clone(), asked_with)),
+        output
+    );
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 4);
+
+    // The steps that ended, in order: each turn, each tool call under the
+    // turn that asked for it, and the agent.
+    let ended: Vec<Value> = host
+        .custom_events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(kind, _)| kind == "step_debug_end")
+        .map(|(_, payload)| {
+            let step: Value = serde_json::from_slice(payload).unwrap();
+            json!([step["step_id"], step["step_type"], step["loop_indices"]])
+        })
+        .collect();
+    assert_eq!(
+        json!(ended),
+        json!([
+            ["helper.turn", "Agent", [0]],
+            ["helper.tool.compute", "Agent", [0, 0]],
+            ["helper.tool.compute", "Agent", [0, 1]],
+            ["helper.turn", "Agent", [1]],
+            ["helper", "AiAgent", []],
+        ])
+    );
 }
 
 #[test]
@@ -1181,4 +1261,415 @@ fn the_ai_agent_s_answer_is_held_to_its_output_schema() {
         output
     );
     assert_eq!(harness.model_turns(), 1);
+}
+
+#[test]
+fn a_child_workflow_is_a_tool_of_the_ai_agent() {
+    let harness = Harness::new();
+    let child = r#"(ns workflow.pricing (:require [testkit :as tk]))
+(def config {:name "pricing"
+             :description "Price a quantity"
+             :inputs {:n {:type :integer :required true :description "How many"}
+                      :rate {:type :integer :required true}}})
+(defn run [data]
+  (let [echo (tk/return-input {:value (:n data)})]
+    {:total (* (:n data) (:rate data)) :echo echo}))"#;
+    let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
+    let module = harness.compile_with(
+        &ai_workflow(
+            r#"{:connection "conn-llm" :system "Price things." :user "how much for 4?"
+                :tools {:price {:tool-type :embed-workflow :child-workflow-id "pricing"
+                                :fixed-inputs {:rate (:rate data)}}}}"#,
+        ),
+        &children,
+    );
+    let model = &harness.agents.scripted;
+    model.script(vec![
+        ModelSays::Tools(vec![("price", json!({"n": 4, "rate": 1000}))]),
+        ModelSays::Answer(json!("12")),
+    ]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"rate": 3}));
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(output["response"], "12");
+    assert_eq!(output["iterations"], 2);
+
+    let turns = model.asked("chat-turn");
+    // The model is asked for the child's inputs, less the one that is fixed,
+    // and told what the child says of itself.
+    let offered = &turns[0].input["tools"][0];
+    assert_eq!(offered["name"], "price");
+    assert_eq!(offered["description"], "Price a quantity");
+    assert_eq!(
+        offered["parameters"]["properties"],
+        json!({"n": {"type": "integer", "description": "How many"}})
+    );
+    assert_eq!(offered["parameters"]["required"], json!(["n"]));
+    // The child ran in place, with the fixed input over the model's, and its
+    // result is the tool's answer.
+    let answered = &turns[1].input["pending_tool_results"][0]["content"];
+    assert_eq!(answered["total"], 12, "{answered}");
+    // Two turns, and the child's one call.
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 3);
+
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 3);
+}
+
+const REMEMBERING: &str = r#"{:connection "conn-llm" :model "model-a" :system "Remember." :user (:prompt data)
+            :memory {:agent-id "object-model" :connection "conn-db"
+                     :conversation-id (:session data)
+                     :compaction COMPACTION}}"#;
+
+fn remembered() -> Vec<Value> {
+    vec![said("user", "my name is Ada"), said("assistant", "noted")]
+}
+
+#[test]
+fn the_ai_agent_starts_from_the_conversation_its_memory_kept_and_saves_what_was_said() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        &REMEMBERING.replace("COMPACTION", "{:max-messages 3 :strategy :sliding-window}"),
+    ));
+    let model = &harness.agents.scripted;
+    model
+        .conversations
+        .lock()
+        .unwrap()
+        .insert("s-1".to_string(), remembered());
+    model.script(vec![ModelSays::Answer(json!("Ada"))]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"prompt": "what is my name?", "session": "s-1"}));
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(output["response"], "Ada");
+
+    // The conversation is loaded by its id, over the memory's connection,
+    // and is what the model's first turn starts from.
+    let loads = model.asked("load-memory");
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0].input["conversation_id"], "s-1");
+    assert_eq!(loads[0].connection.as_deref(), Some("conn-db"));
+    assert_eq!(
+        model.asked("chat-turn")[0].input["chat_history"],
+        json!(remembered())
+    );
+    // What is saved is the conversation with this turn's two messages, less
+    // the oldest over the limit of three.
+    let saves = model.asked("save-memory");
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].connection.as_deref(), Some("conn-db"));
+    assert_eq!(
+        saves[0].input,
+        json!({
+            "conversation_id": "s-1",
+            "messages": [
+                said("assistant", "noted"),
+                said("user", "what is my name?"),
+                said("assistant", "\"Ada\""),
+            ],
+        })
+    );
+    assert!(model.asked("summarize-memory").is_empty());
+
+    // A relaunch neither asks the model nor loads or saves again.
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(model.asked.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn a_conversation_over_its_limit_is_summarized_by_a_model_before_it_is_saved() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        &REMEMBERING.replace("COMPACTION", "{:max-messages 3 :strategy :summarize}"),
+    ));
+    let model = &harness.agents.scripted;
+    model
+        .conversations
+        .lock()
+        .unwrap()
+        .insert("s-1".to_string(), remembered());
+    model.script(vec![ModelSays::Answer(json!("Ada"))]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"prompt": "what is my name?", "session": "s-1"}));
+
+    // A pause is waiting when the summary is recorded: the third call the
+    // run records, after the load and the turn.
+    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    assert!(matches!(
+        harness.launch(&module, host.clone(), asked_with.clone()),
+        InvokeExit::Suspended(_)
+    ));
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(output["response"], "Ada");
+
+    // The summary is asked of the model's agent, with the model, the limit
+    // and the conversation, over the model's connection.
+    let summaries = model.asked("summarize-memory");
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].connection.as_deref(), Some("conn-llm"));
+    assert_eq!(summaries[0].input["model"], "model-a");
+    assert_eq!(summaries[0].input["max_messages"], 3);
+    assert_eq!(
+        summaries[0].input["state"]["chat_history"]
+            .as_array()
+            .map(Vec::len),
+        Some(4)
+    );
+    // What it gave is what is saved: the summary, and the newest three.
+    let saved = &model.asked("save-memory")[0].input["messages"];
+    assert_eq!(saved.as_array().map(Vec::len), Some(4), "{saved}");
+    assert_eq!(
+        saved[0],
+        said("user", "[Previous conversation summary]: short")
+    );
+
+    // Nothing is asked twice, across the pause or after the run has ended:
+    // one load, one turn, one summary, one save.
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(model.asked.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn an_mcp_server_is_two_tools_of_the_ai_agent() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:connection "conn-llm" :system "Use the CRM." :user "how many orders?"
+            :mcp {:crm {:connection (:crm data)}}}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![
+        ModelSays::Tools(vec![("crm_search", json!({"query": "orders", "limit": 3}))]),
+        ModelSays::Tools(vec![(
+            "crm_invoke",
+            json!({"tool_name": "list_orders", "args": {"open": true}}),
+        )]),
+        ModelSays::Answer(json!("2")),
+    ]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"crm": "conn-mcp"}));
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(output["response"], "2");
+    assert_eq!(output["iterations"], 3);
+
+    let turns = model.asked("chat-turn");
+    // The model is offered a tool that finds the server's tools and one that
+    // calls a tool it found, and is told how to use them.
+    let offered: Vec<&str> = turns[0].input["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(offered, ["crm_search", "crm_invoke"]);
+    let told = turns[0].input["system_prompt_suffix"].as_str().unwrap();
+    assert!(told.contains("`crm`"), "{told}");
+    // Each is the MCP agent's capability, over the server's connection, with
+    // what the model gave.
+    let searches = model.asked("mcp-tool-search");
+    assert_eq!(searches.len(), 1);
+    assert_eq!(searches[0].connection.as_deref(), Some("conn-mcp"));
+    assert_eq!(searches[0].input, json!({"query": "orders", "limit": 3}));
+    let invokes = model.asked("mcp-tool-invoke");
+    assert_eq!(invokes.len(), 1);
+    assert_eq!(invokes[0].connection.as_deref(), Some("conn-mcp"));
+    assert_eq!(
+        invokes[0].input,
+        json!({"tool_name": "list_orders", "args": {"open": true}})
+    );
+    assert_eq!(
+        turns[2].input["pending_tool_results"][0]["content"],
+        json!({"result": {"orders": 2}})
+    );
+
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(model.asked.lock().unwrap().len(), 5);
+}
+
+#[test]
+fn a_wait_for_a_signal_is_a_tool_of_the_ai_agent_and_its_turn_is_not_asked_again() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:id "clerk" :connection "conn-llm" :system "Ask before refunds." :user "refund order 7"
+            :tools {:ask-human {:tool-type :wait-for-signal
+                                :description "Ask a person to approve"
+                                :response-schema {:approved {:type :boolean :required true}}
+                                :action {:key "refund_approval" :correlation {:order (:order data)}}}}}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![
+        ModelSays::Tools(vec![("ask-human", json!({}))]),
+        ModelSays::Answer(json!("refunded")),
+    ]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"order": 7}));
+    let signal = match harness.launch(&module, host.clone(), asked_with.clone()) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [runtara_component_host::lifecycle::WorkflowWake::OnSignal(wait)] => {
+                // A tool's wait has no time limit unless it is given one.
+                assert_eq!(wait.deadline_ms, None);
+                wait.checkpoint_id.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not wait: {other:?}"),
+    };
+    assert!(signal.contains("clerk.tool.ask-human"), "{signal}");
+    let offered = &model.asked("chat-turn")[0].input["tools"][0];
+    assert_eq!(offered["name"], "ask-human");
+    assert_eq!(offered["description"], "Ask a person to approve");
+
+    // Launched again with no answer, it waits on the same request, and the
+    // turn that asked for the tool is not asked of the model again.
+    assert!(matches!(
+        harness.launch(&module, host.clone(), asked_with.clone()),
+        InvokeExit::Suspended(_)
+    ));
+    assert_eq!(harness.model_turns(), 1);
+
+    host.accept_response(&signal, br#"{"approved":true}"#);
+    let output = completed(harness.launch(&module, host, asked_with));
+    assert_eq!(output["response"], "refunded");
+    let turns = model.asked("chat-turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[1].input["pending_tool_results"],
+        json!([{
+            "tool_call_id": "call-1-0",
+            "content": {"status": "received", "human_response": {"approved": true}},
+        }])
+    );
+}
+
+#[test]
+fn a_turn_a_tool_and_the_whole_agent_have_time_limits() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:connection "conn-llm" :system "Use the tools." :user "go"
+            :turn-timeout-ms 60000 :timeout-ms 600000
+            :tools {:find {:tool-type :agent :agent-id "mcp" :capability-id "mcp-tool-search"
+                           :connection "conn-mcp" :timeout-ms 7000}
+                    :wait {:tool-type :wait-for-signal}}}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![
+        ModelSays::Tools(vec![("find", json!({"query": "x"})), ("wait", json!({}))]),
+        ModelSays::Answer(json!("never said")),
+    ]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match harness.launch(&module, host.clone(), input(json!({}))) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [runtara_component_host::lifecycle::WorkflowWake::OnSignal(wait)] => {
+                wait.checkpoint_id.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not wait: {other:?}"),
+    };
+    // The model's agent is told the turn's limit, and the host waits a
+    // little longer than that for it.
+    let turns = model.asked("chat-turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].input["timeout_ms"], 60_000);
+    assert_eq!(turns[0].timeout, Duration::from_millis(65_000));
+    // A tool's call has the tool's own limit.
+    let found = model.asked("mcp-tool-search");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].timeout, Duration::from_millis(7_000));
+    assert_eq!(found[0].connection.as_deref(), Some("conn-mcp"));
+
+    // Answered after the agent's own limit has passed, the next turn fails
+    // as late without the model being asked, and so does the agent.
+    *host.clock_offset_ms.lock().unwrap() = 600_001;
+    host.accept_response(&signal, b"{}");
+    match harness.launch(&module, host, input(json!({}))) {
+        InvokeExit::Failed(error) => assert_eq!(error.code, "STEP_TIMEOUT", "{error:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(harness.model_turns(), 1);
+}
+
+#[test]
+fn a_turn_that_fails_is_asked_again_only_when_the_agent_has_retries() {
+    let harness = Harness::new();
+    let model = &harness.agents.scripted;
+    let agent = r#"{:connection "conn-llm" :system "Be brief." :user "hi" OPTIONS}"#;
+
+    // With none, the first failure is the agent's.
+    let module = harness.compile(&ai_workflow(&agent.replace("OPTIONS", "")));
+    model.script(vec![ModelSays::Answer(json!("hello"))]);
+    *harness.agents.failing.lock().unwrap() = (1, true);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    match harness.launch(&module, host, input(json!({}))) {
+        InvokeExit::Failed(error) => {
+            assert_eq!(error.code, "FLAKY");
+            let details: Value = serde_json::from_str(error.details.as_deref().unwrap()).unwrap();
+            assert_eq!(details["stepId"], "reply.turn");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(harness.agents.calls.swap(0, Ordering::SeqCst), 1);
+
+    // With two, a turn that fails twice is asked a third time.
+    let module = harness.compile(&ai_workflow(
+        &agent.replace("OPTIONS", ":max-retries 2 :retry-delay-ms 5"),
+    ));
+    *harness.agents.failing.lock().unwrap() = (2, true);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&module, host, input(json!({}))));
+    assert_eq!(output["response"], "hello");
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(harness.model_turns(), 1);
+}
+
+#[test]
+fn what_the_ai_agent_cannot_do_is_refused_when_it_is_compiled() {
+    let harness = Harness::new();
+    let refused = |agent: &str| harness.refused(&ai_workflow(agent));
+    let base = r#":connection "c" :system "s" :user "u""#;
+    for (agent, why) in [
+        (format!("{{{base} :durable false}}"), "`:durable false`"),
+        (format!("{{{base} :breakpoint true}}"), "`:breakpoint true`"),
+        (format!("{{{base} :stream true}}"), "`:stream`"),
+        (r#"{:system "s"}"#.to_string(), "`:user`"),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :agent :agent-id \"testkit\" :capability-id \"nothing\"}}}}}}"
+            ),
+            "the tool `t` is `testkit/nothing`, which no agent has",
+        ),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :embed-workflow :child-workflow-id \"absent\"}}}}}}"
+            ),
+            "the workflow `absent`, whose source was not given",
+        ),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :embed-workflow :child-workflow-id \"a] [b\"}}}}}}"
+            ),
+            "which is not a workflow's id",
+        ),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :embed-workflow :child-workflow-id \"absent\" :timeout-ms 5}}}}}}"
+            ),
+            "`:timeout-ms`, which a child workflow run in place does not have yet",
+        ),
+        (
+            format!(
+                "{{{base} :mcp {{:crm {{:connection \"m\"}}}} :tools {{:crm_search {{:tool-type :wait-for-signal}}}}}}"
+            ),
+            "two tools named `crm_search`",
+        ),
+        (
+            format!("{{{base} :memory {{:agent-id \"testkit\" :conversation-id \"s\"}}}}"),
+            "the memory is `testkit/load-memory`, which no agent has",
+        ),
+    ] {
+        let refusal = refused(&agent);
+        assert!(
+            refusal.contains("runtara.core/ai-agent") && refusal.contains(why),
+            "{agent}\n{refusal}"
+        );
+    }
 }

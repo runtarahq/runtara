@@ -112,8 +112,8 @@ pub mod lisp_check;
 /// The effects Runtara declares to the Runtara Lisp language.
 pub mod lisp_declarations;
 
-/// Runtara's forms for the Runtara Lisp compiler: retries, and the rest as
-/// each kind is adopted.
+/// Runtara's forms for the Runtara Lisp compiler: retries, a wait's handlers,
+/// a child workflow run in place, the AI agent.
 #[cfg(all(
     feature = "compiler",
     not(all(target_family = "wasm", not(target_os = "wasi")))

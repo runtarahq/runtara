@@ -16,8 +16,8 @@
 //!   agent in the catalog, as `<agent>/<capability>`, and what the engine
 //!   does itself, under `runtara.core`;
 //! - **its forms** (`lisp_forms`): what a call means here when it is more
-//!   than one call of an effect. Retries so far; a wait with a handler, a
-//!   child workflow and the AI agent are added as each kind is adopted.
+//!   than one call of an effect: retries, a wait with a handler, a child
+//!   workflow run in place, the AI agent.
 //!
 //! Which way a workflow is compiled is chosen by [`LispLowering`]. Not yet
 //! stable: the compiler's interface is not frozen.

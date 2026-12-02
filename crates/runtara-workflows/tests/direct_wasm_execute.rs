@@ -517,6 +517,8 @@ struct CheckpointingRuntimeHost {
     /// A lifecycle signal that becomes visible on the next explicit poll. Retry
     /// parks use this after a due wake, before issuing their next attempt.
     pending_signal: std::sync::atomic::AtomicBool,
+    /// Whether the run reports its steps. A test that reads them sets it.
+    debug_mode: std::sync::atomic::AtomicBool,
 }
 
 impl CheckpointingRuntimeHost {
@@ -534,6 +536,7 @@ impl CheckpointingRuntimeHost {
             pinned_clock_ms: Mutex::new(None),
             next_input_response: Mutex::new(None),
             pending_signal: std::sync::atomic::AtomicBool::new(false),
+            debug_mode: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -617,7 +620,7 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
         Ok(())
     }
     fn debug_mode_enabled(&self) -> Result<bool, String> {
-        Ok(false)
+        Ok(self.debug_mode.load(std::sync::atomic::Ordering::SeqCst))
     }
     async fn breakpoint_pause(&self) -> Result<(), String> {
         Ok(())

@@ -180,6 +180,15 @@ impl StepExpr for Written {
     }
 }
 
+/// Whether `name` can be written into the loop's source as the name it is:
+/// an agent's id, a capability's, a workflow's.
+fn plain(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
 /// A map with the keys given, in the order given.
 fn entries(of: Vec<(String, GExpr)>) -> GExpr {
     GExpr::Entries {
@@ -385,6 +394,7 @@ impl RuntaraForms<'_> {
         let capability = |agent: &str, capability: &str, what: &str| {
             let namespace = agent_named(agent)
                 .filter(|namespace| self.effects.get(namespace, capability).is_some())
+                .filter(|namespace| plain(namespace) && plain(capability))
                 .ok_or_else(|| {
                     refused(format!(
                         "{what} is `{}/{capability}`, which no agent has",
@@ -480,6 +490,12 @@ impl RuntaraForms<'_> {
                         return Err(refused(format!(
                             "gives the tool `{name}`, a child workflow, `:{option}`, which a \
                              child workflow run in place does not have yet"
+                        )));
+                    }
+                    if !plain(child_workflow_id) {
+                        return Err(refused(format!(
+                            "gives the tool `{name}` the workflow `{child_workflow_id}`, which \
+                             is not a workflow's id"
                         )));
                     }
                     let source = self.children.get(child_workflow_id).ok_or_else(|| {
@@ -668,9 +684,9 @@ impl RuntaraForms<'_> {
                     .push(("memory_connection".to_string(), expr_of(connection)));
                 memory_options.push(("connection", "(:memory_connection data)".to_string()));
             }
-            let _ = write!(
+            let _ = writeln!(
                 before,
-                "loaded ({alias}/{MEMORY_LOAD} {{:conversation_id (:conversation data)}} {})\n",
+                "loaded ({alias}/{MEMORY_LOAD} {{:conversation_id (:conversation data)}} {})",
                 options("memory_load", &memory_options)
             );
             history = "(or (:messages loaded) [])".to_string();
@@ -692,9 +708,9 @@ impl RuntaraForms<'_> {
                     "(let [said (:chat_history final)] (if (> (count said) {max}) (drop (- (count said) {max}) said) said))"
                 ),
             };
-            let _ = write!(
+            let _ = writeln!(
                 after,
-                "kept {kept}\n_ ({alias}/{MEMORY_SAVE} {{:conversation_id (:conversation data) :messages kept}} {})\n",
+                "kept {kept}\n_ ({alias}/{MEMORY_SAVE} {{:conversation_id (:conversation data) :messages kept}} {})",
                 options("memory_save", &memory_options)
             );
         }
@@ -755,6 +771,21 @@ impl RuntaraForms<'_> {
             kind: "AiAgent".to_string(),
             name: agent.name.clone().or_else(|| call.step.name.clone()),
         };
+        // The loop and the mapping form are how the agent works, not steps
+        // of the workflow: only their calls are. What a child workflow
+        // brought has the tool's id before its own, and is left as it is.
+        body.walk_mut(&mut |expr| {
+            if let GExpr::Group {
+                step: Some(step),
+                handler: None,
+                body: inner,
+            } = expr
+                && matches!(step.kind.as_str(), "Loop" | "Each")
+                && !step.id.contains('/')
+            {
+                *expr = std::mem::replace(inner.as_mut(), lit(Value::Null));
+            }
+        });
         // The loop's steps are the agent's: `<agent>.turn`, `<agent>.tool.<name>`.
         // What a child workflow brought keeps its own id after the tool's.
         let prefix = step.id.clone();
