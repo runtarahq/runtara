@@ -226,6 +226,7 @@ module, with the run's services reached through `runtara:api`.
 | A child workflow | The form: the child's body in place, with calls of its own |
 | The AI agent | The form: a loop of calls of `ai-tools` and of its tools, each recorded |
 | An agent that suspends | A capability whose metadata says it suspends is called inside an operation of the run's (`runtara:api/operations`), as the way in use calls one. See "An agent that suspends" |
+| The control agent | Its calls are made inside an operation of the run's, as the way in use makes them. See "An agent that suspends" |
 | A workflow published as an agent | The published workflow run as a child run of this one (`runtara:api/tasks`), which the run suspends on a wait for (`runtara:api/waits`). See "A workflow published as an agent" |
 | A dry run | The same module with the mock agent composed in place of every agent not kept real, its calls answered by mocks under the compiler's step ids. See "A dry run" |
 | Futures, a mapping form with `:parallelism` | Compiled code: the agent calls of the bodies are started ahead of their turn and waited on together, so they overlap, as many at once as there are bodies or as `:parallelism` says. The result is what running them in order gives. A body that suspends does not stop the others: the run suspends once every body has ended or is waiting, with what wakes each |
@@ -315,9 +316,19 @@ it with `AGENT_INVALID_SUSPENSION`.
 
 Tested (`an_agent_that_suspends_is_given_back_what_it_kept_when_the_run_is_launched_again`)
 with a capability of the test agent made for it, `testkit/park`: none of
-the bundle's agents suspends. Not done: an operation around a call that
-does not suspend (the control agent's calls, `operation_scoped`), which no
-declaration asks for here.
+the bundle's agents suspends.
+
+**The control agent's calls** do not suspend and are made inside an
+operation all the same (`runtara_dsl::agent_meta::is_operation_scoped`): the
+host names what such a call does to another run by the operation, so a
+relaunch that makes the call again does it once. The module carries which
+effects those are (`operationScoped`), the operation is entered under the
+same key and left when the call has ended, and the agent is given its id
+under `_operation`. A mutation made outside one was refused by the host
+(`requires-operation`), so no control call that starts, cancels or signals a
+run worked before. Tested with `control/start`
+(`a_control_call_is_made_inside_an_operation_of_the_run_s`); the agent's
+other calls go the same way and were not run.
 
 ### A workflow published as an agent
 
@@ -493,8 +504,6 @@ with `AGENT_UNEXPECTED_SUSPEND`.
   an error.
 - **A workflow published as an agent is not composed.** It runs as a child
   run: see "A workflow published as an agent" for what that changes.
-- **An operation around a call that does not suspend** (the control agent's
-  calls, `operation_scoped`) is not entered: no declaration asks for it.
 - **A workflow's declared variables are not compiled in.** `(:variables ctx)`
   reads what the run's input has. The environment adds the declared
   defaults to a run's stored input from the image's metadata, so a real run

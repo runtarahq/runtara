@@ -3582,3 +3582,46 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
         "{refused}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The control agent
+// ---------------------------------------------------------------------------
+
+/// A call of the control agent is made inside an operation of the run's,
+/// which is what names the run it starts: launched again, the run starts no
+/// second one.
+#[test]
+fn a_control_call_is_made_inside_an_operation_of_the_run_s() {
+    let harness = Harness::new();
+    for extension in ["wasm", "meta.json"] {
+        let file = format!("runtara_agent_control.{extension}");
+        fs::copy(
+            shared_components_dir().join(&file),
+            harness.agents.path().join(&file),
+        )
+        .unwrap_or_else(|error| panic!("{file}: {error}"));
+    }
+    let built = harness.build(
+        r#"(ns demo.starts (:require [runtara.core :as wf] [control :as control] [http :as http]))
+(def config {:name "starts"})
+(defn run [data]
+  (let [start (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running" :inputs {:data {:n 1} :variables {}}}
+                             {:id "begin" :max-retries 0})
+        after (http/http-request {:url "https://service.test/after"})]
+    {:started (:instanceId start)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"started": "child-1"})
+    );
+    let started = harness.children.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].workflow_id, "wf-other");
+    // What the call gave is recorded: a relaunch starts nothing.
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"started": "child-1"})
+    );
+    assert_eq!(harness.children.started().len(), 1);
+}

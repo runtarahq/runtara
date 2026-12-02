@@ -81,12 +81,14 @@ impl ComponentSettings {
     /// The text a module carries: the settings that are on, the effects of
     /// the workflow whose agent may suspend (`suspending`, each
     /// `<agent>/<capability>`), which the runtime module calls inside an
-    /// operation, and those that are a workflow published as an agent
-    /// (`childRuns`, each with the child run it starts). `None` where there
-    /// is nothing to say.
+    /// operation, those that do not suspend and are called inside one all the
+    /// same (`operationScoped`: the control agent's), and those that are a
+    /// workflow published as an agent (`childRuns`, each with the child run
+    /// it starts). `None` where there is nothing to say.
     fn carried(
         self,
         suspending: &[String],
+        operation_scoped: &[String],
         child_runs: &BTreeMap<String, String>,
     ) -> Option<String> {
         let mut carried = serde_json::Map::new();
@@ -95,6 +97,9 @@ impl ComponentSettings {
         }
         if !suspending.is_empty() {
             carried.insert("suspending".into(), suspending.into());
+        }
+        if !operation_scoped.is_empty() {
+            carried.insert("operationScoped".into(), operation_scoped.into());
         }
         if !child_runs.is_empty() {
             carried.insert("childRuns".into(), serde_json::json!(child_runs));
@@ -182,6 +187,7 @@ pub fn compile_lisp_component_module(
     // module, which knows no agent, is told which they are. It is told too
     // which are a workflow published as an agent, and what each starts.
     let mut suspending = Vec::new();
+    let mut operation_scoped = Vec::new();
     let mut child_runs = BTreeMap::new();
     let mut workflow_agents = Vec::new();
     body.walk(&mut |expression| {
@@ -204,10 +210,16 @@ pub fn compile_lisp_component_module(
             .is_some_and(|declared| declared.may_suspend)
         {
             suspending.push(call.effect.to_string());
+        } else if catalog.is_operation_scoped(agent, capability) {
+            // The control agent's calls act on other runs under the name of
+            // the operation each is made in.
+            operation_scoped.push(call.effect.to_string());
         }
     });
     suspending.sort();
     suspending.dedup();
+    operation_scoped.sort();
+    operation_scoped.dedup();
     workflow_agents.sort();
     workflow_agents.dedup();
 
@@ -219,7 +231,9 @@ pub fn compile_lisp_component_module(
         &declarations,
         runtime_module,
         &kept,
-        settings.carried(&suspending, &child_runs).as_deref(),
+        settings
+            .carried(&suspending, &operation_scoped, &child_runs)
+            .as_deref(),
     )
     .map_err(|e| e.to_string())?;
 

@@ -57,6 +57,12 @@ pub const CARRIED_TRACK_EVENTS: &str = "trackEvents";
 /// the run's, which keeps what the agent asks to be given back.
 pub const CARRIED_SUSPENDING: &str = "suspending";
 
+/// The key under which that object lists the effects that do not suspend
+/// and are called inside an operation of the run's all the same
+/// (`<agent>/<capability>`): the control agent's, which act on other runs
+/// under the operation's name.
+pub const CARRIED_OPERATION_SCOPED: &str = "operationScoped";
+
 /// The key under which that object maps each effect that is a workflow
 /// published as an agent (`<agent>/<capability>`) to what a call of it
 /// starts as a child run: `workflow:<workflow id>@<version>`.
@@ -211,6 +217,8 @@ mod module {
         track_events: bool,
         /// The effects whose agent may suspend.
         suspending: Vec<String>,
+        /// The effects called inside an operation though they do not suspend.
+        operation_scoped: Vec<String>,
         /// The effects that start a child run, each with what it starts.
         child_runs: Vec<(String, String)>,
     }
@@ -222,14 +230,18 @@ mod module {
                 let carried = tables::carried()
                     .and_then(|carried| serde_json::from_str::<Value>(&carried).ok())
                     .unwrap_or(Value::Null);
-                Settings {
-                    track_events: carried[crate::CARRIED_TRACK_EVENTS] == true,
-                    suspending: carried[crate::CARRIED_SUSPENDING]
+                let effects = |key: &str| -> Vec<String> {
+                    carried[key]
                         .as_array()
                         .into_iter()
                         .flatten()
                         .filter_map(|effect| effect.as_str().map(str::to_string))
-                        .collect(),
+                        .collect()
+                };
+                Settings {
+                    track_events: carried[crate::CARRIED_TRACK_EVENTS] == true,
+                    suspending: effects(crate::CARRIED_SUSPENDING),
+                    operation_scoped: effects(crate::CARRIED_OPERATION_SCOPED),
                     child_runs: carried[crate::CARRIED_CHILD_RUNS]
                         .as_object()
                         .into_iter()
@@ -1274,8 +1286,11 @@ mod module {
         /// long it was given.
         limit: Option<(u64, u64)>,
         /// The operation the call was entered in, for an agent that may
-        /// suspend, and the call's place.
+        /// suspend or one whose calls are made inside an operation, and the
+        /// call's place.
         operation: Option<String>,
+        /// Whether the agent's metadata says it may suspend.
+        suspends: bool,
         place: (u32, Vec<u32>),
         /// What `invoke` was given and where it writes its result: kept
         /// until the call has returned.
@@ -1355,6 +1370,18 @@ mod module {
                 Ended::Failed(info) => {
                     leave(operation, true)?;
                     Err(Stop::Error(agent_error(info, agent, capability)))
+                }
+                // In an operation, and not one its metadata says suspends.
+                Ended::Suspended { .. } if !self.suspends => {
+                    leave(operation, true)?;
+                    Err(error(
+                        runtara_agent_suspension::AGENT_UNEXPECTED_SUSPEND,
+                        format!(
+                            "`{agent}/{capability}` asked to be called again later, and its \
+                             metadata does not say it suspends"
+                        ),
+                        "permanent",
+                    ))
                 }
                 Ended::Suspended {
                     at,
@@ -1450,6 +1477,16 @@ mod module {
                     .iter()
                     .any(|effect| *effect == call.effect)
             });
+            // A call that acts on other runs is made inside an operation
+            // too: the host names what it does by the operation, so a
+            // relaunch that makes the call again does it once.
+            let scoped = suspends
+                || settings(|settings| {
+                    settings
+                        .operation_scoped
+                        .iter()
+                        .any(|effect| *effect == call.effect)
+                });
             // The sooner of the call's own limit and the deadline it is under.
             let own = call.options["timeout-ms"].as_u64();
             let mut limit = None;
@@ -1508,29 +1545,45 @@ mod module {
             // put under that name.
             let mut input = input;
             let mut operation = None;
-            if suspends {
+            if scoped {
                 let key = agent_key(call);
-                let entered = operations::enter(&key, 1, true).map_err(|refused| {
+                let entered = operations::enter(&key, 1, suspends).map_err(|refused| {
                     error(
-                        runtara_agent_suspension::SUSPENSION_UNSUPPORTED,
+                        if suspends {
+                            runtara_agent_suspension::SUSPENSION_UNSUPPORTED
+                        } else {
+                            "AGENT_OPERATION_SCOPE"
+                        },
                         format!(
-                            "`{agent}/{capability}` may suspend, and its operation could not \
-                             be entered: {}",
+                            "`{agent}/{capability}` is called inside an operation, which could \
+                             not be entered: {}",
                             refusal(&refused)
                         ),
                         "permanent",
                     )
                 })?;
+                // Only what the agent needs of the operation: its id where
+                // the agent acts under it, what it kept where the agent
+                // suspended. Nothing the workflow put there reaches the agent.
                 if let Value::Object(fields) = &mut input {
-                    match &entered.continuation {
-                        Some(kept) => fields.insert(
+                    let mut given = serde_json::Map::new();
+                    if !suspends {
+                        given.insert("id".to_string(), json!(entered.operation_id));
+                    }
+                    if let Some(kept) = &entered.continuation {
+                        given.insert(
+                            "continuation".to_string(),
+                            json!(runtara_agent_suspension::encode_continuation(kept)),
+                        );
+                    }
+                    if given.is_empty() {
+                        fields.remove(runtara_agent_suspension::OPERATION_INPUT_KEY);
+                    } else {
+                        fields.insert(
                             runtara_agent_suspension::OPERATION_INPUT_KEY.to_string(),
-                            json!({
-                                "continuation": runtara_agent_suspension::encode_continuation(kept),
-                            }),
-                        ),
-                        None => fields.remove(runtara_agent_suspension::OPERATION_INPUT_KEY),
-                    };
+                            Value::Object(given),
+                        );
+                    }
                 }
                 operation = Some(entered.operation_id);
             }
@@ -1555,6 +1608,7 @@ mod module {
                 capability: capability.to_string(),
                 limit,
                 operation,
+                suspends,
                 place: (call.site, call.path.clone()),
                 _capability: name,
                 _input: input,
