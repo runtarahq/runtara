@@ -5439,7 +5439,12 @@ fn handle_wrap_in_parallel(
 /// `(let [a (future x) b (future y)] {:a @a :b @b})`: parallel branches whose value is the map
 /// of their results.
 fn futures_let(branches: Vec<ParallelBinding>, span: Span) -> Expr {
-    let group = format!("{}{}", FUTURES_PREFIX, span.start);
+    futures_let_named(branches, span, format!("{}{}", FUTURES_PREFIX, span.start))
+}
+
+/// [`futures_let`], with the group bound under `group`: a group that is rebuilt keeps the name
+/// the parser gave it, so the edit reads as a change to that `let` and not a new one.
+fn futures_let_named(branches: Vec<ParallelBinding>, span: Span, group: String) -> Expr {
     let result = branches
         .iter()
         .map(|b| {
@@ -5499,14 +5504,52 @@ fn refresh_futures_let(wf: &mut LispWorkflow, path: &[AstHop], was_wrapped: bool
     let Some(target) = expr_at_path_mut(&mut wf.body, parent) else {
         return false;
     };
-    let Expr::Let { bindings, .. } = std::mem::replace(&mut target.node, Expr::Nil) else {
+    let Expr::Let { bindings, body } = std::mem::replace(&mut target.node, Expr::Nil) else {
         unreachable!("a futures `let`")
     };
     let group = bindings.into_iter().next().expect("one binding");
+    let name = match &group.pattern {
+        LetPattern::Ident(name) => name.node.clone(),
+        _ => format!("{}{}", FUTURES_PREFIX, group.value.span.start),
+    };
     let Expr::Parallel { branches } = group.value.node else {
         unreachable!("a futures group")
     };
-    target.node = futures_let(branches, group.value.span);
+    // The entries of the result that are still branches keep their places in the source; a
+    // new branch's entry has none yet.
+    let body_span = body.span;
+    let kept: Vec<(Spanned<MapKey>, Spanned<Expr>)> = match body.node {
+        Expr::Map(entries) => entries,
+        _ => Vec::new(),
+    };
+    let mut rebuilt = futures_let_named(branches, group.value.span, name.clone());
+    if let Expr::Let { body, .. } = &mut rebuilt
+        && let Expr::Map(entries) = &mut body.node
+    {
+        body.span = body_span;
+        for entry in entries.iter_mut() {
+            let MapKey::Keyword(key) = &entry.0.node else {
+                continue;
+            };
+            match kept
+                .iter()
+                .find(|(k, _)| matches!(&k.node, MapKey::Keyword(old) if old == key))
+            {
+                Some(old) => *entry = old.clone(),
+                None => {
+                    entry.0.span = Span::default();
+                    entry.1 = Spanned::new(
+                        Expr::PureCall {
+                            op: PureOp::Deref,
+                            args: vec![future_read(key, &name, Span::default())],
+                        },
+                        Span::default(),
+                    );
+                }
+            }
+        }
+    }
+    target.node = rebuilt;
     true
 }
 
@@ -5789,8 +5832,11 @@ fn handle_add_parallel_branch(
         Some(&name_ident.node),
         &mut used_ids,
     );
+    // The new branch has no place in the source yet. Its name was read from text of its own, so
+    // the position it carries would name some other construct of this source.
+    val_expr.span = Span::default();
     branches.push(ParallelBinding {
-        name: name_ident,
+        name: Spanned::new(name_ident.node, Span::default()),
         value: val_expr,
     });
     refresh_futures_let(wf, &path, wrapped);

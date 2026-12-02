@@ -117,9 +117,9 @@ const RESERVED_BIND_NAMES: &[&str] = &[
     "run",
     "data",
     "variables",
-    "__repl_in",
-    "__repl_res",
-    "__repl_state",
+    "repl-input",
+    "repl-result",
+    "repl-state",
 ];
 
 /// Wrap a raw REPL input string and session context into an ephemeral workflow.
@@ -572,33 +572,33 @@ fn build_synthetic_workflow_source(
         out.push_str("\n\n");
     }
 
-    // Entrypoint `(defn run [__repl_in {:keys [variables run]}] ...)`
-    out.push_str("(defn run [__repl_in {:keys [variables run]}]\n");
-    out.push_str("  (let [data (:__data __repl_in)");
+    // Entrypoint `(defn run [repl-input {:keys [variables run]}] ...)`
+    out.push_str("(defn run [repl-input {:keys [variables run]}]\n");
+    out.push_str("  (let [data (:__data repl-input)");
     for k in ctx.locals.keys() {
         if is_valid_local_name(k) && !RESERVED_BIND_NAMES.contains(&k.as_str()) {
             out.push_str("\n        ");
             out.push_str(k);
             // Input arrives as JSON, so its keys are keywords.
-            out.push_str(" (get (:__locals __repl_in) :");
+            out.push_str(" (get (:__locals repl-input) :");
             out.push_str(k);
             out.push(')');
         }
     }
     out.push_str("]\n");
-    out.push_str("    (let [__repl_res ");
+    out.push_str("    (let [repl-result ");
     out.push_str(expr_src);
     if uses_state {
-        out.push_str(&format!("\n          __repl_state ({wf_prefix}/get-state)"));
+        out.push_str(&format!("\n          repl-state ({wf_prefix}/get-state)"));
     }
     out.push_str("]\n");
-    out.push_str("      {:__value __repl_res");
+    out.push_str("      {:__value repl-result");
     if let Some(name) = bind_name {
         out.push_str("\n       :__bind ");
         write_edn_str(&mut out, name);
     }
     if uses_state {
-        out.push_str("\n       :__state __repl_state");
+        out.push_str("\n       :__state repl-state");
     }
     out.push_str("})))\n");
     out
@@ -1577,8 +1577,8 @@ mod tests {
         assert!(wrap_repl_input("(def run 1)", &ctx).is_err());
         assert!(wrap_repl_input("(defn- bad [x] (wf/delay x))", &ctx).is_err());
 
-        let ok = wrap_repl_input("(defn- double [x] (* x 2))", &ctx).unwrap();
-        assert!(matches!(ok.kind, ReplInputKind::Helper { name, .. } if name == "double"));
+        let ok = wrap_repl_input("(defn- twice [x] (* x 2))", &ctx).unwrap();
+        assert!(matches!(ok.kind, ReplInputKind::Helper { name, .. } if name == "twice"));
     }
 
     #[test]

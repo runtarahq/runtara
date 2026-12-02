@@ -328,23 +328,40 @@ fn compile(
     }
     let mut ir = lower_pure_expr(&parsed.node, &context)
         .map_err(|e| ExpressionError::Invalid(e.to_string()))?;
+    // The lowering binds each name it was given around the expression, to the
+    // value the context held for it. The module is compiled once and run with
+    // other values, so each is read from the input's `bindings` instead.
+    let from_input = |name: &str| PureExprIr::GetKey {
+        key: name.to_string(),
+        target: Box::new(PureExprIr::Ref {
+            path: "bindings".into(),
+        }),
+        default: None,
+    };
     if !names.is_empty() {
-        ir = PureExprIr::Let {
-            bindings: names
-                .iter()
-                .map(|name| PureLetBinding {
-                    pattern: PureLetPattern::Ident { name: name.clone() },
-                    value: PureExprIr::GetKey {
-                        key: name.clone(),
-                        target: Box::new(PureExprIr::Ref {
-                            path: "bindings".into(),
-                        }),
-                        default: None,
-                    },
-                })
-                .collect(),
-            body: Box::new(ir),
-        };
+        match &mut ir {
+            PureExprIr::Let { bindings, .. } => {
+                for binding in bindings.iter_mut() {
+                    if let PureLetPattern::Ident { name } = &binding.pattern
+                        && names.contains(name)
+                    {
+                        binding.value = from_input(name);
+                    }
+                }
+            }
+            _ => {
+                ir = PureExprIr::Let {
+                    bindings: names
+                        .iter()
+                        .map(|name| PureLetBinding {
+                            pattern: PureLetPattern::Ident { name: name.clone() },
+                            value: from_input(name),
+                        })
+                        .collect(),
+                    body: Box::new(ir),
+                };
+            }
+        }
     }
     let runtime = runtara_compiler::link::Runtime::parse(runtime)
         .map_err(|e| ExpressionError::Unavailable(format!("the runtime module: {e}")))?;
