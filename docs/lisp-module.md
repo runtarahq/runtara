@@ -21,7 +21,7 @@ Figures for both are in `lisp-compiler-baseline.md`.
 |---|---|---|
 | Runtime module | `crates/runtara-lisp-module` | The language's runtime, the durable plug over the run's checkpoints, and step events. Built for `wasm32-unknown-unknown`, staged as `runtara_lisp_module.wasm` |
 | Effect declarations | `runtara_workflows::lisp_declarations` | Tells the compiler what a workflow may call: every capability of every agent in the catalog, and the engine's own effects under `runtara.core` |
-| Forms | `runtara_workflows::lisp_forms` | What a call means when it is more than one call of an effect: retries, a child workflow run in place, a wait's handlers |
+| Forms | `runtara_workflows::lisp_forms` | What a call means when it is more than one call of an effect: retries, a child workflow run in place, a wait's handlers, the AI agent |
 | Module host | `runtara_component_host::lisp_module` | Instantiates the module and satisfies its imports |
 | Effects | `runtara_component_host::lisp_effects` | Answers each effect with the services every run is served |
 
@@ -76,6 +76,31 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
 | A wait for other runs | `runtara.core/wait-for-instances`: the run suspends until the runs it names have ended, or any of them under `:mode :any`. The wait is reported beside the run's other wakes |
 | A child workflow | A form: the child's body in place, with the call's input as its input |
 | A pause | Seen where the run records an outcome; the run suspends until it is resumed |
+| The AI agent | A form (`lisp_forms/ai_agent.rs`): a loop, in Runtara Lisp, around calls that are already effects. See below |
+
+### The AI agent
+
+`(wf/ai-agent {:system .. :user .. :connection ..})` is read as
+`runtara_dsl::lisp_steps` reads it for the way in use, and gives the same
+`{:response .. :iterations .. :toolCalls [..]}`. No effect is added for it:
+
+| Part | How |
+|---|---|
+| A turn | A call of `ai-tools/chat-turn`, which keeps the conversation: it is given the conversation and what the tools answered, and gives it back with the answer or the tools the model asks for. It is recorded like any call, so a relaunch does not ask the model again. `:model`, `:temperature`, `:max-tokens` and `:output-schema` are its inputs |
+| The loop | Compiled code: a turn, then the tools it asked for, while the model asks for tools and fewer than `:max-iterations` turns (10) have run. With its turns run out the response is `nil` |
+| A tool that is a capability | The call of that capability, with the model's arguments and the tool's `:fixed-inputs` over them. The model is not offered the fixed inputs. `:connection`, `:timeout-ms`, `:max-retries` and `:retry-delay-ms` are the call's |
+| A tool that is a child workflow | The child run in place, as a child workflow is. The model is offered the child's `:inputs` |
+| A tool that is a wait | A wait for a signal: the run suspends, and the model is answered `{:status "received" :human_response ..}` |
+| An MCP server (`:mcp`) | Two tools, `<server>_search` and `<server>_invoke`: the `mcp` agent's `mcp-tool-search` and `mcp-tool-invoke`, over the server's connection |
+| A tool that fails | Its error is what the model is answered; a tool it was not offered answers `[]` |
+| Memory (`:memory`) | The memory agent's `load-memory` before the first turn and `save-memory` after the last. The conversation is cut to `:max-messages` (50) first: its oldest messages dropped, or under `:strategy :summarize` made one by `ai-tools/summarize-memory` |
+| Time limits | `:turn-timeout-ms` is the turn's, given to the model's agent, and the host waits 5 s longer. `:timeout-ms` is a deadline over every call the agent makes |
+| Retries | A turn that fails is asked again `:max-retries` times (0), `:retry-delay-ms` apart at first (1 s) |
+| Steps | The agent is a step, and so is each call inside it: `<id>.turn`, `<id>.tool.<name>`, `<id>.memory_load`, `<id>.memory.compact`, `<id>.memory_save`. A turn's number, and a tool call's place in its turn, are in the step's loop indices |
+
+An agent is given its connection as the host's connection service describes
+it (`_connection`, with the integration it is of), as a workflow that is a
+component gives it: the model's agent reads its provider from there.
 
 ## What does not work yet
 
@@ -87,7 +112,22 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
   holds a guest and nothing else, and here an agent is called by the host:
   whatever runs the module must be able to load agents. This needs a
   decision before anything is built.
-- **The AI agent** has no form.
+- **The AI agent** lacks these. The first two do not compile; the rest
+  differ from the way in use:
+  - `:durable false` and `:breakpoint true`;
+  - on a tool that is a child workflow, `:child-version` other than
+    `:latest`, `:timeout-ms`, `:max-retries` and `:retry-delay-ms`;
+  - a tool's `:fixed-inputs` are merged over the model's arguments key by
+    key, not into the maps under a key;
+  - a tool that is a wait ends at its `:timeout-ms`, and the model is
+    answered the timeout. In the way in use such a wait has no time limit;
+  - `:timeout-ms` on the agent is kept here, and is not in the way in use;
+  - `:mcp` works here, and is read but not acted on in the way in use;
+  - a tool call's step is the tool's own (`Agent`, `WaitForSignal`), told
+    apart by its loop indices, not an `AiAgentToolCall` numbered in its id;
+    memory has no events of its own beside its calls' steps;
+  - a model's answer has been tried against no real provider: the tests
+    stand in for the `ai-tools`, memory and `mcp` agents.
 - **A wait's response schema** reaches the host as written, not converted,
   and a response is not checked against it. `:on-wait` and `:on-timeout`
   are options of the call, beside `:id`, and not keys of the wait's map as
