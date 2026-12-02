@@ -989,8 +989,10 @@ pub fn direct_lowering_tag() -> String {
         // `v4`: the description says which step a step is inside, and an
         // image keeps the module's effect sites: what a retry from a step
         // names the run's records by.
+        // `v5`: an agent's `invoke` is lowered asynchronously, so the calls
+        // of parallel bodies overlap and a call is cut short at its limit.
         lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v4", lowering.tag())
+            format!("{tag},lisp-lowering={}-v5", lowering.tag())
         }
     }
 }

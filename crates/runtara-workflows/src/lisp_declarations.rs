@@ -113,21 +113,26 @@ pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDecla
 /// agent is a component of its own that the workflow's imports are wired to.
 ///
 /// Every agent's call goes to one function, `runtara_effect.agent`, which the
-/// runtime module answers. That module is built once and knows no agent, so
-/// the call is handed the agent's `invoke` (the import `invoke_of` names for
-/// the agent, lowered synchronously: two strings in, and where the result is
-/// written), which the workflow's own module imports.
+/// runtime module answers, and a call started ahead of its turn to
+/// `runtara_effect.agent!start`. That module is built once and knows no
+/// agent, so the call is handed the agent's `invoke` (the import `invoke_of`
+/// names for the agent, lowered asynchronously: two strings in and where the
+/// result is written, and out the call's state with the subtask to wait on),
+/// which the workflow's own module imports.
 pub fn component_effect_declarations(
     catalog: &AgentCatalog,
     invoke_of: &dyn Fn(&str) -> ImportName,
 ) -> EffectDeclarations {
     declarations(catalog, &|_, agent| EffectImports {
         call: ImportName::new(EFFECT_MODULE, AGENT_CALL),
-        start: None,
+        start: Some(ImportName::new(
+            EFFECT_MODULE,
+            &format!("{AGENT_CALL}!start"),
+        )),
         handed: Some(HandedImport {
             import: invoke_of(agent),
             params: vec![CoreType::I32; 5],
-            results: Vec::new(),
+            results: vec![CoreType::I32],
         }),
     })
 }

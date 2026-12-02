@@ -41,12 +41,12 @@ scoped README files, examples.
   ordinary executor runs
   (`runtara-workflows`' `lisp_component`, linked with
   `crates/runtara-lisp-component`, whose world is in `runtara-wit`), with
-  the agents it calls composed in: every call is made one after another,
-  those of parallel bodies included. That runtime module answers the engine's own
+  the agents it calls composed in. That runtime module answers the engine's own
   effects through `runtara:api`, and every agent's call through the
-  agent's `invoke`, which the compiler hands it; an effect it answers must
-  do what `lisp_effects` does for the bare module, which is how calls that
-  overlap are still tested. A run compiled this way names its steps by the
+  agent's `invoke`, which the compiler hands it lowered asynchronously: the
+  calls of parallel bodies are started and waited on together, and a call
+  is asked to stop at its time limit. An effect it answers must
+  do what `lisp_effects` does for the bare module. A run compiled this way names its steps by the
   compiler's ids: a view of a run takes them from the record its image
   keeps of the artifact's own description
   (`runtara-server`'s `api/services/lisp_module_steps.rs`), which is also

@@ -20,14 +20,24 @@
 //! | The language's runtime | `runtara_lisp_rt` |
 //! | The plug | The durable plug over `runtara:api/checkpoints`, and around it a plug that reports each step as an event of the run when the workflow was compiled to report them (`track_events`, which the module carries: [`CARRIED_TRACK_EVENTS`]) |
 //! | The engine's own effects | `runtara.core/log`, `now`, `rand`, `rand-int`, `random-uuid`, `set-state`, `get-state`, `delay`, `wait-request`, `wait-for-signal` and `wait-for-instances`, each a function exported as `runtara_effect.<effect>`: the compiler has a workflow call it in place of an import |
-//! | An agent's call | One function, `runtara_effect.agent`, for every capability of every agent. The module is built once and knows no agent: the compiler imports each agent's `invoke` into the workflow's module, and hands this function its place in the function table |
+//! | An agent's call | One function, `runtara_effect.agent`, for every capability of every agent, and `runtara_effect.agent!start`, `runtara.wait` and `runtara.take` for the calls of parallel bodies. The module is built once and knows no agent: the compiler imports each agent's `invoke` into the workflow's module, and hands these functions its place in the function table |
 //! | The entry | `runtara:agent-workflow-agent/capabilities#invoke`, which calls the workflow's `run` (imported as `runtara.run`, which the compiler links to the workflow's own) and reports how it ended: completed, failed, or suspended with what wakes it |
 //!
 //! Its bindings are generated from the world `runtara:lisp-logic/logic`
-//! (`runtara-wit`). Every import is lowered synchronously, an agent's
-//! `invoke` included, and the entry is lifted synchronously: the workflow's
-//! code is blocked while a call is answered, and nothing in it is unwound.
-//! So the calls of one run are made one after another.
+//! (`runtara-wit`). The run's services are lowered synchronously and the
+//! entry is lifted synchronously: the workflow's code is blocked while a
+//! service answers, and nothing in it is unwound.
+//!
+//! An agent's `invoke` is lowered asynchronously. A call is started, and
+//! the calls started are waited on together in a waitable set
+//! (`waitable-set.wait`, which the entry may block in because it is an
+//! `async func`), so the calls of parallel bodies overlap; the host's timer
+//! (`runtara:api/time`'s `sleep`, lowered asynchronously too) is waited on
+//! beside them, so a call is asked to stop when its time is up. Both hold
+//! for an agent that gives way while it works (one waiting for the host,
+//! as on a request it sent). An agent that works without giving way runs to
+//! its end inside the call that starts it: nothing overlaps it, and it is
+//! found late only once it has returned.
 //!
 //! An effect here does what `runtara_component_host::lisp_effects` does for
 //! the same workflow compiled to a bare module, with the run's services
@@ -427,21 +437,17 @@ mod module {
         wakes
     }
 
-    /// Answer the call an effect's function was made with: `answer` gives the
-    /// effect's value, its error, or what the run waits for, which is written
-    /// where the workflow's code reads an import's answer.
+    /// The call an effect's function was made with.
     ///
     /// # Safety
     ///
     /// The pointers are the compiled workflow's: `path` has `path_len`
-    /// integers, `args` has `args_len` bytes, and `out` holds two integers.
-    unsafe fn answered(
+    /// integers and `args` has `args_len` bytes.
+    unsafe fn call_of(
         (site, path, path_len): (u32, *const u32, u32),
         (args, args_len): (*const u8, u32),
         expiry: i64,
-        out: *mut u32,
-        answer: impl FnOnce(&Call) -> Answer,
-    ) -> i32 {
+    ) -> Call {
         // SAFETY: the caller's promise.
         let (path, arguments) = unsafe {
             (
@@ -451,7 +457,7 @@ mod module {
         };
         let arguments: Value = serde_json::from_slice(arguments).unwrap_or(Value::Null);
         let place = tables::site(site);
-        let call = Call {
+        Call {
             effect: place
                 .as_ref()
                 .map(|site| site.effect.clone())
@@ -462,15 +468,30 @@ mod module {
             input: arguments.get("input").cloned().unwrap_or(Value::Null),
             options: arguments.get("options").cloned().unwrap_or(Value::Null),
             expiry: (expiry >= 0).then_some(expiry),
-        };
-        let answer = match faulted() {
+        }
+    }
+
+    /// Why no effect is answered now, when none is: the run cannot go on, or
+    /// it is to stop.
+    fn refused() -> Option<Stop> {
+        match faulted() {
             // After a fault nothing more is done for the run.
-            Some(reason) => Err(host_failure("the run cannot go on", reason)),
+            Some(reason) => Some(host_failure("the run cannot go on", reason)),
             // A pause or a cancel that was acted on stops the run here: it
             // suspends, to be launched again on resume.
-            None if STOPPING.get() => Err(Stop::NotYet(vec![wake_on_resume()])),
-            None => answer(&call),
-        };
+            None if STOPPING.get() => Some(Stop::NotYet(vec![wake_on_resume()])),
+            None => None,
+        }
+    }
+
+    /// Write an effect's answer where the workflow's code reads an import's:
+    /// its bytes in the runtime's memory, their address and length at `out`,
+    /// and what they are as the status.
+    ///
+    /// # Safety
+    ///
+    /// `out` is the compiled workflow's, and holds two integers.
+    unsafe fn write_answer(answer: Answer, out: *mut u32) -> i32 {
         let (status, value) = match answer {
             Ok(value) => (0, value),
             Err(Stop::Error(error)) => (1, error),
@@ -486,6 +507,31 @@ mod module {
             *out.add(1) = bytes.len() as u32;
         }
         status
+    }
+
+    /// Answer the call an effect's function was made with: `answer` gives the
+    /// effect's value, its error, or what the run waits for, which is written
+    /// where the workflow's code reads an import's answer.
+    ///
+    /// # Safety
+    ///
+    /// The pointers are the compiled workflow's: `path` has `path_len`
+    /// integers, `args` has `args_len` bytes, and `out` holds two integers.
+    unsafe fn answered(
+        place: (u32, *const u32, u32),
+        args: (*const u8, u32),
+        expiry: i64,
+        out: *mut u32,
+        answer: impl FnOnce(&Call) -> Answer,
+    ) -> i32 {
+        // SAFETY: the caller's promise.
+        let call = unsafe { call_of(place, args, expiry) };
+        let answer = match refused() {
+            Some(stop) => Err(stop),
+            None => answer(&call),
+        };
+        // SAFETY: the caller's promise.
+        unsafe { write_answer(answer, out) }
     }
 
     /// One effect's function, exported under the name the workflow would
@@ -903,10 +949,48 @@ mod module {
     /// (`runtara_dsl::DEFAULT_STEP_TIMEOUT_MS`).
     const DEFAULT_AGENT_TIMEOUT_MS: u64 = 180_000;
 
-    /// An agent's `invoke`, lowered synchronously: the capability's id, the
-    /// input, and where the result is written. The call returns when the
-    /// agent has answered.
-    type Invoke = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8);
+    /// An agent's `invoke`, lowered asynchronously: the capability's id, the
+    /// input, and where the result is written once the call has returned.
+    /// What it gives is the call's state, and above the state's four bits
+    /// the subtask to wait on while the call has not returned.
+    type Invoke = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut u8) -> u32;
+
+    /// The state of a call lowered asynchronously, as the canonical ABI
+    /// numbers it: the call has returned, and its result is written.
+    const RETURNED: u32 = 2;
+
+    /// The event a waitable set gives for a subtask.
+    const EVENT_SUBTASK: u32 = 1;
+
+    // What the canonical ABI gives a component to wait on several calls at
+    // once.
+    #[link(wasm_import_module = "$root")]
+    unsafe extern "C" {
+        #[link_name = "[waitable-set-new]"]
+        fn waitable_set_new() -> u32;
+        /// Blocks until one of the set's waitables has an event, and writes
+        /// the event's two integers at `event`.
+        #[link_name = "[waitable-set-wait]"]
+        fn waitable_set_wait(set: u32, event: *mut u32) -> u32;
+        #[link_name = "[waitable-set-drop]"]
+        fn waitable_set_drop(set: u32);
+        /// Puts a waitable in a set, or in none when `set` is 0.
+        #[link_name = "[waitable-join]"]
+        fn waitable_join(waitable: u32, set: u32);
+        /// Asks a call to stop, and gives its state once it has.
+        #[link_name = "[subtask-cancel]"]
+        fn subtask_cancel(subtask: u32) -> u32;
+        #[link_name = "[subtask-drop]"]
+        fn subtask_drop(subtask: u32);
+    }
+
+    // The host's timer, lowered asynchronously: a call to wait on beside the
+    // agents', so that a wait ends when a call's time is up.
+    #[link(wasm_import_module = "runtara:api/time@1.0.0")]
+    unsafe extern "C" {
+        #[link_name = "[async-lower]sleep"]
+        fn sleep_started(ms: u64) -> u32;
+    }
 
     /// Where `invoke` writes its `result<outcome, error-info>`: 88 bytes,
     /// aligned to 8.
@@ -963,7 +1047,7 @@ mod module {
         }
     }
 
-    /// Call an agent's capability through `invoke` and read how it ended.
+    /// How an agent's call ended, from the result `invoke` wrote.
     ///
     /// The result is `result<outcome, error-info>` as the canonical ABI lays
     /// it out (the same layout `runtara_agent_suspension::layout` names): a
@@ -972,19 +1056,11 @@ mod module {
     ///
     /// # Safety
     ///
-    /// `invoke` is an agent's `invoke` import, lowered synchronously.
-    unsafe fn invoke_through(invoke: Invoke, capability: &str, input: &[u8]) -> Ended {
-        let mut result = InvokeResult([0; 88]);
-        // SAFETY: the caller's promise; the result area has the size and
-        // alignment of the result, and what is read is what was written.
+    /// `result` is what an agent's `invoke` wrote, and is read once: what it
+    /// allocated is taken.
+    unsafe fn ended(result: &InvokeResult) -> Ended {
+        // SAFETY: the caller's promise; what is read is what was written.
         unsafe {
-            invoke(
-                capability.as_ptr(),
-                capability.len(),
-                input.as_ptr(),
-                input.len(),
-                result.0.as_mut_ptr(),
-            );
             let at = Lowered(result.0.as_ptr());
             if at.u8(0) != 0 {
                 return Ended::Failed(ErrorInfo {
@@ -1095,76 +1171,37 @@ mod module {
         }))
     }
 
-    /// `(<agent>/<capability> {..inputs} {:connection .. :timeout-ms ..})`:
-    /// what the agent's capability gives.
-    ///
-    /// The call is not cut short at its time limit: the workflow's code is
-    /// blocked until the agent answers. A call that took longer than its
-    /// limit fails as one that timed out, whatever the agent answered. The
-    /// time is read only for a call that names a limit or is under a
-    /// deadline.
-    fn agent(call: &Call, invoke: Invoke) -> Answer {
-        let Some((agent, capability)) = call.effect.split_once('/') else {
-            return Err(error(
-                "EFFECT_NOT_SUPPORTED",
-                format!("`{}` names no effect", call.effect),
-                "permanent",
-            ));
-        };
-        // The sooner of the call's own limit and the deadline it is under.
-        let own = call.options["timeout-ms"].as_u64();
-        let mut limit = None;
-        if own.is_some() || call.expiry.is_some() {
-            let now = clock()?;
-            let mut timeout = own.unwrap_or(DEFAULT_AGENT_TIMEOUT_MS);
-            if let Some(expiry) = call.expiry {
-                let left = (expiry.max(0) as u64).saturating_sub(now);
-                if left == 0 {
-                    return Err(error(
-                        "STEP_TIMEOUT",
-                        "the call's deadline had passed before it was made",
-                        "transient",
-                    ));
-                }
-                timeout = timeout.min(left);
-            }
-            limit = Some((now, timeout));
-        }
-        let input = match call.options["connection"].as_str() {
-            Some(connection_id) => {
-                let described = match connections::describe(connection_id) {
-                    Ok(described) => {
-                        Some(serde_json::from_slice(&described).map_err(|reason| {
-                            host_failure("a connection's description is not JSON", reason)
-                        })?)
-                    }
-                    Err(refused) if refused.code == "unavailable" => None,
-                    Err(refused) => {
-                        return Err(error(
-                            "CONNECTION_NOT_RESOLVED",
-                            format!(
-                                "the connection `{connection_id}` could not be resolved: {}",
-                                refusal(&refused)
-                            ),
-                            "permanent",
-                        ));
-                    }
-                };
-                connection_input(call.input.clone(), connection_id, described)
-            }
-            None => call.input.clone(),
-        };
-        // SAFETY: the compiler hands this function an agent's `invoke`.
-        let ended = unsafe { invoke_through(invoke, capability, input.to_string().as_bytes()) };
-        if let Some((started, timeout)) = limit
-            && clock()?.saturating_sub(started) > timeout
-        {
-            return Err(timed_out(
-                agent,
-                capability,
-                format!("`{agent}/{capability}` did not answer within {timeout} ms"),
-            ));
-        }
+    /// A call of an agent that was started and has not returned.
+    struct Running {
+        /// The subtask to wait on.
+        subtask: u32,
+        agent: String,
+        capability: String,
+        /// When the call's time is up, in the clock's milliseconds, and how
+        /// long it was given.
+        limit: Option<(u64, u64)>,
+        /// What `invoke` was given and where it writes its result: kept
+        /// until the call has returned.
+        _capability: Box<str>,
+        _input: Box<[u8]>,
+        result: Box<InvokeResult>,
+    }
+
+    /// A call that was started: under way, or answered and not yet taken.
+    enum Started {
+        Running(Running),
+        Answered(Answer),
+    }
+
+    thread_local! {
+        /// The calls started and not yet taken, by ticket.
+        static STARTED: RefCell<std::collections::HashMap<u32, Started>> =
+            RefCell::new(std::collections::HashMap::new());
+        static NEXT_TICKET: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// What an agent's call gave, from how it ended.
+    fn agent_answer(ended: Ended, agent: &str, capability: &str) -> Answer {
         match ended {
             Ended::Completed(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|reason| host_failure("the agent's output is not JSON", reason)),
@@ -1180,15 +1217,298 @@ mod module {
         }
     }
 
+    /// Start `(<agent>/<capability> {..inputs} {:connection .. :timeout-ms ..})`:
+    /// the call under way, or its answer where it has one already.
+    ///
+    /// The time is read only for a call that names a limit or is under a
+    /// deadline; any other has no limit of its own.
+    fn start_agent(call: &Call, invoke: Invoke) -> Started {
+        let begun = || -> Result<Started, Stop> {
+            let Some((agent, capability)) = call.effect.split_once('/') else {
+                return Err(error(
+                    "EFFECT_NOT_SUPPORTED",
+                    format!("`{}` names no effect", call.effect),
+                    "permanent",
+                ));
+            };
+            // The sooner of the call's own limit and the deadline it is under.
+            let own = call.options["timeout-ms"].as_u64();
+            let mut limit = None;
+            if own.is_some() || call.expiry.is_some() {
+                let now = clock()?;
+                let mut timeout = own.unwrap_or(DEFAULT_AGENT_TIMEOUT_MS);
+                if let Some(expiry) = call.expiry {
+                    let left = (expiry.max(0) as u64).saturating_sub(now);
+                    if left == 0 {
+                        return Err(error(
+                            "STEP_TIMEOUT",
+                            "the call's deadline had passed before it was made",
+                            "transient",
+                        ));
+                    }
+                    timeout = timeout.min(left);
+                }
+                limit = Some((now.saturating_add(timeout), timeout));
+            }
+            let input = match call.options["connection"].as_str() {
+                Some(connection_id) => {
+                    let described = match connections::describe(connection_id) {
+                        Ok(described) => {
+                            Some(serde_json::from_slice(&described).map_err(|reason| {
+                                host_failure("a connection's description is not JSON", reason)
+                            })?)
+                        }
+                        Err(refused) if refused.code == "unavailable" => None,
+                        Err(refused) => {
+                            return Err(error(
+                                "CONNECTION_NOT_RESOLVED",
+                                format!(
+                                    "the connection `{connection_id}` could not be resolved: {}",
+                                    refusal(&refused)
+                                ),
+                                "permanent",
+                            ));
+                        }
+                    };
+                    connection_input(call.input.clone(), connection_id, described)
+                }
+                None => call.input.clone(),
+            };
+            let name: Box<str> = capability.into();
+            let input: Box<[u8]> = input.to_string().into_bytes().into();
+            let mut result = Box::new(InvokeResult([0; 88]));
+            // SAFETY: the compiler hands this function an agent's `invoke`,
+            // lowered asynchronously; what it is given and where it writes
+            // are kept until the call has returned.
+            let status = unsafe {
+                invoke(
+                    name.as_ptr(),
+                    name.len(),
+                    input.as_ptr(),
+                    input.len(),
+                    result.0.as_mut_ptr(),
+                )
+            };
+            let call = Running {
+                subtask: status >> 4,
+                agent: agent.to_string(),
+                capability: capability.to_string(),
+                limit,
+                _capability: name,
+                _input: input,
+                result,
+            };
+            if status & 0xf == RETURNED {
+                // The agent answered without giving way: there is nothing
+                // to wait on.
+                let now = match limit {
+                    Some(_) => Some(clock()?),
+                    None => None,
+                };
+                // SAFETY: the call has returned, so its result is written.
+                return Ok(Started::Answered(unsafe { call.answer(now) }));
+            }
+            Ok(Started::Running(call))
+        };
+        begun().unwrap_or_else(|stop| Started::Answered(Err(stop)))
+    }
+
+    impl Running {
+        /// What the call gave, now that it has returned. One that took
+        /// longer than its limit fails as one that timed out, whatever it
+        /// answered: an agent that does not give way while it works cannot
+        /// be asked to stop, and is only found late once it has returned.
+        ///
+        /// # Safety
+        ///
+        /// The call has returned, so its result is written; it is read once.
+        unsafe fn answer(self, now: Option<u64>) -> Answer {
+            // SAFETY: the caller's promise.
+            let ended = unsafe { ended(&self.result) };
+            match (self.limit, now) {
+                (Some((due, _)), Some(now)) if now > due => Err(self.timed_out()),
+                _ => agent_answer(ended, &self.agent, &self.capability),
+            }
+        }
+
+        fn timed_out(&self) -> Stop {
+            let (agent, capability) = (&self.agent, &self.capability);
+            let timeout = self.limit.map_or(0, |(_, timeout)| timeout);
+            timed_out(
+                agent,
+                capability,
+                format!("`{agent}/{capability}` did not answer within {timeout} ms"),
+            )
+        }
+
+        /// Ask the call to stop, and give it up: its time is up. The call is
+        /// in no waitable set.
+        ///
+        /// # Safety
+        ///
+        /// The canonical ABI's: the subtask is this call's, and is dropped
+        /// here.
+        unsafe fn cut_short(self) -> Answer {
+            // SAFETY: the caller's promise. A call that returned while it
+            // was being asked to stop wrote its result, which is freed.
+            unsafe {
+                if subtask_cancel(self.subtask) == RETURNED {
+                    drop(ended(&self.result));
+                }
+                subtask_drop(self.subtask);
+            }
+            Err(self.timed_out())
+        }
+    }
+
+    /// The clock, or the end of time where it cannot be read: the run has
+    /// faulted, and every call with a limit is given up.
+    fn now_or_fault() -> u64 {
+        now().unwrap_or(u64::MAX)
+    }
+
+    /// Wait until each of `tickets` has an answer. The calls under way are
+    /// waited on together, so they overlap; where one has a time limit the
+    /// host's timer is waited on beside them, and a call whose time is up is
+    /// asked to stop and fails as one that timed out.
+    ///
+    /// The workflow's entry is an `async func`, which is why it may block
+    /// here although it is lifted synchronously.
+    fn wait_for(tickets: &[u32]) {
+        STARTED.with(|started| {
+            let mut started = started.borrow_mut();
+            let under_way = |started: &std::collections::HashMap<u32, Started>| -> Vec<u32> {
+                tickets
+                    .iter()
+                    .copied()
+                    .filter(|ticket| matches!(started.get(ticket), Some(Started::Running(_))))
+                    .collect()
+            };
+            if under_way(&started).is_empty() {
+                return;
+            }
+            // SAFETY: the canonical ABI's own functions, called as it says:
+            // a subtask is in the set while it is waited on, and is taken
+            // out of it before it is asked to stop or dropped.
+            unsafe {
+                let set = waitable_set_new();
+                for ticket in under_way(&started) {
+                    if let Some(Started::Running(call)) = started.get(&ticket) {
+                        waitable_join(call.subtask, set);
+                    }
+                }
+                loop {
+                    let running = under_way(&started);
+                    if running.is_empty() {
+                        break;
+                    }
+                    // The soonest limit among the calls under way.
+                    let due = running
+                        .iter()
+                        .filter_map(|ticket| match started.get(ticket) {
+                            Some(Started::Running(call)) => call.limit.map(|(due, _)| due),
+                            _ => None,
+                        })
+                        .min();
+                    let mut timer = None;
+                    if let Some(due) = due {
+                        let now = now_or_fault();
+                        if due <= now {
+                            // Every call whose time is up is given up.
+                            for ticket in running {
+                                let overdue = matches!(started.get(&ticket),
+                                    Some(Started::Running(call))
+                                        if call.limit.is_some_and(|(due, _)| due <= now));
+                                if overdue
+                                    && let Some(Started::Running(call)) = started.remove(&ticket)
+                                {
+                                    waitable_join(call.subtask, 0);
+                                    started.insert(ticket, Started::Answered(call.cut_short()));
+                                }
+                            }
+                            continue;
+                        }
+                        let status = sleep_started(due - now);
+                        if status & 0xf != RETURNED {
+                            timer = Some(status >> 4);
+                            waitable_join(status >> 4, set);
+                        } else {
+                            // The time passed as it was asked for.
+                            continue;
+                        }
+                    }
+                    let mut event = [0_u32; 2];
+                    let code = waitable_set_wait(set, event.as_mut_ptr());
+                    let (subtask, state) = (event[0], event[1]);
+                    if code == EVENT_SUBTASK && state == RETURNED && Some(subtask) != timer {
+                        let ticket = running.iter().copied().find(|ticket| {
+                            matches!(started.get(ticket),
+                                Some(Started::Running(call)) if call.subtask == subtask)
+                        });
+                        if let Some(ticket) = ticket
+                            && let Some(Started::Running(call)) = started.remove(&ticket)
+                        {
+                            waitable_join(subtask, 0);
+                            subtask_drop(subtask);
+                            let now = call.limit.map(|_| now_or_fault());
+                            started.insert(ticket, Started::Answered(call.answer(now)));
+                        }
+                    }
+                    // The timer is stopped where it did not ring, and the
+                    // limits are looked at again either way.
+                    if let Some(timer) = timer {
+                        waitable_join(timer, 0);
+                        if !(code == EVENT_SUBTASK && subtask == timer && state == RETURNED) {
+                            subtask_cancel(timer);
+                        }
+                        subtask_drop(timer);
+                    }
+                }
+                waitable_set_drop(set);
+            }
+        });
+    }
+
+    /// Give up every call that was started and never waited for: none is
+    /// left under way when the run ends.
+    fn abandon_started() {
+        let left: Vec<Started> =
+            STARTED.with(|started| started.borrow_mut().drain().map(|(_, call)| call).collect());
+        for call in left {
+            if let Started::Running(call) = call {
+                // SAFETY: the subtask is the call's, and is in no set.
+                drop(unsafe { call.cut_short() });
+            }
+        }
+    }
+
+    /// The answer of a call that was started, once it has one.
+    fn take(ticket: u32) -> Answer {
+        match STARTED.with(|started| started.borrow_mut().remove(&ticket)) {
+            Some(Started::Answered(answer)) => answer,
+            Some(Started::Running(_)) | None => Err(host_failure(
+                "a call's answer could not be taken",
+                "the workflow took a call it had not started or waited for",
+            )),
+        }
+    }
+
+    fn ticket_for(started: Started) -> u32 {
+        let ticket = NEXT_TICKET.get() + 1;
+        NEXT_TICKET.set(ticket);
+        STARTED.with(|calls| calls.borrow_mut().insert(ticket, started));
+        ticket
+    }
+
     /// The function every agent's call is answered by. The workflow's module
     /// imports the agent's `invoke` and holds it in the function table; the
     /// call hands over its place there, which on this target is what a
-    /// function pointer is.
+    /// function pointer is. The call is started, waited for and taken.
     ///
     /// # Safety
     ///
     /// The compiled workflow's promise, as for any effect; and `invoke` is
-    /// the place in the table of an agent's `invoke`, lowered synchronously.
+    /// the place in the table of an agent's `invoke`, lowered asynchronously.
     #[allow(clippy::too_many_arguments)]
     #[unsafe(export_name = "runtara_effect.agent")]
     pub unsafe extern "C" fn effect_agent(
@@ -1209,9 +1529,62 @@ mod module {
                 (args, args_len),
                 expiry,
                 out,
-                |call| agent(call, invoke),
+                |call| {
+                    let ticket = ticket_for(start_agent(call, invoke));
+                    wait_for(&[ticket]);
+                    take(ticket)
+                },
             )
         }
+    }
+
+    /// Start an agent's call ahead of its turn, for parallel bodies: what it
+    /// gives is the ticket the call's answer is taken under.
+    ///
+    /// # Safety
+    ///
+    /// As [`effect_agent`], without `out`.
+    #[unsafe(export_name = "runtara_effect.agent!start")]
+    pub unsafe extern "C" fn effect_agent_start(
+        site: u32,
+        path: *const u32,
+        path_len: u32,
+        args: *const u8,
+        args_len: u32,
+        expiry: i64,
+        invoke: usize,
+    ) -> i32 {
+        // SAFETY: the compiled workflow's promise.
+        let started = unsafe {
+            let call = call_of((site, path, path_len), (args, args_len), expiry);
+            match refused() {
+                Some(stop) => Started::Answered(Err(stop)),
+                None => start_agent(&call, std::mem::transmute::<usize, Invoke>(invoke)),
+            }
+        };
+        ticket_for(started) as i32
+    }
+
+    /// Wait for the calls started under the `count` tickets at `tickets`.
+    ///
+    /// # Safety
+    ///
+    /// The compiled workflow's promise: `tickets` has `count` integers.
+    #[unsafe(export_name = "runtara.wait")]
+    pub unsafe extern "C" fn effect_wait(tickets: *const u32, count: u32) {
+        // SAFETY: the compiled workflow's promise.
+        wait_for(unsafe { std::slice::from_raw_parts(tickets, count as usize) });
+    }
+
+    /// The answer of the call started under `ticket`, as a call gives it.
+    ///
+    /// # Safety
+    ///
+    /// The compiled workflow's promise: `out` holds two integers.
+    #[unsafe(export_name = "runtara.take")]
+    pub unsafe extern "C" fn effect_take(ticket: u32, out: *mut u32) -> i32 {
+        // SAFETY: the compiled workflow's promise.
+        unsafe { write_answer(take(ticket), out) }
     }
 
     // ------------------------------------------------------------------
@@ -1304,6 +1677,7 @@ mod module {
                     std::slice::from_raw_parts(at as *const u8, len as usize).to_vec(),
                 )
             };
+            abandon_started();
             if let Some(reason) = faulted() {
                 return Err(host_error(reason));
             }

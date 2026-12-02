@@ -446,7 +446,36 @@ fn state_is_written_and_read_back() {
 struct Service {
     statuses: Mutex<std::collections::VecDeque<u16>>,
     wait: Mutex<Duration>,
+    /// When set, only a request whose address has this text waits.
+    wait_only_for: Mutex<Option<&'static str>>,
     requests: Mutex<Vec<RequestOptions>>,
+    /// How many requests are being answered now, and the most there were at
+    /// once.
+    in_flight: std::sync::atomic::AtomicUsize,
+    most_in_flight: std::sync::atomic::AtomicUsize,
+    /// When above one: a request is not answered until that many have been
+    /// in flight at once. Calls that overlap pass; calls made one after
+    /// another are held, and the count shows it.
+    together: std::sync::atomic::AtomicUsize,
+    /// The requests given up before they were answered: the agent that sent
+    /// one was asked to stop.
+    given_up: std::sync::atomic::AtomicUsize,
+}
+
+/// One request while the service answers it.
+struct InFlight<'a> {
+    service: &'a Service,
+    answered: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.service.in_flight.fetch_sub(1, SeqCst);
+        if !self.answered {
+            self.service.given_up.fetch_add(1, SeqCst);
+        }
+    }
 }
 
 impl Service {
@@ -467,14 +496,36 @@ impl OutboundHttpHost for Service {
         _context: &OutboundContext,
         request: RequestOptions,
     ) -> Result<Response, OutboundError> {
-        let wait = *self.wait.lock().unwrap();
-        if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+        self.most_in_flight.fetch_max(now, SeqCst);
+        let mut in_flight = InFlight {
+            service: self,
+            answered: false,
+        };
+        // Held until as many requests as the test expects have been in
+        // flight at once, and not for ever: a test that expects what does
+        // not happen reads the count and fails.
+        let held = std::time::Instant::now();
+        while self.most_in_flight.load(SeqCst) < self.together.load(SeqCst)
+            && held.elapsed() < Duration::from_secs(20)
+        {
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
         let url = match &request.destination {
             Destination::Public(url) => url.clone(),
             Destination::Connection(connection) => connection.url.clone(),
         };
+        let wait = *self.wait.lock().unwrap();
+        let waits = self
+            .wait_only_for
+            .lock()
+            .unwrap()
+            .is_none_or(|text| url.contains(text));
+        if waits && !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        in_flight.answered = true;
         self.requests.lock().unwrap().push(request);
         let status = self.statuses.lock().unwrap().pop_front().unwrap_or(200);
         Ok(Response {
@@ -850,6 +901,55 @@ fn a_call_is_given_its_connection_and_held_to_its_time_limit() {
         json!({"connection": "http_bearer:orders", "limit": 100}),
     ));
     assert_eq!(output, json!({"status": 200, "slow": "STEP_TIMEOUT"}));
+}
+
+/// A call is cut short at its time limit: the agent is asked to stop, and
+/// what it was waiting for is given up. The service here would answer in a
+/// minute, and the run does not wait for it.
+#[test]
+fn a_call_past_its_time_limit_is_cut_short() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.cut (:require [http :as http]))
+(def config {:name "cut"})
+(defn run [data]
+  (let [cut (try (fn [] (http/http-request {:url "https://service.test/slow"}
+                                           {:id "slow" :timeout-ms 100 :max-retries 0}))
+                 (fn [err] {:code (:code err) :retryable (:retryable err) :step (:stepId err)}))
+        after (http/http-request {:url "https://service.test/after"} {:id "after"})]
+    {:slow cut :after (:status_code after)}))"#,
+    );
+    *harness.service.wait.lock().unwrap() = Duration::from_secs(60);
+    *harness.service.wait_only_for.lock().unwrap() = Some("/slow");
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, json!({})));
+    assert_eq!(
+        output,
+        json!({
+            "slow": {"code": "STEP_TIMEOUT", "retryable": true, "step": "slow"},
+            "after": 200,
+        })
+    );
+    // The slow request was dropped where the host was holding it, and only
+    // the one after it was answered.
+    assert_eq!(harness.service.given_up.load(SeqCst), 1);
+    assert_eq!(harness.service.sent(), 1);
+
+    // An agent that does not give way while it works cannot be asked to
+    // stop: it is found late once it has answered, and fails the same way.
+    let built = harness.build(
+        r#"(ns demo.late (:require [testkit :as tk]))
+(def config {:name "late"})
+(defn run [data]
+  (try (fn [] (tk/delay-in-ms {:delay_value 300} {:timeout-ms 50 :max-retries 0}))
+       (fn [err] (:code err))))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!("STEP_TIMEOUT")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1630,12 +1730,18 @@ fn parallel_bodies_give_what_the_bare_module_gives() {
     );
 }
 
+/// The calls of parallel bodies overlap: two of one agent are in flight at
+/// once, in the one copy of the agent the artifact has. The service holds
+/// each request until two are in flight, so calls made one after another
+/// would be held and counted as one at a time.
 #[test]
-fn the_calls_of_parallel_bodies_are_made_in_order_and_a_relaunch_makes_none() {
+fn the_calls_of_parallel_bodies_overlap_and_a_relaunch_makes_none() {
+    use std::sync::atomic::Ordering::SeqCst;
     let harness = Harness::new();
+    harness.service.together.store(2, SeqCst);
     let built = harness.build(
-        r#"(ns demo.inorder (:require [http :as http]))
-(def config {:name "in order"})
+        r#"(ns demo.overlap (:require [http :as http]))
+(def config {:name "overlap"})
 (defn run [data]
   (let [a (future (http/http-request {:url "https://service.test/a"}))
         b (future (http/http-request {:url "https://service.test/b"}))
@@ -1655,15 +1761,19 @@ fn the_calls_of_parallel_bodies_are_made_in_order_and_a_relaunch_makes_none() {
                      "https://service.test/item/3"],
         })
     );
-    // As a component the calls do not overlap: each is made when the one
-    // before it has answered, in the order of the bodies.
-    let asked: Vec<String> = std::mem::take(&mut *harness.service.requests.lock().unwrap())
+    // The futures' calls were in flight together, and so were the items' of
+    // the mapping form, two at a time: never more than its `:parallelism`.
+    let most = harness.service.most_in_flight.load(SeqCst);
+    assert_eq!(most, 2, "the most requests in flight at once");
+    // Each call was made once. Those that overlap are answered in no order.
+    let mut asked: Vec<String> = std::mem::take(&mut *harness.service.requests.lock().unwrap())
         .into_iter()
         .map(|request| match request.destination {
             Destination::Public(url) => url,
             Destination::Connection(connection) => connection.url,
         })
         .collect();
+    asked.sort();
     assert_eq!(
         asked,
         [

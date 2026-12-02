@@ -18,8 +18,9 @@
 //!
 //! What this route cannot compile yet (`docs/lisp-module.md`) is refused, and
 //! says which: an agent that suspends, and a workflow published as an agent.
-//! The calls of parallel bodies are made one after another: no effect is
-//! declared with a `start` import.
+//! The calls of parallel bodies overlap: an agent's effect is declared with a
+//! `start` import, which the runtime module answers beside `runtara.wait` and
+//! `runtara.take`, over the agent's `invoke` lowered asynchronously.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -107,8 +108,8 @@ pub fn compile_lisp_component_module(
     runtime_module: &[u8],
     settings: ComponentSettings,
 ) -> Result<CompiledLispComponent, String> {
-    // No effect is declared as one that can be started: the calls of
-    // parallel bodies are made in order.
+    // An agent's `invoke` is imported lowered asynchronously: the runtime
+    // module starts a call and waits on those it started together.
     let component_of = |agent: &str| {
         component_ids
             .get(agent)
@@ -116,7 +117,10 @@ pub fn compile_lisp_component_module(
             .unwrap_or_else(|| agent.to_string())
     };
     let declarations = component_effect_declarations(catalog, &|agent| {
-        ImportName::new(&agent_interface(&component_of(agent)), "invoke")
+        ImportName::new(
+            &agent_interface(&component_of(agent)),
+            "[async-lower]invoke",
+        )
     });
     let forms = crate::lisp_forms::RuntaraForms {
         catalog,
@@ -127,8 +131,9 @@ pub fn compile_lisp_component_module(
     let body = lower_workflow_with(&workflow, &declarations, &forms).map_err(|e| e.to_string())?;
 
     // Parallel bodies (a future, a mapping form with `:parallelism`) compile
-    // as they are: with no effect that can be started the compiler runs them
-    // in order, which gives what running them at once would.
+    // as they are: the compiler starts their agent calls ahead of their turn
+    // through the effect's `start`, and runs the bodies in order over the
+    // answers.
     let mut refused = Vec::new();
 
     let kept = kept_exports();

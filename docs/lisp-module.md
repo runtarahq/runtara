@@ -10,7 +10,7 @@ and what does not work yet.
 |---|---|---|
 | What the compiler makes | A manifest that the stdlib interprets, in a component composed with the stdlib and the agents | A core module that calls one imported function for each effect |
 | Where the language lives | `runtarahq/runtara-compiler` | `runtarahq/runtara-compiler` |
-| Where an agent runs | Inside the workflow's artifact | As a component: inside the workflow's artifact. As a bare module: in a store of its own, called by the host |
+| Where an agent runs | Inside the workflow's artifact, in as many copies as its calls may overlap | As a component: inside the workflow's artifact, once. As a bare module: in a store of its own, called by the host |
 | What records a step | Guest code, through `runtara:api` | The module's plug: through `runtara:api` as a component, through two imports as a bare module |
 
 Figures for both are in `lisp-compiler-baseline.md`.
@@ -122,11 +122,10 @@ component gives it: the model's agent reads its provider from there.
 The route a real run takes: the compiled module becomes a component of the
 world every workflow's logic has, so the executor, the runner and the
 sandbox run it as they run any workflow, with its agents composed into it by
-`wac` as today. It is built in stages. **Stages 1 to 3, the first half of
-stage 4 and stage 5 are done: every call a workflow makes is made one after
-another, and the switch reaches where Runtara compiles.**
-Futures and a mapping form with `:parallelism` compile and run, and give
-what they give anywhere, but as a component their calls do not overlap yet.
+`wac` as today. It was built in stages, and **all five are done**: a
+workflow's calls are made through its agents composed into the artifact,
+those of parallel bodies overlap, a call is cut short at its time limit, and
+the switch reaches where Runtara compiles.
 
 ### How the artifact is made
 
@@ -140,11 +139,16 @@ what they give anywhere, but as a component their calls do not overlap yet.
    `runtara_effect.agent`, whatever the agent. The runtime module is built
    once and imports no agent. Each agent effect is declared with the
    function its call is handed: the agent's own `invoke`
-   (`runtara:agent-<id>/capabilities@1.0.0`, lowered synchronously). The
-   compiler imports it into the workflow's module, holds it in the function
-   table, and gives the call its place there; the runtime module calls it
-   through a function pointer and reads the result it wrote. Which agent
-   and capability a call is, the function reads from the call's site.
+   (`runtara:agent-<id>/capabilities@1.0.0`, lowered asynchronously:
+   `[async-lower]invoke`). The compiler imports it into the workflow's
+   module, holds it in the function table, and gives the call its place
+   there; the runtime module calls it through a function pointer, waits for
+   the call and reads the result it wrote. Which agent and capability a call
+   is, the function reads from the call's site. A call of parallel bodies
+   is started through `runtara_effect.agent!start`, and those started are
+   waited for and taken through `runtara.wait` and `runtara.take`: three
+   more functions of the runtime module, which the compiler's parallel
+   forms call where an effect can be started.
 3. The compiler keeps three of the runtime module's exports in the linked
    module: the entry `runtara:agent-workflow-agent/capabilities@1.0.0#invoke`,
    its post-return, and `cabi_realloc`. The entry calls the workflow's `run`.
@@ -169,13 +173,19 @@ what they give anywhere, but as a component their calls do not overlap yet.
 
 ### Nothing is unwound
 
-Every import is lowered synchronously, an agent's `invoke` included, and the
-entry is lifted synchronously. While a call is answered the workflow's code
-is blocked where it stands, in wasmtime's own stack for it: an agent that
-takes its time, and one that itself reaches the host, answer as they would
-anywhere. So the code needs no pass that unwinds and resumes it (the way in
-use has one, `direct_wasm/asyncify.rs`, because its calls overlap), and the
-entry is plain Rust.
+The entry is lifted synchronously and the run's services are lowered
+synchronously. While a service answers, the workflow's code is blocked where
+it stands, in wasmtime's own stack for it. So the code needs no pass that
+unwinds and resumes it (the way in use has one, `direct_wasm/asyncify.rs`,
+for a workflow published as an agent, whose entry is lifted with a
+callback), and the entry is plain Rust.
+
+An agent's `invoke` is lowered asynchronously, and the workflow's code is
+still not unwound: the runtime module starts a call, puts the subtask in a
+waitable set and blocks in `waitable-set.wait` until it has returned. A
+component may block there from an entry lifted synchronously because the
+entry is an `async func`: wasmtime suspends the entry's stack and runs
+whatever else is ready. See "Calls that overlap, and a call cut short".
 
 A run that suspends does not keep its stack either. The effect that cannot
 answer in this launch says so, the workflow's `run` ends with what would
@@ -201,7 +211,7 @@ module, with the run's services reached through `runtara:api`.
 | Step events | `step_debug_start` and `step_debug_end`, on every run of a workflow compiled under `track_events`, and on none of one compiled without it: see "Step events" below |
 | An agent call | The agent's component, composed into the artifact. Its result is recorded, so a relaunch does not call it again. Its error is the step's, with `agentId`, `capabilityId` and `stepId`, and `try` catches it |
 | `:connection` | The agent is given the connection's id, and under `_connection` what `runtara:api/connections` says of it, with no parameter of it. A connection the run does not have fails the call with `CONNECTION_NOT_RESOLVED` |
-| `:timeout-ms` | A call that took longer fails with `STEP_TIMEOUT`, which another attempt may fix. The call is not cut short: see below |
+| `:timeout-ms` | A call past its limit is asked to stop and fails with `STEP_TIMEOUT`, which another attempt may fix: what the agent was waiting for is given up. An agent that does not give way while it works is found late once it has answered, and fails the same way |
 | Retries | The same form as the bare module's: `:max-retries`, `:retry-delay-ms`, and the delay between attempts is a delay like any other |
 | A delay | Waited out inside the launch when under a second (`runtara:api/time`'s `sleep`), else the run suspends until it is due. When it is due is kept with the run |
 | A wait for a signal | A managed input (`runtara:api/inputs`); the run suspends on it. `:on-wait` and `:on-timeout` are the same form. `:on-timeout` is `(fn [] value)` or the value itself, as an option of the call or a key of the wait's map, as the way in use reads it |
@@ -209,7 +219,7 @@ module, with the run's services reached through `runtara:api`.
 | A pause | The lifecycle command `checkpoints.put` reports is acknowledged (`runtara:api/signals`), and the run suspends at its next call until it is resumed |
 | A child workflow | The form: the child's body in place, with calls of its own |
 | The AI agent | The form: a loop of calls of `ai-tools` and of its tools, each recorded |
-| Futures, a mapping form with `:parallelism` | Compiled code, run in order: each body's calls are made when the body before it has ended or suspended. The result is the bare module's. A body that suspends does not stop the others: the run suspends once every body has ended or is waiting, with what wakes each |
+| Futures, a mapping form with `:parallelism` | Compiled code: the agent calls of the bodies are started ahead of their turn and waited on together, so they overlap, as many at once as there are bodies or as `:parallelism` says. The result is what running them in order gives. A body that suspends does not stop the others: the run suspends once every body has ended or is waiting, with what wakes each |
 
 The run's input is read as the way in use reads it: an object with `data`
 is `{data, variables}`, and anything else is the data itself.
@@ -228,6 +238,50 @@ which the plug reads once when the first step is entered. A workflow
 compiled without it asks nothing of the host for a step's events: no event,
 and no reading of the clock. `LispCompileOptions::track_events` and a
 compile request's `track_events` both reach it.
+
+### Calls that overlap, and a call cut short
+
+The runtime module answers an agent's call over the agent's `invoke` lowered
+asynchronously (`crates/runtara-lisp-component`, "An agent's call"):
+
+| | How |
+|---|---|
+| A call | `invoke` is called and gives the call's state. Where it has not returned, its subtask is put in a waitable set and the module blocks in `waitable-set.wait` until the subtask has |
+| Parallel bodies | The compiler's parallel forms start each body's call through the effect's `start` (`runtara_effect.agent!start`, which gives a ticket), wait for those started (`runtara.wait`) and take each answer in order (`runtara.take`). The calls started are in one waitable set, so they are under way together |
+| A time limit | Where a call under way names a `:timeout-ms` or is under a deadline, the host's timer (`runtara:api/time`'s `sleep`, lowered asynchronously) is in the set with it. When the timer returns first the call is taken out of the set and asked to stop (`subtask.cancel`), and its answer is `STEP_TIMEOUT`. A call with no limit of its own and under no deadline has none, and the clock is not read for it |
+| What is left at the end | A call started and never waited for is asked to stop before the entry returns |
+
+**Tried before it was built** (2026-12-02, wasmtime 50.0.3, wit-bindgen
+0.58, this repository's agents), with the test agent's `delay-in-ms`, which
+blocks in a synchronous sleep, and the `http` agent against a service that
+waits before it answers. Times are of a second launch, after wasmtime had
+compiled the artifact:
+
+| What was run | Took | What it shows |
+|---|---|---|
+| Two futures, each `http` to a service that waits 400 ms | 448 ms, two requests in flight at once | Two calls of one agent overlap, in the one instance the artifact has: its `invoke` is lifted with a callback, and is entered again while a call waits |
+| A future of `http` (400 ms), then one of `delay-in-ms` (400 ms) | 464 ms | A call that waits in the host goes on while another agent works |
+| A future of `delay-in-ms` (400 ms), then one of `http` (400 ms) | 862 ms | An agent that does not give way runs to its end inside its start: the next call starts after it |
+| Two futures of `delay-in-ms` (400 ms each) | 863 ms | The same, for one agent |
+| `http` to a service that waits 2 s, under `:timeout-ms 200` | 236 ms, `STEP_TIMEOUT`, the request given up | The call is cut short at its limit |
+| `delay-in-ms` of 2 s under `:timeout-ms 200` | 2.05 s, `STEP_TIMEOUT` | An agent that does not give way cannot be asked to stop, and is found late |
+
+So what was read in wasmtime's sources held: whether a task may block is
+decided by the type of the function called, and the entry is an `async
+func`. What was expected of an instance did not: an agent's instance is
+entered again while a call of it waits, so no copies of an agent are needed
+for its calls to overlap, and none are composed (the way in use composes
+them, `parallel_pools`).
+
+Tested, in `lisp_component::` of `direct_wasm_execute`, with no assertion on
+how long anything took: the service the agents' requests reach holds each
+request until two are in flight at once, and counts
+(`the_calls_of_parallel_bodies_overlap_and_a_relaunch_makes_none`: two
+futures, and a mapping form of three items under `:parallelism 2`, are never
+more nor fewer than two at once); a service that would answer in a minute is
+not waited for, and the request is seen to be dropped
+(`a_call_past_its_time_limit_is_cut_short`, which also holds the agent that
+is found late).
 
 ### What a component refuses
 
@@ -250,18 +304,20 @@ An agent that suspends works in neither way: one that does so without saying it 
 
 ### What a component does not do yet
 
-- **Calls do not overlap.** The compiler runs parallel bodies ahead of their
-  turn only where an effect has a `start` import, and as a component no
-  effect has one (`lisp_declarations::component_effect_declarations`): the
-  bodies of futures, and the items of a mapping form whatever its
-  `:parallelism`, run in order, each call made when the one before it has
-  answered. As a bare module they overlap. See stage 4.
-- **A call is not cut short at its time limit.** The workflow's code is
-  blocked until the agent answers, so a call past its `:timeout-ms`, or past
-  the deadline it is under, fails only once the agent has answered, and what
-  the agent did is done. The bare module's host drops the call at its limit.
-  The time is read only for a call that names a limit or is under a
-  deadline; any other has no limit of its own.
+- **An agent that works without giving way is neither overlapped nor cut
+  short.** A call lowered asynchronously runs the agent until it first
+  waits for something (the host answering a request, a timer of the
+  component model), and only then is the caller given its turn. An agent
+  that never waits that way (a capability that computes, or one that blocks
+  in a synchronous call of its own, as the test agent's `delay-in-ms` does)
+  runs to its end inside the call that starts it: the calls started after
+  it begin when it has answered, and it is found late only then. Composing
+  the agent in several copies, as the way in use does for parallel bodies,
+  does not change this: the copy is another instance, and the caller is
+  blocked all the same. So no copies are composed.
+- **The engine's own effects are not started ahead.** A delay, a wait, a
+  log line and the rest are answered at once or suspend the run; only an
+  agent's call overlaps another.
 - **A pause or a cancel is seen only where the run writes a checkpoint**,
   not while a call is being answered or a short delay waited out. The way in
   use looks every second while it waits.
@@ -291,7 +347,7 @@ use. With it set:
 | A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
 | The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
 | The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
-| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v4` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`, `v4` since a step says which step it is inside and an image keeps the module's effect sites: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
+| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v5` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`, `v4` since a step says which step it is inside and an image keeps the module's effect sites, `v5` since an agent's calls overlap and are cut short: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
 | The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
 | The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
@@ -436,7 +492,7 @@ Each suite below runs with `RUNTARA_LISP_LOWERING` unset and set to
 
 | Suite | Tests | What it shows under the switch |
 |---|---|---|
-| `runtara-workflows --test direct_wasm_execute` | 62, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
+| `runtara-workflows --test direct_wasm_execute` | 65, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
 | `runtara-workflows --lib` | 551 | A compile request, with no filesystem, makes the artifact; a dry-run request is refused; the canvas names a module's steps as the lowering does |
 | `runtara-lisp-cli` (`differential_wasm`) | 5 | The REPL and a compiled workflow agree. Both are compiled this way under the switch, so it compares the route with itself |
 | `runtara-runner-executor --test executor_runner` | 12 | A workflow compiled this way runs in a real `runtara-run` placed on an executor |
@@ -477,24 +533,8 @@ API. No workflow compiled this way has been run by a server.
 2. Done: agent calls, one after another.
 3. Done: suspension. A delay, the waits, a pause, as the outcome a
    component reports.
-4. Parallel bodies. Done: they compile and run in order (4a). Not done:
-   their calls overlapping (4b). A call lowered synchronously blocks the
-   whole workflow, so that needs an agent's `invoke` lowered asynchronously
-   and a wait on several calls at once, behind the `start`, `wait` and
-   `take` the compiler already emits. The same wait can cut a call short at
-   its limit.
-   Read in wasmtime 50's sources and not tried
-   (`wasmtime/src/runtime/component/concurrent.rs`): whether a task may
-   block is decided by the type of the function called, not by how it is
-   lifted. A task traps with `CannotBlockSyncTask` when its instance is in a
-   call of a function that is not an `async func` (`enter_sync_call` sets
-   `do_not_suspend`). The workflow's entry is an `async func`, which is why
-   a call lowered synchronously blocks today, and by the same rule a
-   `waitable-set.wait` from it would be let through. An instance that has
-   been entered by a call that keeps its stack is not entered again until
-   that call returns (`do_not_enter`, `GuestCall::is_ready`), so two calls
-   of one agent would still be made one after the other unless the agent is
-   composed in several copies, as the way in use does (`parallel_pools`).
+4. Done: parallel bodies, first run in order (4a), then with their calls
+   overlapping (4b). See "Calls that overlap, and a call cut short".
 5. Done: the switch reaches where Runtara compiles. See "Turning it on".
 
 ## What does not work yet
