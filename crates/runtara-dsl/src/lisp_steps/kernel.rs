@@ -426,6 +426,7 @@ fn lit_of_case(lit: &CaseLiteral) -> Lit {
         CaseLiteral::Nil => Lit::Nil,
         CaseLiteral::Bool(b) => Lit::Bool(*b),
         CaseLiteral::Int(n) => Lit::Int(*n),
+        CaseLiteral::BigInt(n) => Lit::BigInt(n.clone()),
         CaseLiteral::Float(f) => Lit::Float(*f),
         CaseLiteral::Str(s) => Lit::Str(s.clone()),
         CaseLiteral::Keyword(k) => Lit::Keyword(k.clone()),
