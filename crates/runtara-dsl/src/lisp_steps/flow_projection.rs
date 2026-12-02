@@ -30,6 +30,22 @@ fn default_true() -> bool {
     true
 }
 
+/// Which ids a run reports its steps under: those of the lowering that
+/// compiled it (`docs/lisp-module.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum StepNaming {
+    /// The way in use: the ids of the manifest lowering (`log_3`, `cond_2`).
+    #[default]
+    Manifest,
+    /// Compiled to a module: the Runtara Lisp compiler's ids
+    /// (`runtara_lisp::node_ids`), which are the nodes' own. A conditional,
+    /// a `try`, a `fail` and the output are no steps there.
+    Module,
+}
+
 /// Options controlling enriched `FlowGraphView` projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -43,6 +59,10 @@ pub struct FlowProjectionOptions {
     /// Project top-level `defn-` helpers metadata (default: true).
     #[serde(default = "default_true")]
     pub include_helpers: bool,
+    /// How `runtimeStepId` names the step a run reports for a node (default:
+    /// as the way in use names it).
+    #[serde(default)]
+    pub step_naming: StepNaming,
 }
 
 impl Default for FlowProjectionOptions {
@@ -50,6 +70,7 @@ impl Default for FlowProjectionOptions {
         Self {
             include_pure_bindings: true,
             include_helpers: true,
+            step_naming: StepNaming::default(),
         }
     }
 }
@@ -616,7 +637,18 @@ fn project(
 ) -> (FlowGraphView, HashMap<String, usize>) {
     let id_map = NodeIdMap::build(wf);
     let df = analyze_dataflow_with_ids(wf, &id_map);
-    let runtime_ids = assign_runtime_step_ids(wf);
+    let runtime_ids = match options.step_naming {
+        StepNaming::Manifest => assign_runtime_step_ids(wf),
+        // The compiler names a step as the canvas names its node, so there is
+        // nothing to mirror: see `RuntimeStepIds::of_step`.
+        StepNaming::Module => RuntimeStepIds {
+            by_node: true,
+            span_step_ids: HashMap::new(),
+            span_alt_step_ids: HashMap::new(),
+            finish_step_id: None,
+            finish_alt_step_ids: Vec::new(),
+        },
+    };
     let line_index = source.map(LineIndex::new);
 
     let mut builder = FlowBuilder {
@@ -1566,13 +1598,12 @@ impl<'a> FlowBuilder<'a> {
                     }
                 ) =>
             {
-                let id = self
-                    .id_map
-                    .expr_node_ids
-                    .get(&(expr as *const Expr))
-                    .cloned()
-                    .unwrap_or_else(|| "step".to_string());
-                let (rt_id, alt_rt_ids) = self.runtime_ids.get(spanned.span);
+                let node_id = self.id_map.expr_node_ids.get(&(expr as *const Expr));
+                // A `fail` is drawn as a step, and is a function: nothing reports it.
+                let (rt_id, alt_rt_ids) = self
+                    .runtime_ids
+                    .of_step(spanned.span, node_id.filter(|_| step.is_effect_step()));
+                let id = node_id.cloned().unwrap_or_else(|| "step".to_string());
                 let label = step.step_name().unwrap_or(&id).to_string();
                 let (kind, subtitle, is_container, detail) =
                     build_effect_step_meta(self.wf, spanned, &id);
@@ -1822,6 +1853,8 @@ impl<'a> FlowBuilder<'a> {
 // ============================================================================
 
 struct RuntimeStepIds {
+    /// A step is named as its node is: the module lowering's naming.
+    by_node: bool,
     span_step_ids: HashMap<(usize, usize), String>,
     span_alt_step_ids: HashMap<(usize, usize), Vec<String>>,
     finish_step_id: Option<String>,
@@ -1840,6 +1873,18 @@ impl RuntimeStepIds {
                 .cloned()
                 .unwrap_or_default(),
         )
+    }
+
+    /// The runtime step ids of a call, a mapping form or a loop at `span`,
+    /// whose node the construct ids named `node_id`. Compiled to a module it
+    /// is that id (`runtara_lisp_forms::lower` takes a step's id from the
+    /// same `runtara_lisp::node_ids`), and the step runs under no other.
+    fn of_step(&self, span: Span, node_id: Option<&String>) -> (Option<String>, Vec<String>) {
+        if self.by_node {
+            (node_id.cloned(), Vec::new())
+        } else {
+            self.get(span)
+        }
     }
 }
 
@@ -1961,6 +2006,7 @@ fn assign_runtime_step_ids(wf: &LispWorkflow) -> RuntimeStepIds {
         }
     }
     RuntimeStepIds {
+        by_node: false,
         span_step_ids,
         span_alt_step_ids,
         finish_step_id,

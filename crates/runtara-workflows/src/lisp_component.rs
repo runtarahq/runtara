@@ -215,3 +215,383 @@ pub fn compile_lisp_component_module(
         suspends_at,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! A step has one name under this lowering, the Runtara Lisp compiler's,
+    //! and the canvas knows it: what the way in use needs a mirror for
+    //! (`direct_wasm::lisp_lower`'s test of the canvas against its manifest)
+    //! is here the same ids read twice.
+
+    use std::cell::RefCell;
+    use std::collections::{BTreeSet, HashMap};
+
+    use runtara_dsl::agent_meta::AgentCatalog;
+    use runtara_dsl::lisp_steps::flow_projection::{
+        FlowProjectionOptions, StepNaming, project_flow_graph_with_options,
+    };
+    use runtara_lisp::{EffectDeclaration, EffectImports, EffectSignature, ImportName};
+    use runtara_lisp_forms::{LowerError, lower_workflow_with};
+
+    use crate::lisp_declarations::effect_declarations;
+    use crate::lisp_forms::RuntaraForms;
+
+    /// The id of every step `source` has when it is lowered for a module, in
+    /// the order the compiler meets them: each becomes a row of the module
+    /// description's `steps`. An agent the source calls is declared as it is
+    /// met, so a source needs no catalog. `Err` when the lowering refuses the
+    /// source.
+    fn lowered_step_ids(
+        source: &str,
+        children: &HashMap<String, String>,
+    ) -> Result<Vec<String>, String> {
+        let catalog = AgentCatalog::default();
+        let mut declarations = effect_declarations(&catalog, false);
+        let workflow = runtara_lisp::parse_workflow(source).map_err(|d| d.to_string())?;
+        let mut body = loop {
+            let forms = RuntaraForms {
+                catalog: &catalog,
+                effects: &declarations,
+                children,
+            };
+            match lower_workflow_with(&workflow, &declarations, &forms) {
+                Ok(body) => break body,
+                Err(LowerError::Undeclared { effect, .. }) => {
+                    let imports = EffectImports {
+                        call: ImportName::new("runtara_effect", &effect.to_string()),
+                        start: None,
+                        handed: None,
+                    };
+                    declarations
+                        .declare(EffectDeclaration {
+                            imports,
+                            name: effect,
+                            signature: EffectSignature {
+                                inputs: Vec::new(),
+                                output: None,
+                            },
+                            positional: Vec::new(),
+                            kind: Some("Agent".to_string()),
+                            clock: false,
+                            may_suspend: false,
+                            operation_scoped: false,
+                            starts_run: None,
+                        })
+                        .map_err(|e| format!("{e:?}"))?;
+                }
+                Err(other) => return Err(other.to_string()),
+            }
+        };
+        let ids = RefCell::new(Vec::new());
+        body.rename_steps(&|step| {
+            ids.borrow_mut().push(step.to_string());
+            step.to_string()
+        });
+        Ok(ids.into_inner())
+    }
+
+    /// The step each node of the canvas says a run compiled to a module
+    /// reports for it.
+    fn canvas_step_ids(source: &str) -> BTreeSet<String> {
+        let workflow = runtara_lisp::parse_workflow(source).expect("parses");
+        let options = FlowProjectionOptions {
+            step_naming: StepNaming::Module,
+            ..FlowProjectionOptions::default()
+        };
+        let view = project_flow_graph_with_options(&workflow, Some(source), None, &options);
+        let mut ids = BTreeSet::new();
+        for node in view.nodes {
+            assert!(
+                node.alt_runtime_step_ids.is_empty(),
+                "a step of a module has one name: {node:?}"
+            );
+            if let Some(id) = node.runtime_step_id {
+                assert_eq!(id, node.id, "a step is named as its node is");
+                assert!(ids.insert(id.clone()), "two nodes name the step `{id}`");
+            }
+        }
+        ids
+    }
+
+    /// The canvas and the lowering name the same steps. A step a form made
+    /// inside a call (a child workflow's own, the AI agent's turns and tool
+    /// calls) is under the call's id and has no node of its own.
+    fn assert_same_steps(label: &str, source: &str, children: &HashMap<String, String>) {
+        let lowered = lowered_step_ids(source, children).unwrap_or_else(|e| panic!("{label}: {e}"));
+        let unique: BTreeSet<String> = lowered.iter().cloned().collect();
+        assert_eq!(unique.len(), lowered.len(), "{label}: {lowered:?}");
+        let canvas = canvas_step_ids(source);
+        for id in &canvas {
+            assert!(
+                unique.contains(id),
+                "{label}: the canvas names the step `{id}`, and the module has {lowered:?}"
+            );
+        }
+        for id in &unique {
+            let inside_a_call = canvas.iter().any(|call| {
+                id.strip_prefix(call.as_str())
+                    .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('.'))
+            });
+            assert!(
+                canvas.contains(id) || inside_a_call,
+                "{label}: the module has the step `{id}`, and the canvas names {canvas:?}"
+            );
+        }
+    }
+
+    /// The patterns the way in use is tested with
+    /// (`ordered_workflow_steps_aligns_all_seven_lisp_control_flow_patterns_with_manifest`
+    /// in the server), and what each gives here: a conditional, a `try` and
+    /// a `fail` are no steps.
+    #[test]
+    fn the_control_flow_patterns_have_the_steps_the_compiler_names() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "do_if",
+                r#"(ns wf.do-if (:require [runtara.core :as wf]))
+(defn run [data]
+  (do
+    (if (:flag data)
+      (wf/log :info "a")
+      (wf/log :info "b"))
+    (wf/set-state {:x 1})))"#,
+                &["Call:2", "Call:3", "Call:4"],
+            ),
+            (
+                "tail_if_pure_then",
+                r#"(ns wf.tail-if-pure (:require [runtara.core :as wf]))
+(defn run [data]
+  (if (:flag data)
+    {:ok true}
+    (wf/set-state {:branch "else"})))"#,
+                &["Call:2"],
+            ),
+            (
+                "tail_if_both",
+                r#"(ns wf.tail-if-both (:require [runtara.core :as wf]))
+(defn run [data]
+  (if (:flag data)
+    (wf/log :info "then")
+    (wf/set-state {:branch "else"})))"#,
+                &["Call:2", "Call:3"],
+            ),
+            (
+                "cond_multi",
+                r#"(ns wf.cond-multi (:require [runtara.core :as wf]))
+(defn run [data]
+  (cond
+    (= (:x data) 1) (wf/log :info "arm1")
+    (= (:x data) 2) (wf/log :info "arm2")
+    :else (wf/set-state {:branch "else"})))"#,
+                &["Call:2", "Call:3", "Call:4"],
+            ),
+            (
+                "case_multi",
+                r#"(ns wf.case-multi (:require [runtara.core :as wf]))
+(defn run [data]
+  (case (:k data)
+    "a" (wf/log :info "arm1")
+    "b" (wf/log :info "arm2")
+    (wf/set-state {:branch "else"})))"#,
+                &["Call:2", "Call:3", "Call:4"],
+            ),
+            (
+                "try_fail",
+                r#"(ns wf.try-fail (:require [runtara.core :as wf]))
+(defn run [data]
+  (try
+    (fn []
+      (wf/log :info "try"))
+    (fn [err]
+      (wf/log :error "caught"))))"#,
+                &["Call:2", "Call:3"],
+            ),
+            (
+                "try_with_wf_fail",
+                r#"(ns wf.try-with-fail (:require [runtara.core :as wf]))
+(defn run [data]
+  (try
+    (fn []
+      (do
+        (wf/log :info "try")
+        (fail {:category :permanent :code "BOOM" :message "boom"})))
+    (fn [err]
+      (wf/log :error "caught"))))"#,
+                &["Call:2", "Call:3"],
+            ),
+            (
+                "split_tail_if",
+                r#"(ns wf.split-tail-if (:require [runtara.core :as wf]))
+(defn run [data]
+  ^{:id "sp"} (mapv (fn [item] (if (:ok item)
+        (wf/log :info "ok")
+        (wf/set-state {:bad item}))) (:items data)))"#,
+                &["sp", "Call:2", "Call:3"],
+            ),
+        ];
+        for (label, source, expected) in cases {
+            let lowered = lowered_step_ids(source, &HashMap::new())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(&lowered, expected, "{label}");
+            assert_same_steps(label, source, &HashMap::new());
+        }
+    }
+
+    /// Loops, mapping forms, futures, waits and their handlers, agents and
+    /// their retries, a child workflow run in place.
+    #[test]
+    fn the_canvas_names_a_module_s_steps_as_the_lowering_does() {
+        let child = r#"(ns workflow.pricing (:require [runtara.core :as wf] [http :as http]))
+(defn run [data]
+  (let [page (http/http-request {:url "https://service.test"})]
+    (do (wf/log :info "priced") {:page page})))"#;
+        let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
+        let cases: &[(&str, &str)] = &[
+            (
+                "linear_agent",
+                r#"(ns corpus.fetch-customer (:require [runtara.core :as wf] [hubspot :as hubspot]))
+(defn run [data]
+  (let [customer (hubspot/get-order {:id (:customerId data)} {:connection (:crm data) :timeout-ms 5000})]
+    {:id (:customerId data) :name (:name customer)}))"#,
+            ),
+            (
+                "branching_if_case_cond",
+                r#"(ns corpus.tier-pricing (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [tier (cond (>= (:amount data) 1000) "enterprise" :else "starter")]
+    (case (:status data)
+      "paid" (if (= tier "enterprise") {:tier tier :discount 0.2} {:tier tier :discount 0.05})
+      "pending" {:tier tier :discount 0.0}
+      (fail {:category :permanent :code "INVALID_STATUS" :message "Unknown status"}))))"#,
+            ),
+            (
+                "parallel_fanout_join",
+                r#"(ns corpus.parallel-enrichment (:require [runtara.core :as wf] [hubspot :as hubspot] [warehouse :as warehouse]))
+(defn run [data]
+  (let [order (future (hubspot/get-order {:id (:orderId data)})) stock (future (warehouse/reserve {:sku (:orderId data)}))]
+    {:order @order :stock @stock}))"#,
+            ),
+            (
+                "split_nested_and_options",
+                r#"(ns corpus.batch-reserve (:require [runtara.core :as wf] [warehouse :as warehouse]))
+(defn run [data]
+  (let [batches ^{:parallelism 4} (map-indexed (fn [i order] ^{:id "reserve-lines"} (map-indexed (fn [j line] (warehouse/reserve {:sku (:sku line) :orderIdx i :lineIdx j} {:id "reserve-sku"})) (:lines order))) (:orders data))]
+    {:results batches}))"#,
+            ),
+            (
+                "while_polling_loop",
+                r#"(ns corpus.poll-job (:require [runtara.core :as wf] [http :as http]))
+(defn run [data]
+  (let [polled ^{:timeout-ms 60000} (loop [prev nil idx 0] (if (and (< idx 5) (not= (:status prev) "done")) (recur (do (wf/delay 2000 {:id "backoff"}) (http/http-request {:url (:jobUrl data)} {:id "check-job"})) (inc idx)) prev))]
+    {:final polled}))"#,
+            ),
+            (
+                "loop_with_a_name_and_no_id",
+                r#"(ns wf.named-loop (:require [runtara.core :as wf]))
+(defn run [data]
+  (do
+    (wf/log :info "before")
+    ^{:name "Count up"} (loop [n 0] (if (< n 3) (do (wf/log :info "pass") (recur (inc n))) n))))"#,
+            ),
+            (
+                "wait_with_handlers",
+                r#"(ns wf.wait (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [answer (wf/wait-for-signal {:id "approval" :timeout-ms 1000}
+                 {:on-wait (fn [request] (wf/log :info "asked"))
+                  :on-timeout (fn [] {:approved false})})
+        others (wf/wait-for-instances [(:other data)])]
+    {:answer answer :others others}))"#,
+            ),
+            (
+                "state_clock_and_delay",
+                r#"(ns wf.state (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [at (wf/now)
+        _ (wf/set-state {:at at})
+        _ (wf/delay 10 {:id "pause" :name "A moment"})
+        state (wf/get-state)
+        id (wf/random-uuid)]
+    {:state state :id id}))"#,
+            ),
+            (
+                "child_workflow_in_place",
+                r#"(ns wf.parent (:require [runtara.core :as wf] [workflow.pricing :as pricing]))
+(defn run [data]
+  (let [first (pricing/run {:n 1})]
+    (mapv (fn [n] (pricing/run {:n n} {:id "each-price"})) (:ns data))))"#,
+            ),
+        ];
+        for (label, source) in cases {
+            assert_same_steps(label, source, &children);
+        }
+        // A child's steps are the call's own, under its id; a step the two
+        // lowerings name apart is named here as the compiler names it.
+        let parent = lowered_step_ids(cases[8].1, &children).unwrap();
+        assert_eq!(
+            parent,
+            [
+                "first",
+                "first/page",
+                "first/Call:1",
+                "Split:1",
+                "each-price",
+                "each-price/page",
+                "each-price/Call:1"
+            ]
+        );
+        let wait = lowered_step_ids(cases[6].1, &children).unwrap();
+        assert_eq!(wait, ["answer", "Call:1", "others"]);
+        let named_loop = lowered_step_ids(cases[5].1, &children).unwrap();
+        assert_eq!(named_loop, ["Call:1", "While:2", "Call:4"]);
+
+        // A call written inside a literal is a step with no node of its own:
+        // the construct ids do not reach inside a literal, so the canvas
+        // draws none and the compiler numbers the call apart.
+        let nested = r#"(ns wf.nested (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [at (wf/now)]
+    {:at at :id (wf/random-uuid)}))"#;
+        assert_eq!(
+            lowered_step_ids(nested, &children).unwrap(),
+            ["at", "Call:1"]
+        );
+        assert_eq!(canvas_step_ids(nested), ["at".to_string()].into());
+    }
+
+    /// The workflows this repository gives as examples and runs end to end.
+    #[test]
+    fn the_repository_s_workflows_have_the_steps_the_canvas_names() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut checked = 0;
+        for dir in [
+            "examples/workflows",
+            "examples/integrations/slack",
+            "e2e/workflows",
+        ] {
+            let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
+                .unwrap_or_else(|e| panic!("{dir}: {e}"))
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .filter(|path| path.extension().is_some_and(|ext| ext == "rt"))
+                .collect();
+            files.sort();
+            for file in files {
+                let source = std::fs::read_to_string(&file).expect("readable");
+                let label = file.display().to_string();
+                // A source the lowering refuses for want of an agent's
+                // capabilities (the AI agent's model) names no step to compare.
+                if let Err(refused) = lowered_step_ids(&source, &HashMap::new()) {
+                    assert!(
+                        refused.contains("ai-tools")
+                            || refused.contains("whose source was not given"),
+                        "{label}: {refused}"
+                    );
+                    continue;
+                }
+                assert_same_steps(&label, &source, &HashMap::new());
+                checked += 1;
+            }
+        }
+        assert!(checked >= 8, "only {checked} workflows were compared");
+    }
+}
