@@ -295,7 +295,7 @@ fn data_type(name: &str) -> Option<DataType> {
 }
 
 /// A schema field from the literal that describes it.
-fn schema_field(value: &Value, at: Span) -> Result<LispSchemaField, Diagnostic> {
+pub(super) fn schema_field(value: &Value, at: Span) -> Result<LispSchemaField, Diagnostic> {
     let object = value.as_object().ok_or_else(|| {
         Diagnostic::error("L023", "a schema field must be a map `{:type ...}`", at)
     })?;
@@ -376,7 +376,9 @@ fn schema_map<E: StepExpr>(
     schema_fields(&json, value.span)
 }
 
-fn child_version<E: StepExpr>(value: &Spanned<E>) -> Result<LispChildVersion, Diagnostic> {
+pub(super) fn child_version<E: StepExpr>(
+    value: &Spanned<E>,
+) -> Result<LispChildVersion, Diagnostic> {
     if let Some("latest" | "current") = value.node.as_keyword() {
         return Ok(LispChildVersion::Latest);
     }
@@ -391,7 +393,9 @@ fn child_version<E: StepExpr>(value: &Spanned<E>) -> Result<LispChildVersion, Di
         })
 }
 
-fn wait_action<E: StepExpr>(value: &Spanned<E>) -> Result<LispWaitForSignalAction<E>, Diagnostic> {
+pub(super) fn wait_action<E: StepExpr>(
+    value: &Spanned<E>,
+) -> Result<LispWaitForSignalAction<E>, Diagnostic> {
     let entries = value.node.as_map().ok_or_else(|| {
         Diagnostic::error("L023", "`:action` must be a map `{:key ...}`", value.span)
     })?;
@@ -612,11 +616,22 @@ fn breakpoint_only<E: StepExpr>(
     Ok(breakpoint)
 }
 
+/// The arguments of a call, for a step that takes none. A call with options
+/// and no argument is written with an empty map where an argument would
+/// stand, `(wf/now {} {:id "t"})`, since the language reads a lone map as an
+/// argument: that map is no argument.
+fn arguments<E: StepExpr>(call: &EffectCallExpr<E>) -> &[Spanned<E>] {
+    match call.args.as_slice() {
+        [placeholder] if placeholder.node.as_map().is_some_and(|map| map.is_empty()) => &[],
+        arguments => arguments,
+    }
+}
+
 fn arity(call_name: &str, takes: &str, at: Span) -> Diagnostic {
     Diagnostic::error("L022", format!("`{call_name}` takes {takes}"), at)
 }
 
-fn ai_tools<E: StepExpr>(
+pub(super) fn ai_tools<E: StepExpr>(
     value: &Spanned<E>,
 ) -> Result<BTreeMap<String, LispAiTool<E>>, Diagnostic> {
     let entries = value.node.as_map().ok_or_else(|| {
@@ -734,7 +749,7 @@ fn ai_tools<E: StepExpr>(
     Ok(tools)
 }
 
-fn ai_memory<E: StepExpr>(value: &Spanned<E>) -> Result<LispAiMemory<E>, Diagnostic> {
+pub(super) fn ai_memory<E: StepExpr>(value: &Spanned<E>) -> Result<LispAiMemory<E>, Diagnostic> {
     let entries = value
         .node
         .as_map()
@@ -810,7 +825,7 @@ fn ai_memory<E: StepExpr>(value: &Spanned<E>) -> Result<LispAiMemory<E>, Diagnos
     })
 }
 
-fn ai_mcp<E: StepExpr>(
+pub(super) fn ai_mcp<E: StepExpr>(
     value: &Spanned<E>,
 ) -> Result<BTreeMap<String, LispAiMcpServer<E>>, Diagnostic> {
     let entries = value
@@ -1133,7 +1148,11 @@ pub fn read_step<E: StepExpr>(
             }))
         }
         StepKind::Recorded(recorded) => {
-            let (kind, bound) = match (recorded, call.args.as_slice()) {
+            let given = match recorded {
+                Recorded::RandInt => call.args.as_slice(),
+                _ => arguments(call),
+            };
+            let (kind, bound) = match (recorded, given) {
                 (Recorded::Now, []) => (JournalKind::Now, None),
                 (Recorded::Rand, []) => (JournalKind::Rand, None),
                 (Recorded::RandomUuid, []) => (JournalKind::RandomUuid, None),
@@ -1167,7 +1186,7 @@ pub fn read_step<E: StepExpr>(
             }))
         }
         StepKind::GetState => {
-            if !call.args.is_empty() {
+            if !arguments(call).is_empty() {
                 return Err(arity(&name, "no argument", at));
             }
             StepNode::Effect(Effect::GetState(GetStateExpr {
@@ -1473,6 +1492,17 @@ mod tests {
         );
         assert_eq!(child.max_retries, Some(0));
 
+        // A step that takes no argument is written with an empty map before
+        // its options, which is no argument.
+        assert!(matches!(
+            step(r#"(wf/get-state {} {:id "peek"})"#),
+            StepNode::Effect(Effect::GetState(GetStateExpr { id: Some(id), .. })) if id == "peek"
+        ));
+        assert!(matches!(
+            step(r#"(wf/now {} {:id "t"})"#),
+            StepNode::Effect(Effect::Journal(JournalExpr { id: Some(id), bound: None, .. })) if id == "t"
+        ));
+        assert_eq!(refused("(wf/now 5)").code, "L022");
         assert_eq!(refused("(wf/delay)").code, "L022");
         assert_eq!(refused("(wf/no-such-thing 1)").code, "L015");
         assert_eq!(refused("(wf/log :loud \"x\")").code, "L023");

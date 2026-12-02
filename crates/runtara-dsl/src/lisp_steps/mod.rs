@@ -29,6 +29,7 @@ pub mod repl_wrap;
 pub mod settings;
 pub mod source_map;
 pub mod summary;
+pub mod write;
 
 /// Parses a workflow, with the comments above its constructs kept as their
 /// notes: the language's parser, as Runtara uses it everywhere.
