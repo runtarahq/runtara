@@ -2994,8 +2994,9 @@ fn a_child_run_past_the_call_s_time_limit_is_cancelled() {
     let naps = json!({"naps": [7200000]});
     suspended(harness.launch(&under, &host, naps.clone()));
     *host.clock_offset_ms.lock().unwrap() = 60_001;
+    // It fails as the form's timeout, as the way in use fails it.
     let (error, _) = failed(harness.launch(&under, &host, naps));
-    assert_eq!(error.code, "AGENT_TIMEOUT");
+    assert_eq!(error.code, "SPLIT_TIMEOUT");
     assert_eq!(
         *harness.children.cancelled.lock().unwrap(),
         ["child-1", "child-2"]

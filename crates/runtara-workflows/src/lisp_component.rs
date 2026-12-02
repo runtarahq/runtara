@@ -108,6 +108,9 @@ impl ComponentSettings {
         if !header.durable {
             carried.insert("durable".into(), false.into());
         }
+        if !header.deadlines.is_empty() {
+            carried.insert("deadlines".into(), header.deadlines.clone().into());
+        }
         if !header.state.is_empty() {
             carried.insert("state".into(), header.state.clone().into());
         }
@@ -125,6 +128,10 @@ struct Header {
     /// The state fields declared (`:state`), each as `{type, enum, format}`:
     /// the workflow's own under `""`, each child's under its id.
     state: serde_json::Map<String, serde_json::Value>,
+    /// The steps that have a time limit of their own (`:timeout-ms` on a
+    /// mapping form or a loop), by id: no setting of the header's, and told
+    /// to the runtime module beside them.
+    deadlines: Vec<String>,
 }
 
 impl Header {
@@ -156,7 +163,11 @@ impl Header {
                 state.insert(id.clone(), declared.into());
             }
         }
-        Ok(Self { durable, state })
+        Ok(Self {
+            durable,
+            state,
+            deadlines: Vec::new(),
+        })
     }
 }
 
@@ -227,8 +238,19 @@ pub fn compile_lisp_component_module(
         children,
     };
     let workflow = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
-    let header = Header::read(&workflow, children)?;
+    let mut header = Header::read(&workflow, children)?;
     let body = lower_workflow_with(&workflow, &declarations, &forms).map_err(|e| e.to_string())?;
+    body.walk(&mut |expression| {
+        if let runtara_lisp_forms::GExpr::Group {
+            step: Some(step),
+            body,
+            ..
+        } = expression
+            && matches!(**body, runtara_lisp_forms::GExpr::Deadline { .. })
+        {
+            header.deadlines.push(step.id.clone());
+        }
+    });
 
     // Parallel bodies (a future, a mapping form with `:parallelism`) compile
     // as they are: the compiler starts their agent calls ahead of their turn

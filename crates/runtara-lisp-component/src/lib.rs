@@ -63,6 +63,11 @@ pub const CARRIED_SUSPENDING: &str = "suspending";
 /// under the operation's name.
 pub const CARRIED_OPERATION_SCOPED: &str = "operationScoped";
 
+/// The key under which that object lists the steps that have a time limit of
+/// their own, a mapping form's or a loop's `:timeout-ms`, by step id: a call
+/// given up because that limit passed fails as the form's timeout.
+pub const CARRIED_DEADLINES: &str = "deadlines";
+
 /// The key under which that object holds `false` for a workflow whose header
 /// says it is not durable (`:durable false`): its delays are waited out in
 /// the launch, and its state is local.
@@ -231,6 +236,8 @@ mod module {
         operation_scoped: Vec<String>,
         /// The effects that start a child run, each with what it starts.
         child_runs: Vec<(String, String)>,
+        /// The steps that have a time limit of their own.
+        deadlines: Vec<String>,
         /// Whether the workflow is durable.
         durable: bool,
         /// The state fields declared, by workflow: the workflow's own under
@@ -265,6 +272,7 @@ mod module {
                             Some((effect.clone(), binding.as_str()?.to_string()))
                         })
                         .collect(),
+                    deadlines: effects(crate::CARRIED_DEADLINES),
                     durable: carried[crate::CARRIED_DURABLE] != false,
                     state: carried[crate::CARRIED_STATE].clone(),
                 }
@@ -1433,6 +1441,34 @@ mod module {
         error
     }
 
+    /// The error of a call given up because the time limit of a form around
+    /// it passed: the form's own timeout, as the way in use fails a mapping
+    /// form or a loop past its `:timeout-ms`. The form is the nearest step
+    /// around the call that has a limit. `None` where no such step is
+    /// around it.
+    fn form_timed_out(site: u32) -> Option<Stop> {
+        let mut group = tables::site(site).and_then(|site| site.group);
+        while let Some(id) = group {
+            let step = tables::group(id)?;
+            if settings(|settings| settings.deadlines.contains(&step.step_id)) {
+                let (code, what) = match step.kind.as_str() {
+                    "Each" => ("SPLIT_TIMEOUT", "Split"),
+                    "Loop" => ("WHILE_TIMEOUT", "While"),
+                    _ => return None,
+                };
+                return Some(Stop::Error(json!({
+                    "code": code,
+                    "message": format!("{what} step exceeded its configured timeout"),
+                    "category": "timeout",
+                    "severity": "error",
+                    "retryable": false,
+                })));
+            }
+            group = step.parent;
+        }
+        None
+    }
+
     fn timed_out(agent: &str, capability: &str, message: String) -> Stop {
         Stop::Error(json!({
             "code": "STEP_TIMEOUT",
@@ -1460,6 +1496,8 @@ mod module {
         operation: Option<String>,
         /// Whether the agent's metadata says it may suspend.
         suspends: bool,
+        /// Whether the call's limit is the deadline of a form around it.
+        under_deadline: bool,
         place: (u32, Vec<u32>),
         /// What `invoke` was given and where it writes its result: kept
         /// until the call has returned.
@@ -1659,18 +1697,24 @@ mod module {
             // The sooner of the call's own limit and the deadline it is under.
             let own = call.options["timeout-ms"].as_u64();
             let mut limit = None;
+            // Whether the limit is that of a form around the call, not the
+            // call's own.
+            let mut under_deadline = false;
             if own.is_some() || call.expiry.is_some() || suspends {
                 let now = clock()?;
                 let mut timeout = own.unwrap_or(DEFAULT_AGENT_TIMEOUT_MS);
                 if let Some(expiry) = call.expiry {
                     let left = (expiry.max(0) as u64).saturating_sub(now);
                     if left == 0 {
-                        return Err(error(
-                            "STEP_TIMEOUT",
-                            "the call's deadline had passed before it was made",
-                            "transient",
-                        ));
+                        return Err(form_timed_out(call.site).unwrap_or_else(|| {
+                            error(
+                                "STEP_TIMEOUT",
+                                "the call's deadline had passed before it was made",
+                                "transient",
+                            )
+                        }));
                     }
+                    under_deadline = left <= timeout;
                     timeout = timeout.min(left);
                 }
                 limit = Some((now.saturating_add(timeout), timeout));
@@ -1778,6 +1822,7 @@ mod module {
                 limit,
                 operation,
                 suspends,
+                under_deadline,
                 place: (call.site, call.path.clone()),
                 _capability: name,
                 _input: input,
@@ -1822,6 +1867,11 @@ mod module {
         }
 
         fn timed_out(&self) -> Stop {
+            if self.under_deadline
+                && let Some(stop) = form_timed_out(self.place.0)
+            {
+                return stop;
+            }
             let (agent, capability) = (&self.agent, &self.capability);
             let timeout = self.limit.map_or(0, |(_, timeout)| timeout);
             timed_out(
@@ -2192,16 +2242,27 @@ mod module {
         };
         let key = agent_key(call);
         let (since, due) = child_call(call)?;
+        // Given up at the deadline of a form around the call, the call
+        // fails as that form's timeout; at its own limit, as its own.
+        let under_deadline = call
+            .expiry
+            .zip(due)
+            .is_some_and(|(expiry, due)| expiry.max(0) as u64 <= due);
         let timed_out = || {
-            child_error(
-                call,
-                "AGENT_TIMEOUT",
-                format!(
-                    "the child run of `{}` did not end within its time",
-                    call.effect
-                ),
-                "timeout",
-            )
+            under_deadline
+                .then(|| form_timed_out(call.site))
+                .flatten()
+                .unwrap_or_else(|| {
+                    child_error(
+                        call,
+                        "AGENT_TIMEOUT",
+                        format!(
+                            "the child run of `{}` did not end within its time",
+                            call.effect
+                        ),
+                        "timeout",
+                    )
+                })
         };
         let started = tasks::start(
             &binding,
