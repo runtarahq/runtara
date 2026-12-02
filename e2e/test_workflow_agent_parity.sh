@@ -503,15 +503,15 @@ signal_body() {
 }
 
 # Discover a site's open signal id via pending-input. Signal ids are
-# runtara:v2 routes; the embed site appears as its own ["<embed>"] frame and
-# the waiting step id closes the route.
+# runtara:v2 routes; the embed site closes a frame of the route, and the
+# waiting step id is named after it.
 discover_signal() {
     local instance="$1" marker="$2" found=""
     for _ in {1..45}; do
         local resp
         resp=$(curl -sS "${API}/workflows/${EMB_PARENT_ID}/instances/${instance}/pending-input")
         found=$(echo "${resp}" | jq -r --arg m "${marker}" \
-            '.data.pendingInputs[]? | select(.signalId | contains("[\"" + $m + "\"]") and endswith("\"approve\"]]")) | .requestId' | head -1)
+            '.data.pendingInputs[]? | select(.signalId | contains("\"" + $m + "\"]") and contains("\"approve\"")) | .requestId' | head -1)
         [ -n "${found}" ] && { echo "${found}"; return 0; }
         sleep 2
     done
