@@ -82,6 +82,36 @@ fn steps_against_settings(workflow: &LispWorkflow) -> Vec<Diagnostic> {
         return Vec::new();
     };
     let mut found = Vec::new();
+    // State starts empty and steps write it: what a form would read of a field
+    // does nothing here.
+    for (name, field) in &settings.state {
+        let mut set = Vec::new();
+        if field.required {
+            set.push(":required");
+        }
+        if field.default.is_some() {
+            set.push(":default");
+        }
+        if field.visible_when.is_some() {
+            set.push(":visible-when");
+        }
+        if field.required_when.is_some() {
+            set.push(":required-when");
+        }
+        if !set.is_empty() {
+            found.push(
+                Diagnostic::warning(
+                    "W081",
+                    format!(
+                        "state field '{name}' sets {}, which has no effect: state starts empty and is written by steps",
+                        set.join(", ")
+                    ),
+                    workflow.span,
+                )
+                .with_hint("remove the setting"),
+            );
+        }
+    }
     let body = expand(&workflow.body);
     each_spanned_node(&body, None, &mut |node, _| match &node.node {
         KExpr::Effect(Effect::SetState(set)) => {
@@ -157,6 +187,31 @@ mod settings_tests {
             ["E134"]
         );
         assert_eq!(codes(r#"{:name "x"}"#, "(wf/get-state)"), ["E134"]);
+    }
+
+    #[test]
+    fn a_state_field_s_form_settings_draw_a_warning() {
+        let warnings = |config: &str| -> Vec<String> {
+            let source = format!(
+                "(ns demo (:require [runtara.core :as wf]))\n(def config {config})\n(defn run [data]\n  1)"
+            );
+            let workflow = runtara_dsl::lisp_steps::parse_workflow(&source).unwrap();
+            check_lisp_workflow_against(&workflow, None)
+                .into_iter()
+                .filter(|found| found.severity == DiagnosticSeverity::Warning)
+                .map(|found| found.to_string())
+                .collect()
+        };
+        assert!(warnings(r#"{:name "x" :state {:stage {:type :string}}}"#).is_empty());
+        let found =
+            warnings(r#"{:name "x" :state {:stage {:type :string :required true :default "a"}}}"#);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("[W081]")
+                && found[0].contains("'stage'")
+                && found[0].contains(":required, :default"),
+            "{found:?}"
+        );
     }
 
     #[test]
