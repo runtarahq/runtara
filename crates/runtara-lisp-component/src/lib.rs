@@ -424,12 +424,56 @@ mod module {
             .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(bytes).into()))
     }
 
+    thread_local! {
+        /// The steps whose call says it is not durable (`:durable false`):
+        /// nothing is recorded of them, so every launch makes the call again.
+        static NOT_DURABLE: RefCell<std::collections::HashSet<u32>> =
+            RefCell::new(std::collections::HashSet::new());
+    }
+
+    /// Whether the call at `site` is one that said it is not durable.
+    fn not_durable(site: u32) -> bool {
+        tables::site(site)
+            .and_then(|site| site.group)
+            .is_some_and(|group| NOT_DURABLE.with(|steps| steps.borrow().contains(&group)))
+    }
+
     impl Hook for Steps {
         fn before_effect(&mut self, site: Place<'_>, expiry: Option<i64>, args: &[u8]) -> Before {
+            // A call may say it is not durable, as the way in use lets one:
+            // its outcome is not recorded, nor that of its step, and a
+            // relaunch makes the call again. A call that acts on another run
+            // is then answered by the host from what it kept of the
+            // operation, and says so.
+            let options = serde_json::from_slice::<Value>(args)
+                .ok()
+                .map(|args| args["options"]["durable"] == false);
+            if options == Some(true)
+                && let Some(group) = tables::site(site.id).and_then(|site| site.group)
+            {
+                NOT_DURABLE.with(|steps| steps.borrow_mut().insert(group));
+            }
+            if not_durable(site.id) {
+                return Before::Run;
+            }
             self.durable.before_effect(site, expiry, args)
         }
 
         fn after_effect(&mut self, site: Place<'_>, settled: Settled<'_>) -> After {
+            if not_durable(site.id) {
+                // Nothing is recorded, and the operation the call was made
+                // in is kept: it is what answers the call when a relaunch
+                // makes it again.
+                RELEASES.with(|releases| {
+                    releases
+                        .borrow_mut()
+                        .retain(|(id, path, _)| !(*id == site.id && path.as_slice() == site.path));
+                });
+                return match settled {
+                    Settled::Outcome(outcome) => After::Continue(outcome.clone()),
+                    Settled::NotYet { .. } => After::Suspend,
+                };
+            }
             let after = self.durable.after_effect(site, settled);
             // The outcome of a call made inside an operation is recorded:
             // what the operation kept is no longer needed.
@@ -461,7 +505,10 @@ mod module {
         }
 
         fn group_exit(&mut self, group: Place<'_>, outcome: &GroupOutcome) {
-            self.durable.group_exit(group, outcome);
+            // The step of a call that is not durable records no outcome.
+            if !NOT_DURABLE.with(|steps| steps.borrow().contains(&group.id)) {
+                self.durable.group_exit(group, outcome);
+            }
             let outputs = match outcome {
                 GroupOutcome::Value(value) => outcome_json(value),
                 GroupOutcome::Error(error) => json!({"_error": true, "error": outcome_json(error)}),
@@ -627,6 +674,31 @@ mod module {
         }
         let (mut seen, mut wakes) = (Vec::new(), Vec::new());
         collect(value, &mut seen, &mut wakes);
+        // One time is enough: the soonest. Launched then, the run names the
+        // next.
+        let soonest = wakes
+            .iter()
+            .filter_map(|wake| match wake {
+                Wake::At(at) => Some(*at),
+                _ => None,
+            })
+            .min();
+        wakes.retain(|wake| !matches!(wake, Wake::At(_)));
+        // The host takes so many wakes of a suspension and refuses more,
+        // which would end the launch with no outcome. A run with many
+        // parallel bodies waiting names more than that: each on a wait for
+        // another run. The host knows every such wait the run registered
+        // and wakes the run when any of them ends, whether or not the
+        // suspension names it, so those past the limit are left out.
+        let room = runtara_agent_suspension::MAX_WAKES - usize::from(soonest.is_some());
+        let mut kept = 0;
+        wakes.retain(|wake| {
+            let waits_for_runs = matches!(wake, Wake::Instances(_));
+            kept += usize::from(waits_for_runs);
+            !waits_for_runs || kept <= room
+        });
+        wakes.truncate(room);
+        wakes.extend(soonest.map(Wake::At));
         wakes
     }
 
@@ -2413,8 +2485,14 @@ mod module {
                 .map(|wait| outcome_json(&wait))
                 .map_err(|refused| child_unavailable(call, "could not be waited for", &refused))?;
             if wait["resolution"].is_null() {
+                // The run is woken when the child ends, and when the call's
+                // time is up, which is when the child is cancelled.
                 return match wait["waitId"].as_str() {
-                    Some(id) => Err(Stop::NotYet(vec![wake_instances(id)])),
+                    Some(id) => Err(Stop::NotYet(
+                        std::iter::once(wake_instances(id))
+                            .chain(due.map(wake_at))
+                            .collect(),
+                    )),
                     None => Err(host_failure("a wait for a child run has no id", wait)),
                 };
             }

@@ -2576,6 +2576,8 @@ struct Children {
     /// start that finds a child started before adds nothing.
     started: Mutex<Vec<runtara_component_host::control_host::StartRequest>>,
     cancelled: Mutex<Vec<String>>,
+    /// The operation each start was made under, replays among them.
+    operations: Mutex<Vec<String>>,
     /// How many starts to come are refused for want of room.
     full_for: Mutex<u32>,
     /// The waits a parent registers on its children are told when one ends.
@@ -2634,6 +2636,7 @@ impl runtara_component_host::control_host::ControlHost for Children {
             ControlError, ControlErrorCode, InstanceStatus, StartResult, TerminalResult,
         };
         let operation = authority.operation.clone().expect("a start names its call");
+        self.operations.lock().unwrap().push(operation.clone());
         let mut by_operation = self.by_operation.lock().unwrap();
         let replayed = by_operation.contains_key(&operation);
         if !replayed {
@@ -2967,7 +2970,14 @@ fn a_child_run_past_the_call_s_time_limit_is_cancelled() {
     {:slept (:slept call)}))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    suspended(harness.launch(&built, &host, json!({})));
+    // The run is to be woken when the call's time is up, not only when the
+    // child ends: it names that time among what wakes it.
+    let asked = wall_clock_ms();
+    let wakes = suspended(harness.launch(&built, &host, json!({})));
+    let [WorkflowWake::At(due)] = wakes.as_slice() else {
+        panic!("{wakes:?}");
+    };
+    assert!(*due >= asked + 60_000 && *due <= wall_clock_ms() + 60_000);
     // Before its time is up the call waits on.
     *host.clock_offset_ms.lock().unwrap() = 30_000;
     suspended(harness.launch(&built, &host, json!({})));
@@ -3960,4 +3970,91 @@ fn a_step_that_is_done_keeps_its_outcome_and_nothing_recorded_inside_it() {
     // Launched again, the run has its result from that record alone.
     assert_eq!(completed(harness.launch(&built, &host, input)), output);
     assert_eq!(harness.service.sent(), 0);
+}
+
+/// More parallel bodies may wait at once than a suspension may name wakes:
+/// the run still suspends, on as many as it may name, and the host wakes it
+/// for any wait it registered. Twenty children are all started in the one
+/// launch.
+#[test]
+fn twenty_children_are_started_at_once_and_the_run_suspends_on_them() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let built = harness.build(
+        r#"(ns demo.twenty (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "twenty"})
+(defn run [data]
+  ^{:parallelism 20 :id "each"} (map-indexed (fn [idx ms] (let [call (nap/run {:ms ms} {:max-retries 0 :timeout-ms 600000})] (:slept call))) (:naps data)))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let naps = json!({"naps": (0..20).collect::<Vec<u32>>()});
+    let first = run(&harness.executor, &built, host.clone(), naps.clone());
+    assert!(
+        matches!(first.exit, InvokeExit::Suspended(_)),
+        "{:?}",
+        first.exit
+    );
+    assert_eq!(harness.children.started().len(), 20);
+    assert_eq!(first.instance_waits.len(), 20);
+
+    // The even ones end: the run waits for the rest, and starts none again.
+    for n in (1..=20).filter(|n| n % 2 == 1) {
+        harness
+            .children
+            .complete(&format!("child-{n}"), json!({"slept": n - 1}));
+    }
+    let second = run(&harness.executor, &built, host.clone(), naps.clone());
+    assert!(matches!(second.exit, InvokeExit::Suspended(_)));
+    assert_eq!(second.instance_waits.len(), 10);
+    for n in (1..=20).filter(|n| n % 2 == 0) {
+        harness
+            .children
+            .complete(&format!("child-{n}"), json!({"slept": n - 1}));
+    }
+    assert_eq!(
+        completed(harness.launch(&built, &host, naps)),
+        json!((0..20).collect::<Vec<u32>>())
+    );
+    assert_eq!(harness.children.started().len(), 20);
+}
+
+/// A call that says it is not durable is made again when the run is
+/// launched again, under the same operation: the host answers it from what
+/// it kept of the operation, and says the answer is a replay.
+#[test]
+fn a_control_call_that_is_not_durable_is_made_again_under_the_same_operation() {
+    let harness = Harness::new();
+    for extension in ["wasm", "meta.json"] {
+        let file = format!("runtara_agent_control.{extension}");
+        fs::copy(
+            shared_components_dir().join(&file),
+            harness.agents.path().join(&file),
+        )
+        .unwrap_or_else(|error| panic!("{file}: {error}"));
+    }
+    let built = harness.build(
+        r#"(ns demo.sender (:require [runtara.core :as wf] [control :as control]))
+(def config {:name "sender"})
+(defn run [data]
+  (let [start (control/start {:workflowId "wf-other" :parentClosePolicy "leave_running"
+                              :inputs {:data {} :variables {}}}
+                             {:max-retries 0 :durable false})
+        hold (wf/delay 8000)]
+    {:started (:instanceId start) :replayed (:replayed start)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    suspended(harness.launch(&built, &host, json!({})));
+    assert_eq!(harness.children.started().len(), 1);
+    let operations = harness.children.operations.lock().unwrap().clone();
+    // Launched again, the run makes the call again, under the operation it
+    // made it under before.
+    *host.clock_offset_ms.lock().unwrap() = 8_001;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"started": "child-1", "replayed": true})
+    );
+    assert_eq!(harness.children.started().len(), 1);
+    let again = harness.children.operations.lock().unwrap().clone();
+    assert_eq!(again.len(), 2);
+    assert_eq!(again[0], again[1], "{operations:?}");
 }

@@ -327,8 +327,18 @@ same key and left when the call has ended, and the agent is given its id
 under `_operation`. A mutation made outside one was refused by the host
 (`requires-operation`), so no control call that starts, cancels or signals a
 run worked before. Tested with `control/start`
-(`a_control_call_is_made_inside_an_operation_of_the_run_s`); the agent's
-other calls go the same way and were not run.
+(`a_control_call_is_made_inside_an_operation_of_the_run_s`), and with
+`control/get`, `control/cancel` and a wait for the runs started
+(`a_run_starts_reads_waits_for_and_cancels_its_children_through_control`);
+the agent's other calls go the same way and were not run.
+
+**A call that is not durable** (`:durable false` among a call's options)
+records nothing: not its outcome, nor its step's. Launched again, the run
+makes the call again. For a control call that is the point: the operation
+is entered under the same key, the host answers from what it kept of the
+operation, and the answer says it is a replay (`replayed`). The operation
+of such a call is not released when the call ends. Tested:
+`a_control_call_that_is_not_durable_is_made_again_under_the_same_operation`.
 
 ### A workflow published as an agent
 
@@ -349,7 +359,7 @@ and `suspending`: `workflow:<workflow id>@<version>`). The runtime module
 |---|---|
 | The call is first made | When it was made and when its time is up are kept with the run, where an agent's call keeps its deadline (`lisp/deadline/<site>/<path>`). Its time is the sooner of `:timeout-ms` and the deadline the call is under; a call that names neither has none |
 | Every launch, until the outcome is recorded | The child is started (`tasks.start`, with the call's input as the child's `data`) under the call's key and the time it was first made, so the host finds the child an earlier launch started, and its outcome is read without waiting (`tasks.outcome`) |
-| The child still runs | A wait on it is registered under the call's key as an agent's step (`runtara:v2:["agent","",[],[<path>],[[],"<step>"]]`, with the call's deadline), and the run suspends on it |
+| The child still runs | A wait on it is registered under the call's key as an agent's step (`runtara:v2:["agent","",[],[<path>],[[],"<step>"]]`, with the call's deadline), and the run suspends on it, to be woken when the child ends and, where the call has a time limit, when that time is up |
 | The child completed | Its output is the call's value. The task and the wait are released |
 | The child failed | Its error is the call's, with `agentId`, `capabilityId` and `stepId`; `try` catches it, and one that says another attempt may fix it is retried with a child of its own (each attempt is another place in the run's record) |
 | The call's time is up and the child still runs | The child is cancelled (`tasks.release`) and the call fails with `AGENT_TIMEOUT`, which is not retried |
@@ -361,7 +371,11 @@ and `suspending`: `workflow:<workflow id>@<version>`). The runtime module
 so the children of a mapping form's bodies under `:parallelism`, and of
 futures, are all started before the run suspends on any, each with a wait of
 its own. The run is launched again when any of them ends, and goes on once
-all have.
+all have. A suspension may name sixteen wakes and the host refuses one that
+names more, which ends the launch with no outcome: so a run names the
+soonest time it is to be woken at, once, and as many of its waits for other
+runs as there is room for. The host wakes the run for every wait the run
+registered, named or not.
 
 **Publishing.** `publish-agent` under the switch compiles the workflow as
 its own run's artifact (`compile_request::compile_lisp_published_agent_as_component`,
@@ -410,7 +424,8 @@ What differs from the way in use, and what is not done:
   Composed into its caller, a published workflow that calls
   `control/start` starts a child of the caller, which the caller may cancel.
   Run as a child run it starts a child of its own.
-  `e2e/test_workflow_agent_parity.sh` checks the first in its last step.
+  `e2e/test_workflow_agent_parity.sh` checked the first in its last step,
+  and now checks this.
 - **`:parallelism` bounds how many children run at once.** A child still
   running holds its place: the run suspends at the end of a group of that
   many items with a body waiting, and the items after it are begun when
