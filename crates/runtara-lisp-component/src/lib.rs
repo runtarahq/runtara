@@ -1356,17 +1356,18 @@ mod module {
     /// `:mode :any`. Until then the run suspends on the wait.
     fn wait_for_instances(call: &Call) -> Answer {
         let key = wait_key("wait-instances", call, false);
-        let (deadline, first) = wait_deadline(call, &call.options["deadline-ms"])?;
-        let read = if first {
-            let request = json!({
-                "instanceIds": call.input["instanceIds"],
-                "mode": call.options["mode"].as_str().unwrap_or("all"),
-                "deadlineMs": deadline,
-            });
-            waits::register(&key, request.to_string().as_bytes())
-        } else {
-            waits::poll(&key, 0)
-        };
+        let (deadline, _) = wait_deadline(call, &call.options["deadline-ms"])?;
+        // Registered on every pass, as a child run's wait is: the host finds
+        // a wait it registered before and reads it, and the module keeps no
+        // record that a registration succeeded. A pass after one the host
+        // refused, or after a launch that ended before its answer was
+        // recorded, registers the wait a poll would not find.
+        let request = json!({
+            "instanceIds": call.input["instanceIds"],
+            "mode": call.options["mode"].as_str().unwrap_or("all"),
+            "deadlineMs": deadline,
+        });
+        let read = waits::register(&key, request.to_string().as_bytes());
         // A wait the host refuses fails the step with the host's reason in
         // its code, as a refused wait has always been named: `INSTANCE_WAIT_NOT_FOUND`
         // for a run that does not exist, `INSTANCE_WAIT_NOT_CHILD` for one

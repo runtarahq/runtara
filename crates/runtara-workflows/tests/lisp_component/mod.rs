@@ -1241,6 +1241,73 @@ fn a_wait_the_host_refuses_fails_with_the_host_s_reason() {
     }
 }
 
+/// A wait the host has no record of is registered again when the run comes
+/// back to it: registering is idempotent at the host, and the module keeps
+/// no record that a registration succeeded. A poll of a wait never
+/// registered would fail the run with `INSTANCE_WAIT_NOT_FOUND`.
+#[test]
+fn a_wait_the_host_has_no_record_of_is_registered_again_on_a_relaunch() {
+    use runtara_component_host::instance_wait_host::InstanceWaitError;
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.again (:require [runtara.core :as wf]))
+(def config {:name "again"})
+(defn run [data]
+  (let [ended (wf/wait-for-instances (:runs data) {:id "others"})]
+    {:resolution (:resolution ended) :finished (count (:finished ended))}))"#,
+    );
+
+    // The registration's outcome is lost: the module fixed the wait's
+    // deadline, but the host kept nothing of the wait.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let runs = json!({"runs": ["run-lost"]});
+    suspended(harness.launch(&built, &host, runs.clone()));
+    harness.other_runs.forget_waits();
+    suspended(harness.launch(&built, &host, runs.clone()));
+    harness.other_runs.end("run-lost", json!({"ok": true}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, runs)),
+        json!({"resolution": "satisfied", "finished": 1})
+    );
+}
+
+/// A wait the host refused as `unavailable`, where the launch ended before
+/// the refusal was recorded, is registered when the run is launched again:
+/// the refused launch fixed the wait's deadline, and the relaunch must not
+/// take that for a registration.
+#[test]
+fn a_wait_refused_once_is_registered_when_the_run_is_launched_again() {
+    use runtara_component_host::instance_wait_host::InstanceWaitError;
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.refused-once (:require [runtara.core :as wf]))
+(def config {:name "refused once"})
+(defn run [data]
+  (let [ended (wf/wait-for-instances (:runs data) {:id "others"})]
+    {:resolution (:resolution ended) :finished (count (:finished ended))}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let runs = json!({"runs": ["run-busy"]});
+    harness
+        .other_runs
+        .refuse("run-busy", InstanceWaitError::unavailable("not now"));
+    let (error, _) = failed(harness.launch(&built, &host, runs.clone()));
+    assert_eq!(error.code, "INSTANCE_WAIT_UNAVAILABLE");
+    // The launch ended before it recorded the refusal: what is left of it
+    // is the wait's deadline, which the module keeps under its own key.
+    host.checkpoints
+        .lock()
+        .unwrap()
+        .retain(|key, _| key.starts_with("lisp/wait/"));
+    harness.other_runs.admit("run-busy");
+    suspended(harness.launch(&built, &host, runs.clone()));
+    harness.other_runs.end("run-busy", json!({"ok": true}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, runs)),
+        json!({"resolution": "satisfied", "finished": 1})
+    );
+}
+
 #[test]
 fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
     let harness = Harness::new();

@@ -10,8 +10,9 @@ use super::*;
 use runtara_component_host::InstanceWaitHost;
 use runtara_component_host::dispatcher::AgentEnded;
 use runtara_component_host::instance_wait_host::{
-    InstanceWaitAuthority, InstanceWaitError, InstanceWaitMode, InstanceWaitOutcome,
-    InstanceWaitPoll, InstanceWaitRequest, InstanceWaitResolution, InstanceWaitStatus,
+    InstanceWaitAuthority, InstanceWaitError, InstanceWaitErrorCode, InstanceWaitMode,
+    InstanceWaitOutcome, InstanceWaitPoll, InstanceWaitRequest, InstanceWaitResolution,
+    InstanceWaitStatus,
 };
 use runtara_component_host::lisp_effects::{AgentCall, AgentCalls};
 use runtara_component_host::lisp_module::is_lisp_module;
@@ -354,6 +355,17 @@ impl OtherRuns {
             .insert(instance_id.to_string(), error);
     }
 
+    /// A wait that names `instance_id` is no longer refused.
+    pub(super) fn admit(&self, instance_id: &str) {
+        self.refused.lock().unwrap().remove(instance_id);
+    }
+
+    /// The host keeps none of the waits registered so far, as when a
+    /// registration never reached its store.
+    pub(super) fn forget_waits(&self) {
+        self.waits.lock().unwrap().clear();
+    }
+
     pub(super) fn end(&self, instance_id: &str, output: Value) {
         self.ended.lock().unwrap().push(InstanceWaitOutcome {
             instance_id: instance_id.to_string(),
@@ -420,8 +432,15 @@ impl InstanceWaitHost for OtherRuns {
         _authority: &InstanceWaitAuthority,
         wait_id: &str,
     ) -> Result<InstanceWaitPoll, InstanceWaitError> {
+        // A wait the host never registered is not found, as the store says.
         let request = self.waits.lock().unwrap().get(wait_id).cloned();
-        Ok(self.read(&request.expect("a wait is registered before it is polled")))
+        match request {
+            Some(request) => Ok(self.read(&request)),
+            None => Err(InstanceWaitError::new(
+                InstanceWaitErrorCode::NotFound,
+                "no such wait",
+            )),
+        }
     }
 }
 

@@ -624,20 +624,19 @@ impl RuntaraModuleHost {
     /// `:mode :any`. Until then the run suspends on the wait.
     async fn wait_for_instances(&self, call: &EffectCall) -> EffectAnswer {
         let key = self.wait_key("wait-instances", call, false);
-        let (deadline, first) = match self.wait_deadline(call, &call.options["deadline-ms"]).await {
+        let (deadline, _) = match self.wait_deadline(call, &call.options["deadline-ms"]).await {
             Ok(deadline) => deadline,
             Err(answer) => return answer,
         };
-        let read = if first {
-            let request = json!({
-                "instanceIds": call.input["instanceIds"],
-                "mode": call.options["mode"].as_str().unwrap_or("all"),
-                "deadlineMs": deadline,
-            });
-            self.api.register_wait(self.binding(), &key, request).await
-        } else {
-            self.api.poll_wait(self.binding(), &key).await
-        };
+        // Registered on every pass: the host finds a wait it registered
+        // before, and a pass after a refused or lost registration registers
+        // the wait a poll would not find.
+        let request = json!({
+            "instanceIds": call.input["instanceIds"],
+            "mode": call.options["mode"].as_str().unwrap_or("all"),
+            "deadlineMs": deadline,
+        });
+        let read = self.api.register_wait(self.binding(), &key, request).await;
         let wait = match read {
             Ok(wait) => wait,
             Err(refused) => {
