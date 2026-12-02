@@ -35,8 +35,10 @@ scoped README files, examples.
   `lisp_effects` answers its effects with the run's own services. An effect
   there is answered by the workflow API's backend: do not give it a second
   implementation of a checkpoint, a signal or the run's state.
-  Under the switch `compile_lisp_workflow` makes a component of the
-  workflow's world, which the ordinary executor runs
+  Under the switch `compile_lisp_workflow`, and `compile_request` where
+  the server compiles (the request carries the lowering to a compiler with
+  no environment), make a component of the workflow's world, which the
+  ordinary executor runs
   (`runtara-workflows`' `lisp_component`, linked with
   `crates/runtara-lisp-component`, whose world is in `runtara-wit`), with
   the agents it calls composed in: every call is made one after another,

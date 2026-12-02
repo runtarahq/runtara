@@ -3,8 +3,8 @@
 A second way a workflow in Runtara Lisp becomes wasm, beside the one in use.
 It is built on the Runtara Lisp compiler, which lives in a repository of its
 own (`runtarahq/runtara-compiler`), and is behind a switch: nothing uses it
-unless asked. This page says what exists, how to try it, and what does not
-work yet.
+unless asked. This page says what exists, how to try it, how to turn it on,
+and what does not work yet.
 
 | | The way in use | Compiled to a module |
 |---|---|---|
@@ -32,6 +32,7 @@ See "As a component".
 | Effects | `runtara_component_host::lisp_effects` | Answers each effect of the bare module with the services every run is served |
 | Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects and every agent's call answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
 | Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact with the agents it calls |
+| Where Runtara compiles | `runtara_workflows::compile_request` | `compile_lisp_workflow_direct`, and a request handed to a compiler elsewhere, make that artifact under the switch. See "Turning it on" |
 
 ## Trying it
 
@@ -43,10 +44,12 @@ RUNTARA_AGENT_COMPONENTS_DIR=target/agent-components cargo test -p runtara-workf
   --test direct_wasm_execute lisp_module::
 ```
 
-`runtara_workflows::lisp_compile::compile_lisp_workflow` compiles with the
-Runtara Lisp compiler when `RUNTARA_LISP_LOWERING=module`, or inside
-`LispLowering::Module.scope(..)`, and makes a component: see "As a
-component". The tests of it are `lisp_component::` in the same test target.
+`runtara_workflows::lisp_compile::compile_lisp_workflow` (the CLI's and the
+REPL's entry) and `compile_request::compile_lisp_workflow_direct` (the
+server's) compile with the Runtara Lisp compiler when
+`RUNTARA_LISP_LOWERING=module`, or inside `LispLowering::Module.scope(..)`,
+and make a component: see "As a component" and "Turning it on". The tests of
+it are `lisp_component::` in the same test target.
 
 A bare module is made by `lisp_module::compile_lisp_module`, or written as a
 build's `workflow.wasm` by `lisp_compile::compile_lisp_workflow_to_module`.
@@ -119,8 +122,9 @@ component gives it: the model's agent reads its provider from there.
 The route a real run takes: the compiled module becomes a component of the
 world every workflow's logic has, so the executor, the runner and the
 sandbox run it as they run any workflow, with its agents composed into it by
-`wac` as today. It is built in stages. **Stages 1 to 3 and the first half
-of stage 4 are done: every call a workflow makes is made one after another.**
+`wac` as today. It is built in stages. **Stages 1 to 3, the first half of
+stage 4 and stage 5 are done: every call a workflow makes is made one after
+another, and the switch reaches where Runtara compiles.**
 Futures and a mapping form with `:parallelism` compile and run, and give
 what they give anywhere, but as a component their calls do not overlap yet.
 
@@ -156,7 +160,9 @@ what they give anywhere, but as a component their calls do not overlap yet.
 6. `artifact-metadata.json` is written beside it, as for any workflow: the
    agents composed (`agentComponents`, each with its id and the digests of
    its component and its metadata), the versions of trusted agents pinned,
-   where the run may suspend, the memory floor, the shared components.
+   where the run may suspend, the memory floor, the shared components, and
+   each child workflow compiled into the module (`childWorkflows`, with the
+   SHA-256 of its source where a manifest's would be).
    There is no manifest and no support report; the compiler's description
    (`description.json`, and a custom section of the logic) stands where the
    manifest does.
@@ -198,7 +204,7 @@ module, with the run's services reached through `runtara:api`.
 | `:timeout-ms` | A call that took longer fails with `STEP_TIMEOUT`, which another attempt may fix. The call is not cut short: see below |
 | Retries | The same form as the bare module's: `:max-retries`, `:retry-delay-ms`, and the delay between attempts is a delay like any other |
 | A delay | Waited out inside the launch when under a second (`runtara:api/time`'s `sleep`), else the run suspends until it is due. When it is due is kept with the run |
-| A wait for a signal | A managed input (`runtara:api/inputs`); the run suspends on it. `:on-wait` and `:on-timeout` are the same form |
+| A wait for a signal | A managed input (`runtara:api/inputs`); the run suspends on it. `:on-wait` and `:on-timeout` are the same form. `:on-timeout` is `(fn [] value)` or the value itself, as an option of the call or a key of the wait's map, as the way in use reads it |
 | A wait for other runs | `runtara:api/waits`; the run suspends until they have ended. The executor reports the wait beside the run's other wakes |
 | A pause | The lifecycle command `checkpoints.put` reports is acknowledged (`runtara:api/signals`), and the run suspends at its next call until it is resumed |
 | A child workflow | The form: the child's body in place, with calls of its own |
@@ -217,6 +223,12 @@ lowering cannot yet`:
 | Kind | The message goes on |
 |---|---|
 | A capability whose metadata says it suspends | ``call an agent that suspends (`<agent>/<capability>`)`` |
+| A capability of a workflow published as an agent | ``call a workflow published as an agent (`<agent>/<capability>`)`` |
+| A dry-run build (`compile_request`'s `dry_run`) | `be built for a dry run` |
+
+Through `compile_request` a refusal is an error of the kind `Unsupported`.
+A dry run keys its mocks by the steps of the way in use, which this route
+does not have (see "Steps are named otherwise").
 
 An agent that suspends works in neither way: one that does so without saying it does fails its step with
 `AGENT_SUSPENSION_NOT_SUPPORTED`.
@@ -227,8 +239,8 @@ An agent that suspends works in neither way: one that does so without saying it 
   turn only where an effect has a `start` import, and as a component no
   effect has one (`lisp_declarations::component_effect_declarations`): the
   bodies of futures, and the items of a mapping form whatever its
-  `:parallelism`, run in order, and three calls of 400 ms take 1.2 s. As a
-  bare module they overlap. See stage 4.
+  `:parallelism`, run in order, each call made when the one before it has
+  answered. As a bare module they overlap. See stage 4.
 - **A call is not cut short at its time limit.** The workflow's code is
   blocked until the agent answers, so a call past its `:timeout-ms`, or past
   the deadline it is under, fails only once the agent has answered, and what
@@ -242,7 +254,8 @@ An agent that suspends works in neither way: one that does so without saying it 
   module's host calls an agent in a store of its own and gives the workflow
   an error.
 - **A workflow published as an agent is not composed.** An agent is one of
-  the bundle's.
+  the bundle's, and a call of a published workflow is refused when it is
+  compiled.
 - **A workflow's declared variables are not compiled in.** `(:variables ctx)`
   reads what the run's input has. The environment adds the declared
   defaults to a run's stored input from the image's metadata, so a real run
@@ -250,13 +263,99 @@ An agent that suspends works in neither way: one that does so without saying it 
 - **A service of the run's that fails** (a checkpoint, an event, the clock)
   stops the workflow's effects and ends the run with `HOST_ERROR`; the
   outcome that was being recorded is not kept.
-- **The image is not told apart.** The lowering is not in the tag that
-  identifies a compiled image (`direct_lowering_tag`), and the checkpoint
-  scopes of a child are not collapsed, since the artifact has no manifest
-  for the host to read them from (`shared_child_steps`).
-- **Only `compile_lisp_workflow` goes this way.** The compile service, the
-  compile sandbox and the server compile through `compile_request`, which
-  does not read the switch: that is stage 5.
+
+### Turning it on
+
+Set `RUNTARA_LISP_LOWERING=module` in the environment of the process that
+compiles: the server (its engine role), the CLI, a test. Nothing else is
+configured. It is off by default, and anything but `module` is the way in
+use. With it set:
+
+| What | How it follows the switch |
+|---|---|
+| A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
+| The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
+| The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
+| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v1` under the switch, and is what it was without it. The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
+| The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
+| Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
+| The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
+
+What stays the way in use, whatever the switch says:
+
+- **A workflow published as an agent** is compiled the way in use
+  (`compile_lisp_published_agent`), and a workflow compiled this way cannot
+  call one: it is refused when it is compiled.
+- **A dry run**: its build is refused under the switch.
+
+### Steps are named otherwise
+
+The largest thing between the switch and a production run. A run reports
+its steps by the ids the Runtara Lisp compiler gives them
+(`runtara_lisp::node_ids`), and the server names steps as the way in use
+does, from a mirror of that lowering (`api/services/spaces.rs`
+`ordered_workflow_steps`, the canvas in `runtara_dsl::lisp_steps`). They
+agree for a step with an `:id` of its own and for a call bound to a name in
+a `let`. They differ for the rest:
+
+| Source | The way in use, and the server | Compiled to a module |
+|---|---|---|
+| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | `Call:2`, `Call:3`; a conditional is no step |
+| `(wf/set-state {:x 1})` after them | `set_state_5` | `Call:4` |
+| A loop with a `:name` and no `:id` | an id counted with the others | `While:2` |
+| `(wf/wait-for-signal {:id "approval" ..})` bound to `answer` | `approval` | `answer`: `:id` is an option of the call, not a key of the map |
+
+So for a run compiled this way, the readers of step ids see less than
+there is. None was changed: each needs the server's mirror to take its
+steps from the compiler, which the compiler's plan has as the step after
+this one.
+
+| Reader | What it does with such a run |
+|---|---|
+| A run's steps (`api/handlers/step_summaries.rs`) | Lists the steps of the mirror, and shows `not_run` for one the run reported under another id. A step the mirror does not know is left out |
+| The failed step, and a retry from a step (`workers/execution_engine.rs`) | Finds the failed step only where the ids agree. A retry clears checkpoints by the keys of the way in use (`runtara:v2:..`), which this run does not write: it is not supported |
+| The canvas (`runtara_dsl::lisp_steps::flow_projection`) | Names its nodes by the same mirror, so a run's steps meet its nodes only where the ids agree. Not looked at in a console |
+| A dry run's mocks, keyed by step | Refused when compiled |
+| Step events of a run that is not debugged | The way in use compiles them in under `track_events`. Here `track_events` changes nothing: a run reports its steps when it is launched debugged |
+
+### What was run under both lowerings
+
+Each suite below runs with `RUNTARA_LISP_LOWERING` unset and set to
+`module`, and passes both ways (2026-12-02, on a developer's machine).
+
+| Suite | Tests | What it shows under the switch |
+|---|---|---|
+| `runtara-workflows --test direct_wasm_execute` | 58, 1 ignored | The emitter's four Lisp tests run compiled to a module; `lisp_component::` and `lisp_module::` set their own lowering |
+| `runtara-workflows --lib` | 548 | A compile request, with no filesystem, makes the artifact; a dry-run request is refused |
+| `runtara-lisp-cli` (`differential_wasm`) | 5 | The REPL and a compiled workflow agree. Both are compiled this way under the switch, so it compares the route with itself |
+| `runtara-runner-executor --test executor_runner` | 12 | A workflow compiled this way runs in a real `runtara-run` placed on an executor |
+| `runtara-environment --test dry_run_test` | 15 | A workflow compiled this way runs on the embedded runner; dry-run builds are checked to be refused, and then tested the way in use |
+| `runtara-server --lib` | 1282 | Nothing there compiles Lisp through the switch but the tag |
+| `runtara-server --lib --features compiler-sandbox-tests` | 5 | The compiler as a WASI command in the sandbox makes the bytes a compile in this process makes, and fails as it does |
+
+Where a test reads what only one lowering has, it says so and reads the
+other's: the checkpoint keys of recorded values (`runtara:v2:["journal"..`
+against the plug's `e/<site>`), the manifest's tables, the linked stdlib's
+digest in an artifact.
+
+What differed, beside step ids:
+
+- **A wait whose time is almost up.** The way in use waits out a timeout of
+  a millisecond inside the launch. Here the run suspends on the wait when
+  its time has not passed as it is asked, and goes on when it is launched
+  again: the same result, a launch later.
+- **`:on-timeout` as a key of the wait's map, or as a value.** It was
+  ignored, and the run failed with `WAIT_TIMEOUT`. Fixed: the form reads it
+  as the way in use does.
+- **Checkpoints.** Other keys, two a step, and a value is kept as the plug
+  writes it.
+- **A dry run**: refused, as above.
+
+Not run, for want of a database or a server: the server's integration
+tests (`crates/runtara-server/tests`), `runtara-environment`'s tests of the
+embedded runner's `run()` over Postgres (which run no Lisp workflow), the
+placed compiler against a real executor, and any run through the server's
+API. No workflow compiled this way has been run by a server.
 
 ### The stages
 
@@ -270,12 +369,25 @@ An agent that suspends works in neither way: one that does so without saying it 
    and a wait on several calls at once, behind the `start`, `wait` and
    `take` the compiler already emits. The same wait can cut a call short at
    its limit.
-5. The switch reaches the compile service and the sandbox.
+   Read in wasmtime 50's sources and not tried
+   (`wasmtime/src/runtime/component/concurrent.rs`): whether a task may
+   block is decided by the type of the function called, not by how it is
+   lifted. A task traps with `CannotBlockSyncTask` when its instance is in a
+   call of a function that is not an `async func` (`enter_sync_call` sets
+   `do_not_suspend`). The workflow's entry is an `async func`, which is why
+   a call lowered synchronously blocks today, and by the same rule a
+   `waitable-set.wait` from it would be let through. An instance that has
+   been entered by a call that keeps its stack is not entered again until
+   that call returns (`do_not_enter`, `GuestCall::is_ready`), so two calls
+   of one agent would still be made one after the other unless the agent is
+   composed in several copies, as the way in use does (`parallel_pools`).
+5. Done: the switch reaches where Runtara compiles. See "Turning it on".
 
 ## What does not work yet
 
-- **No production run goes this way.** See "As a component" for how far the
-  route to one has got.
+- **No production run goes this way**, and no server has run one. See "As
+  a component" for how far the route has got, and "Steps are named
+  otherwise" for what a server's views of a run would lack.
 - **As a bare module, a run in a process of its own (`runtara-run`)
   cannot.** That process holds a guest and nothing else, and a bare
   module's agents are called by the host. The component route is the answer
