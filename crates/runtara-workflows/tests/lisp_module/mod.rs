@@ -47,6 +47,176 @@ struct Counting {
     /// How many calls from now fail, and whether another attempt may fix
     /// the failure.
     failing: Mutex<(usize, bool)>,
+    /// What stands in for the agents an AI agent needs.
+    scripted: Scripted,
+}
+
+/// What a test's model says in one turn.
+enum ModelSays {
+    /// Its answer: the turn that ends the agent.
+    Answer(Value),
+    /// The tools it asks for, each by name with its arguments.
+    Tools(Vec<(&'static str, Value)>),
+}
+
+/// One call of an agent a test stands in for.
+#[derive(Debug, Clone)]
+struct Asked {
+    capability: String,
+    input: Value,
+    connection: Option<String>,
+    timeout: Duration,
+}
+
+/// Stand-ins for the agents an AI agent calls that need a service outside
+/// the test: the model (`ai-tools`), a memory (`object-model`) and an MCP
+/// server (`mcp`). Each keeps what it was asked.
+#[derive(Default)]
+struct Scripted {
+    /// What the model says, a turn at a time.
+    turns: Mutex<std::collections::VecDeque<ModelSays>>,
+    /// Every call made of a stand-in, in order.
+    asked: Mutex<Vec<Asked>>,
+    /// The conversations the memory keeps, by id.
+    conversations: Mutex<HashMap<String, Vec<Value>>>,
+}
+
+fn said(role: &str, text: &str) -> Value {
+    json!({"role": role, "content": [{"type": "text", "text": text}]})
+}
+
+impl Scripted {
+    fn script(&self, turns: Vec<ModelSays>) {
+        *self.turns.lock().unwrap() = turns.into();
+    }
+
+    /// The calls made of `capability`, in order.
+    fn asked(&self, capability: &str) -> Vec<Asked> {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|asked| asked.capability == capability)
+            .cloned()
+            .collect()
+    }
+
+    /// One turn, as the `ai-tools` agent's `chat-turn` keeps a conversation:
+    /// what the tools answered and the model's own message are added to it.
+    fn turn(&self, input: &Value) -> Result<Value, String> {
+        let says = self
+            .turns
+            .lock()
+            .unwrap()
+            .pop_front()
+            .ok_or("the test's model was asked for a turn it has no answer for")?;
+        let list = |key: &str| input[key].as_array().cloned().unwrap_or_default();
+        let mut history = list("chat_history");
+        for answered in list("pending_tool_results") {
+            history.push(json!({"role": "user", "content": [{
+                "type": "toolresult",
+                "id": answered["tool_call_id"],
+                "content": [{"type": "text", "text": answered["content"].to_string()}],
+            }]}));
+        }
+        let iterations = input["iterations"].as_u64().unwrap_or(0) + 1;
+        if iterations == 1 {
+            history.push(said(
+                "user",
+                input["user_prompt"].as_str().unwrap_or_default(),
+            ));
+        }
+        let mut log = list("tool_call_log");
+        Ok(match says {
+            ModelSays::Answer(response) => {
+                history.push(said("assistant", &response.to_string()));
+                json!({
+                    "action": "complete",
+                    "chat_history": history,
+                    "iterations": iterations,
+                    "tool_call_log": log,
+                    "response": response,
+                })
+            }
+            ModelSays::Tools(tools) => {
+                let offered = list("tools");
+                let calls: Vec<Value> = tools
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (name, arguments))| {
+                        log.push(json!({"tool_name": name, "arguments": arguments}));
+                        json!({
+                            "tool_call_id": format!("call-{iterations}-{index}"),
+                            "name": name,
+                            "tool_index": offered
+                                .iter()
+                                .position(|tool| tool["name"] == *name)
+                                .unwrap_or(offered.len()),
+                            "arguments": arguments,
+                        })
+                    })
+                    .collect();
+                history.push(json!({"role": "assistant", "content": calls
+                    .iter()
+                    .map(|call| json!({"type": "toolcall", "id": call["tool_call_id"]}))
+                    .collect::<Vec<_>>()}));
+                json!({
+                    "action": "tools",
+                    "chat_history": history,
+                    "iterations": iterations,
+                    "tool_call_log": log,
+                    "tool_calls": calls,
+                })
+            }
+        })
+    }
+
+    /// The answer of a stand-in to `call`, when it is a call of one.
+    fn answer(&self, call: &AgentCall<'_>) -> Option<Result<Value, String>> {
+        let input = &call.input;
+        let answer = match (call.agent, call.capability) {
+            ("ai-tools", "chat-turn") => self.turn(input),
+            // The oldest messages over the limit become one.
+            ("ai-tools", "summarize-memory") => {
+                let mut state = input["state"].clone();
+                let history = state["chat_history"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let max = input["max_messages"].as_u64().unwrap_or(0) as usize;
+                if history.len() > max {
+                    let mut kept = vec![said("user", "[Previous conversation summary]: short")];
+                    kept.extend_from_slice(&history[history.len() - max..]);
+                    state["chat_history"] = json!(kept);
+                }
+                Ok(json!({"state": state}))
+            }
+            ("object-model", "load-memory") => {
+                let id = input["conversation_id"].as_str().unwrap_or_default();
+                let kept = self.conversations.lock().unwrap().get(id).cloned();
+                Ok(json!({"messages": kept.unwrap_or_default()}))
+            }
+            ("object-model", "save-memory") => {
+                let id = input["conversation_id"].as_str().unwrap_or_default();
+                let messages = input["messages"].as_array().cloned().unwrap_or_default();
+                self.conversations
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string(), messages);
+                Ok(json!({"success": true}))
+            }
+            ("mcp", "mcp-tool-search") => Ok(json!({"tools": [{"name": "list_orders"}]})),
+            ("mcp", "mcp-tool-invoke") => Ok(json!({"result": {"orders": 2}})),
+            _ => return None,
+        };
+        self.asked.lock().unwrap().push(Asked {
+            capability: call.capability.to_string(),
+            input: input.clone(),
+            connection: call.connection.clone(),
+            timeout: call.timeout,
+        });
+        Some(answer)
+    }
 }
 
 #[async_trait::async_trait]
@@ -74,7 +244,20 @@ impl AgentCalls for Counting {
                 }));
             }
         }
-        AgentCalls::call(self.agents.as_ref(), call).await
+        match self.scripted.answer(&call) {
+            Some(Ok(answer)) => Ok(AgentEnded::Completed(answer.to_string().into_bytes())),
+            Some(Err(reason)) => Ok(AgentEnded::Failed(runtara_component_host::ErrorInfo {
+                code: "TEST_MODEL".into(),
+                message: reason,
+                category: "permanent".into(),
+                severity: "error".into(),
+                retryable: false,
+                retry_after_ms: None,
+                attributes: None,
+                details: None,
+            })),
+            None => AgentCalls::call(self.agents.as_ref(), call).await,
+        }
     }
 }
 
@@ -200,6 +383,7 @@ impl Harness {
                 agents: dispatcher,
                 calls: AtomicUsize::new(0),
                 failing: Mutex::new((0, true)),
+                scripted: Scripted::default(),
             }),
             runtime_module: runtime_module(&components),
             runtime,
@@ -207,9 +391,27 @@ impl Harness {
     }
 
     fn compile(&self, source: &str) -> Vec<u8> {
-        compile_lisp_module(source, &HashMap::new(), &self.catalog, &self.runtime_module)
+        self.compile_with(source, &HashMap::new())
+    }
+
+    /// [`Self::compile`], with the source of each workflow `source` may run.
+    fn compile_with(&self, source: &str, children: &HashMap<String, String>) -> Vec<u8> {
+        compile_lisp_module(source, children, &self.catalog, &self.runtime_module)
             .unwrap_or_else(|error| panic!("{error}\n{source}"))
             .module
+    }
+
+    /// Why `source` does not compile.
+    fn refused(&self, source: &str) -> String {
+        match compile_lisp_module(source, &HashMap::new(), &self.catalog, &self.runtime_module) {
+            Ok(_) => panic!("compiled:\n{source}"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    /// The calls made so far of everything but the stand-ins.
+    fn model_turns(&self) -> usize {
+        self.agents.scripted.asked("chat-turn").len()
     }
 
     fn launch(
@@ -773,4 +975,210 @@ fn a_wait_for_other_runs_suspends_until_they_have_ended() {
         json!({"resolution": "satisfied", "finished": 2})
     );
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+}
+
+/// An AI agent's workflow: `AGENT` is the map `wf/ai-agent` is called with.
+fn ai_workflow(agent: &str) -> String {
+    format!(
+        r#"(ns demo.ai (:require [runtara.core :as wf]))
+(def config {{:name "ai"}})
+(defn run [data]
+  (let [reply (wf/ai-agent {agent})]
+    reply))"#
+    )
+}
+
+#[test]
+fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:id "triage" :connection (:llm data) :model "model-a" :temperature 0.2 :max-tokens 100
+            :system "Be brief." :user (:prompt data)}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![ModelSays::Answer(json!("hello"))]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"prompt": "say hello", "llm": "conn-llm"}));
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(
+        output,
+        json!({"response": "hello", "iterations": 1, "toolCalls": []})
+    );
+    let turns = model.asked("chat-turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].connection.as_deref(), Some("conn-llm"));
+    let asked = &turns[0].input;
+    assert_eq!(asked["system_prompt"], "Be brief.");
+    assert_eq!(asked["user_prompt"], "say hello");
+    assert_eq!(asked["model"], "model-a");
+    assert_eq!(asked["temperature"], 0.2);
+    assert_eq!(asked["max_tokens"], 100);
+    assert_eq!(asked["chat_history"], json!([]));
+    assert_eq!(asked["iterations"], 0);
+    assert_eq!(asked["pending_tool_results"], json!([]));
+
+    // The turn is in the run's record: a relaunch has the answer, and the
+    // model, which has nothing more to say, is not asked.
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(harness.model_turns(), 1);
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:connection "conn-llm" :system "Use the tools." :user (:prompt data)
+            :tools {:compute {:tool-type :agent :agent-id "testkit" :capability-id "calculate"
+                              :description "Work out an expression"
+                              :fixed-inputs {:variables {:x (:x data)}}
+                              :max-retries 0}}}
+           {:id "helper"}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![
+        ModelSays::Tools(vec![
+            ("compute", json!({"expression": "x + 1"})),
+            (
+                "compute",
+                json!({"expression": "x * 2", "variables": {"x": 100}}),
+            ),
+        ]),
+        ModelSays::Answer(json!("11 and 20")),
+    ]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = input(json!({"prompt": "compute", "x": 10}));
+
+    // A pause is waiting when the first turn is recorded: the run stops with
+    // the model asked once and no tool called.
+    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    assert!(matches!(
+        harness.launch(&module, host.clone(), asked_with.clone()),
+        InvokeExit::Suspended(_)
+    ));
+    assert_eq!(harness.model_turns(), 1);
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 1);
+
+    // Resumed, it calls the tools the recorded turn asked for, and asks the
+    // model for the next turn only.
+    let output = completed(harness.launch(&module, host.clone(), asked_with.clone()));
+    assert_eq!(
+        output,
+        json!({
+            "response": "11 and 20",
+            "iterations": 2,
+            "toolCalls": [
+                {"tool_name": "compute", "arguments": {"expression": "x + 1"}},
+                {"tool_name": "compute", "arguments": {"expression": "x * 2", "variables": {"x": 100}}},
+            ],
+        })
+    );
+    let turns = model.asked("chat-turn");
+    assert_eq!(turns.len(), 2);
+    // Two turns and two tool calls.
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 4);
+
+    // The model is offered the tool with the inputs it may give: not the one
+    // the workflow fixes.
+    let offered = &turns[0].input["tools"];
+    assert_eq!(offered.as_array().map(Vec::len), Some(1), "{offered}");
+    assert_eq!(offered[0]["name"], "compute");
+    assert_eq!(offered[0]["description"], "Work out an expression");
+    let properties = offered[0]["parameters"]["properties"].as_object().unwrap();
+    assert!(properties.contains_key("expression"), "{offered}");
+    assert!(!properties.contains_key("variables"), "{offered}");
+
+    // The next turn is given the conversation and what each tool answered,
+    // with the fixed input over the model's own.
+    let second = &turns[1].input;
+    assert_eq!(second["iterations"], 1);
+    assert_eq!(second["chat_history"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        second["pending_tool_results"],
+        json!([
+            {"tool_call_id": "call-1-0", "content": 11.0},
+            {"tool_call_id": "call-1-1", "content": 20.0},
+        ])
+    );
+
+    // Launched again, nothing is asked or called.
+    assert_eq!(completed(harness.launch(&module, host, asked_with)), output);
+    assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn a_tool_s_failure_is_the_model_s_to_read_and_its_turns_run_out() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:connection "conn-llm" :system "Use the tools." :user "go" :max-iterations 2
+            :tools {:compute {:tool-type :agent :agent-id "testkit" :capability-id "calculate"
+                              :fixed-inputs {:variables {}}}}}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![
+        ModelSays::Tools(vec![
+            ("compute", json!({"expression": "1 +"})),
+            ("another", json!({})),
+        ]),
+        ModelSays::Tools(vec![("compute", json!({"expression": "1 + 1"}))]),
+        // Never said: the agent has two turns.
+        ModelSays::Answer(json!("unreachable")),
+    ]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&module, host.clone(), input(json!({}))));
+    assert_eq!(output["response"], Value::Null);
+    assert_eq!(output["iterations"], 2);
+    assert_eq!(output["toolCalls"].as_array().map(Vec::len), Some(3));
+
+    let turns = model.asked("chat-turn");
+    assert_eq!(turns.len(), 2);
+    // The failed call's error is its answer, and a tool the model was never
+    // offered answers nothing.
+    let answered = &turns[1].input["pending_tool_results"];
+    assert_eq!(answered[0]["tool_call_id"], "call-1-0");
+    assert!(answered[0]["content"]["code"].is_string(), "{answered}");
+    assert_eq!(answered[0]["content"]["agentId"], "testkit");
+    assert_eq!(
+        answered[1],
+        json!({"tool_call_id": "call-1-1", "content": []})
+    );
+
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({})))),
+        output
+    );
+    assert_eq!(harness.model_turns(), 2);
+}
+
+#[test]
+fn the_ai_agent_s_answer_is_held_to_its_output_schema() {
+    let harness = Harness::new();
+    let module = harness.compile(&ai_workflow(
+        r#"{:connection "conn-llm" :system "Decide." :user "refund?"
+            :output-schema {:decision {:type :string :required true :enum ["yes" "no"]}
+                            :reason {:type :string}}}"#,
+    ));
+    let model = &harness.agents.scripted;
+    model.script(vec![ModelSays::Answer(json!({"decision": "yes"}))]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&module, host.clone(), input(json!({}))));
+    assert_eq!(output["response"], json!({"decision": "yes"}));
+    // The model's agent is given the schema, which it holds the answer to.
+    assert_eq!(
+        model.asked("chat-turn")[0].input["output_schema"],
+        json!({
+            "type": "object",
+            "properties": {
+                "decision": {"type": "string", "enum": ["yes", "no"]},
+                "reason": {"type": "string"},
+            },
+            "required": ["decision"],
+            "additionalProperties": false,
+        })
+    );
+    assert_eq!(
+        completed(harness.launch(&module, host, input(json!({})))),
+        output
+    );
+    assert_eq!(harness.model_turns(), 1);
 }

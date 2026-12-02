@@ -3127,7 +3127,7 @@ where
     }
 }
 
-fn build_agent_tool_def(
+pub(crate) fn build_agent_tool_def(
     tool_name: &str,
     description: Option<&str>,
     catalog: Option<&AgentCatalog>,
@@ -3380,7 +3380,7 @@ fn resolve_free_path(p: &PathExpr, env: &LispLowerEnv) -> PureExprIr {
 // Schema Serialization Helpers (Zero DSL 3.9 `SchemaField` dependency!)
 // ============================================================================
 
-fn serialize_schema_map(fields: &BTreeMap<String, LispSchemaField>) -> Value {
+pub(crate) fn serialize_schema_map(fields: &BTreeMap<String, LispSchemaField>) -> Value {
     let mut map = Map::new();
     for (k, f) in fields {
         map.insert(k.clone(), serialize_schema_field(f));
@@ -3458,7 +3458,7 @@ fn serialize_schema_field(f: &LispSchemaField) -> Value {
     Value::Object(obj)
 }
 
-fn lisp_schema_to_json_schema(fields: &BTreeMap<String, LispSchemaField>) -> Value {
+pub(crate) fn lisp_schema_to_json_schema(fields: &BTreeMap<String, LispSchemaField>) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
     for (name, field) in fields {
