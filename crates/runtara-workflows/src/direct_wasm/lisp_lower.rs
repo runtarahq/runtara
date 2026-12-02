@@ -2685,6 +2685,20 @@ where
         );
     }
 
+    // A step whose name does not begin with `_`, and that asks for no shape of
+    // answer, says its answer to the run's conversation as it is written.
+    let named = a
+        .name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&step_id);
+    if !named.trim_start().starts_with('_') && a.output_schema.is_empty() {
+        mapping.insert(
+            "stream".to_string(),
+            json!({ "valueType": "immediate", "value": true }),
+        );
+    }
+
     let is_loop = !a.tools.is_empty() || a.memory.is_some() || !a.mcp.is_empty();
     let capability_id = if is_loop {
         "chat-turn"
@@ -4419,6 +4433,28 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("lowering failed: {e}"))
         .0
+    }
+
+    #[test]
+    fn a_shown_ai_agent_is_asked_to_say_its_answer_as_it_is_written() {
+        let streamed = |agent: &str| {
+            let lowered = lower_source(&format!(
+                "(ns workflow.t (:require [runtara.core :as wf]))\n(defn run [data]\n  (let [answer (wf/ai-agent {agent})]\n    answer))"
+            ));
+            serde_json::to_string(&lowered.manifest)
+                .unwrap()
+                .contains("\"stream\"")
+        };
+        assert!(streamed(
+            r#"{:name "Answer" :connection "c" :system "s" :user "u"}"#
+        ));
+        assert!(streamed(r#"{:connection "c" :system "s" :user "u"}"#));
+        assert!(!streamed(
+            r#"{:name "_think" :connection "c" :system "s" :user "u"}"#
+        ));
+        assert!(!streamed(
+            r#"{:name "Answer" :connection "c" :system "s" :user "u" :output-schema {:mood {:type :string}}}"#
+        ));
     }
 
     #[test]

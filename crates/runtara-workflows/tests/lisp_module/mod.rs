@@ -1074,6 +1074,29 @@ fn ai_workflow(agent: &str) -> String {
 }
 
 #[test]
+fn an_ai_agent_whose_name_begins_with_an_underscore_or_that_asks_for_a_shape_is_not_streamed() {
+    let harness = Harness::new();
+    let model = &harness.agents.scripted;
+    for agent in [
+        r#"{:name "_think" :connection (:llm data) :system "Be brief." :user (:prompt data)}"#,
+        r#"{:name "Answer" :connection (:llm data) :system "Be brief." :user (:prompt data)
+            :output-schema {:mood {:type :string}}}"#,
+    ] {
+        let module = harness.compile(&ai_workflow(agent));
+        model.script(vec![ModelSays::Answer(json!({"mood": "fine"}))]);
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        completed(harness.launch(
+            &module,
+            host,
+            input(json!({"prompt": "say hello", "llm": "conn-llm"})),
+        ));
+        let turns = model.asked("chat-turn");
+        let asked = &turns.last().unwrap().input;
+        assert!(asked.get("stream").is_none(), "{agent}: {asked}");
+    }
+}
+
+#[test]
 fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
     let harness = Harness::new();
     let module = harness.compile(&ai_workflow(
@@ -1104,6 +1127,8 @@ fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
     assert_eq!(asked["model"], "model-a");
     assert_eq!(asked["temperature"], 0.2);
     assert_eq!(asked["max_tokens"], 100);
+    // A step that is shown says its answer as it is written.
+    assert_eq!(asked["stream"], true);
     assert_eq!(asked["chat_history"], json!([]));
     assert_eq!(asked["iterations"], 0);
     assert_eq!(asked["pending_tool_results"], json!([]));
