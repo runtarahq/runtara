@@ -503,11 +503,13 @@ pub fn compile_lisp_workflow_direct(
 /// the artifact any workflow has. The build is where the way in use puts
 /// its own, and answers the same.
 ///
-/// What that route cannot compile yet is refused
-/// ([`io::ErrorKind::Unsupported`], `docs/lisp-module.md`): a dry-run build
-/// among it. Under `track_events` a run reports its steps as events, as one
-/// compiled the way in use does: the module carries the setting to the
-/// runtime module.
+/// What that route cannot compile is refused
+/// ([`io::ErrorKind::Unsupported`], `docs/lisp-module.md`). Under
+/// `track_events` a run reports its steps as events, as one compiled the way
+/// in use does: the module carries the setting to the runtime module. A
+/// dry-run build ([`LispCompilationInput::dry_run`]) always reports them,
+/// makes the calls of parallel bodies in order, and has the mock agent
+/// composed in place of every agent not kept real.
 fn compile_lisp_workflow_as_component(
     input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
@@ -550,12 +552,6 @@ fn compile_lisp_workflow_as_component_here(
     };
     use crate::lisp_component::{NOT_YET, RUNTIME_MODULE_FILE, compile_lisp_component_module};
 
-    if input.dry_run.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!("{NOT_YET} be built for a dry run"),
-        ));
-    }
     let root = runtara_lisp::parse_workflow(&input.lisp_source).map_err(|d| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -588,6 +584,7 @@ fn compile_lisp_workflow_as_component_here(
         crate::lisp_component::ComponentSettings {
             track_events: input.track_events,
         },
+        input.dry_run.as_ref(),
     )
     .map_err(|error| {
         let kind = match error.starts_with(NOT_YET) {
@@ -633,6 +630,7 @@ fn compile_lisp_workflow_as_component_here(
         agents: &component.agents,
         workflow_agents: &component.workflow_agents,
         extra_component_dirs: &options.extra_component_dirs,
+        mocked: &component.mocked,
         suspends_at: &component.suspends_at,
         child_workflows: &child_workflows,
     })
@@ -1428,25 +1426,8 @@ mod digest_tests {
         let wire: CompileRequest =
             serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
         assert_eq!(wire.dry_run, Some(DryRunCompile::default()));
-        // Compiled by the Runtara Lisp compiler, a dry-run build is refused
-        // (`docs/lisp-module.md`): the request carries that lowering, and
-        // the compiler elsewhere says so.
-        if wire.lisp_lowering == Some(LispLowering::Module) {
-            let by_digest = by_digest.clone();
-            let failure = compile(wire, move |digest| {
-                let path = by_digest
-                    .get(digest)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, digest.to_owned()))?;
-                std::fs::read(path)
-            })
-            .expect_err("a dry-run build is refused under the module lowering");
-            assert_eq!(failure.kind, "Unsupported");
-            assert!(
-                failure.message.ends_with("be built for a dry run"),
-                "{failure:?}"
-            );
-            return;
-        }
+        // The request carries the lowering, and a compiler elsewhere makes the
+        // dry-run build either way.
         let (_, wasm) = compile(wire, move |digest| {
             let path = by_digest
                 .get(digest)

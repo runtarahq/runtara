@@ -2532,20 +2532,9 @@ fn a_compile_request_carries_the_lowering_to_a_compiler_elsewhere() {
 }
 
 #[test]
-fn what_the_module_way_cannot_compile_fails_a_compile_request_as_unsupported() {
-    use runtara_workflows::compile_request::{DryRunCompile, compile_lisp_workflow_direct};
+fn what_does_not_compile_fails_a_compile_request_and_says_why() {
+    use runtara_workflows::compile_request::compile_lisp_workflow_direct;
     let temp = tempfile::tempdir().expect("tempdir");
-    let mut dry = request_input();
-    dry.dry_run = Some(DryRunCompile::default());
-    let error = LispLowering::Module
-        .scope(|| compile_lisp_workflow_direct(dry, request_options(temp.path())))
-        .expect_err("a dry-run build is refused");
-    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-    assert_eq!(
-        error.to_string(),
-        "a workflow compiled to a component by the module lowering cannot yet be built for a \
-         dry run"
-    );
 
     // A source that does not compile is the author's to fix.
     let mut broken = request_input();
@@ -3272,5 +3261,324 @@ fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refus
             .to_string()
             .contains("published workflow-agent `signer`"),
         "{error}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A dry run
+// ---------------------------------------------------------------------------
+
+/// A dry run of `wasm` to its end, as a runner drives one: launched again
+/// after each suspension with the clock moved to when the run would wake.
+fn dry_run(
+    executor: &WorkflowExecutor,
+    wasm: Vec<u8>,
+    input: Value,
+    setup: runtara_component_host::dry_run::DryRunSetup,
+) -> (InvokeExit, Arc<runtara_component_host::dry_run::DryRunHost>) {
+    use runtara_component_host::dry_run::DryRunHost;
+    let host = Arc::new(DryRunHost::new(
+        setup,
+        None,
+        false,
+        runtara_component_host::api_launches::StandaloneControl::Denied,
+    ));
+    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let exit = runtime.block_on(async {
+        let prepared = executor
+            .prepare_dry_run_from_bytes(wasm)
+            .await
+            .expect("the dry-run build prepares");
+        for _ in 0..8 {
+            let run = executor
+                .execute_prepared_invoke(
+                    &prepared,
+                    WorkflowRunSpec {
+                        trusted_instance: Some(String::new()),
+                        trusted_tenant: Some("lisp-component".into()),
+                        env: HashMap::new(),
+                        stderr: None,
+                        timeout: Duration::from_secs(60),
+                        cancel: None,
+                        limits: Default::default(),
+                        runtime: Some(host.clone()),
+                    },
+                    input.to_string().into_bytes(),
+                )
+                .await;
+            match run.exit {
+                InvokeExit::Suspended(wakes) if run.instance_waits.is_empty() => {
+                    for wake in wakes {
+                        if let WorkflowWake::At(at) = wake {
+                            host.advance_clock_to(at);
+                        }
+                    }
+                    host.next_round();
+                }
+                exit => return exit,
+            }
+        }
+        panic!("the dry run suspended again and again");
+    });
+    (exit, host)
+}
+
+/// A dry-run build under the module lowering: the mock agent stands for
+/// every agent not kept real, a workflow published as an agent among them,
+/// and each call is answered by the mock under the id of its step, as the
+/// compiler names it. The plan a caller is given names every effect by that
+/// id, so a run answered with the plan's own mocks leaves nothing unmocked.
+#[test]
+fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
+    use runtara_component_host::dry_run::{DryRunSetup, UnmockedMode};
+    use runtara_dsl::agent_meta::AgentCatalog;
+    use runtara_dsl::lisp_steps::dry_run::dry_run_prepare_named;
+    use runtara_dsl::lisp_steps::flow_projection::StepNaming;
+    use runtara_workflows::compile_request::{
+        DryRunCompile, LispCompilationInput, RequestLispChild, compile_lisp_workflow_direct,
+    };
+    const CHILD: &str = r#"(ns workflow.pricing (:require [http :as http]))
+(def config {:name "pricing"})
+(defn run [data]
+  (let [page (http/http-request {:url (str "https://service.test/price/" (:n data))})]
+    {:price (:price page)}))"#;
+    const SOURCE: &str = r#"(ns demo.dry (:require [runtara.core :as wf] [http :as http]
+                           [workflow.pricing :as pricing] [nap :as nap]))
+(def config {:name "dry"})
+(defn run [data]
+  (let [before (wf/now)
+        first (pricing/run {:n 1})
+        pages ^{:parallelism 2 :id "pages"}
+              (mapv (fn [n] (let [page (http/http-request {:url (str "https://service.test/" n)})]
+                              (:n page)))
+                    (:ns data))
+        rest (nap/run {:ms 5} {:max-retries 0})
+        pause (wf/delay 3600000)
+        answer (wf/wait-for-signal {:timeout-ms 60000})
+        after (wf/now)]
+    {:price (:price first) :pages pages :slept (:slept rest)
+     :approved (:approved answer) :waited (- after before)
+     :held (http/http-request {:url "https://service.test/held"})}))"#;
+
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let staged = AgentCatalog::from_meta_dir(harness.agents.path()).expect("the staged agents");
+    let build = |real: &[&str]| {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut options = request_options(temp.path());
+        options.extra_component_dirs = vec![harness.agents.path().to_path_buf()];
+        let compiled = LispLowering::Module
+            .scope(|| {
+                compile_lisp_workflow_direct(
+                    LispCompilationInput {
+                        tenant_id: "lisp-component".into(),
+                        workflow_id: "dry".into(),
+                        version: 1,
+                        lisp_source: SOURCE.into(),
+                        // A dry-run build reports its steps whatever is asked.
+                        track_events: false,
+                        child_workflows: vec![RequestLispChild {
+                            step_id: "first".into(),
+                            workflow_id: "pricing".into(),
+                            version_requested: "latest".into(),
+                            version_resolved: 1,
+                            lisp_source: CHILD.into(),
+                        }],
+                        agent_catalog: Some(Arc::new(AgentCatalog::from_agents(
+                            staged.agents().to_vec(),
+                        ))),
+                        agent_slug: None,
+                        dry_run: Some(DryRunCompile {
+                            real_agents: real.iter().map(|agent| agent.to_string()).collect(),
+                        }),
+                    },
+                    options,
+                )
+            })
+            .unwrap_or_else(|error| panic!("{error}"));
+        let metadata = metadata_of(&compiled);
+        (
+            fs::read(&compiled.binary_path).expect("the dry-run build"),
+            metadata,
+        )
+    };
+    let setup = |mocks: Value| DryRunSetup {
+        mocks: mocks.as_object().cloned().unwrap_or_default(),
+        clock_ms: 1_700_000_000_000,
+        seed: 7,
+        unmocked: UnmockedMode::Error,
+        capabilities: Default::default(),
+        child_workflows: Default::default(),
+    };
+
+    // What a caller is told to answer, keyed as the compiler names the steps.
+    let root = runtara_lisp::parse_workflow(SOURCE).expect("parses");
+    let children = [(
+        "pricing".to_string(),
+        (
+            CHILD.to_string(),
+            runtara_lisp::parse_workflow(CHILD).expect("the child parses"),
+        ),
+    )]
+    .into();
+    let plan = dry_run_prepare_named(SOURCE, &root, Some(&staged), &children, StepNaming::Module);
+    let held = plan
+        .effects
+        .iter()
+        .find(|effect| effect.arguments.get("url") == Some(&json!("\"https://service.test/held\"")))
+        .expect("the call held inside the result")
+        .key
+        .clone();
+    for key in ["first/page", "page", "rest", "answer", held.as_str()] {
+        assert!(plan.mocks.contains_key(key), "{key} of {:?}", plan.mocks);
+    }
+
+    // Every agent mocked: nothing of an agent is composed in, and the build
+    // imports the mocks, which only a dry run's host serves.
+    let (wasm, metadata) = build(&[]);
+    assert_eq!(metadata["agentComponents"], json!([]), "{metadata}");
+    let mocks_import = runtara_wit::dry_run::MOCKS.as_bytes();
+    assert!(wasm.windows(mocks_import.len()).any(|w| w == mocks_import));
+    let as_a_run = harness.agents.path().join("dry.component");
+    fs::write(&as_a_run, &wasm).expect("written");
+    let refused = tokio::runtime::Runtime::new()
+        .expect("tokio runtime")
+        .block_on(harness.executor.prepare_path(&as_a_run));
+    assert!(
+        refused.is_err_and(|error| format!("{error:#}").contains("dry-run")),
+        "a dry-run build is no artifact of a run"
+    );
+
+    // Answered with the plan's own mocks, no effect is left unmocked.
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm.clone(),
+        json!({"ns": [1, 2, 3]}),
+        setup(Value::Object(plan.mocks.clone())),
+    );
+    assert_eq!(host.failure(), None, "{:?}", host.trace());
+    completed(exit);
+
+    // Answered with mocks of a test's own: a value, a function of the call's
+    // input for each item, an error, and a wait's answer.
+    let mut mocks = json!({
+        "first/page": {"price": 12},
+        "page": {"fn": "(fn [input] {:n (:url input)})"},
+        "rest": {"slept": 5},
+        "answer": {"approved": true},
+    });
+    mocks[held.as_str()] = json!({"error": {"code": "GONE", "message": "no such page"}});
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm.clone(),
+        json!({"ns": [1, 2, 3]}),
+        setup(mocks.clone()),
+    );
+    let (error, details) = failed(exit);
+    assert_eq!(error.code, "GONE");
+    assert_eq!(details["stepId"], held);
+    mocks[held.as_str()] = json!({"status": 200});
+    let (exit, host_ok) = dry_run(
+        &harness.executor,
+        wasm,
+        json!({"ns": [1, 2, 3]}),
+        setup(mocks.clone()),
+    );
+    drop(host);
+    assert_eq!(
+        completed(exit),
+        json!({
+            "price": 12,
+            "pages": ["https://service.test/1", "https://service.test/2", "https://service.test/3"],
+            "slept": 5,
+            "approved": true,
+            // The delay took no time, and the clock moved by it.
+            "waited": 3_600_000,
+            "held": {"status": 200},
+        })
+    );
+    let trace = host_ok.trace();
+    let answered: Vec<(&str, &str, Option<u64>)> = trace
+        .iter()
+        .filter(|entry| entry.kind != "journal")
+        .map(|entry| (entry.key.as_str(), entry.mocked.as_str(), entry.iteration))
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            ("first/page", "value", None),
+            ("page", "fn", Some(0)),
+            ("page", "fn", Some(1)),
+            ("page", "fn", Some(2)),
+            ("rest", "value", None),
+            ("pause", "skipped", None),
+            ("answer", "value", None),
+            (held.as_str(), "value", None),
+        ],
+        "{trace:?}"
+    );
+    // No run was started for the published workflow, and no request sent.
+    assert!(harness.children.started().is_empty());
+    assert_eq!(harness.service.sent(), 0);
+
+    // With the `http` agent kept real its calls are made, and the others are
+    // still answered by their mocks.
+    let (wasm, metadata) = build(&["http"]);
+    assert_eq!(metadata["agentComponents"][0]["agentId"], "http");
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm,
+        json!({"ns": [1, 2]}),
+        setup(json!({"rest": {"slept": 5}, "answer": {"approved": false}})),
+    );
+    let output = completed(exit);
+    assert_eq!(output["slept"], 5);
+    assert_eq!(harness.service.sent(), 4);
+    let mocked: Vec<String> = host
+        .trace()
+        .iter()
+        .filter(|entry| entry.kind == "agent")
+        .map(|entry| entry.key.clone())
+        .collect();
+    assert_eq!(mocked, ["rest"]);
+
+    // A workflow published as an agent cannot be kept real: a dry run starts
+    // no run.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let mut options = request_options(temp.path());
+    options.extra_component_dirs = vec![harness.agents.path().to_path_buf()];
+    let refused = LispLowering::Module
+        .scope(|| {
+            compile_lisp_workflow_direct(
+                LispCompilationInput {
+                    tenant_id: "lisp-component".into(),
+                    workflow_id: "dry".into(),
+                    version: 1,
+                    lisp_source: SOURCE.into(),
+                    track_events: false,
+                    child_workflows: vec![RequestLispChild {
+                        step_id: "first".into(),
+                        workflow_id: "pricing".into(),
+                        version_requested: "latest".into(),
+                        version_resolved: 1,
+                        lisp_source: CHILD.into(),
+                    }],
+                    agent_catalog: Some(Arc::new(AgentCatalog::from_agents(
+                        staged.agents().to_vec(),
+                    ))),
+                    agent_slug: None,
+                    dry_run: Some(DryRunCompile {
+                        real_agents: ["nap".to_string()].into(),
+                    }),
+                },
+                options,
+            )
+        })
+        .expect_err("a published workflow is not kept real");
+    assert!(
+        refused
+            .to_string()
+            .contains("a dry run cannot keep `nap` real"),
+        "{refused}"
     );
 }
