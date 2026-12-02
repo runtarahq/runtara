@@ -3894,3 +3894,41 @@ fn a_run_starts_reads_waits_for_and_cancels_its_children_through_control() {
     assert_eq!(harness.children.started().len(), 2);
     assert_eq!(harness.children.cancelled.lock().unwrap().len(), 1);
 }
+
+/// `:parallelism` bounds how many children run at once: a child that is
+/// still running holds its place, and the items after its group are begun
+/// when the group's children have ended.
+#[test]
+fn no_more_children_run_at_once_than_the_parallelism_allows() {
+    let harness = Harness::new();
+    harness.publish("nap", "wf-nap", 1, NAP);
+    let built = harness.build(
+        r#"(ns demo.bounded (:require [runtara.core :as wf] [nap :as nap]))
+(def config {:name "bounded"})
+(defn run [data]
+  ^{:parallelism 2 :id "each"} (mapv (fn [ms] (let [call (nap/run {:ms ms} {:max-retries 0})] (:slept call))) (:naps data)))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let naps = json!({"naps": [10, 20, 30, 40]});
+    let first = run(&harness.executor, &built, host.clone(), naps.clone());
+    assert!(matches!(first.exit, InvokeExit::Suspended(_)));
+    assert_eq!(harness.children.started().len(), 2);
+    assert_eq!(first.instance_waits.len(), 2);
+
+    // One of the two has ended: the other still holds its place.
+    harness.children.complete("child-1", json!({"slept": 10}));
+    suspended(harness.launch(&built, &host, naps.clone()));
+    assert_eq!(harness.children.started().len(), 2);
+
+    // Both have: the next two are started.
+    harness.children.complete("child-2", json!({"slept": 20}));
+    suspended(harness.launch(&built, &host, naps.clone()));
+    assert_eq!(harness.children.started().len(), 4);
+    harness.children.complete("child-3", json!({"slept": 30}));
+    harness.children.complete("child-4", json!({"slept": 40}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, naps)),
+        json!([10, 20, 30, 40])
+    );
+    assert_eq!(harness.children.started().len(), 4);
+}
