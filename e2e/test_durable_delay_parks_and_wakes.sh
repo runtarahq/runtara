@@ -190,7 +190,7 @@ echo "E2E: durable Delay parks and is woken  (long=${LONG_DELAY_MS}ms, short=${S
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] || { print_error "Missing runtara_workflow_stdlib.wasm — run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] || { print_error "Missing runtara_lisp_component.wasm — run scripts/build-agent-components.sh"; exit 1; }
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres (psql on PATH, or container '${PG_CONTAINER}')"; exit 1; }
 docker info >/dev/null 2>&1 || { print_error "docker required (isolated Valkey)"; exit 1; }
 

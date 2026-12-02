@@ -193,7 +193,7 @@ echo "E2E: workflow stateSchema"
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || fail "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] || fail "Missing components in ${COMPONENTS_DIR} — run scripts/build-agent-components.sh"
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] || fail "Missing components in ${COMPONENTS_DIR} — run scripts/build-agent-components.sh"
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || fail "Cannot reach Postgres at ${POSTGRES_HOST}:${POSTGRES_PORT}"
 docker info >/dev/null 2>&1 || fail "docker required (isolated Valkey)"
 

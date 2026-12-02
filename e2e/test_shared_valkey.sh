@@ -127,8 +127,8 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] \
-    || { print_error "Missing ${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm — run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] \
+    || { print_error "Missing ${COMPONENTS_DIR}/runtara_lisp_component.wasm — run scripts/build-agent-components.sh"; exit 1; }
 
 print_step "Starting one Valkey, a mock JWKS, and the databases..."
 VALKEY_CONTAINER=$(docker run -d --rm -p "${TEST_VALKEY_PORT}:6379" valkey/valkey:8-alpine)

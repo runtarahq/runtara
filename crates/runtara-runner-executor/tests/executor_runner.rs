@@ -606,75 +606,18 @@ async fn a_validation_placed_on_an_executor_reports_what_one_in_process_does() {
 
 // ---- A test of an agent's capability, placed on an executor ----
 
-/// An ephemeral `DirectStdlibMode::Linked` Lisp REPL workflow compiles with
-/// only the small workflow-logic component, is placed on a real executor via
-/// `test_elsewhere`, fetches `runtara_workflow_stdlib.wasm` over `STDLIB_PATH`,
-/// links it on descriptor 5 inside `runtara-run`, and returns output + state
-/// + trace events with zero persisted instance.
+/// An ephemeral Lisp REPL workflow is compiled, placed on a real executor via
+/// `test_elsewhere`, and returns output + state + trace events with zero
+/// persisted instance. Its artifact has no stdlib to link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
+async fn a_lisp_repl_workflow_runs_on_the_executor() {
     use runtara_dsl::lisp_steps::repl_wrap::{
         ReplSessionContext, unwrap_repl_output, wrap_repl_input,
     };
     use runtara_environment::runner::{TestElsewhere, TestedElsewhere};
     use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
 
-    let stdlib_path = components_dir().join("runtara_workflow_stdlib.wasm");
-    let stdlib_bytes = std::fs::read(&stdlib_path).unwrap_or_else(|_| {
-        panic!(
-            "missing {}: scripts/build-agent-components.sh builds it",
-            stdlib_path.display()
-        )
-    });
-
-    let dir = tempfile::tempdir().unwrap();
-    let server_tls = dir.path().join("server-tls");
-    let executor_tls = dir.path().join("executor-tls");
-    runtara_executor::pki::init(&server_tls, &executor_tls, None, false).unwrap();
-
-    let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let prepared = runtara_runner_executor::prepare_with_stdlib(
-        runtara_runner_executor::Config {
-            tls_dir: server_tls,
-            run_channel_listen: run_channel,
-            run_channel_endpoint: format!("https://{run_channel}"),
-            runner_limit: 4,
-        },
-        Some(stdlib_bytes),
-    )
-    .await
-    .unwrap();
-
-    let persistence: Arc<dyn Persistence> = Arc::new(InMemoryPersistence::new());
-    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
-    let workflow = artifacts.put(&probe()).await.unwrap();
-    let runner = (prepared.factory)(RunnerParts {
-        persistence: persistence.clone(),
-        event_observer: None,
-        services: HostServices::default(),
-        artifacts: artifacts.clone(),
-    })
-    .unwrap();
-
-    let mut deployment = Deployment {
-        runner,
-        persistence,
-        workflow,
-        artifacts,
-        registry: prepared.executors,
-        executors: Vec::new(),
-        executor_tls,
-        run_channel,
-        dir,
-    };
-    deployment.add_executor(4).await;
-    assert!(
-        deployment.runner.links_workflow_stdlib(),
-        "executor deployment with stdlib loaded should advertise linked stdlib"
-    );
+    let deployment = deployment().await;
 
     let ctx = ReplSessionContext {
         data: json!({"x": 1}),
@@ -702,13 +645,13 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
             dry_run: None,
         },
         runtara_workflows::DirectWorkflowCompileOptions {
-            output_dir: temp.path().join("linked-repl"),
+            output_dir: temp.path().join("repl"),
             components_dir: components_dir(),
             extra_component_dirs: vec![],
             source_checksum: None,
         },
     )
-    .expect("compile linked REPL workflow");
+    .expect("compile REPL workflow");
 
     let artifact_bytes = std::fs::read(&built.binary_path).unwrap();
     // The artifact has no stdlib to link (`docs/lisp-module.md`):
@@ -740,7 +683,7 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
         })
         .await
         .expect("runner supports test_elsewhere")
-        .expect("linked REPL eval succeeded on executor");
+        .expect("REPL eval succeeded on executor");
 
     let TestedElsewhere::Completed {
         output,

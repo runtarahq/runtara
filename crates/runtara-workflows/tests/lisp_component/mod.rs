@@ -3181,7 +3181,7 @@ fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refus
     // it was published against.
     let (metadata, pins) = caller(&bundle).expect("the caller compiles");
     assert_eq!(metadata["agentComponents"], json!([]), "{metadata}");
-    assert_eq!(pins, [pin.clone()]);
+    assert_eq!(pins, std::slice::from_ref(&pin));
 
     // A bundle with another version of the built-in: the published workflow
     // is stale, and the caller says which workflow to publish again.

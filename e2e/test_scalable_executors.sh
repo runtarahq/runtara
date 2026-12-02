@@ -228,8 +228,8 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ] || [ ! -x "${EXECUTOR_BIN}" ] || [ ! -x "${T
     (cd "${PROJECT_ROOT}" && SQLX_OFFLINE="${SQLX_OFFLINE}" \
         cargo build -p runtara-server -p runtara-executor -p runtara-run >&2)
 fi
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] \
-    || { print_error "missing runtara_workflow_stdlib.wasm: run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] \
+    || { print_error "missing runtara_lisp_component.wasm: run scripts/build-agent-components.sh"; exit 1; }
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 \
     || { print_error "cannot reach Postgres (psql on PATH, or the container '${PG_CONTAINER}')"; exit 1; }
 docker info >/dev/null 2>&1 || { print_error "docker is required (an isolated Valkey)"; exit 1; }

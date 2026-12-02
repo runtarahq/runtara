@@ -192,8 +192,8 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ] || [ ! -x "${EXECUTOR_BIN}" ]; then
     print_step "Building runtara-server and runtara-executor (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server -p runtara-executor >&2
 fi
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] \
-    || { print_error "Missing ${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm — run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] \
+    || { print_error "Missing ${COMPONENTS_DIR}/runtara_lisp_component.wasm — run scripts/build-agent-components.sh"; exit 1; }
 
 if [ ! -f "${COMPILER_WASM}" ]; then
     print_step "Building the compiler's WASI command..."

@@ -122,7 +122,7 @@ echo "==============================================================="
     || { print_error "set POSTGRES_PASSWORD (or PGPASSWORD) for ${POSTGRES_USER}@${POSTGRES_HOST}"; exit 1; }
 print_step "Building runtara-server-delegating..."
 SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-runner-delegate --bin runtara-server-delegating >&2
-for f in runtara_workflow_stdlib.wasm; do
+for f in runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1

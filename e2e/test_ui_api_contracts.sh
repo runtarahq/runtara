@@ -121,7 +121,7 @@ require_cmd() {
 
 has_agent_wasm() {
     local dir="$1"
-    [[ -f "${dir}/runtara_workflow_stdlib.wasm" ]] || return 1
+    [[ -f "${dir}/runtara_lisp_component.wasm" ]] || return 1
     compgen -G "${dir}/runtara_agent_*.wasm" >/dev/null 2>&1 || return 1
     return 0
 }
