@@ -98,9 +98,10 @@ scoped README files, examples.
 - Make the smallest correct change and follow patterns in the affected module.
 - The workflow language is Runtara Lisp (`.rt` files; pure namespaces
   `runtara.string`, `runtara.math`, `runtara.time`). A new or changed
-  function or form comes with its cases in
-  `crates/runtara-dsl/tests/language_cases/cases.tsv`: `=` with the result it
-  gives, or `refuse` with the reason it is refused.
+  function or form is a change to the language, which lives in the
+  compiler's repository (`runtarahq/runtara-compiler`), and comes with its
+  cases there. What a call means to Runtara (its steps, its header settings)
+  is read in `crates/runtara-dsl/src/lisp_steps/`.
 - Search for every exhaustive match or registry when adding DSL variants,
   metadata fields, error types, or connection types.
 - Keep host and WASM boundaries explicit. WASM agents do not receive raw

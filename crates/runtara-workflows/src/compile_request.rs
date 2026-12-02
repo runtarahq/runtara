@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use runtara_dsl::ExecutionGraph;
 use runtara_dsl::agent_meta::AgentCatalog;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,21 +40,6 @@ const EXTRA: &str = "/extra";
 const BUILD: &str = "/build";
 /// The composed component, handed back on its own.
 const WORKFLOW_WASM: &str = "workflow.wasm";
-
-/// A child workflow the compiled one embeds.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RequestChild {
-    /// The step in the parent that embeds it.
-    pub step_id: String,
-    /// Its workflow id.
-    pub workflow_id: String,
-    /// The version the parent asked for.
-    pub version_requested: String,
-    /// The version that was resolved.
-    pub version_resolved: i32,
-    /// Its execution graph.
-    pub execution_graph: ExecutionGraph,
-}
 
 /// What a compile is for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,18 +109,12 @@ pub struct CompileRequest {
     pub workflow_id: String,
     /// Its version.
     pub version: u32,
-    /// Its execution graph (unused when `lisp_source` is set).
-    #[serde(default)]
-    pub execution_graph: ExecutionGraph,
     /// Native Lisp DSL 4.0 source; when set, compiled directly via `compile_direct_lisp_workflow`
     /// with zero DSL 3.9 `ExecutionGraph` involvement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lisp_source: Option<String>,
     /// Whether it records step events.
     pub track_events: bool,
-    /// The child workflows it embeds (JSON graphs).
-    #[serde(default)]
-    pub child_workflows: Vec<RequestChild>,
     /// The Lisp child workflows it embeds (when `lisp_source` is set).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lisp_child_workflows: Vec<RequestLispChild>,
@@ -345,10 +323,8 @@ pub fn request_lisp(
             tenant_id: input.tenant_id.clone(),
             workflow_id: input.workflow_id.clone(),
             version: input.version,
-            execution_graph: ExecutionGraph::default(),
             lisp_source: Some(input.lisp_source.clone()),
             track_events: input.track_events,
-            child_workflows: Vec::new(),
             lisp_child_workflows: input.child_workflows.clone(),
             agent_catalog: input.agent_catalog.as_deref().cloned(),
             agent_slug: input.agent_slug.clone(),
@@ -384,10 +360,8 @@ pub fn request_lisp_published_agent(
             tenant_id: input.tenant_id.clone(),
             workflow_id: input.workflow_id.clone(),
             version: input.version,
-            execution_graph: ExecutionGraph::default(),
             lisp_source: Some(input.lisp_source.clone()),
             track_events: input.track_events,
-            child_workflows: Vec::new(),
             lisp_child_workflows: input.child_workflows.clone(),
             agent_catalog: input.agent_catalog.as_deref().cloned(),
             agent_slug: input.agent_slug.clone(),
@@ -1032,6 +1006,7 @@ fn write_build(
 #[cfg(test)]
 mod digest_tests {
     use super::*;
+    use runtara_dsl::ExecutionGraph;
 
     /// A component's digest is read again once the file is rewritten, even
     /// to the same size, and not otherwise.

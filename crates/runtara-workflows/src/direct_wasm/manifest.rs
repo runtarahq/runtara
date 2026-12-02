@@ -295,15 +295,6 @@ pub struct DirectGraphManifest {
     /// While definitions addressable by generated direct Wasm.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub whiles: Vec<DirectWhileManifest>,
-    /// Filter definitions addressable by generated direct Wasm.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub filters: Vec<DirectFilterManifest>,
-    /// Switch definitions addressable by generated direct Wasm.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub switches: Vec<DirectSwitchManifest>,
-    /// GroupBy definitions addressable by generated direct Wasm.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub group_bys: Vec<DirectGroupByManifest>,
     /// Delay definitions addressable by generated direct Wasm.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delays: Vec<DirectDelayManifest>,
@@ -467,63 +458,6 @@ pub struct DirectWhileManifest {
     pub value: serde_json::Value,
     /// Canonical JSON serialization of the While condition expression.
     pub condition: serde_json::Value,
-}
-
-/// Deterministic Filter definition referenced by direct-emitted Wasm.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DirectFilterManifest {
-    /// Manifest-wide Filter identifier.
-    pub id: u32,
-    /// Step that owns this Filter config.
-    pub step_id: String,
-    /// Human-readable step name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Step type that owns this Filter config.
-    pub step_type: String,
-    /// Config role within the step.
-    pub purpose: String,
-    /// Canonical JSON serialization of the DSL Filter config.
-    pub value: serde_json::Value,
-}
-
-/// Deterministic Switch definition referenced by direct-emitted Wasm.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DirectSwitchManifest {
-    /// Manifest-wide Switch identifier.
-    pub id: u32,
-    /// Step that owns this Switch config.
-    pub step_id: String,
-    /// Human-readable step name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Step type that owns this Switch config.
-    pub step_type: String,
-    /// Config role within the step.
-    pub purpose: String,
-    /// Canonical JSON serialization of the DSL Switch config.
-    pub value: serde_json::Value,
-}
-
-/// Deterministic GroupBy definition referenced by direct-emitted Wasm.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DirectGroupByManifest {
-    /// Manifest-wide GroupBy identifier.
-    pub id: u32,
-    /// Step that owns this GroupBy config.
-    pub step_id: String,
-    /// Human-readable step name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Step type that owns this GroupBy config.
-    pub step_type: String,
-    /// Config role within the step.
-    pub purpose: String,
-    /// Canonical JSON serialization of the DSL GroupBy config.
-    pub value: serde_json::Value,
 }
 
 /// Deterministic Delay definition referenced by direct-emitted Wasm.
