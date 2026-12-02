@@ -221,7 +221,7 @@ module, with the run's services reached through `runtara:api`.
 | Retries | The same form as the bare module's: `:max-retries`, `:retry-delay-ms`, and the delay between attempts is a delay like any other |
 | A delay | Waited out inside the launch when under a second (`runtara:api/time`'s `sleep`), else the run suspends until it is due. When it is due is kept with the run |
 | A wait for a signal | A managed input (`runtara:api/inputs`); the run suspends on it. `:on-wait` and `:on-timeout` are the same form. `:on-timeout` is `(fn [] value)` or the value itself, as an option of the call or a key of the wait's map, as the way in use reads it |
-| A wait for other runs | `runtara:api/waits`; the run suspends until they have ended. The executor reports the wait beside the run's other wakes. A settled wait is released once its result is recorded, as the way in use drops one; the waits of a run that ends while it waits are the host's to clear |
+| A wait for other runs | `runtara:api/waits`; the run suspends until they have ended. The executor reports the wait beside the run's other wakes. A settled wait is released once its result is recorded, as the way in use drops one; a wait still open when its run ends is not released by the run, here or the way in use |
 | A pause | The lifecycle command `checkpoints.put` reports is acknowledged (`runtara:api/signals`), and the run suspends at its next call until it is resumed |
 | A child workflow | The form: the child's body in place, with calls of its own |
 | The AI agent | The form: a loop of calls of `ai-tools` and of its tools, each recorded |
