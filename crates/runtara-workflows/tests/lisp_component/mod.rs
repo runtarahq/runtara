@@ -788,6 +788,30 @@ fn an_agent_s_error_is_the_step_s_and_try_catches_it() {
     assert_eq!(harness.service.sent(), 2);
 }
 
+/// `try` handlers nest as deep as they are written: each handler's own
+/// failure is caught by the one inside it, five deep.
+#[test]
+fn a_failure_in_a_handler_is_caught_by_the_handler_inside_it_five_deep() {
+    let harness = Harness::new();
+    let fails =
+        |code: &str| format!(r#"(fail {{:category :permanent :code "{code}" :message "m"}})"#);
+    let mut body = "{:codes [(:code e1) (:code e2) (:code e3) (:code e4) (:code e5)]}".to_string();
+    for level in (1..=5).rev() {
+        body = format!(
+            "(try (fn [] {}) (fn [e{level}] {body}))",
+            fails(&format!("L{level}"))
+        );
+    }
+    let built = harness.build(&format!(
+        "(ns demo.handlers)\n(def config {{:name \"handlers\"}})\n(defn run [data]\n  {body})"
+    ));
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"codes": ["L1", "L2", "L3", "L4", "L5"]})
+    );
+}
+
 const ONE_CALL: &str = r#"(ns demo.retry (:require [http :as http]))
 (def config {:name "retry"})
 (defn run [data]

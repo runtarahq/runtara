@@ -14,9 +14,13 @@
 //! With them are the checks of what a step is given that need Runtara's
 //! reading of the step: a duration that is written is above zero (E147), a
 //! state value that is written fits its field, an AI agent's tool names an
-//! agent that exists (E020, E021), no step stands among a step's values
-//! (L030), `try` handlers nest four deep at most (E149), and a step in a
-//! wait's `:on-wait` shares no id with one around the wait (E152).
+//! agent that exists (E020, E021), and a step in a wait's `:on-wait` shares
+//! no id with one around the wait (E152).
+//!
+//! A rule is here because a run does what it says, or cannot do what it
+//! refuses. What a run does without one has none: a step among a step's
+//! values is run as a step of its own, and `try` handlers nest as deep as
+//! they are written.
 //!
 //! The steps are read from the tree as it is written, so nothing an
 //! expansion makes (the `try` a wait's `:on-timeout` becomes) is taken for
@@ -36,9 +40,6 @@ use runtara_dsl::step_context_rules::{
 use runtara_lisp::ast::{Expr, LispWorkflow, Parallelism};
 use runtara_lisp::{Diagnostic, EvalContext, Span, Spanned, eval_pure_expr};
 use serde_json::Value;
-
-/// How deep `try` handlers may nest.
-const MAX_HANDLER_DEPTH: usize = 4;
 
 /// Where an expression stands.
 #[derive(Debug, Clone)]
@@ -201,13 +202,6 @@ impl Rules<'_> {
                 self.walk(body, None, scope, ids);
                 let mut handler = scope.clone();
                 handler.handler_depth += 1;
-                if handler.handler_depth > MAX_HANDLER_DEPTH {
-                    self.found.push(Diagnostic::error(
-                        "E149",
-                        format!("nested `try` handlers may not exceed depth {MAX_HANDLER_DEPTH}"),
-                        expr.span,
-                    ));
-                }
                 for (test, arm) in catch_arms {
                     self.walk(test, None, &handler, ids);
                     self.walk(arm, bound_as, &handler, ids);
@@ -907,33 +901,12 @@ mod tests {
     }
 
     #[test]
-    fn try_handlers_nest_four_deep_at_most() {
-        let nested = |depth: usize| {
-            let mut body = "6".to_string();
-            for level in (1..=depth).rev() {
-                body = format!("(try (fn [] {level}) (fn [e{level}] {body}))");
-            }
-            body
-        };
-        assert!(codes(&nested(4)).is_empty());
-        let found = check(r#"{:name "x"}"#, &nested(5), None);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, "E149");
-        assert!(found[0].message.contains("may not exceed depth 4"));
-        // A `try` in a body is no deeper than the one around it.
-        let mut bodies = "1".to_string();
-        for _ in 0..6 {
-            bodies = format!("(try (fn [] {bodies}) (fn [e] 0))");
+    fn try_handlers_nest_as_deep_as_they_are_written() {
+        let mut body = "6".to_string();
+        for level in (1..=8).rev() {
+            body = format!("(try (fn [] {level}) (fn [e{level}] {body}))");
         }
-        assert!(codes(&bodies).is_empty());
-        // What a wait gives when it times out is not a handler the author nested.
-        let wait =
-            r#"(wf/wait-for-signal {:timeout-ms 60000} {:on-timeout (fn [] {:answer "nobody"})})"#;
-        let mut handlers = wait.to_string();
-        for level in 1..=4 {
-            handlers = format!("(try (fn [] {level}) (fn [e{level}] {handlers}))");
-        }
-        assert!(codes(&handlers).is_empty());
+        assert!(codes(&body).is_empty());
     }
 
     #[test]
