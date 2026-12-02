@@ -604,8 +604,6 @@ pub fn project_flow_graph_with_options(
 }
 
 /// The key each node's note is stored under in [`LispWorkflow::notes`], by node id.
-// For the visual edits, which are ported after the canvas.
-#[allow(dead_code)]
 pub(crate) fn node_note_keys(wf: &LispWorkflow) -> HashMap<String, usize> {
     project(wf, None, None, &FlowProjectionOptions::default()).1
 }
@@ -2806,8 +2804,6 @@ fn step_meta(
 }
 
 /// Resolve a synthetic `merge:N` node ID to the `FlowNode.id` of its owning branch container (`If`/`Case`/`Cond`).
-// For the visual edits, which are ported after the canvas.
-#[allow(dead_code)]
 pub(crate) fn resolve_merge_owner(wf: &LispWorkflow, merge_id: &str) -> Option<String> {
     let view = project_flow_graph(wf, None);
     view.nodes.into_iter().find_map(|n| {

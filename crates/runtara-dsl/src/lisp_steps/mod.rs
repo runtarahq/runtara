@@ -29,6 +29,9 @@ pub mod repl_wrap;
 pub mod settings;
 pub mod source_map;
 pub mod summary;
+pub mod ui_edits;
+#[cfg(test)]
+mod ui_edits_tests;
 pub mod write;
 
 /// Parses a workflow, with the comments above its constructs kept as their
