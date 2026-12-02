@@ -89,7 +89,10 @@ fn walk_agents_dir(
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        if stem.starts_with("runtara_workflow_") || stem.starts_with("runtara_api_") {
+        if stem.starts_with("runtara_workflow_")
+            || stem.starts_with("runtara_api_")
+            || stem.starts_with("runtara_lisp_")
+        {
             continue;
         }
         let leaf_raw = stem.strip_prefix("runtara_agent_").unwrap_or(stem);
@@ -165,7 +168,7 @@ pub fn compile_lisp_workflow(
 ) -> Result<NativeCompilationResult, String> {
     let discovered = discover_lisp_agents(&options.agents_dirs)?;
     if crate::lisp_module::LispLowering::current() == crate::lisp_module::LispLowering::Module {
-        return compile_as_module(source, child_lisp_sources, &discovered, options);
+        return compile_as_component(source, child_lisp_sources, &discovered, options);
     }
 
     let lisp_catalog = AgentCatalog::from_agents(
@@ -333,8 +336,105 @@ fn stage_file(src: &Path, dst: &Path) -> Result<(), String> {
     })
 }
 
-/// Compile a workflow with the Runtara Lisp compiler to a core module
-/// (`crate::lisp_module`), written as the build directory's `workflow.wasm`.
+/// Compile a workflow with the Runtara Lisp compiler into a component of the
+/// workflow's world (`crate::lisp_component`), composed as any workflow is and
+/// written as the build directory's `workflow.wasm`. What that route cannot
+/// compile yet is refused.
+fn compile_as_component(
+    source: &str,
+    child_lisp_sources: &HashMap<String, String>,
+    discovered: &[DiscoveredLispAgent],
+    options: LispCompileOptions,
+) -> Result<NativeCompilationResult, String> {
+    use crate::lisp_component::{RUNTIME_MODULE_FILE, compile_lisp_component_module};
+
+    let catalog = AgentCatalog::from_agents(
+        discovered
+            .iter()
+            .map(|a| a.namespace_info.clone())
+            .collect(),
+    );
+    // Checked as a workflow compiled the way in use is.
+    let root = runtara_lisp::parse_workflow(source).map_err(|d| format!("parse error: {d}"))?;
+    let errors = crate::lisp_check::lisp_workflow_errors(&root, &catalog);
+    if !errors.is_empty() {
+        return Err(format!(
+            "workflow validation failed:\n{}",
+            errors.join("\n")
+        ));
+    }
+    for (child_id, child_source) in child_lisp_sources {
+        let child = runtara_lisp::parse_workflow(child_source)
+            .map_err(|d| format!("child workflow `{child_id}` parse error: {d}"))?;
+        let errors = crate::lisp_check::lisp_workflow_errors(&child, &catalog);
+        if !errors.is_empty() {
+            return Err(format!(
+                "child workflow `{child_id}` validation failed:\n{}",
+                errors.join("\n")
+            ));
+        }
+    }
+
+    let runtime_module = read_runtime_module(&options, RUNTIME_MODULE_FILE)?;
+    let compiled =
+        compile_lisp_component_module(source, child_lisp_sources, &catalog, &runtime_module)
+            .map_err(|e| format!("compilation failed: {e}"))?;
+    let build_dir = options.output_dir.join(format!(
+        "{}-v{}-module",
+        options.workflow_id, options.version
+    ));
+    let description = compiled.description.to_string();
+    let composed =
+        crate::direct_wasm::compose_lisp_component(crate::direct_wasm::LispComponentInput {
+            core_module: &compiled.module,
+            description: description.as_bytes(),
+            workflow_id: &options.workflow_id,
+            version: options.version,
+            source_checksum: &format!("{:x}", Sha256::digest(source.as_bytes())),
+            build_dir: &build_dir,
+            components_dir: &options.runtime_components_dir,
+        })
+        .map_err(|e| format!("composition failed: {e}"))?;
+    Ok(NativeCompilationResult {
+        binary_path: composed.wasm_path,
+        binary_size: composed.wasm_size,
+        binary_checksum: composed.wasm_checksum,
+        build_dir,
+        package_size: composed.package_size,
+        // A child is compiled into the module: nothing depends on it once
+        // the module is made.
+        child_dependencies: Vec::new(),
+        default_variables: default_lisp_variables(&root),
+        compiler_mode: WorkflowCompilerMode::DirectWasm,
+        trusted_pins: composed.trusted_pins,
+    })
+}
+
+fn read_runtime_module(options: &LispCompileOptions, file: &str) -> Result<Vec<u8>, String> {
+    let path = options.runtime_components_dir.join(file);
+    fs::read(&path).map_err(|e| {
+        format!(
+            "Runtara's runtime module {} is not readable ({e}): run scripts/build-agent-components.sh",
+            path.display()
+        )
+    })
+}
+
+/// Compile a workflow with the Runtara Lisp compiler to a bare core module
+/// (`crate::lisp_module`), written as the build directory's `workflow.wasm`:
+/// what `WorkflowExecutor::execute_lisp_module` runs, with a host answering
+/// its imports. It is how the module lowering is tested, kinds a component
+/// cannot have yet included; [`compile_lisp_workflow`] under that lowering
+/// makes a component.
+pub fn compile_lisp_workflow_to_module(
+    source: &str,
+    child_lisp_sources: &HashMap<String, String>,
+    options: LispCompileOptions,
+) -> Result<NativeCompilationResult, String> {
+    let discovered = discover_lisp_agents(&options.agents_dirs)?;
+    compile_as_module(source, child_lisp_sources, &discovered, options)
+}
+
 fn compile_as_module(
     source: &str,
     child_lisp_sources: &HashMap<String, String>,
@@ -349,13 +449,7 @@ fn compile_as_module(
             .map(|a| a.namespace_info.clone())
             .collect(),
     );
-    let runtime_path = options.runtime_components_dir.join(RUNTIME_MODULE_FILE);
-    let runtime_module = fs::read(&runtime_path).map_err(|e| {
-        format!(
-            "Runtara's runtime module {} is not readable ({e}): run scripts/build-agent-components.sh",
-            runtime_path.display()
-        )
-    })?;
+    let runtime_module = read_runtime_module(&options, RUNTIME_MODULE_FILE)?;
     let compiled = compile_lisp_module(source, child_lisp_sources, &catalog, &runtime_module)
         .map_err(|e| format!("compilation failed: {e}"))?;
     let build_dir = options.output_dir.join(format!(

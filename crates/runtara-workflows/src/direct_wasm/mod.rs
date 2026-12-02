@@ -49,6 +49,11 @@ pub use compile::{
     staged_dependency_is_stale, trusted_artifact_pins,
 };
 #[cfg(feature = "compiler")]
+pub use compile::{
+    ComposedLispComponent, LISP_DESCRIPTION_SECTION, LispComponentInput, compose_lisp_component,
+    encode_lisp_logic,
+};
+#[cfg(feature = "compiler")]
 pub use component::{
     DIRECT_SHARED_COMPONENT_REQUIREMENTS, DIRECT_WORKFLOW_LOGIC_PACKAGE,
     DirectAgentComponentRequirement, DirectComponentArtifacts, DirectSharedComponentRequirement,

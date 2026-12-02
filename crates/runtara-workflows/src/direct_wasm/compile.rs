@@ -48,6 +48,11 @@ mod embed_retry;
 mod embed_workflow;
 mod error_step;
 mod journal;
+mod lisp_component;
+pub use lisp_component::{
+    ComposedLispComponent, LISP_DESCRIPTION_SECTION, LispComponentInput, compose_lisp_component,
+    encode_lisp_logic,
+};
 mod log;
 mod loop_deadline;
 mod mapping;

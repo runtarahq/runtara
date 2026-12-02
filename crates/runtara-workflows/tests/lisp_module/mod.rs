@@ -925,12 +925,15 @@ fn a_child_workflow_runs_in_place_and_the_lowering_is_chosen_where_lisp_is_compi
         track_events: false,
         stdlib: None,
     };
-    // The same entry that makes a component makes a module when asked to.
-    let compiled = runtara_workflows::lisp_module::LispLowering::Module
-        .scope(|| {
-            runtara_workflows::lisp_compile::compile_lisp_workflow(parent, &children, options())
-        })
-        .expect("the parent compiles to a module");
+    // The entry that writes a bare module as a build's artifact. Under the
+    // module lowering `compile_lisp_workflow` makes a component, which cannot
+    // call an agent yet (`lisp_component`).
+    let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow_to_module(
+        parent,
+        &children,
+        options(),
+    )
+    .expect("the parent compiles to a module");
     let module = fs::read(&compiled.binary_path).unwrap();
     assert!(is_lisp_module(&module));
     assert_eq!(compiled.default_variables, json!({"rate": 2}));

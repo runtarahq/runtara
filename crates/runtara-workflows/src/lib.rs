@@ -127,6 +127,14 @@ pub mod lisp_forms;
 ))]
 pub mod lisp_module;
 
+/// A workflow compiled by the Runtara Lisp compiler to the logic of a
+/// workflow component.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_component;
+
 /// Standalone Lisp workflow compilation against hierarchical agent directories.
 #[cfg(all(
     feature = "compiler",
