@@ -13,8 +13,8 @@
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::ast::DataType;
 use runtara_lisp::{
-    EffectDeclaration, EffectDeclarations, EffectImports, EffectInput, EffectName, EffectSignature,
-    ImportName,
+    CoreType, EffectDeclaration, EffectDeclarations, EffectImports, EffectInput, EffectName,
+    EffectSignature, HandedImport, ImportName,
 };
 
 /// The namespace of the effects the engine itself answers.
@@ -22,6 +22,11 @@ pub const CORE_NAMESPACE: &str = "runtara.core";
 
 /// The wasm module every effect's import is in.
 pub const EFFECT_MODULE: &str = "runtara_effect";
+
+/// The name, in [`EFFECT_MODULE`], of the one function that answers every
+/// agent's call in a workflow that becomes a component
+/// ([`component_effect_declarations`]).
+pub const AGENT_CALL: &str = "agent";
 
 /// One of the engine's own effects.
 struct CoreEffect {
@@ -78,6 +83,7 @@ fn import_of(effect: &EffectName, overlap: bool) -> EffectImports {
     EffectImports {
         start: overlap.then(|| ImportName::new(EFFECT_MODULE, &format!("{name}!start"))),
         call: ImportName::new(EFFECT_MODULE, &name),
+        handed: None,
     }
 }
 
@@ -96,7 +102,42 @@ fn data_type(type_name: &str) -> Option<DataType> {
 /// The effects a workflow may call: every capability of every agent in
 /// `catalog`, and the engine's own. With `overlap`, an agent's calls may be
 /// started ahead of their turn, so that parallel bodies' calls overlap.
+///
+/// Each effect is an import of its own, which the host of a bare module
+/// answers.
 pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDeclarations {
+    declarations(catalog, &|effect, _| import_of(effect, overlap))
+}
+
+/// [`effect_declarations`] for a workflow that becomes a component, where an
+/// agent is a component of its own that the workflow's imports are wired to.
+///
+/// Every agent's call goes to one function, `runtara_effect.agent`, which the
+/// runtime module answers. That module is built once and knows no agent, so
+/// the call is handed the agent's `invoke` (the import `invoke_of` names for
+/// the agent, lowered synchronously: two strings in, and where the result is
+/// written), which the workflow's own module imports.
+pub fn component_effect_declarations(
+    catalog: &AgentCatalog,
+    invoke_of: &dyn Fn(&str) -> ImportName,
+) -> EffectDeclarations {
+    declarations(catalog, &|_, agent| EffectImports {
+        call: ImportName::new(EFFECT_MODULE, AGENT_CALL),
+        start: None,
+        handed: Some(HandedImport {
+            import: invoke_of(agent),
+            params: vec![CoreType::I32; 5],
+            results: Vec::new(),
+        }),
+    })
+}
+
+/// The declarations, with `imports_of` giving how an agent's effect is
+/// reached: it is told the effect and the agent's id.
+fn declarations(
+    catalog: &AgentCatalog,
+    imports_of: &dyn Fn(&EffectName, &str) -> EffectImports,
+) -> EffectDeclarations {
     let mut declarations = EffectDeclarations::new();
     for effect in CORE {
         let name = EffectName::new(CORE_NAMESPACE, effect.member);
@@ -132,7 +173,7 @@ pub fn effect_declarations(catalog: &AgentCatalog, overlap: bool) -> EffectDecla
             let name = EffectName::new(&agent.id, &capability.id);
             // A catalog that lists a capability twice declares it once.
             let _ = declarations.declare(EffectDeclaration {
-                imports: import_of(&name, overlap),
+                imports: imports_of(&name, &agent.id),
                 name,
                 signature: EffectSignature {
                     inputs: capability

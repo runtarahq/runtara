@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A workflow the Runtara Lisp compiler made, as the artifact any workflow
 //! is: its core module encoded as the logic component, composed with the
-//! `runtara:api` component in front of it and the run shim behind it, and
-//! written with the metadata the server reads.
+//! agents it calls, the `runtara:api` component in front of it and the run
+//! shim behind it, and written with the metadata the server reads.
 //!
 //! The core module is one linked with `runtara-lisp-component`, whose world
-//! is `runtara:lisp-logic/logic` (`runtara-wit`). What compiles it is
+//! is `runtara:lisp-logic/logic` (`runtara-wit`), and imports besides the
+//! `invoke` of each agent the workflow calls. What compiles it is
 //! [`crate::lisp_component`].
 
 use std::path::{Path, PathBuf};
 
 use super::artifact_metadata::{
-    initial_memory_bytes, resolve_shared_component_dependencies, write_artifact_metadata,
+    initial_memory_bytes, resolve_agent_component_dependencies,
+    resolve_shared_component_dependencies, write_artifact_metadata,
 };
 use super::{
     DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION,
@@ -22,7 +24,7 @@ use super::{
 };
 use crate::direct_wasm::component::{
     DirectStdlibMode, RUNTARA_API_COMPONENT_REQUIREMENT, WORKFLOW_API_ADAPTER_REQUIREMENTS,
-    emit_wac_with_mocks, http_guest_wac,
+    agent_component, emit_wac_with_mocks, http_guest_wac,
 };
 use crate::direct_wasm::manifest::DIRECT_WORKFLOW_MANIFEST_VERSION;
 
@@ -44,8 +46,14 @@ pub struct LispComponentInput<'a> {
     pub source_checksum: &'a str,
     /// Where the artifact's files are written.
     pub build_dir: &'a Path,
-    /// Where the `runtara:api` component and the run shim are.
+    /// Where the `runtara:api` component, the run shim and the agents'
+    /// components are.
     pub components_dir: &'a Path,
+    /// The agents the workflow calls, by component id: each is an import of
+    /// the logic, and its component is composed in.
+    pub agents: &'a [String],
+    /// The steps at which the run may suspend, each by its id and its kind.
+    pub suspends_at: &'a [(String, String)],
 }
 
 /// A composed artifact.
@@ -59,14 +67,21 @@ pub struct ComposedLispComponent {
     pub wasm_checksum: String,
     /// The bytes of the artifact's own files, less the composed component.
     pub package_size: usize,
-    /// The trusted versions the artifact pins: none until it calls an agent.
+    /// The versions of trusted agents the artifact pins.
     pub trusted_pins: Vec<String>,
     /// What was written beside it as the artifact's metadata.
     pub metadata: DirectArtifactMetadata,
 }
 
-/// The world a compiled Lisp workflow's logic is encoded against.
-fn logic_world() -> Result<(wit_parser::Resolve, wit_parser::WorldId), DirectCompileError> {
+/// The package of the world one workflow's logic is encoded against.
+const INSTANCE_PACKAGE: &str = "runtara:lisp-logic-instance@1.0.0";
+
+/// The world a compiled Lisp workflow's logic is encoded against: the world
+/// of the runtime module, and the `capabilities` of each agent the workflow
+/// calls.
+fn logic_world(
+    agents: &[String],
+) -> Result<(wit_parser::Resolve, wit_parser::WorldId), DirectCompileError> {
     let mut resolve = runtara_wit::resolve().map_err(component_error)?;
     resolve
         .push_str("runtara-api.wit", runtara_wit::api::WIT)
@@ -83,8 +98,39 @@ fn logic_world() -> Result<(wit_parser::Resolve, wit_parser::WorldId), DirectCom
     let package = resolve
         .push_str("runtara-lisp-logic.wit", runtara_wit::lisp_logic::WIT)
         .map_err(component_error)?;
+    if agents.is_empty() {
+        let world = resolve
+            .select_world(&[package], Some(runtara_wit::lisp_logic::WORLD))
+            .map_err(component_error)?;
+        return Ok((resolve, world));
+    }
+    let version = runtara_wit::VERSION;
+    let mut instance = format!(
+        "package {INSTANCE_PACKAGE};\n\nworld logic {{\n    include {}/{}@{version};\n",
+        runtara_wit::lisp_logic::PACKAGE
+            .split('@')
+            .next()
+            .unwrap_or_default(),
+        runtara_wit::lisp_logic::WORLD,
+    );
+    for agent in agents {
+        resolve
+            .push_str(
+                format!("runtara-agent-{agent}.wit"),
+                &runtara_wit::agent_package(agent, runtara_wit::AgentShape::default()),
+            )
+            .map_err(component_error)?;
+        instance.push_str(&format!(
+            "    import runtara:agent-{agent}/{}@{version};\n",
+            runtara_wit::CAPABILITIES_INTERFACE
+        ));
+    }
+    instance.push_str("}\n");
+    let package = resolve
+        .push_str("runtara-lisp-logic-instance.wit", &instance)
+        .map_err(component_error)?;
     let world = resolve
-        .select_world(&[package], Some(runtara_wit::lisp_logic::WORLD))
+        .select_world(&[package], Some("logic"))
         .map_err(component_error)?;
     Ok((resolve, world))
 }
@@ -92,8 +138,11 @@ fn logic_world() -> Result<(wit_parser::Resolve, wit_parser::WorldId), DirectCom
 /// The core module as a component of the logic's world. Its imports are
 /// lowered and its entry lifted synchronously, which is what their names in
 /// the module say.
-pub fn encode_lisp_logic(core_module: &[u8]) -> Result<Vec<u8>, DirectCompileError> {
-    let (resolve, world) = logic_world()?;
+pub fn encode_lisp_logic(
+    core_module: &[u8],
+    agents: &[String],
+) -> Result<Vec<u8>, DirectCompileError> {
+    let (resolve, world) = logic_world(agents)?;
     let mut module = core_module.to_vec();
     wit_component::embed_component_metadata(
         &mut module,
@@ -117,19 +166,20 @@ pub fn compose_lisp_component(
     let build_dir = input.build_dir;
     crate::compile_fs::create_dir_all(build_dir)?;
 
-    let mut logic = encode_lisp_logic(input.core_module)?;
+    let mut logic = encode_lisp_logic(input.core_module, input.agents)?;
     append_component_custom_section(&mut logic, LISP_DESCRIPTION_SECTION, input.description);
     let logic_path = build_dir.join("workflow-logic.wasm");
     crate::compile_fs::write(&logic_path, &logic)?;
     crate::compile_fs::write(build_dir.join("description.json"), input.description)?;
 
-    // The composition any workflow has, with no stdlib and no agent: the
-    // `runtara:api` component serves the logic, and the run shim turns its
-    // entry into `wasi:cli/run`.
+    // The composition any workflow has, with no stdlib: each agent's
+    // component wired to the logic's import of it, the `runtara:api`
+    // component serving the logic, and the run shim turning its entry into
+    // `wasi:cli/run`.
     let wac_source = DirectStdlibMode::Linked
         .scope(|| {
             http_guest_wac(
-                &emit_wac_with_mocks(&[], &Default::default(), &Default::default()),
+                &emit_wac_with_mocks(input.agents, &Default::default(), &Default::default()),
                 true,
                 true,
             )
@@ -140,12 +190,27 @@ pub fn compose_lisp_component(
     let mut requirements = WORKFLOW_API_ADAPTER_REQUIREMENTS.to_vec();
     requirements.push(RUNTARA_API_COMPONENT_REQUIREMENT);
     let shared = resolve_shared_component_dependencies(input.components_dir, &requirements)?;
+    // An agent is one of the bundle's: a workflow published as an agent is
+    // not composed into a workflow of this kind yet.
+    let agent_requirements: Vec<_> = input
+        .agents
+        .iter()
+        .map(|agent| agent_component(agent))
+        .collect();
+    let agents = resolve_agent_component_dependencies(
+        input.components_dir,
+        &[],
+        &agent_requirements,
+        &Default::default(),
+        &Default::default(),
+    )?;
     let mut overrides = std::collections::HashMap::new();
     overrides.insert("runtara:workflow-logic".to_string(), logic_path);
-    for component in &shared {
+    for component in shared.iter().chain(&agents) {
         overrides.insert(component.package.clone(), component.wasm_path.clone());
     }
-    let composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
+    let mut composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
+    super::trusted::pin_trusted_dependencies(&mut composed, &agents, input.components_dir)?;
     let wasm_path = build_dir.join("workflow.wasm");
     crate::compile_fs::write(&wasm_path, &composed)?;
 
@@ -158,8 +223,25 @@ pub fn compose_lisp_component(
         source_checksum: Some(input.source_checksum.to_string()),
         direct_abi_version: DIRECT_WORKFLOW_INVOKE_ABI_VERSION,
         entry_abi: "invoke".to_string(),
-        // Nothing here suspends: what would is refused when it is compiled.
-        workflow_agent_safety: Default::default(),
+        // Where the run may suspend. Nothing is said to keep the workflow
+        // from being published as an agent: none compiled this way is yet.
+        workflow_agent_safety: crate::direct_wasm::WorkflowAgentSafetyReport {
+            may_suspend_or_sleep: !input.suspends_at.is_empty(),
+            violations: Vec::new(),
+            parking_sites: input
+                .suspends_at
+                .iter()
+                .map(
+                    |(step_id, kind)| crate::direct_wasm::WorkflowAgentSafetyViolation {
+                        path: format!("root.{step_id}"),
+                        step_id: step_id.clone(),
+                        step_type: kind.clone(),
+                        feature: "suspension".to_string(),
+                        reason: format!("the step `{step_id}` may suspend the run"),
+                    },
+                )
+                .collect(),
+        },
         manifest_version: DIRECT_WORKFLOW_MANIFEST_VERSION,
         template_major_version: crate::compile::TEMPLATE_MAJOR_VERSION.to_string(),
         // There is no manifest and no support report. The description is
@@ -181,7 +263,10 @@ pub fn compose_lisp_component(
             .into_iter()
             .map(|component| component.metadata)
             .collect(),
-        agent_components: Vec::new(),
+        agent_components: agents
+            .into_iter()
+            .map(|component| component.metadata)
+            .collect(),
         child_workflows: Vec::new(),
     };
     let metadata_path = build_dir.join(DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME);

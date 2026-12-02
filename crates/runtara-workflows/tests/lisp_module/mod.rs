@@ -73,9 +73,9 @@ struct Asked {
 /// A model provider, where the host sends an agent's requests: it answers
 /// with what a test gave it, in order, and keeps what it was sent.
 #[derive(Default)]
-struct Provider {
-    answers: Mutex<std::collections::VecDeque<Value>>,
-    requests: Mutex<Vec<Value>>,
+pub(super) struct Provider {
+    pub(super) answers: Mutex<std::collections::VecDeque<Value>>,
+    pub(super) requests: Mutex<Vec<Value>>,
 }
 
 #[async_trait::async_trait]
@@ -104,7 +104,7 @@ impl runtara_component_host::outbound_http::OutboundHttpHost for Provider {
 
 /// The host's connection service, as a test has it: every connection is of
 /// the integration its id names, and one named `absent` does not exist.
-struct Connections;
+pub(super) struct Connections;
 
 #[async_trait::async_trait]
 impl runtara_component_host::ConnectionResolverHost for Connections {
@@ -337,13 +337,13 @@ impl AgentCalls for Counting {
 /// The runs a workflow waits on, as a test says they ended: a wait is open
 /// until every run it names has, or any of them under `:mode :any`.
 #[derive(Default)]
-struct OtherRuns {
+pub(super) struct OtherRuns {
     ended: Mutex<Vec<InstanceWaitOutcome>>,
     waits: Mutex<HashMap<String, InstanceWaitRequest>>,
 }
 
 impl OtherRuns {
-    fn end(&self, instance_id: &str, output: Value) {
+    pub(super) fn end(&self, instance_id: &str, output: Value) {
         self.ended.lock().unwrap().push(InstanceWaitOutcome {
             instance_id: instance_id.to_string(),
             status: InstanceWaitStatus::Completed,
@@ -926,8 +926,8 @@ fn a_child_workflow_runs_in_place_and_the_lowering_is_chosen_where_lisp_is_compi
         stdlib: None,
     };
     // The entry that writes a bare module as a build's artifact. Under the
-    // module lowering `compile_lisp_workflow` makes a component, which cannot
-    // call an agent yet (`lisp_component`).
+    // module lowering `compile_lisp_workflow` makes a component
+    // (`lisp_component`).
     let compiled = runtara_workflows::lisp_compile::compile_lisp_workflow_to_module(
         parent,
         &children,

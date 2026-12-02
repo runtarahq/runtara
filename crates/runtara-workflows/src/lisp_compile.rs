@@ -376,23 +376,59 @@ fn compile_as_component(
     }
 
     let runtime_module = read_runtime_module(&options, RUNTIME_MODULE_FILE)?;
-    let compiled =
-        compile_lisp_component_module(source, child_lisp_sources, &catalog, &runtime_module)
-            .map_err(|e| format!("compilation failed: {e}"))?;
+    let component_ids: HashMap<String, String> = discovered
+        .iter()
+        .map(|agent| (agent.namespace.clone(), agent.component_id.clone()))
+        .collect();
+    let component = compile_lisp_component_module(
+        source,
+        child_lisp_sources,
+        &catalog,
+        &component_ids,
+        &runtime_module,
+    )
+    .map_err(|e| format!("compilation failed: {e}"))?;
     let build_dir = options.output_dir.join(format!(
         "{}-v{}-module",
         options.workflow_id, options.version
     ));
-    let description = compiled.description.to_string();
+    // The shared components and the agents, under the names composition
+    // looks them up by.
+    let components_dir = if component.agents.is_empty() {
+        options.runtime_components_dir.clone()
+    } else {
+        let stage_dir = options.output_dir.join("_lisp_component_stage");
+        fs::create_dir_all(&stage_dir)
+            .map_err(|e| format!("failed to create stage dir {}: {e}", stage_dir.display()))?;
+        stage_shared_runtime(&options.runtime_components_dir, &stage_dir)?;
+        for agent in discovered
+            .iter()
+            .filter(|agent| component.agents.contains(&agent.component_id))
+        {
+            let snake = agent.component_id.replace('-', "_");
+            stage_file(
+                &agent.wasm_path,
+                &stage_dir.join(format!("runtara_agent_{snake}.wasm")),
+            )?;
+            stage_file(
+                &agent.meta_path,
+                &stage_dir.join(format!("runtara_agent_{snake}.meta.json")),
+            )?;
+        }
+        stage_dir
+    };
+    let description = component.compiled.description.to_string();
     let composed =
         crate::direct_wasm::compose_lisp_component(crate::direct_wasm::LispComponentInput {
-            core_module: &compiled.module,
+            core_module: &component.compiled.module,
             description: description.as_bytes(),
             workflow_id: &options.workflow_id,
             version: options.version,
             source_checksum: &format!("{:x}", Sha256::digest(source.as_bytes())),
             build_dir: &build_dir,
-            components_dir: &options.runtime_components_dir,
+            components_dir: &components_dir,
+            agents: &component.agents,
+            suspends_at: &component.suspends_at,
         })
         .map_err(|e| format!("composition failed: {e}"))?;
     Ok(NativeCompilationResult {

@@ -1,16 +1,21 @@
 //! A workflow compiled by the Runtara Lisp compiler into a component of the
-//! workflow's world, run by the executor as any workflow is: the first stage
-//! of the route by which a real run uses the module lowering
-//! (`docs/lisp-module.md`).
+//! workflow's world, run by the executor as any workflow is: the route by
+//! which a real run uses the module lowering (`docs/lisp-module.md`).
 //!
 //! `lisp_module` runs the same lowering as a bare core module, with a host
 //! answering its imports. Here `compile_lisp_workflow` under that lowering
-//! makes the artifact, and nothing but the ordinary component path runs it.
+//! makes the artifact, with the agents it calls composed into it, and nothing
+//! but the ordinary component path runs it.
 //!
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
 //! include the runtime module such a workflow is linked with.
+use super::lisp_module::{Connections, OtherRuns, Provider};
 use super::*;
-use runtara_component_host::{InvokeExit, WorkflowExecutor, WorkflowRunSpec};
+use runtara_component_host::lifecycle::WorkflowWake;
+use runtara_component_host::outbound_http::{
+    Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
+};
+use runtara_component_host::{InvokeExit, InvokeRunResult, WorkflowExecutor, WorkflowRunSpec};
 use runtara_workflows::compile::NativeCompilationResult;
 use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use runtara_workflows::lisp_module::LispLowering;
@@ -87,31 +92,39 @@ fn launch(
     host: Arc<CheckpointingRuntimeHost>,
     input: Value,
 ) -> InvokeExit {
+    run(executor, built, host, input).exit
+}
+
+/// [`launch`], with what the executor reports beside how the run ended.
+fn run(
+    executor: &WorkflowExecutor,
+    built: &Built,
+    host: Arc<CheckpointingRuntimeHost>,
+    input: Value,
+) -> InvokeRunResult {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    runtime
-        .block_on(async {
-            let prepared = executor
-                .prepare_path(&built.compiled.binary_path)
-                .await
-                .expect("the artifact prepares as a workflow component");
-            executor
-                .execute_prepared_invoke(
-                    &prepared,
-                    WorkflowRunSpec {
-                        trusted_instance: None,
-                        trusted_tenant: Some("lisp-component".into()),
-                        env: HashMap::new(),
-                        stderr: None,
-                        timeout: Duration::from_secs(60),
-                        cancel: None,
-                        limits: Default::default(),
-                        runtime: Some(host),
-                    },
-                    input.to_string().into_bytes(),
-                )
-                .await
-        })
-        .exit
+    runtime.block_on(async {
+        let prepared = executor
+            .prepare_path(&built.compiled.binary_path)
+            .await
+            .expect("the artifact prepares as a workflow component");
+        executor
+            .execute_prepared_invoke(
+                &prepared,
+                WorkflowRunSpec {
+                    trusted_instance: None,
+                    trusted_tenant: Some("lisp-component".into()),
+                    env: HashMap::new(),
+                    stderr: None,
+                    timeout: Duration::from_secs(60),
+                    cancel: None,
+                    limits: Default::default(),
+                    runtime: Some(host),
+                },
+                input.to_string().into_bytes(),
+            )
+            .await
+    })
 }
 
 fn completed(exit: InvokeExit) -> Value {
@@ -384,69 +397,749 @@ fn state_is_written_and_read_back() {
     );
 }
 
-#[test]
-fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
-    // A directory of agents holds agents only.
-    let temp = tempfile::tempdir().unwrap();
-    let agents = temp.path().join("agents");
-    fs::create_dir_all(&agents).unwrap();
-    for file in [
-        "runtara_agent_testkit.wasm",
-        "runtara_agent_testkit.meta.json",
-    ] {
-        fs::copy(shared_components_dir().join(file), agents.join(file)).unwrap();
+// ---------------------------------------------------------------------------
+// Agents
+// ---------------------------------------------------------------------------
+
+/// The service an agent's requests reach, where the host sends them: it
+/// answers each with the next status a test gave it (200 when it gave none),
+/// after a wait when the test asked for one, and keeps what it was sent.
+#[derive(Default)]
+struct Service {
+    statuses: Mutex<std::collections::VecDeque<u16>>,
+    wait: Mutex<Duration>,
+    requests: Mutex<Vec<RequestOptions>>,
+}
+
+impl Service {
+    fn answer_with(&self, statuses: &[u16]) {
+        *self.statuses.lock().unwrap() = statuses.iter().copied().collect();
     }
 
-    let agent = refused(
-        r#"(ns demo.call (:require [testkit :as tk]))
+    /// How many requests it was sent since this was last asked.
+    fn sent(&self) -> usize {
+        std::mem::take(&mut *self.requests.lock().unwrap()).len()
+    }
+}
+
+#[async_trait::async_trait]
+impl OutboundHttpHost for Service {
+    async fn request(
+        &self,
+        _context: &OutboundContext,
+        request: RequestOptions,
+    ) -> Result<Response, OutboundError> {
+        let wait = *self.wait.lock().unwrap();
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        let url = match &request.destination {
+            Destination::Public(url) => url.clone(),
+            Destination::Connection(connection) => connection.url.clone(),
+        };
+        self.requests.lock().unwrap().push(request);
+        let status = self.statuses.lock().unwrap().pop_front().unwrap_or(200);
+        Ok(Response {
+            status,
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: json!({"asked": url}).to_string().into_bytes(),
+        })
+    }
+}
+
+/// A test's executor and what stands behind it: the service its agents'
+/// requests reach, and the runs a workflow may wait on.
+struct Harness {
+    executor: WorkflowExecutor,
+    service: Arc<Service>,
+    other_runs: Arc<OtherRuns>,
+    /// A directory of agents, as a compile is given one.
+    agents: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let service = Arc::new(Service::default());
+        Self::over(service.clone(), service)
+    }
+
+    /// A harness whose agents' requests reach `outbound`.
+    fn over(outbound: Arc<dyn OutboundHttpHost>, service: Arc<Service>) -> Self {
+        let executor = executor();
+        executor
+            .set_outbound_http(outbound)
+            .expect("the outbound service is set once");
+        executor
+            .set_connection_resolver(Arc::new(Connections))
+            .expect("the connection service is set once");
+        let other_runs = Arc::new(OtherRuns::default());
+        executor
+            .set_instance_wait_host(other_runs.clone())
+            .expect("the wait host is set once");
+        // A directory of agents holds agents only.
+        let agents = tempfile::tempdir().expect("tempdir");
+        for agent in ["testkit", "http", "ai_tools"] {
+            for extension in ["wasm", "meta.json"] {
+                let file = format!("runtara_agent_{agent}.{extension}");
+                fs::copy(
+                    shared_components_dir().join(&file),
+                    agents.path().join(&file),
+                )
+                .unwrap_or_else(|error| panic!("{file}: {error}"));
+            }
+        }
+        Self {
+            executor,
+            service,
+            other_runs,
+            agents,
+        }
+    }
+
+    fn build(&self, source: &str) -> Built {
+        self.build_with(source, &HashMap::new())
+    }
+
+    /// [`Self::build`], with the source of each workflow `source` may run.
+    fn build_with(&self, source: &str, children: &HashMap<String, String>) -> Built {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let options = LispCompileOptions {
+            output_dir: temp.path().join("build"),
+            runtime_components_dir: shared_components_dir(),
+            agents_dirs: vec![self.agents.path().to_path_buf()],
+            workflow_id: "lisp-component".to_string(),
+            tenant_id: "lisp-component".to_string(),
+            version: 1,
+            track_events: false,
+            stdlib: None,
+        };
+        let compiled = LispLowering::Module
+            .scope(|| compile_lisp_workflow(source, children, options))
+            .unwrap_or_else(|error| panic!("{error}\n{source}"));
+        Built {
+            _temp: temp,
+            compiled,
+        }
+    }
+
+    fn refused(&self, source: &str) -> String {
+        refused(source, vec![self.agents.path().to_path_buf()])
+    }
+
+    fn launch(
+        &self,
+        built: &Built,
+        host: &Arc<CheckpointingRuntimeHost>,
+        input: Value,
+    ) -> InvokeExit {
+        launch(&self.executor, built, host.clone(), input)
+    }
+}
+
+fn suspended(exit: InvokeExit) -> Vec<WorkflowWake> {
+    match exit {
+        InvokeExit::Suspended(wakes) => wakes,
+        other => panic!("the run did not suspend: {other:?}"),
+    }
+}
+
+fn failed(exit: InvokeExit) -> (runtara_component_host::lifecycle::WorkflowErrorInfo, Value) {
+    match exit {
+        InvokeExit::Failed(error) => {
+            let details = serde_json::from_str(error.details.as_deref().unwrap_or("null"))
+                .expect("an error's details are JSON");
+            (error, details)
+        }
+        other => panic!("the run did not fail: {other:?}"),
+    }
+}
+
+fn wall_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+#[test]
+fn an_agent_is_composed_in_and_called_once_however_often_the_run_is_launched() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.call (:require [testkit :as tk] [http :as http]))
 (def config {:name "call"})
 (defn run [data]
-  {:echo (tk/return-input {:value (:x data)})})"#,
-        vec![agents.clone()],
-    );
-    assert_eq!(
-        agent,
-        "compilation failed: a workflow compiled to a component by the module lowering cannot \
-         yet call an agent (`testkit/return-input`)"
+  (let [echo (tk/return-input {:value (:x data)})
+        slept (tk/delay-in-ms {:delay_value 300})
+        page (http/http-request {:url "https://service.test/orders" :method "GET"} {:id "fetch"})]
+    {:echo echo :slept slept :status (:status_code page) :asked (:asked (:body page))
+     :twice (* 2 (:n data))}))"#,
     );
 
-    let delay = refused(
-        r#"(ns demo.park (:require [runtara.core :as wf]))
+    // The artifact is one component, with the agents it calls recorded as
+    // the server reads them.
+    let wasm = fs::read(&built.compiled.binary_path).unwrap();
+    assert!(wasmparser::Parser::is_component(&wasm));
+    assert!(runtara_component_host::lifecycle::require_workflow_entry(&wasm).is_ok());
+    let metadata: Value = serde_json::from_slice(
+        &fs::read(
+            built
+                .compiled
+                .build_dir
+                .join(runtara_workflows::direct_wasm::DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let agents = metadata["agentComponents"].as_array().unwrap();
+    let mut ids: Vec<&str> = agents
+        .iter()
+        .map(|agent| agent["agentId"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["http", "testkit"]);
+    for agent in agents {
+        assert_eq!(agent["kind"], "agent");
+        assert_eq!(agent["wasm"]["sha256"].as_str().map(str::len), Some(64));
+        assert_eq!(
+            agent["meta"]["file"]["sha256"].as_str().map(str::len),
+            Some(64)
+        );
+    }
+    assert_eq!(metadata["workflowAgentSafety"]["maySuspendOrSleep"], true);
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let input = json!({"data": {"x": "hello", "n": 21}, "variables": {}});
+    let started = std::time::Instant::now();
+    let output = completed(harness.launch(&built, &host, input.clone()));
+    assert_eq!(
+        output,
+        json!({"echo": "hello", "slept": 300, "status": 200,
+               "asked": "https://service.test/orders", "twice": 42})
+    );
+    // The workflow waited for the agent that took its time.
+    assert!(started.elapsed() >= Duration::from_millis(300));
+    assert_eq!(harness.service.sent(), 1);
+
+    // Launched again over the same checkpoints, nothing is called again.
+    let started = std::time::Instant::now();
+    assert_eq!(
+        completed(harness.launch(&built, &host, input.clone())),
+        output
+    );
+    assert_eq!(harness.service.sent(), 0);
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // A run of its own makes calls of its own.
+    let other = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(completed(harness.launch(&built, &other, input)), output);
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn an_agent_s_error_is_the_step_s_and_try_catches_it() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.errors (:require [http :as http]))
+(def config {:name "errors"})
+(defn run [data]
+  (let [caught (try (fn [] (http/http-request {:url "https://service.test/a"} {:id "first"}))
+                    (fn [err] {:code (:code err) :agent (:agentId err)
+                               :capability (:capabilityId err) :step (:stepId err)}))
+        page (http/http-request {:url "https://service.test/b"} {:id "second"})]
+    {:caught caught :status (:status_code page)}))"#,
+    );
+    // A failure no attempt can fix, caught; then an answer.
+    harness.service.answer_with(&[404, 200]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({
+            "caught": {"code": "HTTP_4XX", "agent": "http", "capability": "http-request",
+                       "step": "first"},
+            "status": 200,
+        })
+    );
+    assert_eq!(harness.service.sent(), 2);
+
+    // Not caught, it is the run's error, and says which step and agent.
+    harness.service.answer_with(&[200, 404]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (error, details) = failed(harness.launch(&built, &host, json!({})));
+    assert_eq!(error.code, "HTTP_4XX");
+    assert_eq!(error.category, "permanent");
+    assert!(error.message.contains("404"), "{error:?}");
+    assert_eq!(details["stepId"], "second");
+    assert_eq!(details["agentId"], "http");
+    assert_eq!(details["attributes"]["status_code"], "404");
+    assert_eq!(harness.service.sent(), 2);
+}
+
+const ONE_CALL: &str = r#"(ns demo.retry (:require [http :as http]))
+(def config {:name "retry"})
+(defn run [data]
+  (let [page (http/http-request {:url "https://service.test/flaky"} OPTIONS)]
+    {:status (:status_code page)}))"#;
+
+#[test]
+fn a_call_that_fails_is_made_again_until_it_answers_or_its_retries_run_out() {
+    let harness = Harness::new();
+    let built = harness.build(&ONE_CALL.replace("OPTIONS", "{:max-retries 3 :retry-delay-ms 5}"));
+
+    // Two failures another attempt may fix, then an answer.
+    harness.service.answer_with(&[503, 503, 200]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"status": 200})
+    );
+    assert_eq!(harness.service.sent(), 3);
+
+    // More failures than retries: the last failure is the call's, and names
+    // the step the call is.
+    harness.service.answer_with(&[503; 10]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (error, details) = failed(harness.launch(&built, &host, json!({})));
+    assert_eq!(error.code, "HTTP_5XX");
+    assert_eq!(details["stepId"], "page");
+    assert_eq!(details["agentId"], "http");
+    assert_eq!(harness.service.sent(), 4);
+
+    // A failure no attempt can fix is not retried.
+    harness.service.answer_with(&[404; 10]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (error, _) = failed(harness.launch(&built, &host, json!({})));
+    assert_eq!(error.code, "HTTP_4XX");
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn a_retry_s_delay_suspends_the_run_and_the_failed_attempt_is_not_made_again() {
+    let harness = Harness::new();
+    // No options: three retries, a second apart at first.
+    let built = harness.build(&ONE_CALL.replace(" OPTIONS", ""));
+    harness.service.answer_with(&[503]);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let due = match suspended(harness.launch(&built, &host, json!({}))).as_slice() {
+        [WorkflowWake::At(due)] => *due,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(harness.service.sent(), 1);
+    let now = wall_clock_ms();
+    assert!(due > now && due <= now + 1_000, "{due} from {now}");
+
+    *host.clock_offset_ms.lock().unwrap() = 1_001;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"status": 200})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn a_call_is_given_its_connection_and_held_to_its_time_limit() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.options (:require [http :as http]))
+(def config {:name "options"})
+(defn run [data]
+  (let [page (http/http-request {:url "/orders"} {:id "fetch" :connection (:connection data)})
+        slow (try (fn [] (http/http-request {:url "https://service.test/slow"}
+                                            {:id "slow" :timeout-ms (:limit data) :max-retries 0}))
+                  (fn [err] {:code (:code err) :retryable (:retryable err) :step (:stepId err)}))]
+    {:status (:status_code page) :slow (or (:code slow) (:status_code slow))}))"#,
+    );
+    // The agent is told which connection to use, as the run's connection
+    // service describes it, and none of its parameters: the host attaches
+    // them to what the agent sends.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(
+        &built,
+        &host,
+        json!({"connection": "http_bearer:orders", "limit": 60000}),
+    ));
+    assert_eq!(output, json!({"status": 200, "slow": 200}));
+    let requests = std::mem::take(&mut *harness.service.requests.lock().unwrap());
+    assert_eq!(requests.len(), 2);
+    match &requests[0].destination {
+        Destination::Connection(connection) => {
+            assert_eq!(connection.connection_id, "http_bearer:orders");
+            assert_eq!(connection.url, "/orders");
+        }
+        other => panic!("the request used no connection: {other:?}"),
+    }
+    assert!(matches!(&requests[1].destination, Destination::Public(_)));
+
+    // A connection the run does not have fails the call, and is not retried.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (error, details) = failed(harness.launch(
+        &built,
+        &host,
+        json!({"connection": "absent", "limit": 60000}),
+    ));
+    assert_eq!(error.code, "CONNECTION_NOT_RESOLVED");
+    assert_eq!(details["stepId"], "fetch");
+    assert_eq!(harness.service.sent(), 0);
+
+    // A call that takes longer than its limit fails as one that timed out.
+    *harness.service.wait.lock().unwrap() = Duration::from_millis(250);
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(
+        &built,
+        &host,
+        json!({"connection": "http_bearer:orders", "limit": 100}),
+    ));
+    assert_eq!(output, json!({"status": 200, "slow": "STEP_TIMEOUT"}));
+}
+
+// ---------------------------------------------------------------------------
+// Suspension
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_delay_suspends_the_run_and_a_relaunch_resumes_it_without_calling_again() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.park (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "park"})
 (defn run [data]
-  (let [_ (wf/delay 5)] {:done true}))"#,
-        Vec::new(),
+  (let [before (http/http-request {:url "https://service.test/before"})
+        _ (wf/delay 3600000 {:id "pause"})
+        short (wf/delay 20 {:id "blink"})
+        after (http/http-request {:url "https://service.test/after"})]
+    {:before (:asked (:body before)) :after (:asked (:body after))}))"#,
     );
-    assert_eq!(
-        delay,
-        "compilation failed: a workflow compiled to a component by the module lowering cannot \
-         yet use `runtara.core/delay`, which suspends the run"
-    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
 
-    let wait = refused(
-        r#"(ns demo.wait (:require [runtara.core :as wf]))
-(def config {:name "wait"})
-(defn run [data]
-  {:answer (wf/wait-for-signal {:timeout-ms 1000} {:id "approval"})})"#,
-        Vec::new(),
-    );
+    // The first launch calls one agent and suspends on the delay.
+    let started = wall_clock_ms();
+    let due = match suspended(harness.launch(&built, &host, json!({}))).as_slice() {
+        [WorkflowWake::At(due)] => *due,
+        other => panic!("{other:?}"),
+    };
     assert!(
-        wait.contains("cannot yet use `runtara.core/wait-for-signal`, which suspends the run"),
-        "{wait}"
+        due >= started + 3_600_000 && due < started + 3_700_000,
+        "{due}"
     );
+    assert_eq!(harness.service.sent(), 1);
 
-    let overlap = refused(
+    // Launched again before the delay is due, it suspends again until the
+    // same moment, and calls nothing.
+    assert_eq!(
+        suspended(harness.launch(&built, &host, json!({}))),
+        [WorkflowWake::At(due)]
+    );
+    assert_eq!(harness.service.sent(), 0);
+
+    // Launched when it is due, it goes on: the first call is not made again,
+    // and the short delay is waited out inside the launch.
+    *host.clock_offset_ms.lock().unwrap() = 3_600_001;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"before": "https://service.test/before", "after": "https://service.test/after"})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn a_wait_for_a_signal_suspends_the_run_until_someone_answers() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.approval (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "approval"})
+(defn run [data]
+  (let [before (http/http-request {:url "https://service.test/before"})
+        decision (wf/wait-for-signal
+                   {:timeout-ms 86400000
+                    :response-schema {:decision {:type :string :required true}}
+                    :action {:key "case_review" :correlation {:caseId (:caseId data)}}}
+                   {:id "approval"})]
+    {:decision (:decision decision)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match suspended(harness.launch(&built, &host, json!({"caseId": "c-1"}))).as_slice()
+    {
+        [WorkflowWake::OnSignal(wait)] => {
+            assert!(wait.deadline_ms.is_some());
+            wait.checkpoint_id.clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(signal.contains("approval"), "{signal}");
+    // Launched again with no answer, it waits on the same request.
+    match suspended(harness.launch(&built, &host, json!({"caseId": "c-1"}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => assert_eq!(wait.checkpoint_id, signal),
+        other => panic!("{other:?}"),
+    }
+    host.accept_response(&signal, br#"{"decision":"approve"}"#);
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({"caseId": "c-1"}))),
+        json!({"decision": "approve"})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn a_wait_tells_someone_it_is_waiting_and_gives_its_timeout_s_value() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.handlers (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "handlers"})
+(defn run [data]
+  (let [decision (wf/wait-for-signal
+                   {:timeout-ms 60000 :action {:key "review"}}
+                   {:id "approval"
+                    :on-wait (fn [request]
+                               (http/http-request {:url "https://service.test/tell" :method "POST"
+                                                   :body {:signal (:signalId request)}}
+                                                  {:id "tell"}))
+                    :on-timeout (fn [] {:decision "nobody"})})]
+    {:decision (:decision decision)}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match suspended(harness.launch(&built, &host, json!({}))).as_slice() {
+        [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+        other => panic!("{other:?}"),
+    };
+    // Someone was told, once, before the run suspended, and told how the
+    // wait is answered.
+    let told = std::mem::take(&mut *harness.service.requests.lock().unwrap());
+    assert_eq!(told.len(), 1);
+    let body: Value = serde_json::from_slice(told[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["signal"], json!(signal));
+
+    // Nobody answers before the wait ends: the timeout's value is the wait's.
+    *host.clock_offset_ms.lock().unwrap() = 60_001;
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!({"decision": "nobody"})
+    );
+    assert_eq!(harness.service.sent(), 0);
+}
+
+#[test]
+fn a_wait_for_other_runs_suspends_until_they_have_ended() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.fanin (:require [runtara.core :as wf] [http :as http]))
+(def config {:name "fan in"})
+(defn run [data]
+  (let [before (http/http-request {:url "https://service.test/before"})
+        ended (wf/wait-for-instances (:runs data) {:id "others"})]
+    {:resolution (:resolution ended)
+     :finished (count (:finished ended))}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let runs = json!({"runs": ["run-a", "run-b"]});
+    // A wait for runs is reported apart from the run's other wakes: it is
+    // what wakes the run when one of them ends.
+    let first = run(&harness.executor, &built, host.clone(), runs.clone());
+    assert!(
+        matches!(&first.exit, InvokeExit::Suspended(wakes) if wakes.is_empty()),
+        "{:?}",
+        first.exit
+    );
+    assert_eq!(first.instance_waits.len(), 1, "{:?}", first.instance_waits);
+    // One of the two has ended: the wait is for both.
+    harness.other_runs.end("run-a", json!({"ok": true}));
+    suspended(harness.launch(&built, &host, runs.clone()));
+    harness.other_runs.end("run-b", json!({"ok": true}));
+    assert_eq!(
+        completed(harness.launch(&built, &host, runs.clone())),
+        json!({"resolution": "satisfied", "finished": 2})
+    );
+    // What the wait gave is kept: a relaunch does not ask again, and the
+    // call before it is not made again.
+    assert_eq!(
+        completed(harness.launch(&built, &host, runs)),
+        json!({"resolution": "satisfied", "finished": 2})
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+#[test]
+fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
+    let harness = Harness::new();
+    let built = harness.build(
+        r#"(ns demo.pause (:require [http :as http]))
+(def config {:name "pause"})
+(defn run [_]
+  (let [a (http/http-request {:url "https://service.test/a"})
+        b (http/http-request {:url "https://service.test/b"})]
+    [(:asked (:body a)) (:asked (:body b))]))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    // The pause is waiting when the first call's outcome is recorded.
+    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    assert_eq!(
+        suspended(harness.launch(&built, &host, json!({}))),
+        [WorkflowWake::OnResume]
+    );
+    assert_eq!(harness.service.sent(), 1);
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({}))),
+        json!(["https://service.test/a", "https://service.test/b"])
+    );
+    assert_eq!(harness.service.sent(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Forms over calls
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_child_workflow_runs_in_place_with_calls_of_its_own() {
+    let harness = Harness::new();
+    let parent = r#"(ns demo.parent (:require [workflow.pricing :as pricing]))
+(def config {:name "parent" :variables {:rate {:type :integer :value 2}}})
+(defn run [data]
+  (let [first (pricing/run {:n (:n data)})
+        second (pricing/run {:n 10})]
+    [(:doubled first) (:doubled second) (:asked first)]))"#;
+    let child = r#"(ns workflow.pricing (:require [http :as http]))
+(def config {:name "pricing"})
+(defn run [data]
+  (let [page (http/http-request {:url (str "https://service.test/price/" (:n data))})]
+    {:doubled (* 2 (:n data)) :asked (:asked (:body page))}))"#;
+    let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
+    let built = harness.build_with(parent, &children);
+    assert_eq!(built.compiled.default_variables, json!({"rate": 2}));
+    // The child is compiled into the module: nothing depends on it after.
+    assert!(built.compiled.child_dependencies.is_empty());
+
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({"n": 4}))),
+        json!([8, 20, "https://service.test/price/4"])
+    );
+    // Each copy of the child made its own call, and none on a relaunch.
+    assert_eq!(harness.service.sent(), 2);
+    assert_eq!(
+        completed(harness.launch(&built, &host, json!({"n": 4}))),
+        json!([8, 20, "https://service.test/price/4"])
+    );
+    assert_eq!(harness.service.sent(), 0);
+}
+
+#[test]
+fn the_ai_agent_is_a_loop_of_calls_and_a_relaunch_asks_its_model_nothing() {
+    // A provider stands in where the model's agent sends its requests: one
+    // that asks for a tool, then answers.
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(
+        r#"(ns demo.ai (:require [runtara.core :as wf]))
+(def config {:name "ai"})
+(defn run [data]
+  (wf/ai-agent
+    {:connection (:llm data) :model "model-a" :system "Use the tools." :user "echo seven"
+     :output-schema {:answer {:type :string :required true}}
+     :tools {:echo {:tool-type :agent :agent-id "testkit" :capability-id "return-input"
+                    :description "Say a value back"}}}
+    {:id "assistant"}))"#,
+    );
+    let message = |message: Value| {
+        json!({
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+    };
+    *provider.answers.lock().unwrap() = [
+        message(
+            json!({"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "echo", "arguments": "{\"value\":7}"},
+            }]}),
+        ),
+        message(json!({"role": "assistant", "content": "{\"answer\":\"seven\"}"})),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = json!({"llm": "openai_api_key:test"});
+    let output = completed(harness.launch(&built, &host, asked_with.clone()));
+    assert_eq!(
+        output,
+        json!({
+            "response": {"answer": "seven"},
+            "iterations": 2,
+            "toolCalls": [{"tool_name": "echo", "arguments": {"value": 7}}],
+        })
+    );
+    // The model's agent was given its connection, and the second turn the
+    // conversation the loop carried: the model's call and the tool's answer.
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0]["model"], "model-a");
+    assert_eq!(requests[0]["tools"][0]["function"]["name"], "echo");
+    let conversation = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(conversation[2]["tool_calls"][0]["id"], "call_1");
+    assert_eq!(conversation[3]["tool_call_id"], "call_1");
+    assert_eq!(conversation[3]["content"], "7");
+
+    // A relaunch sends the provider nothing.
+    assert_eq!(completed(harness.launch(&built, &host, asked_with)), output);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn what_a_component_cannot_do_yet_is_refused_when_it_is_compiled() {
+    let harness = Harness::new();
+    let overlap = harness.refused(
         r#"(ns demo.overlap (:require [runtara.core :as wf] [testkit :as tk]))
 (def config {:name "overlap"})
 (defn run [data]
   (let [a (future (tk/return-input {:value 1}))
         b (future (wf/now))]
     [@a @b]))"#,
-        vec![agents],
+    );
+    assert_eq!(
+        overlap,
+        "compilation failed: a workflow compiled to a component by the module lowering cannot \
+         yet run calls that overlap (a future, or a mapping form with `:parallelism`)"
+    );
+    let parallel = harness.refused(
+        r#"(ns demo.fanout (:require [testkit :as tk]))
+(def config {:name "fan out"})
+(defn run [data]
+  {:all ^{:parallelism 2} (pmap (fn [x] (tk/return-input {:value x})) (:items data))})"#,
     );
     assert!(
-        overlap.contains("cannot yet call an agent (`testkit/return-input`)")
-            && overlap.contains("run calls that overlap"),
-        "{overlap}"
+        parallel.contains("cannot yet run calls that overlap"),
+        "{parallel}"
+    );
+
+    // An agent that suspends: none of the bundle's does, so one's metadata
+    // is made to say it does.
+    let agents = tempfile::tempdir().unwrap();
+    fs::copy(
+        shared_components_dir().join("runtara_agent_testkit.wasm"),
+        agents.path().join("runtara_agent_testkit.wasm"),
+    )
+    .unwrap();
+    let mut meta: Value = serde_json::from_slice(
+        &fs::read(shared_components_dir().join("runtara_agent_testkit.meta.json")).unwrap(),
+    )
+    .unwrap();
+    for capability in meta["capabilities"].as_array_mut().unwrap() {
+        if capability["id"] == "return-input" {
+            capability["suspends"] = json!(true);
+        }
+    }
+    fs::write(
+        agents.path().join("runtara_agent_testkit.meta.json"),
+        meta.to_string(),
+    )
+    .unwrap();
+    let suspending = refused(
+        r#"(ns demo.parks (:require [testkit :as tk]))
+(def config {:name "parks"})
+(defn run [data]
+  {:echo (tk/return-input {:value (:x data)})})"#,
+        vec![agents.path().to_path_buf()],
+    );
+    assert_eq!(
+        suspending,
+        "compilation failed: a workflow compiled to a component by the module lowering cannot \
+         yet call an agent that suspends (`testkit/return-input`)"
     );
 }
