@@ -478,6 +478,12 @@ operations! {
         .get_scope_ancestors(&op.tenant_id, &op.instance_id, &op.scope_id)
         .await;
 
+    LispModuleSteps { tenant_id: String, instance_id: String }
+        -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.lisp_module_steps(&op.tenant_id, &op.instance_id).await;
+
     ListCheckpoints {
         tenant_id: String,
         instance_id: String,

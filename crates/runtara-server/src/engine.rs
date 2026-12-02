@@ -270,6 +270,14 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
         scope_id: &str,
     ) -> Result<Vec<ScopeInfo>, RuntimeError>;
+    /// The steps of the module a run's image was compiled to, when the
+    /// module lowering compiled it (`docs/lisp-module.md`); `None` for an
+    /// image of the way in use. A view of the run names its steps by these.
+    async fn lisp_module_steps(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>;
 
     async fn list_checkpoints(
         &self,
@@ -1310,6 +1318,23 @@ impl Engine for LocalEngine {
             tenant_id,
             runtime.get_scope_ancestors(instance_id, scope_id),
         )
+        .await
+    }
+
+    async fn lisp_module_steps(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>
+    {
+        let runtime = self.runtime()?;
+        scoped(tenant_id, async {
+            let info = runtime.get_instance_info(instance_id).await?;
+            let image = runtime.get_image(&info.image_id, tenant_id).await?;
+            Ok(image
+                .as_ref()
+                .and_then(crate::api::services::lisp_module_steps::steps_of_image))
+        })
         .await
     }
 

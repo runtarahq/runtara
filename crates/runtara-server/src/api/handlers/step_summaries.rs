@@ -955,17 +955,37 @@ pub async fn get_step_summaries(
         .map(|c| (c.id, c.title))
         .collect();
 
-    let mut all_steps = assemble_run_steps_from_parts_with_ancestry(
-        instance_info.status,
-        instance_info.retried_at,
-        instance_info.retried_from_step,
-        definition.as_ref(),
-        lisp_source.as_deref(),
-        runtime_summaries,
-        archived_attempts,
-        &conn_titles,
-        ancestry.as_ref(),
-    );
+    // A run whose image the module lowering compiled names its steps as that
+    // module does: its image has them. Any other is named by the mirror of
+    // the way in use.
+    let module_steps = client
+        .lisp_module_steps(&tenant_id, &instance_id)
+        .await
+        .ok()
+        .flatten();
+    let mut all_steps = match module_steps {
+        Some(steps) => assemble_run_steps_over(
+            instance_info.status,
+            instance_info.retried_at,
+            instance_info.retried_from_step,
+            crate::api::services::lisp_module_steps::ordered_module_steps(&steps),
+            runtime_summaries,
+            archived_attempts,
+            &conn_titles,
+            ancestry.as_ref(),
+        ),
+        None => assemble_run_steps_from_parts_with_ancestry(
+            instance_info.status,
+            instance_info.retried_at,
+            instance_info.retried_from_step,
+            definition.as_ref(),
+            lisp_source.as_deref(),
+            runtime_summaries,
+            archived_attempts,
+            &conn_titles,
+            ancestry.as_ref(),
+        ),
+    };
 
     if query
         .sort_order
@@ -1045,7 +1065,33 @@ pub(crate) fn assemble_run_steps_from_parts_with_ancestry(
     } else {
         Vec::new()
     };
+    assemble_run_steps_over(
+        instance_status,
+        retried_at,
+        retried_from_step,
+        ordered,
+        runtime_summaries,
+        archived_attempts,
+        conn_titles,
+        ancestry,
+    )
+}
 
+/// Assemble `RunStep` JSON objects over `ordered`, the steps of the run's
+/// workflow as the run names them: the mirror of the way in use
+/// (`ordered_workflow_steps`), or the steps of the module the run's image was
+/// compiled to (`lisp_module_steps::ordered_module_steps`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_run_steps_over(
+    instance_status: crate::runtime_types::InstanceStatus,
+    retried_at: Option<chrono::DateTime<chrono::Utc>>,
+    retried_from_step: Option<i32>,
+    ordered: Vec<crate::api::services::spaces::OrderedWorkflowStep>,
+    runtime_summaries: Vec<crate::runtime_types::StepSummary>,
+    archived_attempts: Vec<runtara_core::persistence::StepAttemptRecord>,
+    conn_titles: &HashMap<String, String>,
+    ancestry: Option<&ScopeAncestry>,
+) -> Vec<Value> {
     let mut archived_by_step: HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>> =
         HashMap::new();
     let mut archived_scoped_by_step: HashMap<
@@ -2089,6 +2135,121 @@ mod tests {
         // Step 5 is Split a_1_b -> child: must receive sc_a_1_b_0 failure!
         assert_eq!(steps[4]["stepId"], "child");
         assert_eq!(steps[4]["status"], "failed");
+    }
+
+    /// A run compiled to a module is listed over the steps of its module:
+    /// every step the artifact names, in order, with what the run reported
+    /// for it under the compiler's ids, and each pass of a loop in its
+    /// scope. The run is the one `runtara-workflows`' end-to-end test of the
+    /// component route makes.
+    #[test]
+    fn assemble_run_steps_lists_a_module_s_steps_as_the_run_reports_them() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, viewed_steps};
+        let summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.to_string(),
+                step_name: None,
+                step_type: "Step".to_string(),
+                scope_id: scope_id.map(str::to_string),
+                parent_scope_id: None,
+                status,
+                started_at: Utc::now(),
+                completed_at: Some(Utc::now()),
+                duration_ms: Some(1),
+                inputs: None,
+                outputs: (status == StepStatus::Failed)
+                    .then(|| json!({"_error": true, "error": {"code": "BOOM"}})),
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            }
+        };
+        use StepStatus::{Completed, Failed};
+        let reported = vec![
+            summary("Call:2", None, Completed),
+            summary("rows", None, Completed),
+            summary("While:4", Some("sc_rows_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_1"), Completed),
+            summary("While:4", Some("sc_rows_1"), Completed),
+            summary("note", Some("sc_rows_1_While:4_0"), Completed),
+            summary("Call:6", None, Completed),
+            summary("last", None, Failed),
+        ];
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Failed,
+            None,
+            None,
+            ordered_module_steps(&viewed_steps()),
+            reported.clone(),
+            Vec::new(),
+            &HashMap::new(),
+            None,
+        );
+        let listed: Vec<(i64, &str, &str, &str, &str, Value)> = steps
+            .iter()
+            .map(|step| {
+                (
+                    step["number"].as_i64().unwrap(),
+                    step["stepId"].as_str().unwrap(),
+                    step["stepName"].as_str().unwrap(),
+                    step["stepType"].as_str().unwrap(),
+                    step["status"].as_str().unwrap(),
+                    step.get("iterationStats").cloned().unwrap_or(Value::Null),
+                )
+            })
+            .collect();
+        let passes = |total: u32| json!({"total": total, "completed": total, "failed": 0});
+        assert_eq!(
+            listed,
+            [
+                (1, "Call:2", "Call:2", "Log", "completed", Value::Null),
+                // The branch not taken.
+                (2, "Call:3", "Call:3", "Log", "not_run", Value::Null),
+                (3, "rows", "Every row", "Split", "completed", Value::Null),
+                (4, "While:4", "While:4", "While", "completed", passes(2)),
+                (5, "note", "note", "SetState", "completed", passes(3)),
+                (6, "Call:6", "Call:6", "Log", "completed", Value::Null),
+                (7, "last", "last", "Journal", "failed", Value::Null),
+            ]
+        );
+        assert_eq!(steps[6]["error"]["code"], "BOOM", "{}", steps[6]);
+
+        // The mirror of the way in use knows this workflow's steps by other
+        // names, and would show the same run as not run.
+        let source = r#"(ns demo.views (:require [runtara.core :as wf]))
+(defn run [data]
+  (do
+    (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
+    (let [last (wf/rand-int (:bound data) {:id "last"})] {:last last})))"#;
+        let mirrored = assemble_run_steps_from_parts(
+            InstanceStatus::Failed,
+            None,
+            None,
+            None,
+            Some(source),
+            reported,
+            Vec::new(),
+            &HashMap::new(),
+        );
+        let seen: Vec<(&str, &str)> = mirrored
+            .iter()
+            .map(|step| {
+                (
+                    step["stepId"].as_str().unwrap(),
+                    step["status"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("cond_2", "not_run"),
+                ("log_3", "not_run"),
+                ("log_4", "not_run"),
+                ("last", "failed"),
+            ]
+        );
     }
 
     #[test]

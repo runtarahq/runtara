@@ -961,6 +961,19 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn lisp_module_steps(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>
+    {
+        self.ask(wire::LispModuleSteps {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+        })
+        .await
+    }
+
     async fn list_checkpoints(
         &self,
         tenant_id: &str,
@@ -2577,6 +2590,12 @@ mod tests {
             ),
             (
                 "ListStepSummaries",
+                vec![get(
+                    "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
+                )],
+            ),
+            (
+                "LispModuleSteps",
                 vec![get(
                     "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
                 )],

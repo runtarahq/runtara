@@ -2151,6 +2151,28 @@ impl ExecutionEngine {
         Ok(all)
     }
 
+    /// The steps of the module `image_id` was compiled to, when the module
+    /// lowering compiled it (`api::services::lisp_module_steps`). `None` for
+    /// an image of the way in use, and for one that cannot be read.
+    async fn lisp_module_steps_of_image(
+        client: &RuntimeClient,
+        tenant_id: &str,
+        image_id: &str,
+    ) -> Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>> {
+        let image = client.get_image(image_id, tenant_id).await.ok()??;
+        crate::api::services::lisp_module_steps::steps_of_image(&image)
+    }
+
+    /// [`Self::lisp_module_steps_of_image`] for the image a run ran.
+    async fn lisp_module_steps_of_run(
+        client: &RuntimeClient,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>> {
+        let info = client.get_instance_info(instance_id).await.ok()?;
+        Self::lisp_module_steps_of_image(client, tenant_id, &info.image_id).await
+    }
+
     async fn resolve_failed_step_number(
         &self,
         client: &RuntimeClient,
@@ -2159,9 +2181,14 @@ impl ExecutionEngine {
         workflow_id: &str,
         version: i32,
     ) -> Option<i32> {
-        let ordered = self
-            .resolve_ordered_steps(tenant_id, workflow_id, version)
-            .await;
+        // A run compiled to a module names its steps as the module does.
+        let ordered = match Self::lisp_module_steps_of_run(client, tenant_id, instance_id).await {
+            Some(steps) => crate::api::services::lisp_module_steps::ordered_module_steps(&steps),
+            None => {
+                self.resolve_ordered_steps(tenant_id, workflow_id, version)
+                    .await
+            }
+        };
         if ordered.is_empty() {
             return None;
         }
@@ -3167,6 +3194,21 @@ impl ExecutionEngine {
             return Err(ExecutionError::NotFailed(info.status.as_str().to_string()));
         }
 
+        // What a retry clears is named by the keys of the way in use. A run
+        // compiled to a module records under its plug's own, so it is refused
+        // here, before anything of the run is changed. An image that cannot
+        // be read is refused too: its lowering is not known.
+        let image = client
+            .get_image(&info.image_id, tenant_id)
+            .await
+            .map_err(|e| {
+                ExecutionError::RuntimeError(format!(
+                    "Failed to read image '{}' of the run to retry: {e}",
+                    info.image_id
+                ))
+            })?;
+        retry_is_possible_for(image.as_ref())?;
+
         let (parsed_wf_id, parsed_ver) =
             workflow_info_from_image_name(&info.image_name).unwrap_or_else(|| (String::new(), 0));
         let workflow_id = if parsed_wf_id.is_empty() {
@@ -4102,6 +4144,22 @@ fn admission_outcome(result: &Result<EnqueuedExecution, ExecutionError>) -> &'st
     }
 }
 
+/// Whether a run of `image` can be retried from a step: one compiled to a
+/// module cannot yet (`lisp_module_steps::RETRY_REFUSED`).
+fn retry_is_possible_for(
+    image: Option<&crate::runtime_types::ImageSummary>,
+) -> Result<(), ExecutionError> {
+    if image
+        .and_then(crate::api::services::lisp_module_steps::steps_of_image)
+        .is_some()
+    {
+        return Err(ExecutionError::InvalidStep(
+            crate::api::services::lisp_module_steps::RETRY_REFUSED.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_retry_from_step(
     ordered_steps: &[crate::api::services::spaces::OrderedWorkflowStep],
     executed_step_numbers: &HashSet<i32>,
@@ -4842,6 +4900,110 @@ mod tests {
             validate_retry_from_step(&ordered, &exec_2, failed_2, 3),
             Err(ExecutionError::InvalidStep(_))
         ));
+    }
+
+    /// A run compiled to a module reports its steps under the compiler's
+    /// ids and in the scope of each pass (`sc_<step>_<index>`): the failed
+    /// step is found over the module's steps, as it is over the mirror of
+    /// the way in use. The run is the one `runtara-workflows`' end-to-end
+    /// test of the component route makes.
+    #[test]
+    fn failed_step_of_a_run_compiled_to_a_module_is_found_among_the_module_s_steps() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, viewed_steps};
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let ordered = ordered_module_steps(&viewed_steps());
+        let number = |id: &str| ordered.iter().find(|s| s.step_id == id).unwrap().number;
+        let now = chrono::Utc::now();
+        let summary = |id: &str, scope: Option<&str>, status: StepStatus| StepSummary {
+            step_id: id.to_string(),
+            step_name: None,
+            step_type: "Step".to_string(),
+            scope_id: scope.map(str::to_string),
+            parent_scope_id: None,
+            status,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(1),
+            inputs: None,
+            outputs: (status == StepStatus::Failed)
+                .then(|| json!({"_error": true, "error": {"code": "BOOM"}})),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+        use StepStatus::{Completed, Failed};
+
+        // The last step failed, at the root.
+        let at_the_root = vec![
+            summary("Call:3", None, Completed),
+            summary("rows", None, Completed),
+            summary("Call:6", None, Completed),
+            summary("last", None, Failed),
+        ];
+        let (failed, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &at_the_root);
+        assert_eq!(failed, Some(number("last")));
+        assert_eq!(
+            executed,
+            ["Call:3", "rows", "Call:6", "last"].map(number).into()
+        );
+        // A step failed in the second pass of the mapping form, in the first
+        // of its loop: the loop and the mapping form failed with it, and the
+        // failed step is the innermost.
+        let in_a_pass = vec![
+            summary("Call:2", None, Completed),
+            summary("rows", None, Failed),
+            summary("While:4", Some("sc_rows_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_1"), Completed),
+            summary("While:4", Some("sc_rows_1"), Failed),
+            summary("note", Some("sc_rows_1_While:4_0"), Failed),
+        ];
+        let (failed, executed) = ExecutionEngine::failed_step_from_summaries(&ordered, &in_a_pass);
+        assert_eq!(failed, Some(number("note")));
+        assert_eq!(
+            executed,
+            ["Call:2", "rows", "While:4", "note"].map(number).into()
+        );
+
+        // Under the ids of the way in use the same run names none of these.
+        let (failed, executed) = ExecutionEngine::failed_step_from_summaries(
+            &ordered,
+            &[
+                summary("log_3", None, Completed),
+                summary("journal_9", None, Failed),
+            ],
+        );
+        assert_eq!((failed, executed.len()), (None, 0));
+    }
+
+    /// A run compiled to a module is not retried from a step: it is refused
+    /// before anything of it is changed, and says why.
+    #[test]
+    fn a_retry_of_a_run_compiled_to_a_module_is_refused_and_says_why() {
+        use crate::api::services::lisp_module_steps::{IMAGE_RECORD, viewed_steps};
+        let image = |workflow: Value| crate::runtime_types::ImageSummary {
+            image_id: "image".into(),
+            tenant_id: "tenant".into(),
+            name: "workflow:1".into(),
+            description: None,
+            created_at: chrono::Utc::now(),
+            metadata: Some(json!({ "workflow": workflow })),
+        };
+        let compiled_to_a_module = image(json!({ IMAGE_RECORD: {"steps": viewed_steps()} }));
+        let refused = retry_is_possible_for(Some(&compiled_to_a_module)).unwrap_err();
+        assert_eq!(refused.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(refused.code(), "invalid_step");
+        let said = refused.to_string();
+        assert!(said.contains("compiled to a module"), "{said}");
+        assert!(said.contains("cannot be retried from a step"), "{said}");
+
+        // An image of the way in use is retried as it was, whatever the
+        // switch says now, and so is a run whose image is gone.
+        let the_way_in_use = image(json!({"loweringMode": "x,lisp-lowering=module-v1"}));
+        assert!(retry_is_possible_for(Some(&the_way_in_use)).is_ok());
+        assert!(retry_is_possible_for(None).is_ok());
     }
 
     #[test]

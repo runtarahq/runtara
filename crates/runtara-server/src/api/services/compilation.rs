@@ -1954,8 +1954,15 @@ impl CompilationService {
         // runner type is always `Wasm` now.
         let direct_artifact = direct_artifact_metadata_for_image(compilation_result).await;
         let artifact_path = binary_path.clone();
-        tokio::task::spawn_blocking(move || {
-            runtara_component_host::lifecycle::require_workflow_entry_file(&artifact_path)
+        // What the artifact itself says of how it was compiled: the steps of
+        // the module, when the module lowering made it. Read here, from the
+        // bytes that will run, and not taken from what the build reports.
+        let lisp_module = tokio::task::spawn_blocking(move || {
+            runtara_component_host::lifecycle::require_workflow_entry_file(&artifact_path)?;
+            let artifact = std::fs::read(&artifact_path)?;
+            Ok::<_, anyhow::Error>(crate::api::services::lisp_module_steps::image_record(
+                &artifact,
+            ))
         })
         .await
         .map_err(|error| {
@@ -1986,6 +1993,10 @@ impl CompilationService {
                     );
                     metadata["workflow"]["memoryLimitBytes"] =
                         registration.memory_limit_bytes.into();
+                    if let Some(lisp_module) = lisp_module {
+                        metadata["workflow"]
+                            [crate::api::services::lisp_module_steps::IMAGE_RECORD] = lisp_module;
+                    }
                     metadata
                 });
 

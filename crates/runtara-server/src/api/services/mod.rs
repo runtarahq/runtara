@@ -9,6 +9,7 @@ pub mod csv_import_export;
 pub mod endpoint_ref;
 pub mod input_validation;
 pub mod instance_waits;
+pub mod lisp_module_steps;
 pub mod live_events;
 pub mod object_model;
 pub mod onboarding;

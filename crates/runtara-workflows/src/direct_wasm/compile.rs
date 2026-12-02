@@ -980,8 +980,11 @@ pub fn direct_lowering_tag() -> String {
     // adds nothing, so its tag is what it was and nothing is rebuilt for it.
     match crate::lisp_module::LispLowering::current() {
         crate::lisp_module::LispLowering::Manifest => tag,
+        // `v2`: the artifact's description says what each step's path
+        // counts, and an image keeps its module's steps, which the views of
+        // a run read. An image made before has neither and is rebuilt.
         lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v1", lowering.tag())
+            format!("{tag},lisp-lowering={}-v2", lowering.tag())
         }
     }
 }

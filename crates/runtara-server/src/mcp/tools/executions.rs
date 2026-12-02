@@ -3664,9 +3664,18 @@ async fn step_positions_for_run(
     let stored = api_get(server, &path).await.ok()?;
     let source = stored.pointer("/data/source")?.as_str()?;
     let wf = runtara_dsl::lisp_steps::parse_workflow(source).ok()?;
+    // A run names its steps as the lowering that compiled its image does.
+    let naming = match server
+        .engine
+        .lisp_module_steps(&server.tenant(), instance_id)
+        .await
+    {
+        Ok(Some(_)) => runtara_dsl::lisp_steps::flow_projection::StepNaming::Module,
+        _ => runtara_dsl::lisp_steps::flow_projection::StepNaming::Manifest,
+    };
     Some(StepSources {
-        spans: runtara_dsl::lisp_steps::source_map::step_source_map(source, &wf),
-        notes: runtara_dsl::lisp_steps::source_map::step_notes(source, &wf),
+        spans: runtara_dsl::lisp_steps::source_map::step_source_map_named(source, &wf, naming),
+        notes: runtara_dsl::lisp_steps::source_map::step_notes_named(source, &wf, naming),
     })
 }
 
