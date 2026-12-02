@@ -1072,9 +1072,12 @@ fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
         );
         let checkpoints = host.checkpoints.lock().unwrap();
         assert!(
-            checkpoints.iter().any(|(key, value)| key == "e/0"
-                && String::from_utf8_lossy(value).contains(&t.to_string())),
-            "the clock reading is checkpointed"
+            checkpoints
+                .iter()
+                .any(|(key, value)| key.starts_with("g/0@")
+                    && String::from_utf8_lossy(value).contains(&t.to_string())),
+            "the clock reading is kept as its step's outcome, which stands for the \
+             call's own record once it is made"
         );
         return;
     }
