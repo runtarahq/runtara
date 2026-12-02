@@ -713,10 +713,15 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
     .expect("compile linked REPL workflow");
 
     let artifact_bytes = std::fs::read(&built.binary_path).unwrap();
-    assert!(
+    // Compiled by the Runtara Lisp compiler (`docs/lisp-module.md`) the
+    // artifact has no stdlib to link: `runtara-run` runs it as it is.
+    let module_lowering = runtara_workflows::lisp_module::LispLowering::current()
+        == runtara_workflows::lisp_module::LispLowering::Module;
+    assert_eq!(
         runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&artifact_bytes)
             .expect("inspect pinned stdlib")
             .is_some(),
+        !module_lowering,
         "compiled REPL artifact should pin a linked stdlib digest"
     );
     let artifact = deployment.artifacts.put(&artifact_bytes).await.unwrap();
@@ -788,6 +793,35 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
     let catalog =
         runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components_dir()).expect("catalog");
     let temp = tempfile::tempdir().unwrap();
+    // Compiled by the Runtara Lisp compiler a dry-run build is refused
+    // (`docs/lisp-module.md`): there is nothing to place.
+    if runtara_workflows::lisp_module::LispLowering::current()
+        == runtara_workflows::lisp_module::LispLowering::Module
+    {
+        let refused = compile_lisp_workflow_direct(
+            LispCompilationInput {
+                tenant_id: "tenant-x".into(),
+                workflow_id: "dry".into(),
+                version: 1,
+                lisp_source: "(ns dry.executor)\n(defn run [data] {:ok true})".into(),
+                track_events: false,
+                child_workflows: Vec::new(),
+                agent_catalog: Some(Arc::new(catalog)),
+                agent_slug: None,
+                dry_run: Some(DryRunCompile::default()),
+            },
+            runtara_workflows::DirectWorkflowCompileOptions {
+                output_dir: temp.path().join("dry"),
+                components_dir: components_dir(),
+                extra_component_dirs: vec![],
+                source_checksum: None,
+                stdlib: Some(DirectStdlibMode::Fused),
+            },
+        )
+        .expect_err("a dry-run build is refused under the module lowering");
+        assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
+        return;
+    }
     let built = compile_lisp_workflow_direct(
         LispCompilationInput {
             tenant_id: "tenant-x".into(),
