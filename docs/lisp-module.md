@@ -198,7 +198,7 @@ module, with the run's services reached through `runtara:api`.
 | The clock and random values | `runtara:api/time` and `wasi:random`, recorded |
 | The run's state | `runtara:api/state`, written once |
 | Checkpoints | `runtara:api/checkpoints`: a relaunch over the same checkpoints replays what was recorded |
-| Step events | `step_debug_start` and `step_debug_end`, when the run is debugged |
+| Step events | `step_debug_start` and `step_debug_end`, on every run of a workflow compiled under `track_events`, and on none of one compiled without it: see "Step events" below |
 | An agent call | The agent's component, composed into the artifact. Its result is recorded, so a relaunch does not call it again. Its error is the step's, with `agentId`, `capabilityId` and `stepId`, and `try` catches it |
 | `:connection` | The agent is given the connection's id, and under `_connection` what `runtara:api/connections` says of it, with no parameter of it. A connection the run does not have fails the call with `CONNECTION_NOT_RESOLVED` |
 | `:timeout-ms` | A call that took longer fails with `STEP_TIMEOUT`, which another attempt may fix. The call is not cut short: see below |
@@ -213,6 +213,21 @@ module, with the run's services reached through `runtara:api`.
 
 The run's input is read as the way in use reads it: an object with `data`
 is `{data, variables}`, and anything else is the data itself.
+
+### Step events
+
+The way in use compiles a step's events into the workflow under
+`track_events` (the server compiles with it unless a workflow's version says
+otherwise, and keeps an image for each setting), and a launch changes
+nothing: a debugged launch is one where breakpoints stop the run. This route
+does the same. The runtime module is built once, so the setting cannot be
+built into it: the compiler has the module carry it
+(`lisp_component::ComponentSettings`, the compiler's
+`compile_kernel_carrying`), as a text written with the module's tables,
+which the plug reads once when the first step is entered. A workflow
+compiled without it asks nothing of the host for a step's events: no event,
+and no reading of the clock. `LispCompileOptions::track_events` and a
+compile request's `track_events` both reach it.
 
 ### What a component refuses
 
@@ -276,7 +291,7 @@ use. With it set:
 | A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which reads the switch and makes the component-route artifact in the build directory the way in use has (`<workflow>-v<n>-direct`) |
 | The compile sandbox, the placed compiler | They have no environment. The request carries the lowering (`CompileRequest::lisp_lowering`, absent for the way in use, so a request for that is what it was), set where the request is made (`request_lisp`), and `compile` and `compile_verified` compile under it |
 | The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the stdlib and the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent. No stdlib is fetched |
-| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v2` under the switch, and is what it was without it (`v2` since an image keeps its module's steps: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
+| What identifies an image | `direct_lowering_tag()` ends `,lisp-lowering=module-v3` under the switch, and is what it was without it (`v2` since an image keeps its module's steps, `v3` since a module carries `track_events`: one made before is rebuilt). The server keeps the tag on an image (`loweringMode`) and compares it before it serves one: turning the switch on rebuilds every workflow on its next use, turning it off finds the images the way in use had |
 | The artifact's metadata | `artifact-metadata.json` as above, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). This artifact has no manifest: its logic carries the compiler's description, which the host takes to mean none are shared. Its checkpoints are keyed by where a call is in the program, and are never collapsed |
 | The precompile worker, the embedded runner, `runtara-run` | Unchanged: the artifact is a workflow component. No stdlib is linked into its run |
@@ -346,10 +361,6 @@ What is still missing:
   record of a later group, and of an enclosing loop's later passes. None of
   it is built, so the retry is refused: left as it was it would clear
   nothing and replay the run to the same failure.
-- **Steps of a run that is not debugged.** The way in use compiles step
-  events in under `track_events`. Here `track_events` changes nothing: the
-  runtime module is built once, and reports steps when the run is launched
-  debugged. Such a run's steps all show `not_run`, but for its log lines.
 - **A step's inputs.** The plug is told a group began before the call in
   it is made, so a start event has no inputs. A step's duration is there:
   the store takes it from the times of its two events.

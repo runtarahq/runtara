@@ -46,6 +46,17 @@ fn compile_in(
     build: &Path,
     agents_dirs: Vec<PathBuf>,
 ) -> Result<NativeCompilationResult, String> {
+    compile_tracking(source, build, agents_dirs, false)
+}
+
+/// [`compile_in`], saying whether the workflow reports its steps as events
+/// (`track_events`, which a server compiles with unless told otherwise).
+fn compile_tracking(
+    source: &str,
+    build: &Path,
+    agents_dirs: Vec<PathBuf>,
+    track_events: bool,
+) -> Result<NativeCompilationResult, String> {
     let options = LispCompileOptions {
         output_dir: build.to_path_buf(),
         runtime_components_dir: shared_components_dir(),
@@ -53,7 +64,7 @@ fn compile_in(
         workflow_id: "lisp-component".to_string(),
         tenant_id: "lisp-component".to_string(),
         version: 1,
-        track_events: false,
+        track_events,
         stdlib: None,
     };
     LispLowering::Module.scope(|| compile_lisp_workflow(source, &HashMap::new(), options))
@@ -66,8 +77,17 @@ struct Built {
 }
 
 fn build(source: &str) -> Built {
+    build_tracking(source, false)
+}
+
+/// A workflow compiled to report its steps as events.
+fn build_tracked(source: &str) -> Built {
+    build_tracking(source, true)
+}
+
+fn build_tracking(source: &str, track_events: bool) -> Built {
     let temp = tempfile::tempdir().expect("tempdir");
-    let compiled = compile_in(source, &temp.path().join("build"), Vec::new())
+    let compiled = compile_tracking(source, &temp.path().join("build"), Vec::new(), track_events)
         .unwrap_or_else(|error| panic!("{error}\n{source}"));
     Built {
         _temp: temp,
@@ -291,7 +311,7 @@ fn a_log_line_is_an_event_of_the_run() {
     assert_eq!(logs[0]["step_type"], "Log");
     assert_eq!(logs[0]["context"], json!({"n": 3}));
     assert!(logs[0]["timestamp_ms"].as_u64().unwrap() > 0);
-    // The run was not debugged: its steps were not reported.
+    // The workflow was not compiled to report its steps.
     assert!(events_of(&host, "step_debug_start").is_empty());
 
     // Launched again over the same checkpoints, the line is not written
@@ -303,19 +323,30 @@ fn a_log_line_is_an_event_of_the_run() {
     assert_eq!(events_of(&host, "workflow_log").len(), 1);
 }
 
+/// A workflow compiled under `track_events` reports its steps on any run,
+/// and one compiled without it on none, a debugged one included: as the way
+/// in use, which compiles the events in or leaves them out.
 #[test]
-fn a_debugged_run_reports_its_steps() {
-    let executor = executor();
-    let built = build(
-        r#"(ns demo.steps (:require [runtara.core :as wf]))
+fn a_run_reports_its_steps_when_its_workflow_was_compiled_to() {
+    const SOURCE: &str = r#"(ns demo.steps (:require [runtara.core :as wf]))
 (def config {:name "steps"})
 (defn run [data]
   (let [at (wf/now {} {:id "clock"})]
-    {:at at}))"#,
-    );
+    {:at at}))"#;
+    let executor = executor();
+    let untracked = build(SOURCE);
     let host = Arc::new(CheckpointingRuntimeHost::new());
     host.debug_mode
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    completed(launch(&executor, &untracked, host.clone(), json!({})));
+    assert!(events_of(&host, "step_debug_start").is_empty());
+    assert!(events_of(&host, "step_debug_end").is_empty());
+    // No event of any kind: nothing is asked of the host for a step.
+    assert!(host.custom_events.lock().unwrap().is_empty());
+
+    let built = build_tracked(SOURCE);
+    // The run is not debugged.
+    let host = Arc::new(CheckpointingRuntimeHost::new());
     let output = completed(launch(&executor, &built, host.clone(), json!({})));
     let started = events_of(&host, "step_debug_start");
     let ended = events_of(&host, "step_debug_end");
@@ -502,6 +533,20 @@ impl Harness {
 
     /// [`Self::build`], with the source of each workflow `source` may run.
     fn build_with(&self, source: &str, children: &HashMap<String, String>) -> Built {
+        self.build_tracking(source, children, false)
+    }
+
+    /// [`Self::build_with`], compiled to report its steps as events.
+    fn build_tracked_with(&self, source: &str, children: &HashMap<String, String>) -> Built {
+        self.build_tracking(source, children, true)
+    }
+
+    fn build_tracking(
+        &self,
+        source: &str,
+        children: &HashMap<String, String>,
+        track_events: bool,
+    ) -> Built {
         let temp = tempfile::tempdir().expect("tempdir");
         let options = LispCompileOptions {
             output_dir: temp.path().join("build"),
@@ -510,7 +555,7 @@ impl Harness {
             workflow_id: "lisp-component".to_string(),
             tenant_id: "lisp-component".to_string(),
             version: 1,
-            track_events: false,
+            track_events,
             stdlib: None,
         };
         let compiled = LispLowering::Module
@@ -1266,7 +1311,7 @@ const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
 #[test]
 fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     let executor = executor();
-    let built = build(VIEWED);
+    let built = build_tracked(VIEWED);
     let steps = steps_of(&built);
     let named: Vec<(&str, &str, Option<&str>)> = steps
         .iter()
@@ -1311,8 +1356,6 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(canvas_steps(VIEWED), ids);
 
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    host.debug_mode
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     let input = json!({"flag": true, "items": [2, 1], "bound": 10});
     assert_eq!(
         completed(launch(&executor, &built, host.clone(), input)),
@@ -1353,11 +1396,9 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
 #[test]
 fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
     let executor = executor();
-    let built = build(VIEWED);
+    let built = build_tracked(VIEWED);
     let steps = steps_of(&built);
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    host.debug_mode
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     // The last step is given no bound to draw under: it fails, and the run
     // with it.
     let input = json!({"flag": false, "items": [], "bound": 0});
@@ -1397,7 +1438,7 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
   (let [page (http/http-request {:url (str "https://service.test/price/" (:n data))})]
     (do (wf/log :info "priced") {:doubled (* 2 (:n data))})))"#;
     let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
-    let built = harness.build_with(parent, &children);
+    let built = harness.build_tracked_with(parent, &children);
     let steps = steps_of(&built);
     let named: Vec<(&str, &str)> = steps
         .iter()
@@ -1423,8 +1464,6 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
     );
 
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    host.debug_mode
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         completed(harness.launch(&built, &host, json!({"ns": [5, 6]}))),
         json!({"first": 2, "rest": 2})
@@ -1465,7 +1504,7 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
      :tools {:echo {:tool-type :agent :agent-id "testkit" :capability-id "return-input"
                     :description "Say a value back"}}}
     {:id "assistant"}))"#;
-    let built = harness.build(source);
+    let built = harness.build_tracked_with(source, &HashMap::new());
     let steps = steps_of(&built);
     let ids: Vec<&str> = steps.iter().map(|step| step.step_id.as_str()).collect();
     assert_eq!(ids[0], "assistant", "{ids:?}");
@@ -1497,8 +1536,6 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
     ]
     .into();
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    host.debug_mode
-        .store(true, std::sync::atomic::Ordering::SeqCst);
     let output = completed(harness.launch(&built, &host, json!({"llm": "openai_api_key:test"})));
     assert_eq!(output["iterations"], 2, "{output}");
     let reported = reported(&host, &steps);
@@ -1868,6 +1905,13 @@ fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
         json!({"doubled": 8, "asked": "https://service.test/price/4", "rate": 7})
     );
     assert_eq!(harness.service.sent(), 1);
+    // The request asked for the steps to be reported (`track_events`), and
+    // the run, which is not debugged, reports them.
+    let reported: Vec<String> = events_of(&host, "step_debug_start")
+        .iter()
+        .map(|event| event["step_id"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert!(reported.contains(&"price".to_string()), "{reported:?}");
     assert_eq!(completed(harness.launch(&built, &host, input)), output);
     assert_eq!(harness.service.sent(), 0);
 

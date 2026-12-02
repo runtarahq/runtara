@@ -18,7 +18,7 @@
 //! | Part | What it is |
 //! |---|---|
 //! | The language's runtime | `runtara_lisp_rt` |
-//! | The plug | The durable plug over `runtara:api/checkpoints`, and around it a plug that reports each step as an event of the run when the run is debugged |
+//! | The plug | The durable plug over `runtara:api/checkpoints`, and around it a plug that reports each step as an event of the run when the workflow was compiled to report them (`track_events`, which the module carries: [`CARRIED_TRACK_EVENTS`]) |
 //! | The engine's own effects | `runtara.core/log`, `now`, `rand`, `rand-int`, `random-uuid`, `set-state`, `get-state`, `delay`, `wait-request`, `wait-for-signal` and `wait-for-instances`, each a function exported as `runtara_effect.<effect>`: the compiler has a workflow call it in place of an import |
 //! | An agent's call | One function, `runtara_effect.agent`, for every capability of every agent. The module is built once and knows no agent: the compiler imports each agent's `invoke` into the workflow's module, and hands this function its place in the function table |
 //! | The entry | `runtara:agent-workflow-agent/capabilities#invoke`, which calls the workflow's `run` (imported as `runtara.run`, which the compiler links to the workflow's own) and reports how it ended: completed, failed, or suspended with what wakes it |
@@ -36,6 +36,10 @@
 /// The runtime's exports are reachable from this crate, which is what puts
 /// them in the module.
 pub use runtara_lisp_rt::abi;
+
+/// The key, in the JSON object a compiled workflow carries to this module,
+/// under which `true` says the workflow reports its steps as events.
+pub const CARRIED_TRACK_EVENTS: &str = "trackEvents";
 
 #[cfg(target_arch = "wasm32")]
 mod bindings {
@@ -87,8 +91,9 @@ mod module {
         /// work. From then on nothing is recorded and no effect is answered,
         /// and the run ends with this.
         static FAULT: RefCell<Option<String>> = const { RefCell::new(None) };
-        /// Whether the run's steps are reported.
-        static DEBUG: Cell<bool> = const { Cell::new(false) };
+        /// Whether the run's steps are reported: what the workflow was
+        /// compiled with, read once from what its module carries.
+        static TRACKED: Cell<Option<bool>> = const { Cell::new(None) };
         /// A pause or a cancel was acted on: the run is to stop at its next
         /// call.
         static STOPPING: Cell<bool> = const { Cell::new(false) };
@@ -166,8 +171,24 @@ mod module {
         })
     }
 
+    /// Whether the workflow was compiled to report its steps. The way in
+    /// use compiles the events in under `track_events`, whatever a launch
+    /// says, and so does this: the compiler has the module carry the setting
+    /// (`runtara_workflows::lisp_component`), and it is read here once, when
+    /// the first step is entered. A workflow compiled without it makes no
+    /// call of the host for a step's events.
+    fn tracked() -> bool {
+        TRACKED.get().unwrap_or_else(|| {
+            let tracked = tables::carried()
+                .and_then(|carried| serde_json::from_str::<Value>(&carried).ok())
+                .is_some_and(|carried| carried[crate::CARRIED_TRACK_EVENTS] == true);
+            TRACKED.set(Some(tracked));
+            tracked
+        })
+    }
+
     /// Runtara's plug: the durable plug, and each step reported as an event
-    /// of the run when the run is debugged.
+    /// of the run when the workflow was compiled to report them.
     struct Steps {
         durable: Durable<Checkpoints>,
     }
@@ -209,7 +230,7 @@ mod module {
 
     impl Steps {
         fn report(&self, group: Place<'_>, kind: &str, outputs: Option<Value>) {
-            if !DEBUG.get() || faulted().is_some() {
+            if !tracked() || faulted().is_some() {
                 return;
             }
             // A group that is no step (it only carries a handler) is not
@@ -1266,7 +1287,6 @@ mod module {
             let info = run::info().map_err(|error| {
                 host_error(format!("the run could not be read: {}", error.message))
             })?;
-            DEBUG.set(info.debug);
             INSTANCE.with(|id| id.borrow_mut().clone_from(&info.instance_id));
             let input = workflow_input(&input, &info)
                 .map_err(|reason| {

@@ -983,8 +983,11 @@ pub fn direct_lowering_tag() -> String {
         // `v2`: the artifact's description says what each step's path
         // counts, and an image keeps its module's steps, which the views of
         // a run read. An image made before has neither and is rebuilt.
+        // `v3`: a module compiled under `track_events` carries the setting
+        // and reports its steps on every run; one made before reported them
+        // only when debugged.
         lowering @ crate::lisp_module::LispLowering::Module => {
-            format!("{tag},lisp-lowering={}-v2", lowering.tag())
+            format!("{tag},lisp-lowering={}-v3", lowering.tag())
         }
     }
 }

@@ -386,6 +386,9 @@ fn compile_as_component(
         &catalog,
         &component_ids,
         &runtime_module,
+        crate::lisp_component::ComponentSettings {
+            track_events: options.track_events,
+        },
     )
     .map_err(|e| format!("compilation failed: {e}"))?;
     let build_dir = options.output_dir.join(format!(

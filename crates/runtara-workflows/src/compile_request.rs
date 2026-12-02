@@ -506,8 +506,9 @@ pub fn compile_lisp_workflow_direct(
 ///
 /// What that route cannot compile yet is refused
 /// ([`io::ErrorKind::Unsupported`], `docs/lisp-module.md`): a dry-run build
-/// among it. `track_events` changes nothing: a run reports its steps when it
-/// is debugged, whatever it was compiled with.
+/// among it. Under `track_events` a run reports its steps as events, as one
+/// compiled the way in use does: the module carries the setting to the
+/// runtime module.
 fn compile_lisp_workflow_as_component(
     input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
@@ -585,6 +586,9 @@ fn compile_lisp_workflow_as_component_here(
         catalog,
         &Default::default(),
         &runtime_module,
+        crate::lisp_component::ComponentSettings {
+            track_events: input.track_events,
+        },
     )
     .map_err(|error| {
         let kind = match error.starts_with(NOT_YET) {

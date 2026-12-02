@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use runtara_compiler::workflow::{Role, compile_kernel_keeping};
+use runtara_compiler::workflow::{Role, compile_kernel_carrying};
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_lisp::ImportName;
 use runtara_lisp_forms::lower_workflow_with;
@@ -58,6 +58,27 @@ fn agent_interface(component_id: &str) -> String {
     )
 }
 
+/// What a compiled workflow carries to the runtime module, which is built
+/// once for every workflow: the settings fixed when this one is compiled, as
+/// a JSON object. The runtime module reads it when the run starts
+/// (`runtara-lisp-component`'s `CARRIED_TRACK_EVENTS`); nothing is carried
+/// where every setting is off, so such a module is what it was before any
+/// could be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ComponentSettings {
+    /// Whether a run reports each step as events of the run
+    /// (`step_debug_start`, `step_debug_end`): what the way in use compiles
+    /// in under the same name, whatever a launch says.
+    pub track_events: bool,
+}
+
+impl ComponentSettings {
+    fn carried(self) -> Option<String> {
+        self.track_events
+            .then(|| serde_json::json!({"trackEvents": true}).to_string())
+    }
+}
+
 /// A workflow compiled to the module that becomes a component.
 #[derive(Debug, Clone)]
 pub struct CompiledLispComponent {
@@ -84,6 +105,7 @@ pub fn compile_lisp_component_module(
     catalog: &AgentCatalog,
     component_ids: &HashMap<String, String>,
     runtime_module: &[u8],
+    settings: ComponentSettings,
 ) -> Result<CompiledLispComponent, String> {
     // No effect is declared as one that can be started: the calls of
     // parallel bodies are made in order.
@@ -111,8 +133,15 @@ pub fn compile_lisp_component_module(
 
     let kept = kept_exports();
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
-    let compiled = compile_kernel_keeping(&body, source, &declarations, runtime_module, &kept)
-        .map_err(|e| e.to_string())?;
+    let compiled = compile_kernel_carrying(
+        &body,
+        source,
+        &declarations,
+        runtime_module,
+        &kept,
+        settings.carried().as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
 
     // What the runtime module does not answer would be an import of the
     // module, and nothing would satisfy it.
