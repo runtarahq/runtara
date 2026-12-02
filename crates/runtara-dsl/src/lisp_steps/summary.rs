@@ -39,18 +39,18 @@ pub struct LispConnectionUse {
     pub is_ai_agent: bool,
 }
 
-/// Call `f` on every node of `e`, outermost first, with the name the node's
+/// Call `f` on every node of `e` with where it stands, outermost first, with the name the node's
 /// value is bound to when it is a `let` binding's value.
-pub fn each_node<'a>(
+pub fn each_spanned_node<'a>(
     e: &'a Spanned<KExpr>,
     bound_as: Option<&'a str>,
-    f: &mut dyn FnMut(&'a KExpr, Option<&'a str>),
+    f: &mut dyn FnMut(&'a Spanned<KExpr>, Option<&'a str>),
 ) {
-    f(&e.node, bound_as);
+    f(e, bound_as);
     let all = |items: &mut dyn Iterator<Item = &'a Spanned<KExpr>>,
-               f: &mut dyn FnMut(&'a KExpr, Option<&'a str>)| {
+               f: &mut dyn FnMut(&'a Spanned<KExpr>, Option<&'a str>)| {
         for item in items {
-            each_node(item, None, f);
+            each_spanned_node(item, None, f);
         }
     };
     match &e.node {
@@ -63,19 +63,19 @@ pub fn each_node<'a>(
                     LetPattern::Ident(name) => Some(name.node.as_str()),
                     _ => None,
                 };
-                each_node(&binding.value, name, f);
+                each_spanned_node(&binding.value, name, f);
             }
-            each_node(body, None, f);
+            each_spanned_node(body, None, f);
         }
         KExpr::If {
             cond,
             then_branch,
             else_branch,
         } => {
-            each_node(cond, None, f);
-            each_node(then_branch, None, f);
+            each_spanned_node(cond, None, f);
+            each_spanned_node(then_branch, None, f);
             if let Some(else_branch) = else_branch {
-                each_node(else_branch, None, f);
+                each_spanned_node(else_branch, None, f);
             }
         }
         KExpr::Pure { args, .. } => all(&mut args.iter(), f),
@@ -85,14 +85,14 @@ pub fn each_node<'a>(
             init,
             ..
         } => {
-            each_node(&lambda.body, None, f);
-            each_node(collection, None, f);
+            each_spanned_node(&lambda.body, None, f);
+            each_spanned_node(collection, None, f);
             if let Some(init) = init {
-                each_node(init, None, f);
+                each_spanned_node(init, None, f);
             }
         }
         // A helper's call is its inlined body.
-        KExpr::Helper { inlined, .. } => each_node(inlined, None, f),
+        KExpr::Helper { inlined, .. } => each_spanned_node(inlined, None, f),
         KExpr::Effect(effect) => match effect {
             Effect::Agent(a) => all(&mut a.input.values(), f),
             Effect::EmbedWorkflow(w) => all(&mut w.input.values(), f),
@@ -103,31 +103,40 @@ pub fn each_node<'a>(
         },
         KExpr::Await(Await::WaitForSignal(w)) => {
             if let Some(on_wait) = &w.on_wait {
-                each_node(&on_wait.body, None, f);
+                each_spanned_node(&on_wait.body, None, f);
             }
             if let Some(on_timeout) = &w.on_timeout {
-                each_node(on_timeout, None, f);
+                each_spanned_node(on_timeout, None, f);
             }
         }
         KExpr::Await(_) => {}
         KExpr::Control(Control::Split(s)) => {
-            each_node(&s.collection, None, f);
-            each_node(&s.body, None, f);
+            each_spanned_node(&s.collection, None, f);
+            each_spanned_node(&s.body, None, f);
         }
         KExpr::Control(Control::While(w)) => {
-            each_node(&w.condition, None, f);
-            each_node(&w.body, None, f);
+            each_spanned_node(&w.condition, None, f);
+            each_spanned_node(&w.body, None, f);
         }
         KExpr::Control(Control::Parallel(branches)) => {
             for branch in branches {
-                each_node(&branch.value, Some(branch.name.node.as_str()), f);
+                each_spanned_node(&branch.value, Some(branch.name.node.as_str()), f);
             }
         }
         KExpr::Control(Control::Try { body, handler, .. }) => {
-            each_node(body, bound_as, f);
-            each_node(handler, None, f);
+            each_spanned_node(body, bound_as, f);
+            each_spanned_node(handler, None, f);
         }
     }
+}
+
+/// [`each_spanned_node`], for a reader that does not ask where a node stands.
+pub fn each_node<'a>(
+    e: &'a Spanned<KExpr>,
+    bound_as: Option<&'a str>,
+    f: &mut dyn FnMut(&'a KExpr, Option<&'a str>),
+) {
+    each_spanned_node(e, bound_as, &mut |node, bound_as| f(&node.node, bound_as));
 }
 
 fn version_text(version: LispChildVersion) -> String {
