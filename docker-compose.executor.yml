@@ -100,6 +100,10 @@ services:
       # it is off here:
       #   RUNTARA_RUN_CHANNEL_GUEST_LISTEN: "0.0.0.0:7445"
       #   RUNTARA_RUN_CHANNEL_GUEST_ENDPOINT: "https://runtara:7445"
+      # Each tenant's compiles go to a warm compiler of its own, kept running
+      # on an executor and taking them one after another, rather than a
+      # compiler started for each compile.
+      RUNTARA_EXECUTOR_WARM_COMPILERS: "${RUNTARA_EXECUTOR_WARM_COMPILERS:-false}"
     volumes:
       - executor_pki_server:/pki:ro
 

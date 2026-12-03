@@ -1,0 +1,182 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Warm compilers ([`WarmCompilers`]): a tenant's compiles go to one compiler
+//! placed as the tenant and kept running, which takes them one after another
+//! over `/v1/compiles/*`; a compile it cannot take is placed on its own.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::Request;
+use runtara_artifact_store::{ArtifactStore, FilesystemArtifactStore};
+use runtara_component_host::api_launches::ApiLaunches;
+use runtara_core::persistence::memory::InMemoryPersistence;
+use runtara_environment::runner::{
+    CompileElsewhere, HostServices, LaunchOptions, LaunchWorkflows, Provider, ProviderEnd,
+    ProviderRunner, RunChannel, Runner, RunnerParts, WarmCompilers, WarmSettings,
+};
+use runtara_workflow_api::Binding;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+/// A provider whose every placed guest is a warm compiler: it takes its
+/// tenant's compiles until none comes, posting each request back as its
+/// outcome.
+struct WorkerProvider {
+    router: axum::Router,
+    placed: Arc<AtomicUsize>,
+    ended: Arc<Mutex<Vec<String>>>,
+}
+
+async fn call(router: &axum::Router, request: Request<Body>) -> (u16, Vec<u8>) {
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, body)
+}
+
+#[async_trait]
+impl Provider for WorkerProvider {
+    fn name(&self) -> &'static str {
+        "workers"
+    }
+    fn spec(&self, _options: &LaunchOptions, _component_bytes: u64) -> Value {
+        json!({})
+    }
+    fn guest_spec(&self, memory_bytes: u64, lifetime: Duration) -> Option<Value> {
+        Some(json!({"wasm_memory_bytes": memory_bytes, "lifetime_seconds": lifetime.as_secs()}))
+    }
+    async fn stage(&self, _tenant: &str, _bytes: &[u8]) -> Result<String, String> {
+        unreachable!("a compiler is not staged")
+    }
+    async fn place(
+        &self,
+        spec: Value,
+        _artifact: &str,
+        binding: &Binding,
+    ) -> Result<String, String> {
+        assert_eq!(
+            binding.tenant_id, "runtara-compiler",
+            "kept as the compiler's"
+        );
+        let credential = spec["channel"]["credential"].as_str().unwrap().to_owned();
+        let run = format!("run-{}", self.placed.fetch_add(1, Ordering::SeqCst));
+        let (router, ended, id) = (self.router.clone(), self.ended.clone(), run.clone());
+        tokio::spawn(async move {
+            let bearer = format!("Bearer {credential}");
+            loop {
+                let (status, body) = call(
+                    &router,
+                    Request::get("/v1/compiles/next?wait_ms=300")
+                        .header("authorization", &bearer)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await;
+                if status != 200 {
+                    break;
+                }
+                let next: Value = serde_json::from_slice(&body).unwrap();
+                let outcome = serde_json::to_vec(&next["request"]).unwrap();
+                let (status, _) = call(
+                    &router,
+                    Request::post(format!(
+                        "/v1/compiles/{}/outcome",
+                        next["id"].as_str().unwrap()
+                    ))
+                    .header("authorization", &bearer)
+                    .body(Body::from(outcome))
+                    .unwrap(),
+                )
+                .await;
+                assert_eq!(status, 204);
+            }
+            ended.lock().unwrap().push(id);
+        });
+        Ok(run)
+    }
+    async fn stop(&self, _run: &str) {}
+    async fn ended(&self, run: &str, timeout: Duration) -> Option<ProviderEnd> {
+        if self.ended.lock().unwrap().iter().any(|ended| ended == run) {
+            return Some(ProviderEnd::Exited(0));
+        }
+        tokio::time::sleep(timeout.min(Duration::from_millis(50))).await;
+        None
+    }
+}
+
+fn compile(tenant: &str, n: u64, compiler: &runtara_artifact_store::Digest) -> CompileElsewhere {
+    CompileElsewhere {
+        tenant_id: tenant.to_owned(),
+        compiler: compiler.clone(),
+        request: serde_json::to_vec(&json!({"compile": n})).unwrap(),
+        components: Default::default(),
+        memory_bytes: 64 << 20,
+        timeout: Duration::from_secs(10),
+    }
+}
+
+#[tokio::test]
+async fn a_tenants_compiles_go_to_one_warm_compiler() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
+    let compiler = artifacts.put(b"\0asm\x01\0\0\0").await.unwrap();
+    let launches = Arc::new(ApiLaunches::default());
+    let placed = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(WorkerProvider {
+        router: launches.credentialed_router(),
+        placed: placed.clone(),
+        ended: Arc::default(),
+    });
+    let runner = ProviderRunner::new(
+        provider,
+        RunnerParts {
+            persistence: Arc::new(InMemoryPersistence::new()),
+            event_observer: None,
+            services: HostServices::default(),
+            artifacts,
+        },
+        launches,
+        2,
+    )
+    .with_run_channel(RunChannel {
+        endpoint: "https://127.0.0.1:1".into(),
+        ca_pem: "ca".into(),
+        pin: None,
+        server_name: None,
+    })
+    .with_launch_workflows(Arc::new(LaunchWorkflows::default()))
+    .with_warm_compilers(Arc::new(WarmCompilers::new(WarmSettings {
+        idle: Duration::from_secs(1),
+        ..WarmSettings::default()
+    })));
+
+    for n in 1..=3 {
+        let made = runner
+            .compile_elsewhere(compile("acme", n, &compiler))
+            .await
+            .expect("compiles are placed")
+            .expect("compiled");
+        let outcome: Value = serde_json::from_slice(&made.outcome).unwrap();
+        assert_eq!(outcome, json!({"compile": n}));
+    }
+    assert_eq!(
+        placed.load(Ordering::SeqCst),
+        1,
+        "one warm compiler took all three"
+    );
+
+    // Another tenant's compile goes to a compiler of its own.
+    runner
+        .compile_elsewhere(compile("beta", 9, &compiler))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(placed.load(Ordering::SeqCst), 2);
+}

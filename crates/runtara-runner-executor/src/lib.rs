@@ -37,7 +37,7 @@ use http_body_util::{BodyExt, Full};
 use runtara_component_host::api_launches::ApiLaunches;
 use runtara_environment::runner::{
     LaunchOptions, LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, Runner,
-    RunnerFactory,
+    RunnerFactory, WarmCompilers, WarmSettings,
 };
 use runtara_executor::protocol::{
     ARTIFACTS_PATH, EXECUTOR_NAME, Placed, Refusal, RunState, SERVER_NAME, STDLIB_PATH,
@@ -91,6 +91,11 @@ pub struct Config {
     /// not executors' registration, which stays on the mutual TLS listener.
     /// Unset, there is none, and runs are given the run channel's endpoint.
     pub guest: Option<GuestChannel>,
+    /// Each tenant's compiles go first to a warm compiler of its own, which
+    /// takes them one after another (`RUNTARA_EXECUTOR_WARM_COMPILERS=true`;
+    /// `RUNTARA_EXECUTOR_COMPILE_DEFLATE=true` has it hand back deflated).
+    /// Unset, each compile places a compiler of its own.
+    pub warm_compilers: Option<WarmSettings>,
 }
 
 /// The run channel for runs that present no client certificate.
@@ -149,6 +154,14 @@ impl Config {
                     })?,
                     endpoint: https("RUNTARA_RUN_CHANNEL_GUEST_ENDPOINT")?,
                 }),
+            },
+            warm_compilers: match var("RUNTARA_EXECUTOR_WARM_COMPILERS").as_deref() {
+                None | Some("false") => None,
+                Some("true") => Some(WarmSettings {
+                    deflate: var("RUNTARA_EXECUTOR_COMPILE_DEFLATE").as_deref() == Some("true"),
+                    ..WarmSettings::default()
+                }),
+                Some(_) => return Err("RUNTARA_EXECUTOR_WARM_COMPILERS is true or false".into()),
             },
         }))
     }
@@ -576,12 +589,18 @@ pub async fn prepare_with_stdlib(
     let provider =
         Arc::new(ExecutorProvider::new(executors.clone()).with_linked_stdlib(links_stdlib));
     let limit = config.runner_limit;
+    let warm = config
+        .warm_compilers
+        .map(|settings| Arc::new(WarmCompilers::new(settings)));
     let factory: RunnerFactory = Arc::new(move |parts| {
-        Ok(Arc::new(
-            ProviderRunner::new(provider.clone(), parts, launches.clone(), limit)
-                .with_run_channel(channel.clone())
-                .with_launch_workflows(workflows.clone()),
-        ) as Arc<dyn Runner>)
+        let runner = ProviderRunner::new(provider.clone(), parts, launches.clone(), limit)
+            .with_run_channel(channel.clone())
+            .with_launch_workflows(workflows.clone());
+        let runner = match &warm {
+            Some(warm) => runner.with_warm_compilers(warm.clone()),
+            None => runner,
+        };
+        Ok(Arc::new(runner) as Arc<dyn Runner>)
     });
     Ok(Prepared { factory, executors })
 }

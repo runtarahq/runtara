@@ -291,6 +291,7 @@ pub struct ProviderRunner {
     staged: Mutex<HashMap<(String, String), Staged>>,
     run_channel: Option<RunChannel>,
     workflows: Option<Arc<LaunchWorkflows>>,
+    warm: Option<Arc<WarmCompilers>>,
 }
 
 impl ProviderRunner {
@@ -344,6 +345,7 @@ impl ProviderRunner {
             staged: Mutex::default(),
             run_channel: None,
             workflows: None,
+            warm: None,
         }
     }
 
@@ -351,6 +353,13 @@ impl ProviderRunner {
     /// launched.
     pub fn with_run_channel(mut self, channel: RunChannel) -> Self {
         self.run_channel = Some(channel);
+        self
+    }
+
+    /// Each tenant's compiles go first to a warm compiler of its own
+    /// ([`WarmCompilers`]), placed with this runner's provider.
+    pub fn with_warm_compilers(mut self, warm: Arc<WarmCompilers>) -> Self {
+        self.warm = Some(warm);
         self
     }
 
@@ -835,6 +844,214 @@ async fn place_compile(
     }
 }
 
+/// A tenant's warm compiler: one compiler guest, placed as the tenant,
+/// that takes the tenant's compiles one after another
+/// ([`ApiLaunches::begin_compile_worker`]), so a compile waits for neither a
+/// guest to start nor the components it has already fetched. A compile it
+/// cannot take (it did not start, or ended first) is placed as a compiler
+/// of its own, as without it.
+pub struct WarmCompilers {
+    settings: WarmSettings,
+    workers: Mutex<HashMap<String, WarmWorker>>,
+}
+
+/// How warm compilers live.
+#[derive(Clone, Debug)]
+pub struct WarmSettings {
+    /// The longest a warm compiler lives.
+    pub lifetime: Duration,
+    /// How long it waits for a compile before it ends.
+    pub idle: Duration,
+    /// Whether it hands its component back deflated: for a slow link
+    /// between where it runs and this process.
+    pub deflate: bool,
+}
+
+impl Default for WarmSettings {
+    fn default() -> Self {
+        Self {
+            lifetime: Duration::from_secs(15 * 60),
+            idle: Duration::from_secs(5 * 60),
+            deflate: false,
+        }
+    }
+}
+
+/// How long before its lifetime runs out a warm compiler stops taking
+/// compiles, so the one it is making ends first.
+const WARM_LAST_CALL: Duration = Duration::from_secs(90);
+/// A warm compiler with less than this left before its last call is
+/// replaced by the next compile.
+const WARM_REPLACE: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+struct WarmWorker {
+    run: String,
+    last_call: tokio::time::Instant,
+    alive: Arc<AtomicBool>,
+}
+
+/// What a warm compiler is placed with.
+struct WarmPlacement<'a> {
+    provider: &'a Arc<dyn Provider>,
+    launches: &'a Arc<ApiLaunches>,
+    channel: &'a RunChannel,
+    workflows: &'a Arc<LaunchWorkflows>,
+}
+
+impl WarmCompilers {
+    /// Warm compilers that live as `settings` says, none started yet.
+    pub fn new(settings: WarmSettings) -> Self {
+        Self {
+            settings,
+            workers: Mutex::default(),
+        }
+    }
+
+    /// Makes `compile` on its tenant's warm compiler, started if it has none
+    /// taking compiles for a while yet: `None` when none could take it.
+    async fn compile(
+        &self,
+        on: &WarmPlacement<'_>,
+        compile: &CompileElsewhere,
+    ) -> Option<std::result::Result<CompiledElsewhere, String>> {
+        let tenant = &compile.tenant_id;
+        let worker = match self.worker_for(on, compile).await {
+            Ok(worker) => worker,
+            Err(error) => {
+                tracing::warn!(tenant, %error, "no warm compiler; the compile is placed on its own");
+                return None;
+            }
+        };
+        let (id, mut result) =
+            on.launches
+                .submit_compile(tenant, compile.request.clone(), compile.components.clone());
+        let deadline = tokio::time::Instant::now() + compile.timeout;
+        let ended = loop {
+            tokio::select! {
+                ended = &mut result => break ended,
+                _ = tokio::time::sleep(WAIT) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        on.launches.cancel_compile(&id);
+                        // A compile past its deadline holds its worker: it goes.
+                        on.provider.stop(&worker.run).await;
+                        return Some(Err(format!(
+                            "the compile did not end within {}s",
+                            compile.timeout.as_secs()
+                        )));
+                    }
+                    if !worker.alive.load(Ordering::Acquire) {
+                        on.launches.cancel_compile(&id);
+                        return None;
+                    }
+                }
+            }
+        };
+        let ended = ended.ok()?;
+        Some(Ok(CompiledElsewhere {
+            outcome: ended.outcome,
+            made: ended.made,
+        }))
+    }
+
+    async fn worker_for(
+        &self,
+        on: &WarmPlacement<'_>,
+        compile: &CompileElsewhere,
+    ) -> std::result::Result<WarmWorker, String> {
+        let tenant = &compile.tenant_id;
+        let now = tokio::time::Instant::now();
+        if let Some(worker) = self
+            .workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(tenant)
+            && worker.alive.load(Ordering::Acquire)
+            && worker.last_call > now + WARM_REPLACE
+        {
+            return Ok(worker.clone());
+        }
+        let settings = &self.settings;
+        let mut spec = on
+            .provider
+            .guest_spec(compile.memory_bytes, settings.lifetime)
+            .ok_or("its provider places no compiler")?;
+        let launch = uuid::Uuid::new_v4().simple().to_string();
+        let binding = Binding {
+            tenant_id: tenant.clone(),
+            instance_id: format!("compile-worker-{launch}"),
+            launch_id: launch.clone(),
+            root_lease_epoch: 0,
+        };
+        let last_call = now + settings.lifetime.saturating_sub(WARM_LAST_CALL);
+        let until_unix_ms = (std::time::SystemTime::now()
+            + settings.lifetime.saturating_sub(WARM_LAST_CALL))
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+        let worker_settings = json!({"worker": {
+            "idle_ms": settings.idle.as_millis() as u64,
+            "deflate": settings.deflate,
+            // The host rebuilds a splice from the components it serves.
+            "splice": true,
+            "together": true,
+            "until_unix_ms": until_unix_ms,
+        }});
+        on.launches
+            .begin_compile_worker(binding.clone(), worker_settings.to_string().into_bytes())?;
+        let placed = async {
+            on.channel.attach(&mut spec, on.launches, &binding)?;
+            let served = on.workflows.serve(&launch, compile.compiler.clone());
+            let kept_as = Binding {
+                tenant_id: COMPILER_TENANT.to_owned(),
+                ..binding.clone()
+            };
+            let run = on
+                .provider
+                .place(spec, compile.compiler.as_str(), &kept_as)
+                .await
+                .map_err(|error| {
+                    format!(
+                        "{} did not take the warm compiler: {error}",
+                        on.provider.name()
+                    )
+                })?;
+            on.launches.open_start(&launch);
+            Ok::<_, String>((run, served))
+        }
+        .await;
+        let (run, served) = match placed {
+            Ok(placed) => placed,
+            Err(error) => {
+                on.launches.finish(&launch);
+                return Err(error);
+            }
+        };
+        tracing::info!(tenant, %run, "a warm compiler takes the tenant's compiles");
+        let worker = WarmWorker {
+            run: run.clone(),
+            last_call,
+            alive: Arc::new(AtomicBool::new(true)),
+        };
+        self.workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(tenant.clone(), worker.clone());
+        // Its launch is served until its run ends, then forgotten.
+        let (provider, launches, alive) = (
+            on.provider.clone(),
+            on.launches.clone(),
+            worker.alive.clone(),
+        );
+        tokio::spawn(async move {
+            let _served = served;
+            while provider.ended(&run, WAIT).await.is_none() {}
+            alive.store(false, Ordering::Release);
+            launches.finish(&launch);
+        });
+        Ok(worker)
+    }
+}
+
 /// Places one test of an agent's capability with `provider`: a standalone
 /// launch with no run behind it, given what a test call is given
 /// ([`ApiLaunches::begin_test`]). The artifact is the tenant's own, and is
@@ -1071,6 +1288,17 @@ impl Runner for ProviderRunner {
             .provider
             .guest_spec(compile.memory_bytes, compile.timeout)?;
         let (channel, workflows) = (self.run_channel.as_ref()?, self.workflows.as_ref()?);
+        if let Some(warm) = &self.warm {
+            let on = WarmPlacement {
+                provider: &self.provider,
+                launches: &self.launches,
+                channel,
+                workflows,
+            };
+            if let Some(made) = warm.compile(&on, &compile).await {
+                return Some(made);
+            }
+        }
         Some(
             place_compile(
                 self.provider.clone(),
