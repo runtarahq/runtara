@@ -82,6 +82,25 @@ pub struct Config {
     /// Runs being placed at once (`RUNTARA_EXECUTOR_RUNNER_LIMIT`). What runs
     /// at once is the executors' capacity and the tenants' limits.
     pub runner_limit: usize,
+    /// A second listener for runs that call the server themselves, with
+    /// their launch's credential and no client certificate
+    /// (`RUNTARA_RUN_CHANNEL_GUEST_LISTEN`): an executor that starts its
+    /// runs on other hosts, which reach the server directly rather than
+    /// through it. It serves the workflow API for runs and the fetch of a
+    /// launch's workflow, each answered only to that launch's credential, and
+    /// not executors' registration, which stays on the mutual TLS listener.
+    /// Unset, there is none, and runs are given the run channel's endpoint.
+    pub guest: Option<GuestChannel>,
+}
+
+/// The run channel for runs that present no client certificate.
+#[derive(Clone, Debug)]
+pub struct GuestChannel {
+    /// Where it listens (`RUNTARA_RUN_CHANNEL_GUEST_LISTEN`).
+    pub listen: SocketAddr,
+    /// `https://host:port` at which runs reach it, given to each run in its
+    /// spec (`RUNTARA_RUN_CHANNEL_GUEST_ENDPOINT`).
+    pub endpoint: String,
 }
 
 impl Config {
@@ -121,6 +140,15 @@ impl Config {
                     .filter(|limit| (1..=1024).contains(limit))
                     .ok_or("RUNTARA_EXECUTOR_RUNNER_LIMIT must be 1 to 1024")?,
                 None => 16,
+            },
+            guest: match var("RUNTARA_RUN_CHANNEL_GUEST_LISTEN") {
+                None => None,
+                Some(listen) => Some(GuestChannel {
+                    listen: listen.parse().map_err(|_| {
+                        "RUNTARA_RUN_CHANNEL_GUEST_LISTEN is not an address".to_owned()
+                    })?,
+                    endpoint: https("RUNTARA_RUN_CHANNEL_GUEST_ENDPOINT")?,
+                }),
             },
         }))
     }
@@ -461,6 +489,18 @@ pub fn workflow_router(launches: Arc<ApiLaunches>, workflows: Arc<LaunchWorkflow
         .route(&format!("{STDLIB_PATH}/{{digest}}"), get(fetch_stdlib))
 }
 
+/// `router`, each request in the platform's scope. A run's calls arrive on
+/// connections of their own, in no scope. What they do in the database is
+/// the platform's work for that run, as it is when the run is in this
+/// process.
+fn in_platform_scope(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(
+        |request: axum::extract::Request, next: axum::middleware::Next| {
+            runtara_tenant_scope::system(next.run(request))
+        },
+    ))
+}
+
 /// What [`prepare`] made: the runner's factory, and the executors that have
 /// said they are here.
 pub struct Prepared {
@@ -499,29 +539,39 @@ pub async fn prepare_with_stdlib(
         "workflows run on the executors that register here; run channel listening"
     );
     let server_config = identity.server_config()?;
+    // Runs reach the guest listener when there is one, else this one.
     let channel = RunChannel {
-        endpoint: config.run_channel_endpoint,
+        endpoint: config
+            .guest
+            .as_ref()
+            .map_or(config.run_channel_endpoint, |guest| guest.endpoint.clone()),
         ca_pem: identity.ca_pem.clone(),
         pin: None,
         server_name: Some(SERVER_NAME.to_owned()),
     };
+    // What a run may ask, each route answering only its launch's credential.
+    let runs_router = launches
+        .credentialed_router()
+        .merge(workflow_router(launches.clone(), workflows.clone()));
+    if let Some(guest) = &config.guest {
+        let guest_listener = tls::bind(guest.listen).await?;
+        tracing::info!(
+            listen = %guest.listen,
+            endpoint = %guest.endpoint,
+            "runs reach the run channel without a client certificate here"
+        );
+        tokio::spawn(tls::serve_anyone(
+            guest_listener,
+            identity.server_only_config()?,
+            in_platform_scope(runs_router.clone()),
+        ));
+    }
     let executors = Arc::new(Registry::new(identity));
     tokio::spawn(tls::serve(
         listener,
         server_config,
         EXECUTOR_NAME,
-        launches
-            .credentialed_router()
-            .merge(workflow_router(launches.clone(), workflows.clone()))
-            .merge(registry::router(executors.clone()))
-            // A run's calls arrive on connections of their own, in no scope.
-            // What they do in the database is the platform's work for that
-            // run, as it is when the run is in this process.
-            .layer(axum::middleware::from_fn(
-                |request: axum::extract::Request, next: axum::middleware::Next| {
-                    runtara_tenant_scope::system(next.run(request))
-                },
-            )),
+        in_platform_scope(runs_router.merge(registry::router(executors.clone()))),
     ));
     let provider =
         Arc::new(ExecutorProvider::new(executors.clone()).with_linked_stdlib(links_stdlib));

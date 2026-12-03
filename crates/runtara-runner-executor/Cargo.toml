@@ -39,8 +39,11 @@ runtara-artifact-store = { path = "../runtara-artifact-store", features = ["test
 runtara-workflows = { path = "../runtara-workflows" }
 runtara-dsl = { workspace = true }
 sha2 = { workspace = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util"] }
 tempfile = "3"
+# A caller of the guest listener, with no client certificate.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 
 [[test]]
 name = "executor_runner"

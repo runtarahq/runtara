@@ -103,6 +103,20 @@ impl Identity {
         Ok(config)
     }
 
+    /// A listener's configuration with no client certificate asked for:
+    /// this side's certificate only. For a listener whose callers prove who
+    /// they are otherwise, by each request's credential ([`serve_anyone`]).
+    pub fn server_only_config(&self) -> Result<ServerConfig, String> {
+        let mut config = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| error.to_string())?
+            .with_no_client_auth()
+            .with_single_cert(self.certificates.clone(), self.key.clone_key())
+            .map_err(|error| error.to_string())?;
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(config)
+    }
+
     /// A client's configuration: this side's certificate presented, and the
     /// peer's verified against `ca_pem` alone (no system roots) and, when
     /// given, the SHA-256 `pin` of its public key.
@@ -273,6 +287,40 @@ pub async fn serve_peers(
                 router
                     .layer(axum::Extension(Peer(from)))
                     .layer(axum::Extension(PeerName(peer))),
+            );
+            let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
+}
+
+/// Serves `router` on `listener` over TLS to whoever connects, with no
+/// client certificate: every route it serves must check its caller itself
+/// (a launch's credential). Runs until dropped.
+pub async fn serve_anyone(
+    listener: tokio::net::TcpListener,
+    config: ServerConfig,
+    router: axum::Router,
+) {
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    loop {
+        let (stream, from) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                tracing::warn!(%error, "accepting a connection failed");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (acceptor, router) = (acceptor.clone(), router.clone());
+        tokio::spawn(async move {
+            let Ok(stream) = acceptor.accept(stream).await else {
+                tracing::debug!(%from, "a TLS handshake failed");
+                return;
+            };
+            let service = hyper_util::service::TowerToHyperService::new(
+                router.layer(axum::Extension(Peer(from))),
             );
             let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(stream), service)
