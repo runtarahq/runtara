@@ -1247,7 +1247,6 @@ fn a_wait_the_host_refuses_fails_with_the_host_s_reason() {
 /// registered would fail the run with `INSTANCE_WAIT_NOT_FOUND`.
 #[test]
 fn a_wait_the_host_has_no_record_of_is_registered_again_on_a_relaunch() {
-    use runtara_component_host::instance_wait_host::InstanceWaitError;
     let harness = Harness::new();
     let built = harness.build(
         r#"(ns demo.again (:require [runtara.core :as wf]))
