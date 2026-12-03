@@ -5039,6 +5039,7 @@ dependencies = [
  "runtara-agent-testkit",
  "runtara-agent-text",
  "runtara-agent-transform",
+ "runtara-agent-twilio",
  "runtara-agent-ups",
  "runtara-agent-utils",
  "runtara-agent-woocommerce",
@@ -5527,6 +5528,18 @@ dependencies = [
  "url",
  "urlencoding",
  "zeroize",
+]
+
+[[package]]
+name = "runtara-agent-twilio"
+version = "14.0.2"
+dependencies = [
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-http",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
 ]
 
 [[package]]

@@ -1871,3 +1871,132 @@ async fn one_save_enters_no_more_secrets_than_an_envelope_holds() {
 
     assert!(matches!(error, SealingError::Intake(_)), "{error}");
 }
+
+#[tokio::test]
+async fn a_twilio_credential_is_allowed_only_on_its_scoped_subpaths() {
+    use base64::Engine;
+
+    let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let other_sid = "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let expected_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{account_sid}:{SECRET}"))
+    );
+    let params = json!({
+        "account_sid": account_sid,
+        "auth_token": SECRET,
+    });
+
+    // Under production policy (no api_bases stand-in), seal refuses the bare
+    // Account resource (which echoes AuthToken), Keys.json, other accounts,
+    // and prefix-boundary bypass attempts without touching the network.
+    let server = MockServer::start().await;
+    let prod_sealed = sealed_for(&server);
+    let prod_stored = entered_and_saved(&prod_sealed, CONNECTION, "twilio_credentials", &params)
+        .await
+        .unwrap();
+    assert!(is_sealed(&prod_stored["auth_token"]));
+    assert!(!without_sealed(&prod_stored).to_string().contains(SECRET));
+
+    for refused_url in [
+        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}"),
+        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}.json"),
+        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Keys.json"),
+        format!("https://api.twilio.com/2010-04-01/Accounts/{other_sid}/Messages.json"),
+        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json.evil"),
+        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/MessagesExtra/SM1.json"),
+        format!("https://evil.example.com/2010-04-01/Accounts/{account_sid}/Messages.json"),
+    ] {
+        let error = prod_sealed
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "twilio_credentials",
+                &prod_stored,
+                "GET",
+                &refused_url,
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(&refused_url);
+        assert!(
+            matches!(&error, SendError::Seal(seal_err) if seal_err.code == SealErrorCode::PolicyDenied),
+            "{refused_url}: {error:?}"
+        );
+    }
+
+    // Against a local stand-in server, allowed sub-paths get HTTP Basic auth
+    // attached by seal while disallowed account-root/key paths are denied.
+    for allowed_path in [
+        "/Messages.json",
+        "/Messages/SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
+        "/Calls.json",
+        "/IncomingPhoneNumbers.json",
+    ] {
+        Mock::given(path(allowed_path))
+            .and(header("Authorization", expected_auth.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let stand_in_sealed = sealed_standing_in(&server, &["twilio_credentials"]);
+    let stand_in_stored =
+        entered_and_saved(&stand_in_sealed, CONNECTION, "twilio_credentials", &params)
+            .await
+            .unwrap();
+
+    for (verb, allowed_path) in [
+        ("GET", "/Messages.json?PageSize=5"),
+        ("GET", "/Messages/SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json"),
+        ("POST", "/Calls.json"),
+        ("GET", "/IncomingPhoneNumbers.json"),
+    ] {
+        let response = stand_in_sealed
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "twilio_credentials",
+                &stand_in_stored,
+                verb,
+                &format!("{}{allowed_path}", server.uri()),
+                headers(&[("Authorization", "Basic Zm9yZ2VkOmZvcmdlZA==")]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{verb} {allowed_path}: {err:?}"));
+        assert_eq!(response.status, 200, "{verb} {allowed_path}");
+    }
+
+    for (verb, refused_path) in [
+        ("GET", "/"),
+        ("GET", "/.json"),
+        ("POST", "/Keys.json"),
+        ("GET", "/MessagesExtra/SM1.json"),
+    ] {
+        let error = stand_in_sealed
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "twilio_credentials",
+                &stand_in_stored,
+                verb,
+                &format!("{}{refused_path}", server.uri()),
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(refused_path);
+        assert!(
+            matches!(&error, SendError::Seal(seal_err) if seal_err.code == SealErrorCode::PolicyDenied),
+            "{verb} {refused_path}: {error:?}"
+        );
+    }
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}

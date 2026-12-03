@@ -1874,6 +1874,113 @@ fn test_braintree_connection_type_is_registered() {
     );
 }
 
+// ============================================================================
+// TwilioExtractor Tests
+// ============================================================================
+
+#[test]
+fn test_twilio_extractor_uses_account_sid_or_api_key_sid_as_basic_user() {
+    let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let api_key_sid = "SKaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    let config = extract_http_config(
+        "twilio_credentials",
+        &json!({
+            "account_sid": format!(" {account_sid}\n"),
+            "auth_token": "secret\n",
+        }),
+        None,
+    )
+    .expect("Should extract Account SID + Auth Token config");
+    assert_eq!(
+        config.url_prefix,
+        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}")
+    );
+    let expected = format!(
+        "Basic {}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("{account_sid}:secret"),
+        )
+    );
+    assert_eq!(config.headers.get("Authorization"), Some(&expected));
+
+    let scoped = extract_http_config(
+        "twilio_credentials",
+        &json!({
+            "account_sid": account_sid,
+            "api_key_sid": format!(" {api_key_sid} "),
+            "auth_token": "keysecret",
+        }),
+        None,
+    )
+    .expect("Should extract API Key SID + Secret config");
+    assert_eq!(scoped.url_prefix, config.url_prefix);
+    let expected_scoped = format!(
+        "Basic {}",
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            format!("{api_key_sid}:keysecret"),
+        )
+    );
+    assert_eq!(scoped.headers.get("Authorization"), Some(&expected_scoped));
+
+    // Blank, whitespace-only, or null optional `api_key_sid` falls back to `account_sid`.
+    for optional_key in [json!(""), json!("   \n"), Value::Null] {
+        let fallback = extract_http_config(
+            "twilio_credentials",
+            &json!({
+                "account_sid": account_sid,
+                "api_key_sid": optional_key,
+                "auth_token": "secret",
+            }),
+            None,
+        )
+        .expect("blank/null api_key_sid should fall back to account_sid");
+        assert_eq!(fallback.headers.get("Authorization"), Some(&expected));
+    }
+}
+
+#[test]
+fn test_twilio_extractor_refuses_invalid_sids_or_missing_credentials() {
+    let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mistyped_secret = "not-a-twilio-sid-placeholder-val";
+    for params in [
+        json!({}),
+        json!({ "account_sid": mistyped_secret, "auth_token": "secret" }),
+        json!({ "account_sid": "acaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "secret" }),
+        json!({ "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "secret" }),
+        json!({ "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag", "auth_token": "secret" }),
+        json!({ "account_sid": format!("{account_sid}/../x"), "auth_token": "secret" }),
+        json!({ "account_sid": account_sid, "api_key_sid": mistyped_secret, "auth_token": "secret" }),
+        json!({ "account_sid": account_sid, "api_key_sid": "skaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "secret" }),
+        json!({ "account_sid": account_sid, "api_key_sid": account_sid, "auth_token": "secret" }),
+        json!({ "account_sid": account_sid, "auth_token": "" }),
+        json!({ "account_sid": account_sid, "auth_token": "   \n" }),
+    ] {
+        let err = extract_http_config("twilio_credentials", &params, None)
+            .expect_err(&format!("must reject {params}"));
+        assert!(
+            !err.contains(mistyped_secret),
+            "validation error must not echo user-supplied SID value: {err}"
+        );
+    }
+}
+
+#[test]
+fn test_twilio_connection_type_is_registered() {
+    assert!(get_http_extractor_ids().contains(&"twilio_credentials"));
+    let meta = crate::registry::find_connection_type("twilio_credentials")
+        .expect("twilio_credentials is in the static registry");
+    assert_eq!(meta.display_name, "Twilio");
+    let field = |name: &str| meta.fields.iter().find(|f| f.name == name).unwrap();
+    assert!(!field("account_sid").is_secret);
+    assert!(!field("api_key_sid").is_secret);
+    assert!(field("auth_token").is_secret);
+    let endpoint_names: Vec<&str> = meta.named_endpoints.iter().map(|e| e.name).collect();
+    assert_eq!(endpoint_names, vec!["lookups", "verify"]);
+}
+
 #[test]
 fn test_a_null_environment_is_production_and_another_type_is_refused() {
     // As the token request reads it: a null environment is the default one.
