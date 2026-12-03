@@ -3638,7 +3638,15 @@ async fn start_as_platform(
                     }
                 },
             );
-            Some(stored)
+            // Each tenant offered the apps its entitlements entry grants,
+            // when they come from a file that says.
+            match crate::entitlements_file::in_use() {
+                Some(grants) => Some(Arc::new(crate::entitlements_file::GrantedOAuthApps::new(
+                    stored, grants,
+                ))
+                    as Arc<dyn runtara_connections::OAuthApps>),
+                None => Some(stored),
+            }
         }
     };
 

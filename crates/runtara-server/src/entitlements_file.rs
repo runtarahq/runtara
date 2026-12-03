@@ -14,13 +14,21 @@
 //! (write another, then rename it over this one), so it is never read half
 //! written.
 //!
+//! An entry may also say which of the platform's OAuth apps the tenant may
+//! use: `"oauthApps": "*"` (or absent) for every one, or a list of app ids.
+//! The apps stored here are then offered to each tenant as its entry allows
+//! ([`GrantedOAuthApps`]); one that cannot be read grants none, and is logged.
+//!
 //! Unset, nothing changes. A host that supplies its own source
-//! (`ServerOptions::entitlements`) is not overridden by it.
+//! (`ServerOptions::entitlements`) or its own apps (`ServerOptions::oauth_apps`)
+//! is not overridden by it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
+
+use runtara_connections::{OAuthAppCredentials, OAuthAppSummary, OAuthApps};
 
 use crate::config::EntitlementSource;
 use crate::entitlements::EntitlementSnapshot;
@@ -74,6 +82,7 @@ impl EntitlementsFile {
             Box::new(crate::config::environment_entitlements_for),
         ));
         file.read();
+        let _ = IN_USE.set(file.clone());
         tracing::info!(path = %file.path.display(), every_seconds = every.as_secs(), "tenants' entitlements are read from a file");
         let polled = file.clone();
         tokio::spawn(async move {
@@ -152,6 +161,94 @@ impl EntitlementSource for EntitlementsFile {
     }
 }
 
+/// The file, once [`EntitlementsFile::from_env`] has read it.
+static IN_USE: OnceLock<Arc<EntitlementsFile>> = OnceLock::new();
+
+/// The entitlements file this process reads, if it reads one.
+pub fn in_use() -> Option<Arc<EntitlementsFile>> {
+    IN_USE.get().cloned()
+}
+
+/// Which of the platform's OAuth apps a tenant may use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppGrant {
+    /// Every app.
+    Every,
+    /// These apps only; none when empty.
+    Only(Vec<String>),
+}
+
+impl AppGrant {
+    pub fn allows(&self, app_id: &str) -> bool {
+        match self {
+            AppGrant::Every => true,
+            AppGrant::Only(apps) => apps.iter().any(|app| app == app_id),
+        }
+    }
+
+    /// What an entry's `oauthApps` grants. One that cannot be read grants
+    /// nothing, and is logged.
+    fn of(tenant: &str, entry: &serde_json::Value) -> Self {
+        match entry.get("oauthApps") {
+            None | Some(serde_json::Value::Null) => AppGrant::Every,
+            Some(serde_json::Value::String(every)) if every == "*" => AppGrant::Every,
+            Some(serde_json::Value::Array(apps)) if apps.iter().all(|app| app.is_string()) => {
+                AppGrant::Only(
+                    apps.iter()
+                        .filter_map(|app| app.as_str().map(str::to_owned))
+                        .collect(),
+                )
+            }
+            Some(_) => {
+                tracing::warn!(
+                    tenant,
+                    "the tenant's oauthApps is neither \"*\" nor a list of app ids; it gets no OAuth app"
+                );
+                AppGrant::Only(Vec::new())
+            }
+        }
+    }
+}
+
+impl EntitlementsFile {
+    /// Which of the platform's OAuth apps `tenant` may use: every one when
+    /// it has no entry.
+    pub fn oauth_apps(&self, tenant: &str) -> AppGrant {
+        self.entry(tenant)
+            .map_or(AppGrant::Every, |entry| AppGrant::of(tenant, &entry))
+    }
+}
+
+/// The platform's apps, each tenant offered those its entry grants.
+pub struct GrantedOAuthApps {
+    apps: Arc<dyn OAuthApps>,
+    grants: Arc<EntitlementsFile>,
+}
+
+impl GrantedOAuthApps {
+    pub fn new(apps: Arc<dyn OAuthApps>, grants: Arc<EntitlementsFile>) -> Self {
+        Self { apps, grants }
+    }
+}
+
+impl OAuthApps for GrantedOAuthApps {
+    fn get(&self, tenant: &str, app_id: &str) -> Option<Arc<OAuthAppCredentials>> {
+        if !self.grants.oauth_apps(tenant).allows(app_id) {
+            return None;
+        }
+        self.apps.get(tenant, app_id)
+    }
+
+    fn available(&self, tenant: &str) -> Vec<OAuthAppSummary> {
+        let grant = self.grants.oauth_apps(tenant);
+        self.apps
+            .available(tenant)
+            .into_iter()
+            .filter(|app| grant.allows(&app.id))
+            .collect()
+    }
+}
+
 /// The source the server reads tenants' entitlements from: the host's, else
 /// the file's when one is named, else none (the environment).
 pub fn installed(
@@ -226,6 +323,28 @@ mod tests {
         write(&path, "{}");
         file.read();
         assert_eq!(tier_of(&file, "acme"), default);
+    }
+
+    #[test]
+    fn a_tenant_is_offered_the_apps_its_entry_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("entitlements.json");
+        write(
+            &path,
+            r#"{"acme": {"oauthApps": ["hubspot"]}, "beta": {"oauthApps": "*"}, "gamma": {}, "delta": {"oauthApps": 7}}"#,
+        );
+        let file = file_at(path);
+        file.read();
+        assert_eq!(
+            file.oauth_apps("acme"),
+            AppGrant::Only(vec!["hubspot".into()])
+        );
+        assert_eq!(file.oauth_apps("beta"), AppGrant::Every);
+        assert_eq!(file.oauth_apps("gamma"), AppGrant::Every);
+        assert_eq!(file.oauth_apps("absent"), AppGrant::Every);
+        assert_eq!(file.oauth_apps("delta"), AppGrant::Only(Vec::new()));
+        assert!(file.oauth_apps("acme").allows("hubspot"));
+        assert!(!file.oauth_apps("acme").allows("slack"));
     }
 
     #[test]
