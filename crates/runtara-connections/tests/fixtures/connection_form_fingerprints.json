@@ -24,6 +24,12 @@
     "fnv1a64": "7162c1bd9ce93c5a"
   },
   {
+    "integrationId": "dropbox_oauth",
+    "fieldCount": 3,
+    "serializedBytes": 1340,
+    "fnv1a64": "48bc70e38b48e5cd"
+  },
+  {
     "integrationId": "ebay_oauth",
     "fieldCount": 5,
     "serializedBytes": 2283,

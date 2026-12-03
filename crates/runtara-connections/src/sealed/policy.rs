@@ -1810,6 +1810,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "freshbooks_oauth",
     "zoho_crm_oauth",
     "ebay_oauth",
+    "dropbox_oauth",
     "http_oauth2_authorization_code",
     "postgres",
     "http_bearer",
@@ -3290,6 +3291,37 @@ mod tests {
         assert_eq!(
             super::policies("quickbooks_online", &other, &Allowances::default()).unwrap(),
             policies
+        );
+
+        // Dropbox seals the access token for both api.dropboxapi.com (RPC) and
+        // content.dropboxapi.com (named_endpoint "content"), and the client
+        // secret for the token endpoint with HTTP Basic.
+        let dropbox = super::policies(
+            "dropbox_oauth",
+            &json!({"client_id": "app_key", "client_secret": "s"}),
+            &Allowances::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            canonical(&dropbox["access_token"])["rules"],
+            json!([
+                {
+                    "destination": {"scheme": "https", "host": "api.dropboxapi.com"},
+                    "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                },
+                {
+                    "destination": {"scheme": "https", "host": "content.dropboxapi.com"},
+                    "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                },
+            ])
+        );
+        assert_eq!(
+            canonical(&dropbox["client_secret"])["rules"][0]["destination"],
+            json!({
+                "scheme": "https",
+                "host": "api.dropboxapi.com",
+                "path": "/oauth2/token",
+            })
         );
     }
 

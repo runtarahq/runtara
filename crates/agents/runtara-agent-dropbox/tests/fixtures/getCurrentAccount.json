@@ -1,0 +1,25 @@
+{
+  "account_id": "dbid:AAExampleAccountId000000000000001",
+  "account_type": {
+    ".tag": "basic"
+  },
+  "country": "US",
+  "disabled": false,
+  "email": "alex@example.com",
+  "email_verified": true,
+  "is_paired": false,
+  "locale": "en",
+  "name": {
+    "abbreviated_name": "AM",
+    "display_name": "Alex Mercer",
+    "familiar_name": "Alex",
+    "given_name": "Alex",
+    "surname": "Mercer"
+  },
+  "referral_link": "https://www.dropbox.com/referrals/example",
+  "root_info": {
+    ".tag": "user",
+    "home_namespace_id": "10000001",
+    "root_namespace_id": "10000001"
+  }
+}

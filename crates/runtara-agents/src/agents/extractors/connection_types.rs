@@ -1678,6 +1678,107 @@ impl HttpConnectionExtractor for EbayOAuthExtractor {
     }
 }
 
+/// Dropbox API v2, authorized through a Dropbox scoped app: the tenant's own
+/// (App key and App secret below) or a platform app.
+///
+/// Dropbox issues short-lived access tokens (~4 hours) and permanent refresh
+/// tokens that do not rotate (`token_access_type=offline`). RPC calls go to
+/// `https://api.dropboxapi.com`; binary upload and download calls use the
+/// `content` named endpoint (`https://content.dropboxapi.com`).
+///
+/// Dropbox's confidential-client code exchange authenticates with HTTP Basic
+/// (`client_id:client_secret`) and must not combine `client_secret` with PKCE,
+/// so PKCE stays disabled. Token revocation (`/2/auth/token/revoke`) expects
+/// `Authorization: Bearer <access_token>` with an empty body rather than a JSON
+/// `{"token": ...}` body, so `oauth_revocation_endpoint` is intentionally left
+/// unset.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "dropbox_oauth",
+    display_name = "Dropbox",
+    description = "Connect to the Dropbox API with OAuth 2.0 authorization",
+    category = "storage",
+    auth_type = "oauth2_authorization_code",
+    oauth_auth_url = "https://www.dropbox.com/oauth2/authorize",
+    oauth_token_url = "https://api.dropboxapi.com/oauth2/token",
+    oauth_default_scopes = "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+    oauth_token_auth = "basic",
+    oauth_refresh_rotates = false,
+    oauth_base_url = "https://api.dropboxapi.com",
+    oauth_authorize_params = "token_access_type=offline",
+    oauth_reauth_on_error_codes = "invalid_grant",
+    named_endpoint(name = "content", url = "https://content.dropboxapi.com")
+)]
+pub struct DropboxOAuthParams {
+    /// Dropbox App key (OAuth 2.0 Client ID)
+    #[field(
+        display_name = "App Key (Client ID)",
+        description = "App key of your Dropbox scoped app (Dropbox App Console → Settings)",
+        requires_reauthorization,
+        trim
+    )]
+    pub client_id: String,
+
+    /// Dropbox App secret (OAuth 2.0 Client Secret)
+    #[field(
+        display_name = "App Secret (Client Secret)",
+        description = "App secret of your Dropbox scoped app (Dropbox App Console → Settings)",
+        secret,
+        trim,
+        requires_reauthorization
+    )]
+    pub client_secret: String,
+
+    /// OAuth2 scopes (space-separated)
+    #[serde(default = "default_dropbox_scopes")]
+    #[field(
+        display_name = "Scopes",
+        description = "Space-separated OAuth2 scopes. Every scope listed here must be enabled on \
+                       your Dropbox app's Permissions tab (click Submit to save). The default \
+                       covers files, folders, sharing and account info.",
+        default = "account_info.read files.metadata.read files.content.read files.content.write sharing.read sharing.write",
+        requires_reauthorization
+    )]
+    pub scopes: String,
+}
+
+fn default_dropbox_scopes() -> String {
+    "account_info.read files.metadata.read files.content.read files.content.write sharing.read \
+     sharing.write"
+        .to_string()
+}
+
+/// HTTP extractor for Dropbox connections. The proxy resolves the token, base
+/// URL (`https://api.dropboxapi.com`), and the `content` named endpoint
+/// (`https://content.dropboxapi.com`), so the values here only serve the
+/// extractor contract and let the generic `http` agent bind a `dropbox_oauth`
+/// connection.
+pub struct DropboxOAuthExtractor;
+
+impl HttpConnectionExtractor for DropboxOAuthExtractor {
+    fn integration_id(&self) -> &'static str {
+        "dropbox_oauth"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        if params.get("client_id").and_then(|v| v.as_str()).is_none()
+            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
+        {
+            return Err("Invalid dropbox_oauth connection: missing client_id".to_string());
+        }
+
+        let mut headers = HashMap::new();
+        headers.insert("Accept".to_string(), "application/json".to_string());
+
+        Ok(HttpConnectionConfig {
+            headers,
+            query_parameters: HashMap::new(),
+            url_prefix: String::new(),
+            rate_limit_config: None,
+        })
+    }
+}
+
 /// HTTP extractor for HubSpot connections.
 ///
 /// Note: the `Authorization` header is NOT set here because the access token

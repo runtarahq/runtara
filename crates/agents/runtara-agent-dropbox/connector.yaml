@@ -1,0 +1,70 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: dropbox
+  name: Dropbox
+  description: >-
+    Dropbox file storage — files, folders, binary upload and download, search,
+    revisions, temporary links, save-from-URL, shared links, and account info.
+  integration_id: dropbox_oauth
+  error_prefix: DROPBOX
+  rate_limited: true
+# Dropbox publishes its API v2 spec in Stone, not OpenAPI; `openapi.yaml` is
+# derived from dropbox/dropbox-api-spec (MIT) for the JSON RPC endpoints on
+# https://api.dropboxapi.com.
+spec:
+  path: openapi.yaml
+  sha256: b55f4675ca516a1e9ac588dc6edf328188b7c0a313d547a2c83245f635637d69
+# Every Dropbox RPC endpoint uses POST; list the ones that only read so they
+# are not marked as having side effects.
+read_operations:
+  - listFolder
+  - listFolderContinue
+  - getMetadata
+  - searchFiles
+  - searchFilesContinue
+  - listRevisions
+  - getTemporaryLink
+  - checkSaveUrlStatus
+  - listSharedLinks
+  - getCurrentAccount
+  - getSpaceUsage
+labels:
+  ".tag": Type
+  rev: Revision
+  parent_rev: Parent Revision
+  before_rev: Before Revision
+  async_job_id: Async Job ID
+  path_lower: Lowercase Path
+  path_display: Display Path
+# Binary upload/download live on https://content.dropboxapi.com with raw bodies
+# and JSON parameters in Dropbox-API-Arg / Dropbox-API-Result headers, and
+# list-all-files pages list-folder + list-folder-continue; see src/custom.rs.
+custom_capabilities:
+  - function: upload_file
+    input: UploadFileInput
+    outputs: []
+  - function: download_file
+    input: DownloadFileInput
+    outputs: [DownloadFileOutput]
+  - function: list_all_files
+    input: ListAllFilesInput
+    outputs: [ListAllFilesOutput]
+operations:
+  - listFolder
+  - listFolderContinue
+  - getMetadata
+  - createFolder
+  - deleteItem
+  - moveItem
+  - copyItem
+  - searchFiles
+  - searchFilesContinue
+  - listRevisions
+  - getTemporaryLink
+  - saveUrl
+  - checkSaveUrlStatus
+  - createSharedLink
+  - listSharedLinks
+  - revokeSharedLink
+  - getCurrentAccount
+  - getSpaceUsage

@@ -197,6 +197,7 @@ pub(crate) fn describe_connection_auth(
         | "quickbooks_online"
         | "zoho_crm_oauth"
         | "ebay_oauth"
+        | "dropbox_oauth"
         | "http_oauth2_authorization_code" => describe_oauth_authcode_auth(integration_id, params),
         // One Xero token reaches every organisation its user authorized; each
         // request names the one this connection was authorized for. Without it
@@ -1390,6 +1391,24 @@ mod tests {
             descriptor.base_url.as_deref(),
             Some("https://example.com/shop")
         );
+    }
+
+    #[test]
+    fn dropbox_oauth_resolves_rpc_base_and_content_endpoint() {
+        let mut headers = HashMap::new();
+        let params = json!({
+            "client_id": "app_key",
+            "client_secret": {"$sealed": {}},
+        });
+        let descriptor = describe_connection_auth("conn-1", "dropbox_oauth", &params, &mut headers);
+        assert!(headers.is_empty());
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://api.dropboxapi.com")
+        );
+        let content = resolve_named_endpoint_for("dropbox_oauth", "content", &params).unwrap();
+        assert_eq!(content.base_url, "https://content.dropboxapi.com");
+        assert!(content.headers.is_empty());
     }
 
     #[test]

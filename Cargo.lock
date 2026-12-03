@@ -5012,6 +5012,7 @@ dependencies = [
  "runtara-agent-conversation",
  "runtara-agent-crypto",
  "runtara-agent-csv",
+ "runtara-agent-dropbox",
  "runtara-agent-ebay",
  "runtara-agent-freshbooks",
  "runtara-agent-http",
@@ -5123,6 +5124,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-agent-dropbox"
+version = "14.0.2"
+dependencies = [
+ "base64 0.22.1",
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-http",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
 name = "runtara-agent-ebay"
 version = "14.0.2"
 dependencies = [
@@ -5147,7 +5161,7 @@ dependencies = [
 
 [[package]]
 name = "runtara-agent-freshbooks"
-version = "12.0.0"
+version = "14.0.2"
 dependencies = [
  "runtara-agent-macro",
  "runtara-dsl",

@@ -367,6 +367,54 @@ fn xero_descriptor_rotates_and_reads_the_organisation_back() {
     }
 }
 
+#[test]
+fn dropbox_descriptor_declares_offline_oauth_and_content_endpoint() {
+    assert!(get_http_extractor_ids().contains(&"dropbox_oauth"));
+    let extractor = &connection_types::DropboxOAuthExtractor;
+    assert_eq!(extractor.integration_id(), "dropbox_oauth");
+    assert!(extractor.extract(&json!({})).is_err());
+    assert!(extractor.extract(&json!({"client_id": "app_key"})).is_ok());
+    assert!(
+        extractor
+            .extract(&json!({"oauth_app": "dropbox-platform"}))
+            .is_ok()
+    );
+
+    let meta = crate::registry::find_connection_type("dropbox_oauth").expect("registered");
+    let oauth = meta.oauth_config.expect("an OAuth descriptor");
+    assert_eq!(oauth.auth_url, "https://www.dropbox.com/oauth2/authorize");
+    assert_eq!(oauth.token_url, "https://api.dropboxapi.com/oauth2/token");
+    assert_eq!(oauth.base_url, "https://api.dropboxapi.com");
+    assert_eq!(oauth.authorize_params, "token_access_type=offline");
+    assert!(matches!(
+        oauth.token_endpoint_auth,
+        runtara_dsl::agent_meta::TokenEndpointAuth::HttpBasic
+    ));
+    assert!(!oauth.refresh_token_rotates);
+    assert!(!oauth.pkce_required);
+    assert_eq!(oauth.reauth_on_error_codes, ["invalid_grant"]);
+    assert_eq!(oauth.revocation_endpoint, "");
+
+    assert_eq!(meta.named_endpoints.len(), 1);
+    assert_eq!(meta.named_endpoints[0].name, "content");
+    assert_eq!(
+        meta.named_endpoints[0].url,
+        "https://content.dropboxapi.com"
+    );
+
+    // Keep all three copies of Dropbox's default scopes in lockstep.
+    let parsed: connection_types::DropboxOAuthParams =
+        serde_json::from_value(json!({"client_id": "k", "client_secret": "s"})).unwrap();
+    let scopes_field = meta.fields.iter().find(|f| f.name == "scopes").unwrap();
+    assert_eq!(oauth.default_scopes, parsed.scopes);
+    assert_eq!(scopes_field.default_value, Some(oauth.default_scopes));
+
+    for name in ["client_id", "client_secret"] {
+        let field = meta.fields.iter().find(|f| f.name == name).unwrap();
+        assert!(field.trims, "{name} should trim pasted whitespace");
+    }
+}
+
 // ============================================================================
 // Host-resolved integration ids
 // ============================================================================

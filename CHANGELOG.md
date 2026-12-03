@@ -13,6 +13,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Dropbox agent, generated from an OpenAPI document of its API v2.** Twenty-one
+  capabilities: list folders (`list-folder`, `list-folder-continue`, and
+  `list-all-files` paging up to a configurable cap), read metadata
+  (`get-metadata`), create folders (`create-folder`), delete, move and copy
+  files or folders (`delete-item`, `move-item`, `copy-item`), search files
+  (`search-files`, `search-files-continue`), list file revisions
+  (`list-revisions`), get 4-hour temporary download links
+  (`get-temporary-link`), save a public URL into Dropbox (`save-url`,
+  `check-save-url-status`), create, list and revoke shared links
+  (`create-shared-link`, `list-shared-links`, `revoke-shared-link`), inspect
+  the connected account and quota (`get-current-account`, `get-space-usage`),
+  and upload or download files (`upload-file` and `download-file` on
+  `content.dropboxapi.com`, with base64 or UTF-8 text and strict-ASCII
+  `Dropbox-API-Arg` encoding). The new `dropbox_oauth` connection type
+  authorizes a Dropbox scoped app (App key and App secret trimmed as saved,
+  HTTP Basic token exchange, `token_access_type=offline` for permanent
+  non-rotating refresh tokens) and declares the `content` named endpoint so
+  seal attaches Bearer tokens to both `api.dropboxapi.com` and
+  `content.dropboxapi.com`. Limited by default to 5 requests/s with a burst of
+  10. HTTP 409 responses map to `DROPBOX_NOT_FOUND`, `DROPBOX_CONFLICT`,
+  `DROPBOX_INSUFFICIENT_SPACE`, `DROPBOX_INVALID_PATH`, or transient
+  `DROPBOX_RATE_LIMITED` (for `too_many_write_operations`); 429s honor
+  `Retry-After` or Dropbox's JSON `retry_after`; reads retry on network errors
+  and 5xx while ambiguous writes fail with `DROPBOX_OUTCOME_UNKNOWN`. Not
+  covered: Dropbox Business / Team endpoints, chunked upload sessions, and
+  longpoll notifications.
+
 - **FreshBooks agent, generated from an OpenAPI document of the FreshBooks
   accounting API.** Forty-two capabilities: list, read, create, update and
   delete clients, invoices, payments, items, taxes, expenses, estimates and
@@ -42,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   authorization per login and app, so a connection per business takes an
   app per business. It is limited by default to 4 requests/s with a burst
   of 8, which keeps one connection under FreshBooks' 250 writes a minute.
+
 - **Braintree agent, generated from Braintree's GraphQL schema.** Sixteen
   capabilities: charge or authorize a payment method (a vaulted one's ID or a
   client nonce), capture an authorization (in part too), refund a
