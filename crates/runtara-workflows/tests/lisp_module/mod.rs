@@ -45,11 +45,23 @@ fn runtime_module(components: &Path) -> Vec<u8> {
 struct Counting {
     agents: Arc<ComponentDispatcherService>,
     calls: AtomicUsize,
+    /// Calls made and not yet answered, and the most there were at once.
+    in_flight: AtomicUsize,
+    most_in_flight: AtomicUsize,
     /// How many calls from now fail, and whether another attempt may fix
     /// the failure.
     failing: Mutex<(usize, bool)>,
     /// What stands in for the agents an AI agent needs.
     scripted: Scripted,
+}
+
+/// A call no longer in flight once it is answered, however it ends.
+struct Answered<'a>(&'a AtomicUsize);
+
+impl Drop for Answered<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// What a test's model says in one turn.
@@ -301,6 +313,9 @@ impl AgentCalls for Counting {
 
     async fn call(&self, call: AgentCall<'_>) -> Result<AgentEnded, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_in_flight.fetch_max(now, Ordering::SeqCst);
+        let _answered = Answered(&self.in_flight);
         {
             let mut failing = self.failing.lock().unwrap();
             if failing.0 > 0 {
@@ -499,6 +514,8 @@ impl Harness {
             agents: Arc::new(Counting {
                 agents: dispatcher,
                 calls: AtomicUsize::new(0),
+                in_flight: AtomicUsize::new(0),
+                most_in_flight: AtomicUsize::new(0),
                 failing: Mutex::new((0, true)),
                 scripted: Scripted::default(),
             }),
@@ -792,14 +809,14 @@ fn the_calls_of_parallel_bodies_overlap() {
     [@a @b @c]))"#,
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    let started = Instant::now();
     let output = completed(harness.launch(&module, host, input(json!({}))));
-    let elapsed = started.elapsed();
     assert_eq!(output.as_array().map(Vec::len), Some(3), "{output}");
     assert_eq!(harness.agents.calls.load(Ordering::SeqCst), 3);
-    assert!(
-        elapsed < Duration::from_millis(1_000),
-        "three 400 ms calls took {elapsed:?}: they did not overlap"
+    // Counted, not timed: a loaded runner stretches the calls' wall clock.
+    assert_eq!(
+        harness.agents.most_in_flight.load(Ordering::SeqCst),
+        3,
+        "the three calls were not in flight together"
     );
 }
 
