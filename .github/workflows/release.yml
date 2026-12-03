@@ -20,6 +20,12 @@ on:
           image), without the smoke test.
         type: boolean
         default: false
+      smoke_only:
+        description: >-
+          Check a release before tagging it: build linux x86_64 and run the
+          smoke test on it, and publish nothing.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,6 +50,8 @@ jobs:
   # frontend's other input, openapi.json, comes from the linux x86_64 bundle job.
   frontend-inputs:
     name: Frontend Inputs
+    # Only the release uses it.
+    if: ${{ !inputs.smoke_only }}
     uses: ./.github/workflows/frontend-inputs.yml
 
   # The agent/workflow components target wasm32-wasip2, so one build serves all
@@ -107,7 +115,7 @@ jobs:
       # x86_64. On a tag push there are no inputs, so a release takes both.
       # No macOS bundle: run on macOS from the Docker image.
       matrix:
-        include: ${{ fromJSON(inputs.dev_snapshot && '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"}]' || '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"}]') }}
+        include: ${{ fromJSON((inputs.dev_snapshot || inputs.smoke_only) && '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"}]' || '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"}]') }}
 
     steps:
       - name: Checkout code
@@ -320,6 +328,11 @@ jobs:
           # static-registry path and the smoke test never exercises the
           # bundled .wasm + .meta.json pairs.
           export RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_BUNDLE_DIR}/agents"
+          # The server refuses to start without the key connections are
+          # sealed under. A throwaway one per run, as the e2e scripts do;
+          # exported here so `object-model set` and the server share it.
+          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
 
           # The tenant's object model database, entered as an operator
           # enters one: once, on standard input, stored sealed.
@@ -442,8 +455,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [smoke, frontend-inputs]
     # Runs when smoke passed or was skipped (the dev snapshot); not when any
-    # job before it failed.
-    if: ${{ !cancelled() && !failure() }}
+    # job before it failed, and not in a smoke-only check.
+    if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
 
     steps:
       - name: Checkout code
@@ -606,7 +619,7 @@ jobs:
     name: Build Docker Image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs: smoke
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
     strategy:
       fail-fast: false
       # As the bundles: the dev snapshot's image is linux/amd64 only.
@@ -680,7 +693,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: docker
     # A skipped smoke two jobs up would otherwise skip this too.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
 
     steps:
       - name: Download digests
