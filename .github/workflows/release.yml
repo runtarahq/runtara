@@ -185,7 +185,10 @@ jobs:
 
   smoke:
     name: Smoke Bundle
-    runs-on: ubuntu-latest
+    # Pinned: the console's Playwright supports the browsers of a given Ubuntu
+    # release only, and ubuntu-latest moved to 26.04, which the console's
+    # Playwright refuses ("does not support chromium on ubuntu26.04-x64").
+    runs-on: ubuntu-24.04
     needs: bundle
     # On a tag push there are no inputs, so a release is always smoked.
     if: ${{ !inputs.dev_snapshot }}
