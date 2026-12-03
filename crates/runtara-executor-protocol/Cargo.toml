@@ -1,0 +1,15 @@
+[package]
+name = "runtara-executor-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The placement protocol between a runtara server and its executors: its messages and names, and nothing else, for anyone writing an executor"
+publish = false
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

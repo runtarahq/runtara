@@ -5937,6 +5937,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "rcgen",
+ "runtara-executor-protocol",
  "runtara-workflow-api",
  "rustls",
  "serde",
@@ -5950,6 +5951,14 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "runtara-executor-protocol"
+version = "14.0.2"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

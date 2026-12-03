@@ -646,7 +646,7 @@ jobs:
       - name: Run workflows in sandboxed processes on an executor
         run: |
           cargo build -p runtara-run
-          cargo test -p runtara-run -p runtara-executor -p runtara-runner-executor \
+          cargo test -p runtara-run -p runtara-executor-protocol -p runtara-executor -p runtara-runner-executor \
             --features runtara-run/component-integration-tests,runtara-executor/component-integration-tests,runtara-runner-executor/component-integration-tests
 
       - name: Run Object Model WASM against native PostgreSQL
