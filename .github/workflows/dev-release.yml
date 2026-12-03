@@ -1,23 +1,70 @@
 name: Publish Dev Snapshot
 
-# Manual button. Rebuilds runtara from the latest commit on the selected branch
-# (default: main) and (re)publishes the rolling `dev` pre-release — the same
-# pipeline that used to run automatically on every push to main. It replaces the
-# existing `dev` release and retags `dev` at the current HEAD.
+# Rolling `dev` pre-release, rebuilt from every push to main: build the
+# linux x86_64 bundle, the components and the linux/amd64 image, then
+# (re)publish the `dev` release, retag `dev` at the new HEAD and push the
+# `:dev` image. No tests and no smoke run:
+# CI tests the same push on its own. If any build fails nothing is published
+# and the previous `dev` stays. Slack hears of the release when it is published
+# (release.yml) and of a failure (below).
 #
-# There are deliberately no inputs: pick the branch in the "Run workflow"
-# dropdown (leave it on main for a main-based snapshot) and press the button.
+# It can also be run by hand from the Actions tab, on main.
 on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE*'
   workflow_dispatch:
 
 permissions:
   contents: write
   packages: write
 
+# One publish at a time, never cancelled mid-publish (that can leave a partial
+# release or a manifest naming images never pushed). Pushes that land while one
+# runs wait, and only the newest of them is built.
+concurrency:
+  group: dev-release
+  cancel-in-progress: false
+
 jobs:
   dev-release:
     name: Build & publish dev snapshot
-    # Reuse the real release pipeline (bundle → smoke → release → docker). With
-    # no tag ref, its jobs resolve version=dev and publish the dev snapshot.
+    # The real release pipeline. With no tag ref, its jobs resolve version=dev
+    # and publish the dev snapshot; dev_snapshot builds linux x86_64 only
+    # and leaves out the smoke test.
     uses: ./.github/workflows/release.yml
+    with:
+      dev_snapshot: true
     secrets: inherit
+
+  notify-failure:
+    name: Notify Slack — dev snapshot failed
+    needs: dev-release
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Notify Slack — dev snapshot failed
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          RUN_NUM: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          payload=$(jq -nc \
+            --arg repo "$REPO" \
+            --arg ref "$REF" \
+            --arg sha "${SHA:0:12}" \
+            --arg actor "$ACTOR" \
+            --arg run_num "$RUN_NUM" \
+            --arg run_url "$RUN_URL" \
+            '{text: ":x: Dev snapshot failed, not published — \($repo) on `\($ref)` at `\($sha)` by \($actor) (<\($run_url)|run #\($run_num)>)"}')
+          curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' \
+            --data "$payload" "$SLACK_WEBHOOK_URL"

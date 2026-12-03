@@ -9,11 +9,17 @@ on:
       - '**.md'
       - 'LICENSE*'
       - '.github/**'
-  # Invoked by the manual "Publish Dev Snapshot" workflow (dev-release.yml).
+  # Invoked by "Publish Dev Snapshot" (dev-release.yml) on every push to main.
   # No tag ref is present on that path, so every job below takes its is_dev
-  # branch and (re)publishes the rolling `dev` pre-release + `:dev` image —
-  # exactly what a push to main used to do before releases went tag-only.
+  # branch and (re)publishes the rolling `dev` pre-release + `:dev` image.
   workflow_call:
+    inputs:
+      dev_snapshot:
+        description: >-
+          The dev snapshot: build and publish linux x86_64 only (bundle and
+          image), without the smoke test.
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -93,26 +99,10 @@ jobs:
     needs: [components]
     strategy:
       fail-fast: false
+      # A release builds all three; the dev snapshot only linux x86_64. On a
+      # tag push there are no inputs, so a release always takes all three.
       matrix:
-        include:
-          - {
-              target: x86_64-unknown-linux-gnu,
-              runner: ubuntu-22.04,
-              os: linux,
-              arch: x86_64,
-            }
-          - {
-              target: aarch64-unknown-linux-gnu,
-              runner: ubuntu-22.04-arm,
-              os: linux,
-              arch: aarch64,
-            }
-          - {
-              target: aarch64-apple-darwin,
-              runner: macos-14,
-              os: darwin,
-              arch: aarch64,
-            }
+        include: ${{ fromJSON(inputs.dev_snapshot && '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"}]' || '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"},{"target":"aarch64-apple-darwin","runner":"macos-14","os":"darwin","arch":"aarch64"}]') }}
 
     steps:
       - name: Checkout code
@@ -179,6 +169,8 @@ jobs:
     name: Smoke Bundle
     runs-on: ubuntu-latest
     needs: bundle
+    # On a tag push there are no inputs, so a release is always smoked.
+    if: ${{ !inputs.dev_snapshot }}
     timeout-minutes: 20
     env:
       # The console release whose image and smoke suite run against the
@@ -428,6 +420,9 @@ jobs:
     name: Create Release
     runs-on: ubuntu-latest
     needs: [smoke, frontend-inputs]
+    # Runs when smoke passed or was skipped (the dev snapshot); not when any
+    # job before it failed.
+    if: ${{ !cancelled() && !failure() }}
 
     steps:
       - name: Checkout code
@@ -575,12 +570,12 @@ jobs:
     name: Build Docker Image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     needs: smoke
+    if: ${{ !cancelled() && !failure() }}
     strategy:
       fail-fast: false
+      # As the bundles: the dev snapshot's image is linux/amd64 only.
       matrix:
-        include:
-          - { arch: x86_64, platform: linux/amd64, runner: ubuntu-22.04 }
-          - { arch: aarch64, platform: linux/arm64, runner: ubuntu-22.04-arm }
+        include: ${{ fromJSON(inputs.dev_snapshot && '[{"arch":"x86_64","platform":"linux/amd64","runner":"ubuntu-22.04"}]' || '[{"arch":"x86_64","platform":"linux/amd64","runner":"ubuntu-22.04"},{"arch":"aarch64","platform":"linux/arm64","runner":"ubuntu-22.04-arm"}]') }}
 
     steps:
       - name: Checkout code
@@ -648,6 +643,8 @@ jobs:
     name: Merge Docker Manifest
     runs-on: ubuntu-latest
     needs: docker
+    # A skipped smoke two jobs up would otherwise skip this too.
+    if: ${{ !cancelled() && !failure() }}
 
     steps:
       - name: Download digests
