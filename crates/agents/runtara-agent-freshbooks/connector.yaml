@@ -1,0 +1,129 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: freshbooks
+  name: FreshBooks
+  description: >-
+    FreshBooks accounting — clients, invoices, payments, items, taxes,
+    expenses, estimates and credit notes.
+  integration_id: freshbooks_oauth
+  error_prefix: FRESHBOOKS
+  rate_limited: true
+# FreshBooks publishes no OpenAPI document; `openapi.yaml` is ours, written
+# from its API reference and the API's own answers (see its header).
+spec:
+  path: openapi.yaml
+  sha256: dd72aed942ad39dfd09c56d3ae8cefee9c4908e64757a2c75d4c222d0bab23f8
+# Every accounting path starts with the business's account, which the
+# freshbooks_oauth connection's base URL ends in.
+connection_path_prefix: /accounting/account/{accountId}
+# A request body is wrapped in the resource's name: {"invoice": {…}}.
+body_envelopes:
+  - client
+  - invoice
+  - payment
+  - item
+  - tax
+  - expense
+  - estimate
+  - credit_note
+# Field name -> the label the step editor shows, where FreshBooks' names
+# read badly.
+labels:
+  accountid: Account ID
+  accounting_systemid: Account ID
+  bus_phone: Business Phone
+  categoryid: Category ID
+  clientid: Client ID
+  creditid: Credit Note ID
+  customerid: Client ID
+  estimateid: Estimate ID
+  expenseid: Expense ID
+  fname: First Name
+  invoiceid: Invoice ID
+  itemid: Item ID
+  lineid: Line ID
+  lname: Last Name
+  logid: Payment ID
+  mob_phone: Mobile Phone
+  ownerid: Owner ID
+  p_city: Billing City
+  p_code: Billing Postal Code
+  p_country: Billing Country
+  p_province: Billing Province
+  p_street: Billing Street
+  p_street2: Billing Street 2
+  parentid: Parent Category ID
+  po_number: PO Number
+  projectid: Project ID
+  qty: Quantity
+  s_city: Shipping City
+  s_code: Shipping Postal Code
+  s_country: Shipping Country
+  s_province: Shipping Province
+  s_street: Shipping Street
+  s_street2: Shipping Street 2
+  staffid: Staff ID
+  taxid: Tax ID
+  userid: Client ID
+  v3_status: Invoice Status
+  vis_state: Visibility
+# Deleting a record is an update of its `vis_state`, a second update of the
+# same path, which the spec cannot hold; see src/custom.rs.
+custom_capabilities:
+  - function: delete_client
+    input: DeleteClientInput
+    outputs: []
+  - function: delete_invoice
+    input: DeleteInvoiceInput
+    outputs: []
+  - function: delete_payment
+    input: DeletePaymentInput
+    outputs: []
+  - function: delete_item
+    input: DeleteItemInput
+    outputs: []
+  - function: delete_expense
+    input: DeleteExpenseInput
+    outputs: []
+  - function: delete_estimate
+    input: DeleteEstimateInput
+    outputs: []
+  - function: delete_credit_note
+    input: DeleteCreditNoteInput
+    outputs: []
+operations:
+  - listClients
+  - getClient
+  - createClient
+  - updateClient
+  - listInvoices
+  - getInvoice
+  - createInvoice
+  - updateInvoice
+  - listPayments
+  - getPayment
+  - createPayment
+  - updatePayment
+  - listItems
+  - getItem
+  - createItem
+  - updateItem
+  - listTaxes
+  - getTax
+  - createTax
+  - updateTax
+  - deleteTax
+  - listExpenses
+  - getExpense
+  - createExpense
+  - updateExpense
+  - listExpenseCategories
+  - getExpenseCategory
+  - listEstimates
+  - getEstimate
+  - createEstimate
+  - updateEstimate
+  - listCreditNotes
+  - getCreditNote
+  - createCreditNote
+  - updateCreditNote

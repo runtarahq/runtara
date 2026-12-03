@@ -1807,6 +1807,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "hubspot_private_app",
     "quickbooks_online",
     "xero_oauth",
+    "freshbooks_oauth",
     "zoho_crm_oauth",
     "ebay_oauth",
     "http_oauth2_authorization_code",
@@ -3290,6 +3291,42 @@ mod tests {
             super::policies("quickbooks_online", &other, &Allowances::default()).unwrap(),
             policies
         );
+    }
+
+    #[test]
+    fn freshbooks_tokens_reach_the_apis_host_and_its_revocation() {
+        // Before the account is known, and after: the account is the
+        // proxy's to hold a request to, and the token also asks the identity
+        // API on the same host which accounts the login has.
+        let unbound = json!({"client_id": "cid", "client_secret": "s"});
+        let bound = json!({"client_id": "cid", "client_secret": "s", "account_id": "zDmNq"});
+        let policies =
+            super::policies("freshbooks_oauth", &unbound, &Allowances::default()).unwrap();
+        assert_eq!(
+            super::policies("freshbooks_oauth", &bound, &Allowances::default()).unwrap(),
+            policies
+        );
+        assert_eq!(
+            canonical(&policies["access_token"])["rules"],
+            json!([
+                {
+                    "destination": {"scheme": "https", "host": "api.freshbooks.com"},
+                    "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                },
+                {
+                    "destination": {
+                        "scheme": "https", "host": "api.freshbooks.com",
+                        "path": "/auth/oauth/revoke",
+                    },
+                    "inject": {"json_field": {"pointer": "/token"}},
+                },
+            ])
+        );
+        // FreshBooks has the client say who it is when a token is revoked.
+        assert!(client_secret_revokes(
+            "freshbooks_oauth",
+            &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
+        ));
     }
 
     #[test]

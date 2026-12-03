@@ -1,0 +1,64 @@
+{
+  "response": {
+    "result": {
+      "estimates": [
+        {
+          "accepted": false,
+          "accounting_systemid": "zDmNq",
+          "address": "",
+          "amount": {
+            "amount": "50.00",
+            "code": "USD"
+          },
+          "city": "Springfield",
+          "code": "",
+          "country": "",
+          "create_date": "2026-12-01",
+          "created_at": "2026-12-01 03:40:53",
+          "currency_code": "USD",
+          "current_organization": "Probe Org Ltd",
+          "customerid": 205103,
+          "description": "",
+          "discount_total": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "discount_value": "0",
+          "display_status": "draft",
+          "estimate_number": "0000001",
+          "estimateid": 6943,
+          "ext_archive": 0,
+          "fname": "Probe",
+          "id": 6943,
+          "invoiced": false,
+          "language": "en",
+          "lname": "Client",
+          "modern_projectid": null,
+          "notes": "Probe estimate",
+          "organization": "Probe Org Ltd",
+          "ownerid": 1,
+          "po_number": null,
+          "province": "",
+          "reply_status": null,
+          "require_client_signature": false,
+          "rich_proposal": false,
+          "sentid": 1,
+          "status": 1,
+          "street": "",
+          "street2": "",
+          "template": "clean-grouped",
+          "terms": null,
+          "ui_status": "draft",
+          "updated": "2026-12-01 03:40:53",
+          "vat_name": "",
+          "vat_number": "",
+          "vis_state": 0
+        }
+      ],
+      "page": 1,
+      "pages": 1,
+      "per_page": 15,
+      "total": 1
+    }
+  }
+}

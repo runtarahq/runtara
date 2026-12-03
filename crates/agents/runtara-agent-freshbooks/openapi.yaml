@@ -1,0 +1,4594 @@
+# FreshBooks publishes no OpenAPI document for its API: its reference
+# (https://www.freshbooks.com/api) describes each resource in prose and its
+# Postman collection gives requests without schemas. This document is ours,
+# written from that reference and from the API's own answers on a test
+# account, for the accounting resources the FreshBooks agent covers.
+#
+# - Every path is FreshBooks' own, under `/accounting/account/{accountId}`; the
+#   connection supplies the account (`connection_path_prefix`).
+# - A request body is wrapped in the resource's name (`{"client": {…}}`) and an
+#   answer in `{"response": {"result": {…}}}`; an error answers
+#   `{"response": {"errors": [{"errno", "field", "message", "object", "value"}]}}`.
+# - A field is typed only where the API was seen to send that type; a field it
+#   sent only as `null` takes any value, so an answer never fails to decode
+#   for a type guessed wrong.
+# - Fields the API sets are `readOnly`, so they are no step inputs. A
+#   resource's create takes its own schema (`New…`), which shares the
+#   resource's fields (a YAML anchor) and requires what the API requires.
+# - The response examples are answers of a FreshBooks test account, with its
+#   account ID, address and record UUIDs replaced.
+openapi: 3.0.3
+info:
+  title: FreshBooks Accounting API
+  version: "2023-02-20"
+  description: >-
+    Clients, invoices, payments, items, taxes, expenses, expense categories,
+    estimates and credit notes of one FreshBooks business account.
+servers:
+  - url: https://api.freshbooks.com
+tags:
+  - name: Clients
+  - name: Invoices
+  - name: Payments
+  - name: Items
+  - name: Taxes
+  - name: Expenses
+  - name: Estimates
+  - name: Credit Notes
+paths:
+  /accounting/account/{accountId}/users/clients:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listClients
+      tags: [Clients]
+      summary: List Clients
+      description: >-
+        Lists the account's clients, active and archived (not deleted ones,
+        unless `search` asks for `vis_state` 1), a page at a time.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"email":
+            "ann@example.com"}`, `{"organization_like": "Acme"}`, `{"userids":
+            [205103, 205107]}` or `{"vis_state": 1}` (deleted clients;
+            0 active, 2 archived). A list is sent as `search[userids][]=…`.
+            FreshBooks ignores a filter it does not know, and then lists every
+            client.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+      responses:
+        "200":
+          description: A page of clients.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "clients": [
+                        {
+                          "accounting_systemid": "zDmNq",
+                          "allow_email_include_pdf": false,
+                          "allow_late_fees": true,
+                          "allow_late_notifications": true,
+                          "bus_phone": "555-0100",
+                          "company_industry": null,
+                          "company_size": null,
+                          "currency_code": "USD",
+                          "direct_link_token": null,
+                          "email": "probe-client@example.com",
+                          "exceeds_client_limit": 0,
+                          "fax": "",
+                          "fname": "Probe",
+                          "has_retainer": null,
+                          "home_phone": null,
+                          "id": 205103,
+                          "is_test_client": false,
+                          "language": "en",
+                          "last_activity": null,
+                          "last_login": null,
+                          "level": 0,
+                          "lname": "Client",
+                          "mob_phone": "",
+                          "note": "probe note",
+                          "notified": false,
+                          "num_logins": 0,
+                          "number_format": null,
+                          "organization": "Probe Org Ltd",
+                          "p_city": "Springfield",
+                          "p_code": "",
+                          "p_country": "",
+                          "p_province": "",
+                          "p_street": "",
+                          "p_street2": "",
+                          "pref_email": true,
+                          "pref_gmail": false,
+                          "retainer_id": null,
+                          "role": "client",
+                          "s_city": "",
+                          "s_code": "",
+                          "s_country": "",
+                          "s_province": "",
+                          "s_street": "",
+                          "s_street2": "",
+                          "signup_date": "2026-12-01 08:39:18",
+                          "statement_token": null,
+                          "subdomain": null,
+                          "updated": "2026-12-01 03:40:34",
+                          "userid": 205103,
+                          "username": "probeclient",
+                          "uuid": "00000000-0000-4000-8000-000000000001",
+                          "vat_name": null,
+                          "vat_number": null,
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 15,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createClient
+      tags: [Clients]
+      summary: Create Client
+      description: Creates a client. Answers the client as FreshBooks saved it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client]
+              properties:
+                client:
+                  $ref: "#/components/schemas/Client"
+      responses:
+        "200":
+          description: The new client.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "client": {
+                        "accounting_systemid": "zDmNq",
+                        "allow_email_include_pdf": false,
+                        "allow_late_fees": true,
+                        "allow_late_notifications": true,
+                        "bus_phone": "",
+                        "company_industry": null,
+                        "company_size": null,
+                        "currency_code": "USD",
+                        "direct_link_token": null,
+                        "email": "probe-client@example.com",
+                        "exceeds_client_limit": 0,
+                        "fax": "",
+                        "fname": "Probe",
+                        "has_retainer": null,
+                        "home_phone": null,
+                        "id": 205103,
+                        "is_test_client": false,
+                        "language": "en",
+                        "last_activity": null,
+                        "last_login": null,
+                        "level": 0,
+                        "lname": "Client",
+                        "mob_phone": "",
+                        "note": null,
+                        "notified": false,
+                        "num_logins": 0,
+                        "number_format": null,
+                        "organization": "Probe Org Ltd",
+                        "p_city": "",
+                        "p_code": "",
+                        "p_country": "",
+                        "p_province": "",
+                        "p_street": "",
+                        "p_street2": "",
+                        "pref_email": true,
+                        "pref_gmail": false,
+                        "retainer_id": null,
+                        "role": "client",
+                        "s_city": "",
+                        "s_code": "",
+                        "s_country": "",
+                        "s_province": "",
+                        "s_street": "",
+                        "s_street2": "",
+                        "signup_date": "2026-12-01 08:39:18",
+                        "statement_token": null,
+                        "subdomain": null,
+                        "updated": "2026-12-01 03:39:18",
+                        "userid": 205103,
+                        "username": "probeclient",
+                        "uuid": "00000000-0000-4000-8000-000000000001",
+                        "vat_name": null,
+                        "vat_number": null,
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/users/clients/{clientId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: clientId
+        in: path
+        required: true
+        description: The client's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getClient
+      tags: [Clients]
+      summary: Get Client
+      description: Gets a client by ID; a deleted client too, with `vis_state` 1.
+      responses:
+        "200":
+          description: The client.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "client": {
+                        "accounting_systemid": "zDmNq",
+                        "allow_email_include_pdf": false,
+                        "allow_late_fees": true,
+                        "allow_late_notifications": true,
+                        "bus_phone": "555-0100",
+                        "company_industry": null,
+                        "company_size": null,
+                        "currency_code": "USD",
+                        "direct_link_token": null,
+                        "email": "probe-client@example.com",
+                        "exceeds_client_limit": 0,
+                        "fax": "",
+                        "fname": "Probe",
+                        "has_retainer": null,
+                        "home_phone": null,
+                        "id": 205103,
+                        "is_test_client": false,
+                        "language": "en",
+                        "last_activity": null,
+                        "last_login": null,
+                        "level": 0,
+                        "lname": "Client",
+                        "mob_phone": "",
+                        "note": "probe note",
+                        "notified": false,
+                        "num_logins": 0,
+                        "number_format": null,
+                        "organization": "Probe Org Ltd",
+                        "p_city": "Springfield",
+                        "p_code": "",
+                        "p_country": "",
+                        "p_province": "",
+                        "p_street": "",
+                        "p_street2": "",
+                        "pref_email": true,
+                        "pref_gmail": false,
+                        "retainer_id": null,
+                        "role": "client",
+                        "s_city": "",
+                        "s_code": "",
+                        "s_country": "",
+                        "s_province": "",
+                        "s_street": "",
+                        "s_street2": "",
+                        "signup_date": "2026-12-01 08:39:18",
+                        "statement_token": null,
+                        "subdomain": null,
+                        "updated": "2026-12-01 03:40:34",
+                        "userid": 205103,
+                        "username": "probeclient",
+                        "uuid": "00000000-0000-4000-8000-000000000001",
+                        "vat_name": null,
+                        "vat_number": null,
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateClient
+      tags: [Clients]
+      summary: Update Client
+      description: >-
+        Updates the fields given of a client and answers the client. Fields
+        left empty keep their value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client]
+              properties:
+                client:
+                  $ref: "#/components/schemas/Client"
+      responses:
+        "200":
+          description: The updated client.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClientResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "client": {
+                        "accounting_systemid": "zDmNq",
+                        "allow_email_include_pdf": false,
+                        "allow_late_fees": true,
+                        "allow_late_notifications": true,
+                        "bus_phone": "555-0100",
+                        "company_industry": null,
+                        "company_size": null,
+                        "currency_code": "USD",
+                        "direct_link_token": null,
+                        "email": "probe-client@example.com",
+                        "exceeds_client_limit": 0,
+                        "fax": "",
+                        "fname": "Probe",
+                        "has_retainer": null,
+                        "home_phone": null,
+                        "id": 205103,
+                        "is_test_client": false,
+                        "language": "en",
+                        "last_activity": null,
+                        "last_login": null,
+                        "level": 0,
+                        "lname": "Client",
+                        "mob_phone": "",
+                        "note": "probe note",
+                        "notified": false,
+                        "num_logins": 0,
+                        "number_format": null,
+                        "organization": "Probe Org Ltd",
+                        "p_city": "Springfield",
+                        "p_code": "",
+                        "p_country": "",
+                        "p_province": "",
+                        "p_street": "",
+                        "p_street2": "",
+                        "pref_email": true,
+                        "pref_gmail": false,
+                        "retainer_id": null,
+                        "role": "client",
+                        "s_city": "",
+                        "s_code": "",
+                        "s_country": "",
+                        "s_province": "",
+                        "s_street": "",
+                        "s_street2": "",
+                        "signup_date": "2026-12-01 08:39:18",
+                        "statement_token": null,
+                        "subdomain": null,
+                        "updated": "2026-12-01 03:39:58",
+                        "userid": 205103,
+                        "username": "probeclient",
+                        "uuid": "00000000-0000-4000-8000-000000000001",
+                        "vat_name": null,
+                        "vat_number": null,
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/invoices/invoices:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listInvoices
+      tags: [Invoices]
+      summary: List Invoices
+      description: >-
+        Lists the account's invoices, active and archived, a page at a time.
+        Their lines are listed only with `include` `lines`.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"customerid":
+            205103}`, `{"invoiceids": [269111, 269112]}`, `{"invoice_number":
+            "0000001"}`, `{"date_min": "2026-01-01", "date_max":
+            "2026-01-31"}` (the invoice date), `{"updated_min": "2026-01-01
+            00:00:00"}` or `{"vis_state": 1}` (deleted invoices). A list is
+            sent as `search[invoiceids][]=…`. FreshBooks ignores a filter it
+            does not know, and then lists every invoice.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+        - $ref: "#/components/parameters/include"
+      responses:
+        "200":
+          description: A page of invoices.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "invoices": [
+                        {
+                          "accountid": "zDmNq",
+                          "accounting_systemid": "zDmNq",
+                          "address": "",
+                          "amount": {
+                            "amount": "56.38",
+                            "code": "USD"
+                          },
+                          "attach_pdf_to_email": false,
+                          "auto_bill": false,
+                          "autobill_status": null,
+                          "basecampid": 0,
+                          "city": "Springfield",
+                          "code": "",
+                          "country": "",
+                          "create_date": "2026-12-01",
+                          "created_at": "2026-12-01 03:40:07",
+                          "currency_code": "USD",
+                          "current_organization": "Probe Org Ltd",
+                          "customerid": 205103,
+                          "date_paid": null,
+                          "deposit_amount": null,
+                          "deposit_percentage": null,
+                          "deposit_status": "none",
+                          "description": "Two widgets",
+                          "discount": {
+                            "amount": {
+                              "amount": "0.00",
+                              "code": "USD"
+                            },
+                            "rate": "0",
+                            "type": "percent"
+                          },
+                          "discount_description": null,
+                          "discount_total": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "discount_value": "0",
+                          "display_status": "sent",
+                          "dispute_status": null,
+                          "dispute_total": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "due_date": "2026-12-01",
+                          "due_offset_days": 0,
+                          "estimateid": 0,
+                          "ext_archive": 0,
+                          "fname": "Probe",
+                          "fulfillment_date": "2026-12-01",
+                          "generation_date": null,
+                          "gmail": false,
+                          "id": 269111,
+                          "invoice_number": "0000001",
+                          "invoiceid": 269111,
+                          "language": "en",
+                          "last_order_status": null,
+                          "lname": "Client",
+                          "lock_status": "unlocked",
+                          "net_paid_amount": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "notes": "Probe invoice",
+                          "organization": "Probe Org Ltd",
+                          "outstanding": {
+                            "amount": "56.38",
+                            "code": "USD"
+                          },
+                          "ownerid": 1,
+                          "paid": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "parent": 0,
+                          "payment_details": "",
+                          "payment_status": "unpaid",
+                          "po_number": "PO-PROBE-1",
+                          "province": "",
+                          "refund_total": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "return_uri": null,
+                          "sender_address": {
+                            "city": "",
+                            "code": "",
+                            "country": "Canada",
+                            "province": "",
+                            "street": "",
+                            "street2": ""
+                          },
+                          "sentid": 1,
+                          "series": "",
+                          "show_attachments": true,
+                          "status": 2,
+                          "street": "",
+                          "street2": "",
+                          "surcharge_total": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "template": "clean-grouped",
+                          "terms": null,
+                          "updated": "2026-12-01 03:40:25",
+                          "uuid": "00000000-0000-4000-8000-000000000002",
+                          "v3_status": "sent",
+                          "vat_name": "",
+                          "vat_number": "",
+                          "version": "2026-12-01 03:40:25.233013",
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 5,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createInvoice
+      tags: [Invoices]
+      summary: Create Invoice
+      description: >-
+        Creates a draft invoice for a client, with its lines. FreshBooks
+        computes the amounts and taxes. Answers the invoice without its lines;
+        get it with `include` `lines` for them. `action_email` also emails it,
+        `action_mark_as_sent` marks it sent without email.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoice]
+              properties:
+                invoice:
+                  $ref: "#/components/schemas/NewInvoice"
+      responses:
+        "200":
+          description: The new invoice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "invoice": {
+                        "accountid": "zDmNq",
+                        "accounting_systemid": "zDmNq",
+                        "address": "",
+                        "amount": {
+                          "amount": "56.38",
+                          "code": "USD"
+                        },
+                        "attach_pdf_to_email": false,
+                        "auto_bill": false,
+                        "autobill_status": null,
+                        "basecampid": 0,
+                        "city": "Springfield",
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "created_at": "2026-12-01 03:40:07",
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "customerid": 205103,
+                        "date_paid": null,
+                        "deposit_amount": null,
+                        "deposit_percentage": null,
+                        "deposit_status": "none",
+                        "description": "Two widgets",
+                        "discount": {
+                          "amount": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "rate": "0",
+                          "type": "percent"
+                        },
+                        "discount_description": null,
+                        "discount_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "discount_value": "0",
+                        "display_status": "draft",
+                        "dispute_status": null,
+                        "dispute_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "due_date": "2026-12-01",
+                        "due_offset_days": 0,
+                        "estimateid": 0,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "fulfillment_date": null,
+                        "generation_date": null,
+                        "gmail": false,
+                        "id": 269111,
+                        "invoice_number": "0000001",
+                        "invoiceid": 269111,
+                        "language": "en",
+                        "last_order_status": null,
+                        "lname": "Client",
+                        "lock_status": "unlocked",
+                        "net_paid_amount": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "notes": "Probe invoice",
+                        "organization": "Probe Org Ltd",
+                        "outstanding": {
+                          "amount": "56.38",
+                          "code": "USD"
+                        },
+                        "ownerid": 1,
+                        "paid": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "parent": 0,
+                        "payment_details": "",
+                        "payment_status": "unpaid",
+                        "po_number": "PO-PROBE-1",
+                        "province": "",
+                        "refund_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "return_uri": null,
+                        "sender_address": {
+                          "city": "",
+                          "code": "",
+                          "country": "Canada",
+                          "province": "",
+                          "street": "",
+                          "street2": ""
+                        },
+                        "sentid": 1,
+                        "series": "",
+                        "show_attachments": true,
+                        "status": 1,
+                        "street": "",
+                        "street2": "",
+                        "surcharge_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "updated": "2026-12-01 03:40:07",
+                        "uuid": "00000000-0000-4000-8000-000000000002",
+                        "v3_status": "draft",
+                        "vat_name": "",
+                        "vat_number": "",
+                        "version": "2026-12-01 03:40:07.996699",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/invoices/invoices/{invoiceId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: invoiceId
+        in: path
+        required: true
+        description: The invoice's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getInvoice
+      tags: [Invoices]
+      summary: Get Invoice
+      description: >-
+        Gets an invoice by ID; its lines only with `include` `lines`.
+      parameters:
+        - $ref: "#/components/parameters/include"
+      responses:
+        "200":
+          description: The invoice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "invoice": {
+                        "accountid": "zDmNq",
+                        "accounting_systemid": "zDmNq",
+                        "address": "",
+                        "amount": {
+                          "amount": "56.38",
+                          "code": "USD"
+                        },
+                        "attach_pdf_to_email": false,
+                        "auto_bill": false,
+                        "autobill_status": null,
+                        "basecampid": 0,
+                        "city": "Springfield",
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "created_at": "2026-12-01 03:40:07",
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "customerid": 205103,
+                        "date_paid": null,
+                        "deposit_amount": null,
+                        "deposit_percentage": null,
+                        "deposit_status": "none",
+                        "description": "Two widgets",
+                        "discount": {
+                          "amount": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "rate": "0",
+                          "type": "percent"
+                        },
+                        "discount_description": null,
+                        "discount_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "discount_value": "0",
+                        "display_status": "draft",
+                        "dispute_status": null,
+                        "dispute_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "due_date": "2026-12-01",
+                        "due_offset_days": 0,
+                        "estimateid": 0,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "fulfillment_date": null,
+                        "generation_date": null,
+                        "gmail": false,
+                        "id": 269111,
+                        "invoice_number": "0000001",
+                        "invoiceid": 269111,
+                        "language": "en",
+                        "last_order_status": null,
+                        "lines": [
+                          {
+                            "amount": {
+                              "amount": "25.00",
+                              "code": "USD"
+                            },
+                            "basecampid": 0,
+                            "compounded_tax": false,
+                            "date": null,
+                            "description": "Two widgets",
+                            "discount": {
+                              "amount": {
+                                "amount": "0.00",
+                                "code": "USD"
+                              },
+                              "rate": "0",
+                              "type": "percent"
+                            },
+                            "domain": null,
+                            "expenseid": 0,
+                            "invoiceid": 269111,
+                            "lineid": 1,
+                            "modern_project_id": null,
+                            "modern_time_entries": [],
+                            "name": "Probe widget",
+                            "product_code": null,
+                            "qty": "2",
+                            "retainer_id": null,
+                            "retainer_period_id": null,
+                            "taskno": 1,
+                            "taxAmount1": "5.5",
+                            "taxAmount2": "0",
+                            "taxName1": "Probe GST 2",
+                            "taxName2": null,
+                            "taxNumber1": null,
+                            "taxNumber2": null,
+                            "tax_rule_code": null,
+                            "type": 0,
+                            "unit_code": null,
+                            "unit_cost": {
+                              "amount": "12.50",
+                              "code": "USD"
+                            },
+                            "updated": "2026-12-01 03:40:07"
+                          },
+                          {
+                            "amount": {
+                              "amount": "30.00",
+                              "code": "USD"
+                            },
+                            "basecampid": 0,
+                            "compounded_tax": false,
+                            "date": null,
+                            "description": "",
+                            "discount": {
+                              "amount": {
+                                "amount": "0.00",
+                                "code": "USD"
+                              },
+                              "rate": "0",
+                              "type": "percent"
+                            },
+                            "domain": null,
+                            "expenseid": 0,
+                            "invoiceid": 269111,
+                            "lineid": 2,
+                            "modern_project_id": null,
+                            "modern_time_entries": [],
+                            "name": "Probe service",
+                            "product_code": null,
+                            "qty": "1",
+                            "retainer_id": null,
+                            "retainer_period_id": null,
+                            "taskno": 2,
+                            "taxAmount1": "0",
+                            "taxAmount2": "0",
+                            "taxName1": null,
+                            "taxName2": null,
+                            "taxNumber1": null,
+                            "taxNumber2": null,
+                            "tax_rule_code": null,
+                            "type": 0,
+                            "unit_code": null,
+                            "unit_cost": {
+                              "amount": "30.00",
+                              "code": "USD"
+                            },
+                            "updated": "2026-12-01 03:40:07"
+                          }
+                        ],
+                        "lname": "Client",
+                        "lock_status": "unlocked",
+                        "net_paid_amount": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "notes": "Probe invoice",
+                        "organization": "Probe Org Ltd",
+                        "outstanding": {
+                          "amount": "56.38",
+                          "code": "USD"
+                        },
+                        "ownerid": 1,
+                        "paid": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "parent": 0,
+                        "payment_details": "",
+                        "payment_status": "unpaid",
+                        "po_number": "PO-PROBE-1",
+                        "province": "",
+                        "refund_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "return_uri": null,
+                        "sender_address": {
+                          "city": "",
+                          "code": "",
+                          "country": "Canada",
+                          "province": "",
+                          "street": "",
+                          "street2": ""
+                        },
+                        "sentid": 1,
+                        "series": "",
+                        "show_attachments": true,
+                        "status": 1,
+                        "street": "",
+                        "street2": "",
+                        "surcharge_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "updated": "2026-12-01 03:40:07",
+                        "uuid": "00000000-0000-4000-8000-000000000002",
+                        "v3_status": "draft",
+                        "vat_name": "",
+                        "vat_number": "",
+                        "version": "2026-12-01 03:40:07.996699",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateInvoice
+      tags: [Invoices]
+      summary: Update Invoice
+      description: >-
+        Updates the fields given of an invoice and answers the invoice. Given
+        `lines` replace all of the invoice's lines; leave it empty to keep
+        them. `action_mark_as_sent` marks a draft sent; `action_email` emails
+        it to the client's contacts, or to `email_recipients`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invoice]
+              properties:
+                invoice:
+                  $ref: "#/components/schemas/Invoice"
+      responses:
+        "200":
+          description: The updated invoice.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvoiceResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "invoice": {
+                        "accountid": "zDmNq",
+                        "accounting_systemid": "zDmNq",
+                        "address": "",
+                        "amount": {
+                          "amount": "56.38",
+                          "code": "USD"
+                        },
+                        "attach_pdf_to_email": false,
+                        "auto_bill": false,
+                        "autobill_status": null,
+                        "basecampid": 0,
+                        "city": "Springfield",
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "created_at": "2026-12-01 03:40:07",
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "customerid": 205103,
+                        "date_paid": null,
+                        "deposit_amount": null,
+                        "deposit_percentage": null,
+                        "deposit_status": "none",
+                        "description": "Two widgets",
+                        "discount": {
+                          "amount": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "rate": "0",
+                          "type": "percent"
+                        },
+                        "discount_description": null,
+                        "discount_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "discount_value": "0",
+                        "display_status": "sent",
+                        "dispute_status": null,
+                        "dispute_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "due_date": "2026-12-01",
+                        "due_offset_days": 0,
+                        "estimateid": 0,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "fulfillment_date": "2026-12-01",
+                        "generation_date": null,
+                        "gmail": false,
+                        "id": 269111,
+                        "invoice_number": "0000001",
+                        "invoiceid": 269111,
+                        "language": "en",
+                        "last_order_status": null,
+                        "lname": "Client",
+                        "lock_status": "unlocked",
+                        "net_paid_amount": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "notes": "Probe invoice",
+                        "organization": "Probe Org Ltd",
+                        "outstanding": {
+                          "amount": "56.38",
+                          "code": "USD"
+                        },
+                        "ownerid": 1,
+                        "paid": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "parent": 0,
+                        "payment_details": "",
+                        "payment_status": "unpaid",
+                        "po_number": "PO-PROBE-1",
+                        "province": "",
+                        "refund_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "return_uri": null,
+                        "sender_address": {
+                          "city": "",
+                          "code": "",
+                          "country": "Canada",
+                          "province": "",
+                          "street": "",
+                          "street2": ""
+                        },
+                        "sentid": 1,
+                        "series": "",
+                        "show_attachments": true,
+                        "status": 2,
+                        "street": "",
+                        "street2": "",
+                        "surcharge_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "updated": "2026-12-01 03:40:25",
+                        "uuid": "00000000-0000-4000-8000-000000000002",
+                        "v3_status": "sent",
+                        "vat_name": "",
+                        "vat_number": "",
+                        "version": "2026-12-01 03:40:25.233013",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/payments/payments:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listPayments
+      tags: [Payments]
+      summary: List Payments
+      description: Lists the account's payments on invoices, a page at a time.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"invoiceid":
+            269111}`, `{"clientid": 205103}`, `{"date_min": "2026-01-01",
+            "date_max": "2026-01-31"}` or `{"vis_state": 1}` (deleted
+            payments). A list is sent as `search[key][]=…`. FreshBooks ignores
+            a filter it does not know, and then lists every payment.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+      responses:
+        "200":
+          description: A page of payments.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "page": 1,
+                      "pages": 1,
+                      "payments": [
+                        {
+                          "accounting_systemid": "zDmNq",
+                          "amount": {
+                            "amount": "20.00",
+                            "code": "USD"
+                          },
+                          "bulk_paymentid": null,
+                          "clientid": 205103,
+                          "creditid": null,
+                          "date": "2026-12-01",
+                          "from_credit": false,
+                          "gateway": null,
+                          "id": 126845,
+                          "invoiceid": 269111,
+                          "logid": 126845,
+                          "note": "Probe payment",
+                          "orderid": null,
+                          "overpaymentid": null,
+                          "send_client_notification": null,
+                          "surcharge_amount": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "total_amount": {
+                            "amount": "20.00",
+                            "code": "USD"
+                          },
+                          "transaction_uuid": null,
+                          "transactionid": null,
+                          "type": "Check",
+                          "updated": "2026-12-01 03:40:33",
+                          "vis_state": 0
+                        }
+                      ],
+                      "per_page": 15,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createPayment
+      tags: [Payments]
+      summary: Create Payment
+      description: >-
+        Records a payment on an invoice, which lowers what is outstanding on
+        it. Answers the payment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payment]
+              properties:
+                payment:
+                  $ref: "#/components/schemas/NewPayment"
+      responses:
+        "200":
+          description: The new payment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "payment": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "20.00",
+                          "code": "USD"
+                        },
+                        "bulk_paymentid": null,
+                        "clientid": 205103,
+                        "creditid": null,
+                        "date": "2026-12-01",
+                        "from_credit": false,
+                        "gateway": null,
+                        "id": 126845,
+                        "invoiceid": 269111,
+                        "logid": 126845,
+                        "note": "Probe payment",
+                        "orderid": null,
+                        "overpaymentid": null,
+                        "send_client_notification": null,
+                        "surcharge_amount": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "total_amount": {
+                          "amount": "20.00",
+                          "code": "USD"
+                        },
+                        "transaction_uuid": null,
+                        "transactionid": null,
+                        "type": "Check",
+                        "updated": "2026-12-01 03:40:33",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/payments/payments/{paymentId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: paymentId
+        in: path
+        required: true
+        description: The payment's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getPayment
+      tags: [Payments]
+      summary: Get Payment
+      description: Gets a payment by ID.
+      responses:
+        "200":
+          description: The payment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "payment": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "20.00",
+                          "code": "USD"
+                        },
+                        "bulk_paymentid": null,
+                        "clientid": 205103,
+                        "creditid": null,
+                        "date": "2026-12-01",
+                        "from_credit": false,
+                        "gateway": null,
+                        "id": 126845,
+                        "invoiceid": 269111,
+                        "logid": 126845,
+                        "note": "Probe payment",
+                        "orderid": null,
+                        "overpaymentid": null,
+                        "send_client_notification": null,
+                        "surcharge_amount": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "total_amount": {
+                          "amount": "20.00",
+                          "code": "USD"
+                        },
+                        "transaction_uuid": null,
+                        "transactionid": null,
+                        "type": "Check",
+                        "updated": "2026-12-01 03:40:33",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updatePayment
+      tags: [Payments]
+      summary: Update Payment
+      description: Updates the fields given of a payment and answers the payment.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payment]
+              properties:
+                payment:
+                  $ref: "#/components/schemas/Payment"
+      responses:
+        "200":
+          description: The updated payment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "payment": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "20.00",
+                          "code": "USD"
+                        },
+                        "bulk_paymentid": null,
+                        "clientid": 205103,
+                        "creditid": null,
+                        "date": "2026-12-01",
+                        "from_credit": false,
+                        "gateway": null,
+                        "id": 126845,
+                        "invoiceid": 269111,
+                        "logid": 126845,
+                        "note": "Probe payment, updated",
+                        "orderid": null,
+                        "overpaymentid": null,
+                        "send_client_notification": null,
+                        "surcharge_amount": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "total_amount": {
+                          "amount": "20.00",
+                          "code": "USD"
+                        },
+                        "transaction_uuid": null,
+                        "transactionid": null,
+                        "type": "Check",
+                        "updated": "2026-12-01 03:41:25",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/items/items:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listItems
+      tags: [Items]
+      summary: List Items
+      description: >-
+        Lists the account's items (the products and services invoices bill),
+        a page at a time.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"name": "Widget"}`,
+            `{"sku": "W-1"}` or `{"vis_state": 1}` (deleted items).
+            FreshBooks ignores a filter it does not know, and then lists every
+            item.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+      responses:
+        "200":
+          description: A page of items.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "items": [
+                        {
+                          "account_uuid": null,
+                          "accounting_systemid": "zDmNq",
+                          "description": "A probe item",
+                          "domain": null,
+                          "id": 92963,
+                          "inventory": null,
+                          "itemid": 92963,
+                          "name": "Probe widget",
+                          "product_code": null,
+                          "qty": "3",
+                          "sku": "PROBE-W-1",
+                          "tax1": 0,
+                          "tax2": 0,
+                          "tax_rule_code": null,
+                          "unit_code": null,
+                          "unit_cost": {
+                            "amount": "12.50",
+                            "code": "USD"
+                          },
+                          "updated": "2026-12-01 03:39:56",
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 15,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createItem
+      tags: [Items]
+      summary: Create Item
+      description: Creates an item and answers it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item]
+              properties:
+                item:
+                  $ref: "#/components/schemas/NewItem"
+      responses:
+        "200":
+          description: The new item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "item": {
+                        "account_uuid": null,
+                        "accounting_systemid": "zDmNq",
+                        "description": "A probe item",
+                        "domain": null,
+                        "id": 92963,
+                        "inventory": null,
+                        "itemid": 92963,
+                        "name": "Probe widget",
+                        "product_code": null,
+                        "qty": "3",
+                        "sku": "PROBE-W-1",
+                        "tax1": 0,
+                        "tax2": 0,
+                        "tax_rule_code": null,
+                        "unit_code": null,
+                        "unit_cost": {
+                          "amount": "12.50",
+                          "code": "USD"
+                        },
+                        "updated": "2026-12-01 03:39:56",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/items/items/{itemId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: itemId
+        in: path
+        required: true
+        description: The item's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getItem
+      tags: [Items]
+      summary: Get Item
+      description: Gets an item by ID.
+      responses:
+        "200":
+          description: The item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "item": {
+                        "account_uuid": null,
+                        "accounting_systemid": "zDmNq",
+                        "description": "A probe item",
+                        "domain": null,
+                        "id": 92963,
+                        "inventory": null,
+                        "itemid": 92963,
+                        "name": "Probe widget",
+                        "product_code": null,
+                        "qty": "3",
+                        "sku": "PROBE-W-1",
+                        "tax1": 0,
+                        "tax2": 0,
+                        "tax_rule_code": null,
+                        "unit_code": null,
+                        "unit_cost": {
+                          "amount": "12.50",
+                          "code": "USD"
+                        },
+                        "updated": "2026-12-01 03:39:56",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateItem
+      tags: [Items]
+      summary: Update Item
+      description: Updates the fields given of an item and answers the item.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [item]
+              properties:
+                item:
+                  $ref: "#/components/schemas/Item"
+      responses:
+        "200":
+          description: The updated item.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ItemResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "item": {
+                        "account_uuid": null,
+                        "accounting_systemid": "zDmNq",
+                        "description": "A probe item, updated",
+                        "domain": null,
+                        "id": 92963,
+                        "inventory": null,
+                        "itemid": 92963,
+                        "name": "Probe widget",
+                        "product_code": null,
+                        "qty": "3",
+                        "sku": "PROBE-W-1",
+                        "tax1": 0,
+                        "tax2": 0,
+                        "tax_rule_code": null,
+                        "unit_code": null,
+                        "unit_cost": {
+                          "amount": "13.00",
+                          "code": "USD"
+                        },
+                        "updated": "2026-12-01 03:41:20",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/taxes/taxes:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listTaxes
+      tags: [Taxes]
+      summary: List Taxes
+      description: Lists the account's taxes, a page at a time.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - $ref: "#/components/parameters/sort"
+      responses:
+        "200":
+          description: A page of taxes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaxListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 15,
+                      "taxes": [
+                        {
+                          "accounting_systemid": "zDmNq",
+                          "amount": "20",
+                          "compound": false,
+                          "id": 3889,
+                          "name": "Probe VAT",
+                          "number": "PROBE-TAX-1",
+                          "taxid": 3889,
+                          "updated": "2026-12-01 03:39:15"
+                        }
+                      ],
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createTax
+      tags: [Taxes]
+      summary: Create Tax
+      description: >-
+        Creates a tax that invoice lines can name (`taxName1`, `taxAmount1`).
+        Answers the tax.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tax]
+              properties:
+                tax:
+                  $ref: "#/components/schemas/NewTax"
+      responses:
+        "200":
+          description: The new tax.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaxResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "tax": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": "20",
+                        "compound": false,
+                        "id": 3889,
+                        "name": "Probe VAT",
+                        "number": "PROBE-TAX-1",
+                        "taxid": 3889,
+                        "updated": "2026-12-01 03:39:15"
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/taxes/taxes/{taxId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: taxId
+        in: path
+        required: true
+        description: The tax's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getTax
+      tags: [Taxes]
+      summary: Get Tax
+      description: Gets a tax by ID.
+      responses:
+        "200":
+          description: The tax.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaxResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "tax": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": "5.5",
+                        "compound": false,
+                        "id": 3891,
+                        "name": "Probe GST 2",
+                        "number": null,
+                        "taxid": 3891,
+                        "updated": "2026-12-01 03:39:54"
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateTax
+      tags: [Taxes]
+      summary: Update Tax
+      description: Updates the fields given of a tax and answers the tax.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tax]
+              properties:
+                tax:
+                  $ref: "#/components/schemas/Tax"
+      responses:
+        "200":
+          description: The updated tax.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaxResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "tax": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": "5.5",
+                        "compound": false,
+                        "id": 3891,
+                        "name": "Probe GST 2",
+                        "number": null,
+                        "taxid": 3891,
+                        "updated": "2026-12-01 03:39:54"
+                      }
+                    }
+                  }
+                }
+    delete:
+      operationId: deleteTax
+      tags: [Taxes]
+      summary: Delete Tax
+      description: >-
+        Deletes a tax for good; unlike other records, a tax cannot be
+        restored.
+      responses:
+        "200":
+          description: An empty answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EmptyResponse"
+              example:
+                {
+                  "response": {}
+                }
+  /accounting/account/{accountId}/expenses/expenses:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listExpenses
+      tags: [Expenses]
+      summary: List Expenses
+      description: Lists the account's expenses, a page at a time.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"categoryid":
+            2253719}`, `{"clientid": 205103}`, `{"date_min": "2026-01-01",
+            "date_max": "2026-01-31"}` or `{"vis_state": 1}` (deleted
+            expenses). A list is sent as `search[key][]=…`. FreshBooks ignores
+            a filter it does not know, and then lists every expense.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+      responses:
+        "200":
+          description: A page of expenses.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "expenses": [
+                        {
+                          "account_name": "",
+                          "accountid": null,
+                          "accounting_systemid": "zDmNq",
+                          "amount": {
+                            "amount": "12.34",
+                            "code": "USD"
+                          },
+                          "background_jobid": null,
+                          "bank_name": "",
+                          "bill_matches": [],
+                          "billable": false,
+                          "categoryid": 2253719,
+                          "clientid": 0,
+                          "compounded_tax": false,
+                          "converse_projectid": null,
+                          "date": "2026-12-01",
+                          "expenseid": 793899,
+                          "ext_accountid": null,
+                          "ext_invoiceid": 0,
+                          "ext_systemid": 0,
+                          "from_bulk_import": false,
+                          "has_receipt": false,
+                          "id": 793899,
+                          "include_receipt": false,
+                          "invoiceid": null,
+                          "is_cogs": false,
+                          "isduplicate": false,
+                          "markup_percent": "0",
+                          "modern_projectid": null,
+                          "notes": "Probe expense",
+                          "potential_bill_payment": false,
+                          "profileid": null,
+                          "projectid": 0,
+                          "staffid": 1,
+                          "status": 0,
+                          "taxAmount1": null,
+                          "taxAmount2": null,
+                          "taxName1": null,
+                          "taxName2": null,
+                          "taxPercent1": null,
+                          "taxPercent2": null,
+                          "transactionid": null,
+                          "updated": "2026-12-01 03:40:47",
+                          "vendor": "Probe Vendor",
+                          "version": "2026-12-01 03:40:47.006911",
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 15,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createExpense
+      tags: [Expenses]
+      summary: Create Expense
+      description: >-
+        Records an expense in a category (List Expense Categories names them),
+        for a member of the business's team (`staffid`; 1 is the owner).
+        Answers the expense.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expense]
+              properties:
+                expense:
+                  $ref: "#/components/schemas/NewExpense"
+      responses:
+        "200":
+          description: The new expense.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "expense": {
+                        "account_name": "",
+                        "accountid": null,
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "12.34",
+                          "code": "USD"
+                        },
+                        "background_jobid": null,
+                        "bank_name": "",
+                        "bill_matches": [],
+                        "billable": false,
+                        "categoryid": 2253719,
+                        "clientid": 0,
+                        "compounded_tax": false,
+                        "converse_projectid": null,
+                        "date": "2026-12-01",
+                        "expenseid": 793899,
+                        "ext_accountid": null,
+                        "ext_invoiceid": 0,
+                        "ext_systemid": 0,
+                        "from_bulk_import": false,
+                        "has_receipt": false,
+                        "id": 793899,
+                        "include_receipt": false,
+                        "invoiceid": null,
+                        "is_cogs": false,
+                        "isduplicate": false,
+                        "markup_percent": "0",
+                        "modern_projectid": null,
+                        "notes": "Probe expense",
+                        "potential_bill_payment": false,
+                        "profileid": null,
+                        "projectid": 0,
+                        "staffid": 1,
+                        "status": 0,
+                        "taxAmount1": null,
+                        "taxAmount2": null,
+                        "taxName1": null,
+                        "taxName2": null,
+                        "taxPercent1": null,
+                        "taxPercent2": null,
+                        "transactionid": null,
+                        "updated": "2026-12-01 03:40:47",
+                        "vendor": "Probe Vendor",
+                        "version": "2026-12-01 03:40:47.006911",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/expenses/expenses/{expenseId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: expenseId
+        in: path
+        required: true
+        description: The expense's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getExpense
+      tags: [Expenses]
+      summary: Get Expense
+      description: Gets an expense by ID.
+      responses:
+        "200":
+          description: The expense.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "expense": {
+                        "account_name": "",
+                        "accountid": null,
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "12.34",
+                          "code": "USD"
+                        },
+                        "background_jobid": null,
+                        "bank_name": "",
+                        "bill_matches": [],
+                        "billable": false,
+                        "categoryid": 2253719,
+                        "clientid": 0,
+                        "compounded_tax": false,
+                        "converse_projectid": null,
+                        "date": "2026-12-01",
+                        "expenseid": 793899,
+                        "ext_accountid": null,
+                        "ext_invoiceid": 0,
+                        "ext_systemid": 0,
+                        "from_bulk_import": false,
+                        "has_receipt": false,
+                        "id": 793899,
+                        "include_receipt": false,
+                        "invoiceid": null,
+                        "is_cogs": false,
+                        "isduplicate": false,
+                        "markup_percent": "0",
+                        "modern_projectid": null,
+                        "notes": "Probe expense",
+                        "potential_bill_payment": false,
+                        "profileid": null,
+                        "projectid": 0,
+                        "staffid": 1,
+                        "status": 0,
+                        "taxAmount1": null,
+                        "taxAmount2": null,
+                        "taxName1": null,
+                        "taxName2": null,
+                        "taxPercent1": null,
+                        "taxPercent2": null,
+                        "transactionid": null,
+                        "updated": "2026-12-01 03:40:47",
+                        "vendor": "Probe Vendor",
+                        "version": "2026-12-01 03:40:47.006911",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateExpense
+      tags: [Expenses]
+      summary: Update Expense
+      description: Updates the fields given of an expense and answers the expense.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expense]
+              properties:
+                expense:
+                  $ref: "#/components/schemas/Expense"
+      responses:
+        "200":
+          description: The updated expense.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "expense": {
+                        "account_name": "",
+                        "accountid": null,
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "12.34",
+                          "code": "USD"
+                        },
+                        "background_jobid": null,
+                        "bank_name": "",
+                        "bill_matches": [],
+                        "billable": false,
+                        "categoryid": 2253719,
+                        "clientid": 0,
+                        "compounded_tax": false,
+                        "converse_projectid": null,
+                        "date": "2026-12-01",
+                        "expenseid": 793899,
+                        "ext_accountid": null,
+                        "ext_invoiceid": 0,
+                        "ext_systemid": 0,
+                        "from_bulk_import": false,
+                        "has_receipt": false,
+                        "id": 793899,
+                        "include_receipt": false,
+                        "invoiceid": null,
+                        "is_cogs": false,
+                        "isduplicate": false,
+                        "markup_percent": "0",
+                        "modern_projectid": null,
+                        "notes": "Probe expense",
+                        "potential_bill_payment": false,
+                        "profileid": null,
+                        "projectid": 0,
+                        "staffid": 1,
+                        "status": 0,
+                        "taxAmount1": null,
+                        "taxAmount2": null,
+                        "taxName1": null,
+                        "taxName2": null,
+                        "taxPercent1": null,
+                        "taxPercent2": null,
+                        "transactionid": null,
+                        "updated": "2026-12-01 03:41:31",
+                        "vendor": "Probe Vendor 2",
+                        "version": "2026-12-01 03:41:31.424966",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/expenses/categories:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listExpenseCategories
+      tags: [Expenses]
+      summary: List Expense Categories
+      description: >-
+        Lists the categories an expense can be recorded in, a page at a time.
+        FreshBooks provides them; they cannot be created through the API.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+      responses:
+        "200":
+          description: A page of expense categories.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseCategoryListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "categories": [
+                        {
+                          "account_uuid": null,
+                          "category": "Accident Insurance",
+                          "categoryid": 2253719,
+                          "created_at": "2026-11-30 04:25:35",
+                          "id": 2253719,
+                          "is_cogs": false,
+                          "is_editable": false,
+                          "parentid": 2253713,
+                          "transaction_posted": false,
+                          "updated_at": "2026-11-30 04:25:35",
+                          "vis_state": 0
+                        },
+                        {
+                          "account_uuid": null,
+                          "category": "Accounting",
+                          "categoryid": 2253725,
+                          "created_at": "2026-11-30 04:25:35",
+                          "id": 2253725,
+                          "is_cogs": false,
+                          "is_editable": false,
+                          "parentid": 2253721,
+                          "transaction_posted": false,
+                          "updated_at": "2026-11-30 04:25:35",
+                          "vis_state": 0
+                        },
+                        {
+                          "account_uuid": null,
+                          "category": "Advertising",
+                          "categoryid": 2253695,
+                          "created_at": "2026-11-30 04:25:35",
+                          "id": 2253695,
+                          "is_cogs": false,
+                          "is_editable": false,
+                          "parentid": null,
+                          "transaction_posted": false,
+                          "updated_at": "2026-11-30 04:25:35",
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 20,
+                      "per_page": 3,
+                      "total": 59
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/expenses/categories/{categoryId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: categoryId
+        in: path
+        required: true
+        description: The expense category's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getExpenseCategory
+      tags: [Expenses]
+      summary: Get Expense Category
+      description: Gets an expense category by ID.
+      responses:
+        "200":
+          description: The expense category.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpenseCategoryResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "category": {
+                        "account_uuid": null,
+                        "category": "Accident Insurance",
+                        "categoryid": 2253719,
+                        "created_at": "2026-11-30 04:25:35",
+                        "id": 2253719,
+                        "is_cogs": false,
+                        "is_editable": false,
+                        "parentid": 2253713,
+                        "transaction_posted": false,
+                        "updated_at": "2026-11-30 04:25:35",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/estimates/estimates:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listEstimates
+      tags: [Estimates]
+      summary: List Estimates
+      description: >-
+        Lists the account's estimates, a page at a time. Their lines are
+        listed only with `include` `lines`.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"clientid": 205103}`
+            (an estimate's client is `clientid` here, though the estimate
+            names it `customerid`), `{"estimateids": [6943]}`,
+            `{"estimate_number": "0000001"}`, `{"date_min": "2026-01-01",
+            "date_max": "2026-01-31"}` or `{"vis_state": 1}` (deleted
+            estimates). A list is sent as `search[estimateids][]=…`.
+            FreshBooks ignores a filter it does not know, and then lists every
+            estimate.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+        - $ref: "#/components/parameters/include"
+      responses:
+        "200":
+          description: A page of estimates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EstimateListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "estimates": [
+                        {
+                          "accepted": false,
+                          "accounting_systemid": "zDmNq",
+                          "address": "",
+                          "amount": {
+                            "amount": "50.00",
+                            "code": "USD"
+                          },
+                          "city": "Springfield",
+                          "code": "",
+                          "country": "",
+                          "create_date": "2026-12-01",
+                          "created_at": "2026-12-01 03:40:53",
+                          "currency_code": "USD",
+                          "current_organization": "Probe Org Ltd",
+                          "customerid": 205103,
+                          "description": "",
+                          "discount_total": {
+                            "amount": "0.00",
+                            "code": "USD"
+                          },
+                          "discount_value": "0",
+                          "display_status": "draft",
+                          "estimate_number": "0000001",
+                          "estimateid": 6943,
+                          "ext_archive": 0,
+                          "fname": "Probe",
+                          "id": 6943,
+                          "invoiced": false,
+                          "language": "en",
+                          "lname": "Client",
+                          "modern_projectid": null,
+                          "notes": "Probe estimate",
+                          "organization": "Probe Org Ltd",
+                          "ownerid": 1,
+                          "po_number": null,
+                          "province": "",
+                          "reply_status": null,
+                          "require_client_signature": false,
+                          "rich_proposal": false,
+                          "sentid": 1,
+                          "status": 1,
+                          "street": "",
+                          "street2": "",
+                          "template": "clean-grouped",
+                          "terms": null,
+                          "ui_status": "draft",
+                          "updated": "2026-12-01 03:40:53",
+                          "vat_name": "",
+                          "vat_number": "",
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 15,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createEstimate
+      tags: [Estimates]
+      summary: Create Estimate
+      description: >-
+        Creates a draft estimate (a quote) for a client, with its lines.
+        Answers the estimate without its lines.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [estimate]
+              properties:
+                estimate:
+                  $ref: "#/components/schemas/NewEstimate"
+      responses:
+        "200":
+          description: The new estimate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EstimateResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "estimate": {
+                        "accepted": false,
+                        "accounting_systemid": "zDmNq",
+                        "address": "",
+                        "amount": {
+                          "amount": "50.00",
+                          "code": "USD"
+                        },
+                        "city": "Springfield",
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "created_at": "2026-12-01 03:40:53",
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "customerid": 205103,
+                        "description": "",
+                        "discount_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "discount_value": "0",
+                        "display_status": "draft",
+                        "estimate_number": "0000001",
+                        "estimateid": 6943,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "id": 6943,
+                        "invoiced": false,
+                        "language": "en",
+                        "lname": "Client",
+                        "modern_projectid": null,
+                        "notes": "Probe estimate",
+                        "organization": "Probe Org Ltd",
+                        "ownerid": 1,
+                        "po_number": null,
+                        "province": "",
+                        "reply_status": null,
+                        "require_client_signature": false,
+                        "rich_proposal": false,
+                        "sentid": 1,
+                        "status": 1,
+                        "street": "",
+                        "street2": "",
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "ui_status": "draft",
+                        "updated": "2026-12-01 03:40:53",
+                        "vat_name": "",
+                        "vat_number": "",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/estimates/estimates/{estimateId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: estimateId
+        in: path
+        required: true
+        description: The estimate's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getEstimate
+      tags: [Estimates]
+      summary: Get Estimate
+      description: Gets an estimate by ID; its lines only with `include` `lines`.
+      parameters:
+        - $ref: "#/components/parameters/include"
+      responses:
+        "200":
+          description: The estimate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EstimateResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "estimate": {
+                        "accepted": false,
+                        "accounting_systemid": "zDmNq",
+                        "address": "",
+                        "amount": {
+                          "amount": "50.00",
+                          "code": "USD"
+                        },
+                        "city": "Springfield",
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "created_at": "2026-12-01 03:40:53",
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "customerid": 205103,
+                        "description": "",
+                        "discount_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "discount_value": "0",
+                        "display_status": "draft",
+                        "estimate_number": "0000001",
+                        "estimateid": 6943,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "id": 6943,
+                        "invoiced": false,
+                        "language": "en",
+                        "lines": [
+                          {
+                            "amount": {
+                              "amount": "50.00",
+                              "code": "USD"
+                            },
+                            "compounded_tax": false,
+                            "description": "",
+                            "estimateid": 6943,
+                            "name": "Probe widget",
+                            "qty": "4",
+                            "taskid": null,
+                            "taskno": 1,
+                            "taxAmount1": "0",
+                            "taxAmount2": "0",
+                            "taxName1": null,
+                            "taxName2": null,
+                            "taxNumber1": null,
+                            "taxNumber2": null,
+                            "type": 0,
+                            "unit_cost": {
+                              "amount": "12.50",
+                              "code": "USD"
+                            }
+                          }
+                        ],
+                        "lname": "Client",
+                        "modern_projectid": null,
+                        "notes": "Probe estimate",
+                        "organization": "Probe Org Ltd",
+                        "ownerid": 1,
+                        "po_number": null,
+                        "province": "",
+                        "reply_status": null,
+                        "require_client_signature": false,
+                        "rich_proposal": false,
+                        "sentid": 1,
+                        "status": 1,
+                        "street": "",
+                        "street2": "",
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "ui_status": "draft",
+                        "updated": "2026-12-01 03:40:53",
+                        "vat_name": "",
+                        "vat_number": "",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateEstimate
+      tags: [Estimates]
+      summary: Update Estimate
+      description: >-
+        Updates the fields given of an estimate and answers the estimate.
+        Given `lines` replace all of its lines; leave it empty to keep them.
+        `action_mark_as_sent` marks a draft sent; `action_email` emails it to
+        the client's contacts, or to `email_recipients`; `action_accept`
+        records the client's acceptance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [estimate]
+              properties:
+                estimate:
+                  $ref: "#/components/schemas/Estimate"
+      responses:
+        "200":
+          description: The updated estimate.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EstimateResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "estimate": {
+                        "accepted": false,
+                        "accounting_systemid": "zDmNq",
+                        "address": "",
+                        "amount": {
+                          "amount": "50.00",
+                          "code": "USD"
+                        },
+                        "city": "Springfield",
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "created_at": "2026-12-01 03:40:53",
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "customerid": 205103,
+                        "description": "",
+                        "discount_total": {
+                          "amount": "0.00",
+                          "code": "USD"
+                        },
+                        "discount_value": "0",
+                        "display_status": "draft",
+                        "estimate_number": "0000001",
+                        "estimateid": 6943,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "id": 6943,
+                        "invoiced": false,
+                        "language": "en",
+                        "lname": "Client",
+                        "modern_projectid": null,
+                        "notes": "Probe estimate, updated",
+                        "organization": "Probe Org Ltd",
+                        "ownerid": 1,
+                        "po_number": null,
+                        "province": "",
+                        "reply_status": null,
+                        "require_client_signature": false,
+                        "rich_proposal": false,
+                        "sentid": 1,
+                        "status": 1,
+                        "street": "",
+                        "street2": "",
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "ui_status": "draft",
+                        "updated": "2026-12-01 03:41:37",
+                        "vat_name": "",
+                        "vat_number": "",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/credit_notes/credit_notes:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+    get:
+      operationId: listCreditNotes
+      tags: [Credit Notes]
+      summary: List Credit Notes
+      description: >-
+        Lists the account's credit notes, a page at a time. Their lines are
+        listed only with `include` `lines`.
+      parameters:
+        - $ref: "#/components/parameters/page"
+        - $ref: "#/components/parameters/per_page"
+        - name: search
+          in: query
+          style: deepObject
+          explode: true
+          description: >-
+            Filters, by FreshBooks' names: for example `{"clientid": 205103}`
+            or `{"vis_state": 1}` (deleted credit notes). FreshBooks ignores a
+            filter it does not know, and then lists every credit note.
+          schema:
+            type: object
+            additionalProperties: true
+        - $ref: "#/components/parameters/sort"
+        - $ref: "#/components/parameters/include"
+      responses:
+        "200":
+          description: A page of credit notes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreditNoteListResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "credit_notes": [
+                        {
+                          "accounting_systemid": "zDmNq",
+                          "amount": {
+                            "amount": "5.00",
+                            "code": "USD"
+                          },
+                          "city": "Springfield",
+                          "clientid": 205103,
+                          "code": "",
+                          "country": "",
+                          "create_date": "2026-12-01",
+                          "credit_number": "0000001",
+                          "credit_type": "prepayment",
+                          "creditid": 2509,
+                          "currency_code": "USD",
+                          "current_organization": "Probe Org Ltd",
+                          "description": "",
+                          "display_status": "created",
+                          "dispute_status": null,
+                          "ext_archive": 0,
+                          "fname": "Probe",
+                          "id": 2509,
+                          "language": "en",
+                          "last_order_status": null,
+                          "lname": "Client",
+                          "notes": "Probe credit",
+                          "organization": "Probe Org Ltd",
+                          "paid": {
+                            "amount": "5.00",
+                            "code": "USD"
+                          },
+                          "payment_status": "paid",
+                          "payment_type": null,
+                          "province": "",
+                          "sentid": 1,
+                          "status": "created",
+                          "street": "",
+                          "street2": "",
+                          "template": "clean-grouped",
+                          "terms": null,
+                          "vat_name": "",
+                          "vat_number": "",
+                          "vis_state": 0
+                        }
+                      ],
+                      "page": 1,
+                      "pages": 1,
+                      "per_page": 15,
+                      "total": 1
+                    }
+                  }
+                }
+    post:
+      operationId: createCreditNote
+      tags: [Credit Notes]
+      summary: Create Credit Note
+      description: >-
+        Creates a credit note for a client, with its lines: credit the client
+        can apply to invoices. Answers the credit note without its lines.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credit_note]
+              properties:
+                credit_note:
+                  $ref: "#/components/schemas/NewCreditNote"
+      responses:
+        "200":
+          description: The new credit note.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreditNoteResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "credit_note": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "5.00",
+                          "code": "USD"
+                        },
+                        "city": "Springfield",
+                        "clientid": 205103,
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "credit_number": "0000001",
+                        "credit_type": "prepayment",
+                        "creditid": 2509,
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "description": "",
+                        "display_status": "created",
+                        "dispute_status": null,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "id": 2509,
+                        "language": "en",
+                        "last_order_status": null,
+                        "lname": "Client",
+                        "notes": "Probe credit",
+                        "organization": "Probe Org Ltd",
+                        "paid": {
+                          "amount": "5.00",
+                          "code": "USD"
+                        },
+                        "payment_status": "paid",
+                        "payment_type": null,
+                        "province": "",
+                        "sentid": 1,
+                        "status": "created",
+                        "street": "",
+                        "street2": "",
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "vat_name": "",
+                        "vat_number": "",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+  /accounting/account/{accountId}/credit_notes/credit_notes/{creditId}:
+    parameters:
+      - $ref: "#/components/parameters/accountId"
+      - name: creditId
+        in: path
+        required: true
+        description: The credit note's ID.
+        schema:
+          type: integer
+          format: int64
+    get:
+      operationId: getCreditNote
+      tags: [Credit Notes]
+      summary: Get Credit Note
+      description: Gets a credit note by ID; its lines only with `include` `lines`.
+      parameters:
+        - $ref: "#/components/parameters/include"
+      responses:
+        "200":
+          description: The credit note.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreditNoteResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "credit_note": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "5.00",
+                          "code": "USD"
+                        },
+                        "city": "Springfield",
+                        "clientid": 205103,
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "credit_number": "0000001",
+                        "credit_type": "prepayment",
+                        "creditid": 2509,
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "description": "",
+                        "display_status": "created",
+                        "dispute_status": null,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "id": 2509,
+                        "language": "en",
+                        "last_order_status": null,
+                        "lines": [
+                          {
+                            "amount": {
+                              "amount": "5.00",
+                              "code": "USD"
+                            },
+                            "compounded_tax": false,
+                            "creditid": 2509,
+                            "description": "",
+                            "name": "Probe refund",
+                            "qty": "1",
+                            "taskno": 1,
+                            "taxAmount1": "0",
+                            "taxAmount2": "0",
+                            "taxName1": null,
+                            "taxName2": null,
+                            "unit_cost": {
+                              "amount": "5.00",
+                              "code": "USD"
+                            }
+                          }
+                        ],
+                        "lname": "Client",
+                        "notes": "Probe credit",
+                        "organization": "Probe Org Ltd",
+                        "paid": {
+                          "amount": "5.00",
+                          "code": "USD"
+                        },
+                        "payment_status": "paid",
+                        "payment_type": null,
+                        "province": "",
+                        "sentid": 1,
+                        "status": "created",
+                        "street": "",
+                        "street2": "",
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "vat_name": "",
+                        "vat_number": "",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+    put:
+      operationId: updateCreditNote
+      tags: [Credit Notes]
+      summary: Update Credit Note
+      description: >-
+        Updates the fields given of a credit note and answers the credit note.
+        Given `lines` replace all of its lines; leave it empty to keep them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [credit_note]
+              properties:
+                credit_note:
+                  $ref: "#/components/schemas/CreditNote"
+      responses:
+        "200":
+          description: The updated credit note.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreditNoteResponse"
+              example:
+                {
+                  "response": {
+                    "result": {
+                      "credit_note": {
+                        "accounting_systemid": "zDmNq",
+                        "amount": {
+                          "amount": "5.00",
+                          "code": "USD"
+                        },
+                        "city": "Springfield",
+                        "clientid": 205103,
+                        "code": "",
+                        "country": "",
+                        "create_date": "2026-12-01",
+                        "credit_number": "0000001",
+                        "credit_type": "prepayment",
+                        "creditid": 2509,
+                        "currency_code": "USD",
+                        "current_organization": "Probe Org Ltd",
+                        "description": "",
+                        "display_status": "created",
+                        "dispute_status": null,
+                        "ext_archive": 0,
+                        "fname": "Probe",
+                        "id": 2509,
+                        "language": "en",
+                        "last_order_status": null,
+                        "lname": "Client",
+                        "notes": "Probe credit, updated",
+                        "organization": "Probe Org Ltd",
+                        "paid": {
+                          "amount": "5.00",
+                          "code": "USD"
+                        },
+                        "payment_status": "paid",
+                        "payment_type": null,
+                        "province": "",
+                        "sentid": 1,
+                        "status": "created",
+                        "street": "",
+                        "street2": "",
+                        "template": "clean-grouped",
+                        "terms": null,
+                        "vat_name": "",
+                        "vat_number": "",
+                        "vis_state": 0
+                      }
+                    }
+                  }
+                }
+components:
+  parameters:
+    accountId:
+      name: accountId
+      in: path
+      required: true
+      description: The business's account ID.
+      schema:
+        type: string
+    page:
+      name: page
+      in: query
+      description: The page to answer, from 1. A page past the last answers an empty list.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    per_page:
+      name: per_page
+      in: query
+      description: How many records a page holds, at most 100. FreshBooks' default is 15.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+        maximum: 100
+    sort:
+      name: sort
+      in: query
+      description: >-
+        The order of the records: a field's name and `_asc` or `_desc`, as in
+        `invoice_number_desc` or `updated_asc`.
+      schema:
+        type: string
+    include:
+      name: include[]
+      in: query
+      x-runtara-input-name: include
+      description: >-
+        Related records to answer with each one, by FreshBooks' names, such as
+        `lines` (an invoice's, an estimate's or a credit note's lines).
+      style: form
+      explode: true
+      schema:
+        type: array
+        items:
+          type: string
+  schemas:
+    Money:
+      type: object
+      description: An amount of money.
+      properties:
+        amount:
+          type: string
+          description: The amount as a decimal string, as in "12.50".
+        code:
+          type: string
+          description: The ISO 4217 currency code, as in "USD". The account's currency when left out.
+    Discount:
+      type: object
+      properties:
+        amount:
+          $ref: "#/components/schemas/Money"
+        rate:
+          type: string
+        type:
+          type: string
+    Address:
+      type: object
+      description: The business's address, as an invoice shows it.
+      properties:
+        street:
+          type: string
+        street2:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        code:
+          type: string
+        country:
+          type: string
+    CustomizedEmail:
+      type: object
+      description: The subject and body of the email `action_email` sends, in place of FreshBooks' own.
+      properties:
+        subject:
+          type: string
+        body:
+          type: string
+    Line:
+      type: object
+      description: >-
+        A line of an invoice, an estimate or a credit note: a quantity of an
+        item or a service at a unit cost, with up to two taxes.
+      properties:
+        type:
+          type: integer
+          format: int64
+          description: 0 for a normal line, 1 for a line of time.
+        name:
+          type: string
+          description: The item or service the line bills.
+        description:
+          type: string
+        qty:
+          type: string
+          description: The quantity, as a decimal string, as in "2".
+        unit_cost:
+          $ref: "#/components/schemas/Money"
+        taxName1:
+          description: The first tax's name, as in "VAT". `taxAmount1` gives its rate.
+          nullable: true
+        taxAmount1:
+          type: string
+          description: The first tax's rate in percent, as a decimal string, as in "20".
+        taxName2:
+          description: The second tax's name.
+          nullable: true
+        taxAmount2:
+          type: string
+          description: The second tax's rate in percent.
+        taxNumber1:
+          description: The first tax's registration number.
+          nullable: true
+        taxNumber2:
+          description: The second tax's registration number.
+          nullable: true
+        expenseid:
+          type: integer
+          format: int64
+          description: The expense an invoice line bills, if any.
+        amount:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        lineid:
+          type: integer
+          format: int64
+          readOnly: true
+        invoiceid:
+          type: integer
+          format: int64
+          readOnly: true
+        estimateid:
+          type: integer
+          format: int64
+          readOnly: true
+        creditid:
+          type: integer
+          format: int64
+          readOnly: true
+        taskno:
+          type: integer
+          format: int64
+          readOnly: true
+        taskid:
+          readOnly: true
+          nullable: true
+        basecampid:
+          type: integer
+          format: int64
+          readOnly: true
+        compounded_tax:
+          type: boolean
+          readOnly: true
+        date:
+          readOnly: true
+          nullable: true
+        discount:
+          readOnly: true
+          $ref: "#/components/schemas/Discount"
+        domain:
+          readOnly: true
+          nullable: true
+        modern_project_id:
+          readOnly: true
+          nullable: true
+        modern_time_entries:
+          type: array
+          readOnly: true
+          items: {}
+        product_code:
+          readOnly: true
+          nullable: true
+        retainer_id:
+          readOnly: true
+          nullable: true
+        retainer_period_id:
+          readOnly: true
+          nullable: true
+        tax_rule_code:
+          readOnly: true
+          nullable: true
+        unit_code:
+          readOnly: true
+          nullable: true
+        updated:
+          type: string
+          readOnly: true
+    Client:
+      type: object
+      description: "A client: a person or an organisation the business bills."
+      properties: &client
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The client's ID.
+        userid:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The client's ID, as invoices name it (`customerid`).
+        fname:
+          type: string
+          description: First name.
+        lname:
+          type: string
+          description: Last name.
+        organization:
+          type: string
+          description: The client's organisation, which invoices show.
+        email:
+          type: string
+          description: The email address invoices are sent to.
+        bus_phone:
+          type: string
+          description: Business phone.
+        home_phone:
+          description: Home phone.
+          nullable: true
+        mob_phone:
+          type: string
+          description: Mobile phone.
+        fax:
+          type: string
+        note:
+          type: string
+          nullable: true
+          description: A note about the client, not shown to them.
+        p_street:
+          type: string
+          description: Billing address, street.
+        p_street2:
+          type: string
+          description: Billing address, second line.
+        p_city:
+          type: string
+          description: Billing address, city.
+        p_province:
+          type: string
+          description: Billing address, province or state.
+        p_code:
+          type: string
+          description: Billing address, postal code.
+        p_country:
+          type: string
+          description: Billing address, country.
+        s_street:
+          type: string
+          description: Shipping address, street.
+        s_street2:
+          type: string
+          description: Shipping address, second line.
+        s_city:
+          type: string
+          description: Shipping address, city.
+        s_province:
+          type: string
+          description: Shipping address, province or state.
+        s_code:
+          type: string
+          description: Shipping address, postal code.
+        s_country:
+          type: string
+          description: Shipping address, country.
+        currency_code:
+          type: string
+          description: The currency the client is billed in, as in "USD".
+        language:
+          type: string
+          description: The language of the client's invoices, as in "en".
+        vat_name:
+          description: The name of the client's tax registration, as in "VAT".
+          nullable: true
+        vat_number:
+          description: The client's tax registration number.
+          nullable: true
+        pref_email:
+          type: boolean
+          description: Whether the client prefers email.
+        pref_gmail:
+          type: boolean
+        allow_late_fees:
+          type: boolean
+          description: Whether late fees apply to the client's invoices.
+        allow_late_notifications:
+          type: boolean
+          description: Whether the client is reminded of late invoices.
+        allow_email_include_pdf:
+          type: boolean
+          description: Whether invoice emails to the client carry a PDF.
+        company_industry:
+          nullable: true
+        company_size:
+          nullable: true
+        username:
+          type: string
+          readOnly: true
+        uuid:
+          type: string
+          readOnly: true
+        accounting_systemid:
+          type: string
+          readOnly: true
+          description: The business's account ID.
+        role:
+          type: string
+          readOnly: true
+        level:
+          type: integer
+          format: int64
+          readOnly: true
+        notified:
+          type: boolean
+          readOnly: true
+        num_logins:
+          type: integer
+          format: int64
+          readOnly: true
+        last_login:
+          readOnly: true
+          nullable: true
+        last_activity:
+          readOnly: true
+          nullable: true
+        signup_date:
+          type: string
+          readOnly: true
+        updated:
+          type: string
+          readOnly: true
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted, 2 archived.
+        exceeds_client_limit:
+          type: integer
+          format: int64
+          readOnly: true
+        is_test_client:
+          type: boolean
+          readOnly: true
+        direct_link_token:
+          readOnly: true
+          nullable: true
+        statement_token:
+          readOnly: true
+          nullable: true
+        has_retainer:
+          readOnly: true
+          nullable: true
+        retainer_id:
+          readOnly: true
+          nullable: true
+        subdomain:
+          readOnly: true
+          nullable: true
+        number_format:
+          readOnly: true
+          nullable: true
+    ClientResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                client:
+                  $ref: "#/components/schemas/Client"
+    ClientListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                clients:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Client"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    Invoice:
+      type: object
+      description: An invoice to a client.
+      properties: &invoice
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The invoice's ID.
+        invoiceid:
+          type: integer
+          format: int64
+          readOnly: true
+        customerid:
+          type: integer
+          format: int64
+          description: The client's ID (its `userid`).
+        create_date:
+          type: string
+          description: The invoice date, as in "2026-12-01".
+        due_offset_days:
+          type: integer
+          format: int64
+          description: Days from the invoice date to its due date.
+        invoice_number:
+          type: string
+          description: The invoice's number; FreshBooks numbers it when left out.
+        po_number:
+          type: string
+          nullable: true
+          description: The client's purchase order number.
+        currency_code:
+          type: string
+          description: The invoice's currency, as in "USD"; the client's when left out.
+        language:
+          type: string
+          description: The invoice's language, as in "en".
+        notes:
+          type: string
+          description: Notes shown on the invoice.
+        terms:
+          description: Terms shown on the invoice.
+          nullable: true
+        discount_value:
+          type: string
+          description: A discount on the whole invoice, in percent, as in "10".
+        discount_description:
+          description: What the discount is for.
+          nullable: true
+        lines:
+          type: array
+          description: >-
+            The invoice's lines. Answered only with `include` `lines`; given
+            on an update, they replace all of the invoice's lines.
+          items:
+            $ref: "#/components/schemas/Line"
+        fname:
+          type: string
+          description: The client's first name, as the invoice shows it.
+        lname:
+          type: string
+          description: The client's last name, as the invoice shows it.
+        organization:
+          type: string
+          description: The client's organisation, as the invoice shows it.
+        address:
+          type: string
+        street:
+          type: string
+          description: The client's address on the invoice, street.
+        street2:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        code:
+          type: string
+          description: The client's postal code on the invoice.
+        country:
+          type: string
+        vat_name:
+          type: string
+        vat_number:
+          type: string
+        template:
+          type: string
+          description: The invoice's design, as in "clean-grouped".
+        payment_details:
+          type: string
+          description: Payment instructions shown on the invoice.
+        fulfillment_date:
+          type: string
+          nullable: true
+          description: The date the goods or services were delivered.
+        return_uri:
+          description: Where a client who paid online is sent back to.
+          nullable: true
+        show_attachments:
+          type: boolean
+        attach_pdf_to_email:
+          type: boolean
+          description: Whether the invoice's email carries a PDF of it.
+        action_mark_as_sent:
+          type: boolean
+          writeOnly: true
+          description: Marks the invoice sent, without email.
+        action_email:
+          type: boolean
+          writeOnly: true
+          description: Emails the invoice to the client's contacts, or to `email_recipients`, and marks it sent.
+        email_recipients:
+          type: array
+          writeOnly: true
+          description: The addresses `action_email` sends to.
+          items:
+            type: string
+        email_include_pdf:
+          type: boolean
+          writeOnly: true
+          description: Whether the email `action_email` sends carries a PDF.
+        invoice_customized_email:
+          $ref: "#/components/schemas/CustomizedEmail"
+        amount:
+          readOnly: true
+          description: The invoice's total, taxes included.
+          $ref: "#/components/schemas/Money"
+        outstanding:
+          readOnly: true
+          description: What is left to pay.
+          $ref: "#/components/schemas/Money"
+        paid:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        net_paid_amount:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        discount_total:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        dispute_total:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        refund_total:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        surcharge_total:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        discount:
+          readOnly: true
+          $ref: "#/components/schemas/Discount"
+        status:
+          type: integer
+          format: int64
+          readOnly: true
+          description: FreshBooks' status code; `v3_status` names it.
+        v3_status:
+          type: string
+          readOnly: true
+          description: >-
+            The invoice's status: draft, sent, viewed, partial (partly paid),
+            paid, overdue, disputed and others.
+        display_status:
+          type: string
+          readOnly: true
+        payment_status:
+          type: string
+          readOnly: true
+          description: unpaid, partial or paid.
+        date_paid:
+          readOnly: true
+          nullable: true
+        due_date:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          readOnly: true
+        updated:
+          type: string
+          readOnly: true
+        version:
+          type: string
+          readOnly: true
+        uuid:
+          type: string
+          readOnly: true
+        accountid:
+          type: string
+          readOnly: true
+        accounting_systemid:
+          type: string
+          readOnly: true
+        ownerid:
+          type: integer
+          format: int64
+          readOnly: true
+        estimateid:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The estimate the invoice was made from, or 0.
+        basecampid:
+          type: integer
+          format: int64
+          readOnly: true
+        parent:
+          type: integer
+          format: int64
+          readOnly: true
+        sentid:
+          type: integer
+          format: int64
+          readOnly: true
+        ext_archive:
+          type: integer
+          format: int64
+          readOnly: true
+        series:
+          type: string
+          readOnly: true
+        lock_status:
+          type: string
+          readOnly: true
+        deposit_status:
+          type: string
+          readOnly: true
+        deposit_amount:
+          readOnly: true
+          nullable: true
+        deposit_percentage:
+          readOnly: true
+          nullable: true
+        current_organization:
+          type: string
+          readOnly: true
+        description:
+          type: string
+          readOnly: true
+        auto_bill:
+          type: boolean
+          readOnly: true
+        autobill_status:
+          readOnly: true
+          nullable: true
+        dispute_status:
+          readOnly: true
+          nullable: true
+        last_order_status:
+          readOnly: true
+          nullable: true
+        generation_date:
+          readOnly: true
+          nullable: true
+        gmail:
+          type: boolean
+          readOnly: true
+        sender_address:
+          readOnly: true
+          $ref: "#/components/schemas/Address"
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted, 2 archived.
+    NewInvoice:
+      type: object
+      description: A new invoice to a client.
+      required: [customerid, create_date]
+      properties:
+        <<: *invoice
+        # Only a create links an invoice to an estimate.
+        estimateid:
+          type: integer
+          format: int64
+          description: >-
+            The estimate the invoice is made from. FreshBooks marks the
+            estimate accepted, and invoiced once the invoice is sent. Nothing
+            is copied from the estimate: give the client and lines here.
+    InvoiceResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                invoice:
+                  $ref: "#/components/schemas/Invoice"
+    InvoiceListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                invoices:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Invoice"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    Payment:
+      type: object
+      description: A payment on an invoice.
+      properties: &payment
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The payment's ID.
+        logid:
+          type: integer
+          format: int64
+          readOnly: true
+        invoiceid:
+          type: integer
+          format: int64
+          description: The invoice paid.
+        amount:
+          $ref: "#/components/schemas/Money"
+        date:
+          type: string
+          description: The date paid, as in "2026-12-01".
+        type:
+          type: string
+          description: >-
+            How it was paid, by FreshBooks' names: "Check", "Cash", "Credit
+            Card", "Bank Transfer", "Debit", "PayPal", "ACH", "VISA",
+            "MASTERCARD", "AMEX", "Credit" and others.
+        note:
+          type: string
+          description: A note about the payment.
+        send_client_notification:
+          description: Whether FreshBooks emails the client a receipt.
+          nullable: true
+        clientid:
+          type: integer
+          format: int64
+          readOnly: true
+        accounting_systemid:
+          type: string
+          readOnly: true
+        total_amount:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        surcharge_amount:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        from_credit:
+          type: boolean
+          readOnly: true
+        creditid:
+          readOnly: true
+          nullable: true
+        overpaymentid:
+          readOnly: true
+          nullable: true
+        bulk_paymentid:
+          readOnly: true
+          nullable: true
+        gateway:
+          readOnly: true
+          nullable: true
+        orderid:
+          readOnly: true
+          nullable: true
+        transactionid:
+          readOnly: true
+          nullable: true
+        transaction_uuid:
+          readOnly: true
+          nullable: true
+        updated:
+          type: string
+          readOnly: true
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted.
+    NewPayment:
+      type: object
+      description: A new payment on an invoice.
+      required: [invoiceid, amount, date, type]
+      properties: *payment
+    PaymentResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                payment:
+                  $ref: "#/components/schemas/Payment"
+    PaymentListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                payments:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Payment"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    Item:
+      type: object
+      description: An item a business bills for, a product or a service.
+      properties: &item
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The item's ID.
+        itemid:
+          type: integer
+          format: int64
+          readOnly: true
+        name:
+          type: string
+          description: The item's name.
+        description:
+          type: string
+          nullable: true
+        sku:
+          type: string
+          nullable: true
+          description: The item's stock-keeping unit.
+        qty:
+          type: string
+          description: The quantity in stock, as a decimal string.
+        unit_cost:
+          $ref: "#/components/schemas/Money"
+        inventory:
+          description: How many are kept in stock, where FreshBooks tracks it.
+          nullable: true
+        tax1:
+          type: integer
+          format: int64
+          description: The ID of the first tax the item's lines get, or 0.
+        tax2:
+          type: integer
+          format: int64
+          description: The ID of the second tax, or 0.
+        accounting_systemid:
+          type: string
+          readOnly: true
+        account_uuid:
+          readOnly: true
+          nullable: true
+        domain:
+          readOnly: true
+          nullable: true
+        product_code:
+          readOnly: true
+          nullable: true
+        unit_code:
+          readOnly: true
+          nullable: true
+        tax_rule_code:
+          readOnly: true
+          nullable: true
+        updated:
+          type: string
+          readOnly: true
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted, 2 archived.
+    NewItem:
+      type: object
+      description: A new item.
+      required: [name]
+      properties: *item
+    ItemResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                item:
+                  $ref: "#/components/schemas/Item"
+    ItemListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                items:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Item"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    Tax:
+      type: object
+      description: A tax invoice lines can carry.
+      properties: &tax
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The tax's ID.
+        taxid:
+          type: integer
+          format: int64
+          readOnly: true
+        name:
+          type: string
+          description: The tax's name, at most 15 characters, as in "VAT".
+        amount:
+          type: string
+          description: The tax's rate in percent, as a decimal string, as in "20".
+        number:
+          type: string
+          nullable: true
+          description: The business's registration number for the tax.
+        compound:
+          type: boolean
+          description: Whether the tax applies on top of the line's other tax.
+        accounting_systemid:
+          type: string
+          readOnly: true
+        updated:
+          type: string
+          readOnly: true
+    NewTax:
+      type: object
+      description: A new tax.
+      required: [name]
+      properties: *tax
+    TaxResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                tax:
+                  $ref: "#/components/schemas/Tax"
+    TaxListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                taxes:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Tax"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    EmptyResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          description: Empty.
+    Expense:
+      type: object
+      description: An expense of the business.
+      properties: &expense
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The expense's ID.
+        expenseid:
+          type: integer
+          format: int64
+          readOnly: true
+        amount:
+          $ref: "#/components/schemas/Money"
+        categoryid:
+          type: integer
+          format: int64
+          description: The expense category's ID.
+        staffid:
+          type: integer
+          format: int64
+          description: The ID of the team member the expense is for; 1 is the business's owner.
+        date:
+          type: string
+          description: The expense's date, as in "2026-12-01".
+        vendor:
+          type: string
+          description: Who was paid.
+        notes:
+          type: string
+        clientid:
+          type: integer
+          format: int64
+          description: The client the expense is for, or 0.
+        projectid:
+          type: integer
+          format: int64
+          description: The project the expense is for, or 0.
+        invoiceid:
+          description: The invoice that bills the expense.
+          nullable: true
+        markup_percent:
+          type: string
+          description: The markup in percent when the expense is billed to a client.
+        taxName1:
+          description: The first tax's name.
+          nullable: true
+        taxPercent1:
+          description: The first tax's rate in percent.
+          nullable: true
+        taxAmount1:
+          description: The first tax's amount.
+          nullable: true
+        taxName2:
+          description: The second tax's name.
+          nullable: true
+        taxPercent2:
+          description: The second tax's rate in percent.
+          nullable: true
+        taxAmount2:
+          description: The second tax's amount.
+          nullable: true
+        is_cogs:
+          type: boolean
+          description: Whether the expense is a cost of goods sold.
+        include_receipt:
+          type: boolean
+        status:
+          type: integer
+          format: int64
+          readOnly: true
+        billable:
+          type: boolean
+          readOnly: true
+        has_receipt:
+          type: boolean
+          readOnly: true
+        account_name:
+          type: string
+          readOnly: true
+        bank_name:
+          type: string
+          readOnly: true
+        accountid:
+          readOnly: true
+          nullable: true
+        accounting_systemid:
+          type: string
+          readOnly: true
+        background_jobid:
+          readOnly: true
+          nullable: true
+        bill_matches:
+          type: array
+          readOnly: true
+          items: {}
+        compounded_tax:
+          type: boolean
+          readOnly: true
+        converse_projectid:
+          readOnly: true
+          nullable: true
+        modern_projectid:
+          readOnly: true
+          nullable: true
+        ext_accountid:
+          readOnly: true
+          nullable: true
+        ext_invoiceid:
+          type: integer
+          format: int64
+          readOnly: true
+        ext_systemid:
+          type: integer
+          format: int64
+          readOnly: true
+        from_bulk_import:
+          type: boolean
+          readOnly: true
+        isduplicate:
+          type: boolean
+          readOnly: true
+        potential_bill_payment:
+          type: boolean
+          readOnly: true
+        profileid:
+          readOnly: true
+          nullable: true
+        transactionid:
+          readOnly: true
+          nullable: true
+        updated:
+          type: string
+          readOnly: true
+        version:
+          type: string
+          readOnly: true
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted, 2 archived.
+    NewExpense:
+      type: object
+      description: A new expense.
+      required: [amount, categoryid, staffid, date]
+      properties: *expense
+    ExpenseResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                expense:
+                  $ref: "#/components/schemas/Expense"
+    ExpenseListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                expenses:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Expense"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    ExpenseCategory:
+      type: object
+      description: A category expenses are recorded in.
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: The category's ID.
+        categoryid:
+          type: integer
+          format: int64
+        category:
+          type: string
+          description: The category's name.
+        parentid:
+          type: integer
+          format: int64
+          nullable: true
+          description: The category it is under, if any.
+        is_cogs:
+          type: boolean
+          description: Whether its expenses are costs of goods sold.
+        is_editable:
+          type: boolean
+        transaction_posted:
+          type: boolean
+        account_uuid:
+          nullable: true
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        vis_state:
+          type: integer
+          format: int64
+    ExpenseCategoryResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                category:
+                  $ref: "#/components/schemas/ExpenseCategory"
+    ExpenseCategoryListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                categories:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/ExpenseCategory"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    Estimate:
+      type: object
+      description: An estimate (a quote) to a client.
+      properties: &estimate
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The estimate's ID.
+        estimateid:
+          type: integer
+          format: int64
+          readOnly: true
+        customerid:
+          type: integer
+          format: int64
+          description: The client's ID (its `userid`).
+        create_date:
+          type: string
+          description: The estimate's date, as in "2026-12-01".
+        estimate_number:
+          type: string
+          description: The estimate's number; FreshBooks numbers it when left out.
+        po_number:
+          type: string
+          nullable: true
+          description: The client's purchase order number.
+        currency_code:
+          type: string
+          description: The estimate's currency, as in "USD"; the client's when left out.
+        language:
+          type: string
+        notes:
+          type: string
+          description: Notes shown on the estimate.
+        terms:
+          description: Terms shown on the estimate.
+          nullable: true
+        discount_value:
+          type: string
+          description: A discount on the whole estimate, in percent.
+        lines:
+          type: array
+          description: >-
+            The estimate's lines. Answered only with `include` `lines`; given
+            on an update, they replace all of its lines.
+          items:
+            $ref: "#/components/schemas/Line"
+        fname:
+          type: string
+        lname:
+          type: string
+        organization:
+          type: string
+        address:
+          type: string
+        street:
+          type: string
+        street2:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        code:
+          type: string
+        country:
+          type: string
+        vat_name:
+          type: string
+        vat_number:
+          type: string
+        template:
+          type: string
+        require_client_signature:
+          type: boolean
+          description: Whether the client signs to accept.
+        action_mark_as_sent:
+          type: boolean
+          writeOnly: true
+          description: Marks the estimate sent, without email.
+        action_email:
+          type: boolean
+          writeOnly: true
+          description: Emails the estimate to the client's contacts, or to `email_recipients`.
+        email_recipients:
+          type: array
+          writeOnly: true
+          description: The addresses `action_email` sends to.
+          items:
+            type: string
+        action_accept:
+          type: boolean
+          writeOnly: true
+          description: Records that the client accepted the estimate.
+        estimate_customized_email:
+          $ref: "#/components/schemas/CustomizedEmail"
+        amount:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        discount_total:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        status:
+          type: integer
+          format: int64
+          readOnly: true
+        ui_status:
+          type: string
+          readOnly: true
+          description: The estimate's status, as in draft, sent, viewed or accepted.
+        display_status:
+          type: string
+          readOnly: true
+        accepted:
+          type: boolean
+          readOnly: true
+        invoiced:
+          type: boolean
+          readOnly: true
+        reply_status:
+          readOnly: true
+          nullable: true
+        rich_proposal:
+          type: boolean
+          readOnly: true
+        current_organization:
+          type: string
+          readOnly: true
+        description:
+          type: string
+          readOnly: true
+        accounting_systemid:
+          type: string
+          readOnly: true
+        ownerid:
+          type: integer
+          format: int64
+          readOnly: true
+        sentid:
+          type: integer
+          format: int64
+          readOnly: true
+        ext_archive:
+          type: integer
+          format: int64
+          readOnly: true
+        modern_projectid:
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          readOnly: true
+        updated:
+          type: string
+          readOnly: true
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted, 2 archived.
+    NewEstimate:
+      type: object
+      description: A new estimate to a client.
+      required: [customerid, create_date]
+      properties: *estimate
+    EstimateResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                estimate:
+                  $ref: "#/components/schemas/Estimate"
+    EstimateListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                estimates:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Estimate"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.
+    CreditNote:
+      type: object
+      description: A credit note to a client.
+      properties: &credit_note
+        id:
+          type: integer
+          format: int64
+          readOnly: true
+          description: The credit note's ID.
+        creditid:
+          type: integer
+          format: int64
+          readOnly: true
+        clientid:
+          type: integer
+          format: int64
+          description: The client's ID (its `userid`).
+        create_date:
+          type: string
+          description: The credit note's date, as in "2026-12-01".
+        credit_number:
+          type: string
+          description: The credit note's number; FreshBooks numbers it when left out.
+        currency_code:
+          type: string
+          description: The credit note's currency, as in "USD"; the client's when left out.
+        language:
+          type: string
+        notes:
+          type: string
+        terms:
+          nullable: true
+        lines:
+          type: array
+          description: >-
+            The credit note's lines. Answered only with `include` `lines`;
+            given on an update, they replace all of its lines.
+          items:
+            $ref: "#/components/schemas/Line"
+        fname:
+          type: string
+        lname:
+          type: string
+        organization:
+          type: string
+        street:
+          type: string
+        street2:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        code:
+          type: string
+        country:
+          type: string
+        vat_name:
+          type: string
+        vat_number:
+          type: string
+        template:
+          type: string
+        amount:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        paid:
+          readOnly: true
+          $ref: "#/components/schemas/Money"
+        status:
+          type: string
+          readOnly: true
+        display_status:
+          type: string
+          readOnly: true
+        payment_status:
+          type: string
+          readOnly: true
+        credit_type:
+          type: string
+          readOnly: true
+        payment_type:
+          readOnly: true
+          nullable: true
+        dispute_status:
+          readOnly: true
+          nullable: true
+        last_order_status:
+          readOnly: true
+          nullable: true
+        current_organization:
+          type: string
+          readOnly: true
+        description:
+          type: string
+          readOnly: true
+        accounting_systemid:
+          type: string
+          readOnly: true
+        sentid:
+          type: integer
+          format: int64
+          readOnly: true
+        ext_archive:
+          type: integer
+          format: int64
+          readOnly: true
+        vis_state:
+          type: integer
+          format: int64
+          readOnly: true
+          description: 0 active, 1 deleted.
+    NewCreditNote:
+      type: object
+      description: A new credit note to a client.
+      required: [clientid, create_date]
+      properties: *credit_note
+    CreditNoteResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                credit_note:
+                  $ref: "#/components/schemas/CreditNote"
+    CreditNoteListResponse:
+      type: object
+      properties:
+        response:
+          type: object
+          properties:
+            result:
+              type: object
+              properties:
+                credit_notes:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/CreditNote"
+                page:
+                  type: integer
+                  format: int64
+                  description: The page answered, from 1.
+                pages:
+                  type: integer
+                  format: int64
+                  description: How many pages there are.
+                per_page:
+                  type: integer
+                  format: int64
+                  description: How many records a page holds.
+                total:
+                  type: integer
+                  format: int64
+                  description: How many records there are on all pages.

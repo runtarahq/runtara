@@ -30,6 +30,12 @@
     "fnv1a64": "4ec425223ddae38b"
   },
   {
+    "integrationId": "freshbooks_oauth",
+    "fieldCount": 5,
+    "serializedBytes": 2486,
+    "fnv1a64": "567c436fc19db3bc"
+  },
+  {
     "integrationId": "gemini_api_key",
     "fieldCount": 1,
     "serializedBytes": 536,

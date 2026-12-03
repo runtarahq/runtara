@@ -1,0 +1,22 @@
+{
+  "response": {
+    "result": {
+      "page": 1,
+      "pages": 1,
+      "per_page": 15,
+      "taxes": [
+        {
+          "accounting_systemid": "zDmNq",
+          "amount": "20",
+          "compound": false,
+          "id": 3889,
+          "name": "Probe VAT",
+          "number": "PROBE-TAX-1",
+          "taxid": 3889,
+          "updated": "2026-12-01 03:39:15"
+        }
+      ],
+      "total": 1
+    }
+  }
+}

@@ -13,6 +13,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **FreshBooks agent, generated from an OpenAPI document of the FreshBooks
+  accounting API.** Forty-two capabilities: list, read, create, update and
+  delete clients, invoices, payments, items, taxes, expenses, estimates and
+  credit notes, and list and read expense categories. An update marks an
+  invoice or an estimate sent (or emails it) and records an estimate's
+  acceptance; an invoice created with `estimateid` is linked to the estimate
+  it is made from; a list takes FreshBooks' own filters (`search`, lists sent as
+  `search[ids][]=…`), its order and paging, and an invoice's, an estimate's
+  or a credit note's lines with `include`. FreshBooks publishes no OpenAPI
+  document, so the agent's is written from its API reference and its
+  answers on a test account, and keeps them as response examples. A record is
+  deleted as FreshBooks deletes it, by setting its visibility, which keeps it
+  restorable; a tax by `DELETE`. FreshBooks' errors are read from its
+  envelope: an unknown record, or a deleted one used in a request, is
+  `FRESHBOOKS_NOT_FOUND` (getting a deleted record answers it, with
+  `vis_state` 1), a missing or invalid field `FRESHBOOKS_VALIDATION_FAILED`
+  naming the field, a request that collided with another change
+  `FRESHBOOKS_CONFLICT` (retried). A request runtara refused to send (a
+  connection with no business account yet) says that nothing was sent. The new
+  `freshbooks_oauth` connection type authorizes a FreshBooks app with OAuth
+  2.0 and rotates its refresh token on every refresh. A login can belong to
+  several businesses: after authorization the host asks FreshBooks' identity
+  API which, and keeps the connection's requests under the one business
+  account it names (`/accounting/account/<id>`), the only one there is or
+  the one entered in the connection, never a business it is only a client
+  of; reconnecting never moves it to another. FreshBooks keeps one
+  authorization per login and app, so a connection per business takes an
+  app per business. It is limited by default to 4 requests/s with a burst
+  of 8, which keeps one connection under FreshBooks' 250 writes a minute.
 - **Braintree agent, generated from Braintree's GraphQL schema.** Sixteen
   capabilities: charge or authorize a payment method (a vaulted one's ID or a
   client nonce), capture an authorization (in part too), refund a

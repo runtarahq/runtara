@@ -1,0 +1,125 @@
+{
+  "response": {
+    "result": {
+      "invoices": [
+        {
+          "accountid": "zDmNq",
+          "accounting_systemid": "zDmNq",
+          "address": "",
+          "amount": {
+            "amount": "56.38",
+            "code": "USD"
+          },
+          "attach_pdf_to_email": false,
+          "auto_bill": false,
+          "autobill_status": null,
+          "basecampid": 0,
+          "city": "Springfield",
+          "code": "",
+          "country": "",
+          "create_date": "2026-12-01",
+          "created_at": "2026-12-01 03:40:07",
+          "currency_code": "USD",
+          "current_organization": "Probe Org Ltd",
+          "customerid": 205103,
+          "date_paid": null,
+          "deposit_amount": null,
+          "deposit_percentage": null,
+          "deposit_status": "none",
+          "description": "Two widgets",
+          "discount": {
+            "amount": {
+              "amount": "0.00",
+              "code": "USD"
+            },
+            "rate": "0",
+            "type": "percent"
+          },
+          "discount_description": null,
+          "discount_total": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "discount_value": "0",
+          "display_status": "sent",
+          "dispute_status": null,
+          "dispute_total": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "due_date": "2026-12-01",
+          "due_offset_days": 0,
+          "estimateid": 0,
+          "ext_archive": 0,
+          "fname": "Probe",
+          "fulfillment_date": "2026-12-01",
+          "generation_date": null,
+          "gmail": false,
+          "id": 269111,
+          "invoice_number": "0000001",
+          "invoiceid": 269111,
+          "language": "en",
+          "last_order_status": null,
+          "lname": "Client",
+          "lock_status": "unlocked",
+          "net_paid_amount": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "notes": "Probe invoice",
+          "organization": "Probe Org Ltd",
+          "outstanding": {
+            "amount": "56.38",
+            "code": "USD"
+          },
+          "ownerid": 1,
+          "paid": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "parent": 0,
+          "payment_details": "",
+          "payment_status": "unpaid",
+          "po_number": "PO-PROBE-1",
+          "province": "",
+          "refund_total": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "return_uri": null,
+          "sender_address": {
+            "city": "",
+            "code": "",
+            "country": "Canada",
+            "province": "",
+            "street": "",
+            "street2": ""
+          },
+          "sentid": 1,
+          "series": "",
+          "show_attachments": true,
+          "status": 2,
+          "street": "",
+          "street2": "",
+          "surcharge_total": {
+            "amount": "0.00",
+            "code": "USD"
+          },
+          "template": "clean-grouped",
+          "terms": null,
+          "updated": "2026-12-01 03:40:25",
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "v3_status": "sent",
+          "vat_name": "",
+          "vat_number": "",
+          "version": "2026-12-01 03:40:25.233013",
+          "vis_state": 0
+        }
+      ],
+      "page": 1,
+      "pages": 1,
+      "per_page": 5,
+      "total": 1
+    }
+  }
+}

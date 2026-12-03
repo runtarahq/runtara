@@ -64,6 +64,7 @@ static HTTP_EXTRACTORS: &[&dyn HttpConnectionExtractor] = &[
     &connection_types::HubSpotAccessTokenExtractor,
     &connection_types::QuickBooksOnlineExtractor,
     &connection_types::XeroOAuthExtractor,
+    &connection_types::FreshBooksOAuthExtractor,
     &connection_types::ZohoCrmOAuthExtractor,
     &connection_types::EbayOAuthExtractor,
     &connection_types::StripeExtractor,

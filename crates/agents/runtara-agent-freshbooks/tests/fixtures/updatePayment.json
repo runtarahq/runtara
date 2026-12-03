@@ -1,0 +1,39 @@
+{
+  "response": {
+    "result": {
+      "payment": {
+        "accounting_systemid": "zDmNq",
+        "amount": {
+          "amount": "20.00",
+          "code": "USD"
+        },
+        "bulk_paymentid": null,
+        "clientid": 205103,
+        "creditid": null,
+        "date": "2026-12-01",
+        "from_credit": false,
+        "gateway": null,
+        "id": 126845,
+        "invoiceid": 269111,
+        "logid": 126845,
+        "note": "Probe payment, updated",
+        "orderid": null,
+        "overpaymentid": null,
+        "send_client_notification": null,
+        "surcharge_amount": {
+          "amount": "0.00",
+          "code": "USD"
+        },
+        "total_amount": {
+          "amount": "20.00",
+          "code": "USD"
+        },
+        "transaction_uuid": null,
+        "transactionid": null,
+        "type": "Check",
+        "updated": "2026-12-01 03:41:25",
+        "vis_state": 0
+      }
+    }
+  }
+}

@@ -135,6 +135,20 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // FreshBooks publishes no numbers, but answers its limits in
+        // `x-ratelimit-*` headers: 600 reads and 250 writes a minute, counted
+        // apart, most likely per login or app rather than per connection.
+        // This limiter counts one connection's reads and writes together:
+        // 4 req/s with a burst of 8 lets one connection make at most 248 a
+        // minute, under the write limit. Connections that share a login can
+        // go over it together; FreshBooks' 429s are retried.
+        "freshbooks_oauth" => Some(RateLimitConfigDto {
+            requests_per_second: 4,
+            burst_size: 8,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         // Zoho CRM: credits per rolling 24 hours (5,000 on the Free edition, more
         // per user on paid ones) and a cap on concurrent calls per edition, 5 to
         // 25 (Free and Developer allow the fewest). 2 req/s with a burst of 5
@@ -378,6 +392,16 @@ mod tests {
         assert_eq!(config.requests_per_second, 1);
         assert!(config.burst_size <= 5);
         assert!(config.burst_size + config.requests_per_second * 60 <= 65);
+        assert!(config.retry_on_limit);
+    }
+
+    #[test]
+    fn test_freshbooks_defaults_keep_one_connection_under_the_write_limit() {
+        let config = get_default_rate_limit_config("freshbooks_oauth").unwrap();
+        // At most burst + rate × 60 requests in any minute from one
+        // connection; FreshBooks allows 250 writes a minute (and 600 reads),
+        // and the limiter counts both.
+        assert!(config.burst_size + config.requests_per_second * 60 <= 250);
         assert!(config.retry_on_limit);
     }
 
