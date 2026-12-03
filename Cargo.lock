@@ -5532,7 +5532,7 @@ dependencies = [
 
 [[package]]
 name = "runtara-agent-twilio"
-version = "14.0.2"
+version = "14.0.4"
 dependencies = [
  "runtara-agent-macro",
  "runtara-dsl",
@@ -5709,6 +5709,7 @@ dependencies = [
 [[package]]
 name = "runtara-compiler"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "runtara-lisp",
  "runtara-lisp-forms",
@@ -5967,6 +5968,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "indexmap 2.14.0",
  "jiff",
@@ -5983,6 +5985,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp-analysis"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "runtara-lisp",
  "schemars 1.2.1",
@@ -6021,6 +6024,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp-forms"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "runtara-lisp",
  "serde_json",
@@ -6038,6 +6042,7 @@ dependencies = [
 [[package]]
 name = "runtara-lisp-rt"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "jiff",
  "libm",
@@ -6080,6 +6085,7 @@ dependencies = [
 [[package]]
 name = "runtara-plug-durable"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "runtara-lisp-rt",
 ]
@@ -6087,6 +6093,7 @@ dependencies = [
 [[package]]
 name = "runtara-rt-plain"
 version = "0.0.0"
+source = "git+https://github.com/runtarahq/runtara-compiler?rev=6542504c30dcb2d30afeb9c96768459abaef6590#6542504c30dcb2d30afeb9c96768459abaef6590"
 dependencies = [
  "runtara-lisp-rt",
 ]

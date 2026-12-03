@@ -821,7 +821,21 @@ run: a retry through a server's API over a real database.
   times of its two events.
 - **A retry's attempts are not audited** (`record-retry-attempt`), and the
   rate-limit wait budget is not kept.
-- **The dependency on the compiler is a path** to a sibling checkout
-  (`../runtara-compiler`). CI checks the compiler out there at the revision
-  `.github/actions/runtara-compiler` names, which moves when runtara follows a
-  new revision of the language.
+- **The compiler is taken at one revision** of `runtarahq/runtara-compiler`
+  (a git dependency in `Cargo.toml`, as seal is), so a checkout of runtara
+  builds on its own, in CI and for anyone who clones it. It moves when
+  runtara follows a new revision of the language. To work across both
+  repositories, patch it to a local checkout in a Cargo config rather than
+  in `Cargo.toml`:
+
+  ```toml
+  # .cargo/config.toml, or ~/.cargo/config.toml
+  [patch."https://github.com/runtarahq/runtara-compiler"]
+  runtara-lisp = { path = "../runtara-compiler/crates/runtara-lisp" }
+  runtara-lisp-analysis = { path = "../runtara-compiler/crates/runtara-lisp-analysis" }
+  runtara-lisp-forms = { path = "../runtara-compiler/crates/runtara-lisp-forms" }
+  runtara-lisp-rt = { path = "../runtara-compiler/crates/runtara-lisp-rt" }
+  runtara-plug-durable = { path = "../runtara-compiler/crates/runtara-plug-durable" }
+  runtara-compiler = { path = "../runtara-compiler/crates/runtara-compiler" }
+  runtara-rt-plain = { path = "../runtara-compiler/crates/runtara-rt-plain" }
+  ```

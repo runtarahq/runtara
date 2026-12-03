@@ -25,8 +25,8 @@ scoped README files, examples.
 - `crates/runtara-dsl` defines workflow schemas and static step metadata.
 - `crates/runtara-workflows` validates and compiles workflow graphs.
 - A workflow in Runtara Lisp is compiled by the Runtara Lisp compiler, a
-  repository of its own taken by path from the sibling checkout
-  `../runtara-compiler` (`docs/lisp-module.md`), into a component of the
+  repository of its own (`runtarahq/runtara-compiler`), taken as a git
+  dependency at one revision (`docs/lisp-module.md`), into a component of the
   workflow's world, which the ordinary executor runs. There is one way a
   workflow becomes wasm, and no switch. `runtara-workflows`'
   `lisp_declarations` declares the effects and `lisp_forms` Runtara's forms;
