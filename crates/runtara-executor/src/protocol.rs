@@ -145,6 +145,13 @@ pub enum RunState {
     Failed {
         reason: String,
     },
+    /// It is not running and did not end: its host was lost, or refused it
+    /// after taking it (no room, no disk). The server recovers it, as it
+    /// does a run whose executor went away. Sent only by an executor that
+    /// places runs elsewhere and can tell; runtara's own does not.
+    Lost {
+        reason: String,
+    },
 }
 
 /// Why a call was refused.
@@ -251,6 +258,19 @@ mod tests {
         assert!(valid_digest(&"0a".repeat(32)));
         assert!(!valid_digest(&"0A".repeat(32)));
         assert!(!valid_digest("0a"));
+    }
+
+    #[test]
+    fn a_lost_run_reads_as_one() {
+        let state: RunState =
+            serde_json::from_value(serde_json::json!({"state": "lost", "reason": "node gone"}))
+                .unwrap();
+        assert_eq!(
+            state,
+            RunState::Lost {
+                reason: "node gone".into()
+            }
+        );
     }
 
     #[test]

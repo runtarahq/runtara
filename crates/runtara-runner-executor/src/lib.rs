@@ -198,6 +198,19 @@ fn refusal(status: http::StatusCode, body: &[u8]) -> String {
     }
 }
 
+/// How a run its executor reports has ended, if it has. A lost run is
+/// recovered, not failed: its executor did not run it to an end.
+fn end_of(state: RunState) -> Option<ProviderEnd> {
+    match state {
+        RunState::Running => None,
+        RunState::Exited { code } => Some(ProviderEnd::Exited(code)),
+        RunState::Failed { reason } => Some(ProviderEnd::Failed(reason)),
+        RunState::Lost { reason } => {
+            Some(ProviderEnd::Lost(format!("lost by its executor: {reason}")))
+        }
+    }
+}
+
 /// The registered executors as a capacity provider. A run it placed is named
 /// `<boot>:<run>`: the executor that holds it, and that executor's id for it.
 pub struct ExecutorProvider {
@@ -365,9 +378,7 @@ impl Provider for ExecutorProvider {
             Ok((status, body)) if status.is_success() => {
                 self.reached(run);
                 match serde_json::from_slice::<RunState>(&body) {
-                    Ok(RunState::Running) => None,
-                    Ok(RunState::Exited { code }) => Some(ProviderEnd::Exited(code)),
-                    Ok(RunState::Failed { reason }) => Some(ProviderEnd::Failed(reason)),
+                    Ok(state) => end_of(state),
                     Err(_) => Some(ProviderEnd::Failed(
                         "the executor's answer is not a run's state".to_owned(),
                     )),
@@ -551,6 +562,23 @@ fn load_workflow_stdlib_from_env() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_its_executor_reports_lost_is_recovered_not_failed() {
+        assert!(matches!(
+            end_of(RunState::Lost {
+                reason: "its node is gone".into()
+            }),
+            Some(ProviderEnd::Lost(why)) if why.contains("its node is gone")
+        ));
+        assert!(matches!(
+            end_of(RunState::Failed {
+                reason: "trap".into()
+            }),
+            Some(ProviderEnd::Failed(_))
+        ));
+        assert!(end_of(RunState::Running).is_none());
+    }
 
     #[test]
     fn a_tenant_that_is_not_a_path_segment_is_named_by_its_digest() {
