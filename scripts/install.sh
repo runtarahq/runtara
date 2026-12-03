@@ -4,14 +4,14 @@
 # Installs Runtara from a pre-built hermetic bundle.
 #
 # Usage:
-#   # From GitHub releases (latest):
+#   # From GitHub releases (latest; Linux x86_64 and aarch64 only):
 #   curl -fsSL https://github.com/runtarahq/runtara/releases/latest/download/install.sh | sh
 #
-#   # From a local bundle tarball:
-#   ./scripts/install-bundle.sh --bundle /path/to/runtara-1.6.3-aarch64-darwin.tar.gz
+#   # From a local bundle tarball (on macOS, one built with scripts/build-bundle.sh):
+#   ./scripts/install-bundle.sh --bundle /path/to/runtara-1.6.3-x86_64-linux.tar.gz
 #
 #   # From a local extracted bundle directory:
-#   ./scripts/install-bundle.sh --bundle-dir /path/to/runtara-1.6.3-aarch64-darwin
+#   ./scripts/install-bundle.sh --bundle-dir /path/to/runtara-1.6.3-x86_64-linux
 #
 #   # User-mode install (no sudo):
 #   ./scripts/install-bundle.sh --user --bundle-dir /path/to/bundle
@@ -105,7 +105,7 @@ detect_platform() {
     OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
     case "$OS" in
         linux|darwin) ;;
-        *) die $EXIT_UNSUPPORTED_OS "Unsupported OS: $OS. Supported: Linux, macOS." ;;
+        *) die $EXIT_UNSUPPORTED_OS "Unsupported OS: $OS. Supported: Linux (macOS only with a bundle you built, --bundle)." ;;
     esac
 
     info "Detected: ${OS} ${ARCH}"
@@ -241,7 +241,15 @@ resolve_bundle() {
         return
     fi
 
-    # Otherwise, download from GitHub
+    # Otherwise, download from GitHub. Releases publish Linux bundles only
+    # (x86_64 and aarch64; the dev snapshot x86_64 alone).
+    if [ "$OS" = "darwin" ]; then
+        die $EXIT_UNSUPPORTED_OS "Runtara releases publish no macOS bundle. On macOS, run the Docker image (docker-compose.yml), or build a bundle with scripts/build-bundle.sh and install it with --bundle."
+    fi
+    if [ "${RUNTARA_VERSION:-}" = "dev" ] && [ "$ARCH" != "x86_64" ]; then
+        die $EXIT_UNSUPPORTED_ARCH "The dev snapshot is built for Linux x86_64 only. Install a tagged release on ${ARCH}."
+    fi
+
     step "Resolving latest Runtara version"
     if [ -z "${RUNTARA_VERSION:-}" ]; then
         RUNTARA_VERSION="$(curl -fsSL "https://api.github.com/repos/${GITHUB_REPO}/releases/latest" \
