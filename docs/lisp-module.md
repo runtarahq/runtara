@@ -826,5 +826,6 @@ run: a retry through a server's API over a real database.
 - **A retry's attempts are not audited** (`record-retry-attempt`), and the
   rate-limit wait budget is not kept.
 - **The dependency on the compiler is a path** to a sibling checkout
-  (`../runtara-compiler`), so CI cannot build this branch. It becomes a git
-  dependency pinned by revision once that repository is pushed.
+  (`../runtara-compiler`). CI checks the compiler out there at the revision
+  `.github/actions/runtara-compiler` names, which moves when runtara follows a
+  new revision of the language.
