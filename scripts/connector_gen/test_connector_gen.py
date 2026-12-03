@@ -3631,6 +3631,105 @@ class FormBodyAndEndpointUnitTest(unittest.TestCase):
         self.assertIsNot(media_a, media_b)
         self.assertIsNot(media_a["schema"], shared_body["content"]["application/x-www-form-urlencoded"]["schema"])
 
+    def test_drift_detects_connection_path_prefix_changes(self):
+        import hashlib
+
+        spec_a = {
+            "openapi": "3.0.1",
+            "info": {"title": "Core", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {
+                "/v1/Accounts/{AccountSid}/Messages.json": {
+                    "get": {
+                        "operationId": "listMessages",
+                        "parameters": [
+                            {"name": "AccountSid", "in": "path", "required": True, "schema": {"type": "string"}},
+                        ],
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        spec_b = {
+            "openapi": "3.0.1",
+            "info": {"title": "Aux", "version": "1"},
+            "servers": [{"url": "https://aux.example.com"}],
+            "paths": {
+                "/v2/Items/{ItemId}": {
+                    "get": {
+                        "operationId": "getItem",
+                        "parameters": [
+                            {"name": "ItemId", "in": "path", "required": True, "schema": {"type": "string"}},
+                        ],
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            raw_a = json.dumps(spec_a).encode()
+            raw_b = json.dumps(spec_b).encode()
+            (crate / "a.json").write_bytes(raw_a)
+            (crate / "b.json").write_bytes(raw_b)
+            base_config = {
+                "agent": {
+                    "id": "sample",
+                    "name": "Sample",
+                    "description": "Sample.",
+                    "integration_id": "sample_creds",
+                    "error_prefix": "SAMPLE",
+                },
+                "specs": [
+                    {
+                        "name": "Core",
+                        "path": "a.json",
+                        "sha256": hashlib.sha256(raw_a).hexdigest(),
+                        "connection_path_prefix": "/v1/Accounts/{AccountSid}",
+                        "operations": ["listMessages"],
+                    },
+                    {
+                        "name": "Aux",
+                        "path": "b.json",
+                        "sha256": hashlib.sha256(raw_b).hexdigest(),
+                        "endpoint": "aux",
+                        "operations": ["getItem"],
+                    },
+                ],
+            }
+            (crate / "connector.yaml").write_text(yaml.safe_dump(base_config))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            self.assertEqual(cg.drift(crate), [])
+
+            # Editing a spec's connection_path_prefix without `fetch` is caught.
+            edited = copy.deepcopy(base_config)
+            edited["specs"][0]["connection_path_prefix"] = "/v2/Accounts/{AccountSid}"
+            (crate / "connector.yaml").write_text(yaml.safe_dump(edited))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
+            # Removing a spec's connection_path_prefix without `fetch` is caught.
+            removed = copy.deepcopy(base_config)
+            del removed["specs"][0]["connection_path_prefix"]
+            (crate / "connector.yaml").write_text(yaml.safe_dump(removed))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
+            # Adding a connection_path_prefix to another spec without `fetch` is caught.
+            added = copy.deepcopy(base_config)
+            added["specs"][1]["connection_path_prefix"] = "/v2/Items/{ItemId}"
+            (crate / "connector.yaml").write_text(yaml.safe_dump(added))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
+            # Adding a prefix to an older slice that lacks the extension key is also caught.
+            no_prefix_cfg = copy.deepcopy(base_config)
+            del no_prefix_cfg["specs"][0]["connection_path_prefix"]
+            (crate / "connector.yaml").write_text(yaml.safe_dump(no_prefix_cfg))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            self.assertEqual(cg.drift(crate), [])
+            (crate / "connector.yaml").write_text(yaml.safe_dump(base_config))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
 
 if __name__ == "__main__":
     unittest.main()

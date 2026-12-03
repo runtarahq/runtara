@@ -669,7 +669,8 @@ pub fn decode<T: DeserializeOwned>(
                 AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
             }
             500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
+            401 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
+            403 => AgentError::permanent(format!("{prefix}_FORBIDDEN"), message),
             404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message),
             _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
         };

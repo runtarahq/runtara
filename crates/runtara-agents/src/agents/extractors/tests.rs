@@ -1879,84 +1879,92 @@ fn test_braintree_connection_type_is_registered() {
 // ============================================================================
 
 #[test]
-fn test_twilio_extractor_uses_account_sid_or_api_key_sid_as_basic_user() {
+fn test_twilio_extractor_pins_account_url_and_leaves_auth_to_seal() {
     let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let api_key_sid = "SKaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let sealed_marker = json!({ "$sealed": { "envelope": {} } });
 
+    // Real saved connections store `auth_token` as a sealed marker object, not
+    // plain text; extraction validates SIDs, pins the account base URL, and
+    // emits no Authorization header.
     let config = extract_http_config(
         "twilio_credentials",
         &json!({
             "account_sid": format!(" {account_sid}\n"),
-            "auth_token": "secret\n",
+            "auth_token": sealed_marker,
         }),
         None,
     )
-    .expect("Should extract Account SID + Auth Token config");
+    .expect("Should extract Account SID config with sealed auth_token");
     assert_eq!(
         config.url_prefix,
         format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}")
     );
-    let expected = format!(
-        "Basic {}",
-        base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            format!("{account_sid}:secret"),
-        )
+    assert!(
+        config.headers.is_empty(),
+        "auth must be left to seal, got {:?}",
+        config.headers
     );
-    assert_eq!(config.headers.get("Authorization"), Some(&expected));
 
     let scoped = extract_http_config(
         "twilio_credentials",
         &json!({
             "account_sid": account_sid,
             "api_key_sid": format!(" {api_key_sid} "),
-            "auth_token": "keysecret",
+            "auth_token": sealed_marker,
         }),
         None,
     )
-    .expect("Should extract API Key SID + Secret config");
+    .expect("Should extract API Key SID config with sealed auth_token");
     assert_eq!(scoped.url_prefix, config.url_prefix);
-    let expected_scoped = format!(
-        "Basic {}",
-        base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            format!("{api_key_sid}:keysecret"),
-        )
-    );
-    assert_eq!(scoped.headers.get("Authorization"), Some(&expected_scoped));
+    assert!(scoped.headers.is_empty());
 
-    // Blank, whitespace-only, or null optional `api_key_sid` falls back to `account_sid`.
+    // Blank, whitespace-only, or null optional `api_key_sid` is accepted.
     for optional_key in [json!(""), json!("   \n"), Value::Null] {
         let fallback = extract_http_config(
             "twilio_credentials",
             &json!({
                 "account_sid": account_sid,
                 "api_key_sid": optional_key,
-                "auth_token": "secret",
+                "auth_token": sealed_marker,
             }),
             None,
         )
         .expect("blank/null api_key_sid should fall back to account_sid");
-        assert_eq!(fallback.headers.get("Authorization"), Some(&expected));
+        assert_eq!(fallback.url_prefix, config.url_prefix);
+        assert!(fallback.headers.is_empty());
     }
+
+    assert_eq!(
+        connection_types::twilio_basic_username(account_sid, None),
+        Ok(account_sid)
+    );
+    assert_eq!(
+        connection_types::twilio_basic_username(account_sid, Some("  ")),
+        Ok(account_sid)
+    );
+    assert_eq!(
+        connection_types::twilio_basic_username(account_sid, Some(&format!(" {api_key_sid} "))),
+        Ok(api_key_sid)
+    );
 }
 
 #[test]
-fn test_twilio_extractor_refuses_invalid_sids_or_missing_credentials() {
+fn test_twilio_extractor_refuses_invalid_sids() {
     let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let mistyped_secret = "not-a-twilio-sid-placeholder-val";
     for params in [
         json!({}),
-        json!({ "account_sid": mistyped_secret, "auth_token": "secret" }),
-        json!({ "account_sid": "acaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "secret" }),
-        json!({ "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "secret" }),
-        json!({ "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag", "auth_token": "secret" }),
-        json!({ "account_sid": format!("{account_sid}/../x"), "auth_token": "secret" }),
-        json!({ "account_sid": account_sid, "api_key_sid": mistyped_secret, "auth_token": "secret" }),
-        json!({ "account_sid": account_sid, "api_key_sid": "skaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "secret" }),
-        json!({ "account_sid": account_sid, "api_key_sid": account_sid, "auth_token": "secret" }),
-        json!({ "account_sid": account_sid, "auth_token": "" }),
-        json!({ "account_sid": account_sid, "auth_token": "   \n" }),
+        json!({ "account_sid": 123 }),
+        json!({ "account_sid": mistyped_secret }),
+        json!({ "account_sid": "acaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+        json!({ "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+        json!({ "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag" }),
+        json!({ "account_sid": format!("{account_sid}/../x") }),
+        json!({ "account_sid": account_sid, "api_key_sid": mistyped_secret }),
+        json!({ "account_sid": account_sid, "api_key_sid": "skaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+        json!({ "account_sid": account_sid, "api_key_sid": account_sid }),
+        json!({ "account_sid": account_sid, "api_key_sid": 123 }),
     ] {
         let err = extract_http_config("twilio_credentials", &params, None)
             .expect_err(&format!("must reject {params}"));

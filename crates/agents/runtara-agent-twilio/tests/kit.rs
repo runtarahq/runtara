@@ -161,13 +161,32 @@ fn status_codes_map_rate_limit_not_found_auth_and_outcome_unknown() {
     assert_eq!(err.code, "TWILIO_NOT_FOUND");
     assert_eq!(err.category, "permanent");
 
-    // 401 and 403 map to UNAUTHORIZED.
-    for status in [401, 403] {
-        let resp = response(status, br#"{"code":20003,"message":"Authenticate"}"#, &[]);
-        let err = kit::decode::<Value>(&resp, "GET", "/Messages.json", "TWILIO").unwrap_err();
-        assert_eq!(err.code, "TWILIO_UNAUTHORIZED");
-        assert_eq!(err.category, "permanent");
-    }
+    // 401 maps to UNAUTHORIZED; 403 maps to FORBIDDEN (valid credentials, denied action).
+    let unauth = response(401, br#"{"code":20003,"message":"Authenticate"}"#, &[]);
+    let err = kit::decode::<Value>(&unauth, "GET", "/Messages.json", "TWILIO").unwrap_err();
+    assert_eq!(err.code, "TWILIO_UNAUTHORIZED");
+    assert_eq!(err.category, "permanent");
+    assert_eq!(err.attributes.get("twilio_code"), Some(&json!(20003)));
+
+    let forbidden = response(
+        403,
+        br#"{"code":20403,"message":"Forbidden","more_info":"https://www.twilio.com/docs/errors/20403"}"#,
+        &[],
+    );
+    let err = kit::decode::<Value>(
+        &forbidden,
+        "POST",
+        "/v2/Services/VA1/Verifications",
+        "TWILIO",
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "TWILIO_FORBIDDEN");
+    assert_eq!(err.category, "permanent");
+    assert_eq!(err.attributes.get("twilio_code"), Some(&json!(20403)));
+    assert_eq!(
+        err.attributes.get("more_info"),
+        Some(&json!("https://www.twilio.com/docs/errors/20403"))
+    );
 
     // 5xx is transient on GET, permanent OUTCOME_UNKNOWN on POST/DELETE.
     let server_err = response(503, b"Service Unavailable", &[]);

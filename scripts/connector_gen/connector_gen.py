@@ -1004,11 +1004,21 @@ def strip_path_prefix(spec: dict, path: str, op: dict, item: dict, prefix) -> tu
     return rest or "/", names
 
 
+def _valid_path_prefix(prefix) -> bool:
+    return (
+        isinstance(prefix, str)
+        and prefix.startswith("/")
+        and not prefix.endswith("/")
+        and "?" not in prefix
+        and "#" not in prefix
+        and bool(re.search(r"\{[^{}]+\}", prefix))
+    )
+
+
 def check_path_prefix(prefix) -> None:
     if prefix is None:
         return
-    if (not isinstance(prefix, str) or not prefix.startswith("/") or prefix.endswith("/")
-            or "?" in prefix or "#" in prefix or not re.search(r"\{[^{}]+\}", prefix)):
+    if not _valid_path_prefix(prefix):
         sys.exit(f"connection_path_prefix `{prefix}` is no path starting with `/` that names a path "
                  "parameter (`/stores/{store_hash}`)")
 
@@ -1915,6 +1925,8 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
                 op["x-runtara-first"] = True
             if endpoint is not None:
                 op["x-runtara-endpoint"] = endpoint
+            if connection_path_prefix is not None:
+                op["x-runtara-connection-path-prefix"] = connection_path_prefix
             entry = sliced_paths.setdefault(target, {})
             if method in entry:
                 sys.exit(f"{op['operationId']}: pinned, it is `{method.upper()} {target}` like another operation")
@@ -2656,6 +2668,56 @@ def drift(crate: Path) -> list:
                 f"operation `{op_id}` endpoint is {actual_endpoints[op_id]!r} in spec.slice.json, "
                 f"connector.yaml sets {expected!r}"
             )
+
+    expected_prefixes = {
+        names.get(op, op): (
+            source["connection_path_prefix"]
+            if "connection_path_prefix" in source
+            else config.get("connection_path_prefix")
+        )
+        for source in spec_sources(config)
+        for op in source["operations"]
+    }
+    has_prefix_metadata = any(
+        "x-runtara-connection-path-prefix" in op
+        for item in sliced["paths"].values()
+        for method, op in item.items()
+        if method in HTTP_METHODS
+    )
+    for path, item in sliced["paths"].items():
+        for method, op in item.items():
+            if method not in HTTP_METHODS:
+                continue
+            op_id = op["operationId"]
+            if op_id not in expected_prefixes:
+                continue
+            expected = expected_prefixes[op_id]
+            if has_prefix_metadata:
+                actual_prefix = op.get("x-runtara-connection-path-prefix")
+                if actual_prefix != expected:
+                    problems.append(
+                        f"operation `{op_id}` connection_path_prefix is {actual_prefix!r} in spec.slice.json, "
+                        f"connector.yaml sets {expected!r}"
+                    )
+            elif expected is not None:
+                if not _valid_path_prefix(expected):
+                    problems.append(
+                        f"operation `{op_id}` connection_path_prefix {expected!r} is invalid"
+                    )
+                    continue
+                rest = path[len(expected):]
+                param_names = set(re.findall(r"\{([^{}]+)\}", expected))
+                declared_path_params = {
+                    deref(sliced, parameter).get("name")
+                    for owner in (item, op)
+                    for parameter in owner.get("parameters") or []
+                    if deref(sliced, parameter).get("in") == "path"
+                }
+                if (path.startswith(expected) and rest[:1] in ("", "/")) or (param_names & declared_path_params):
+                    problems.append(
+                        f"operation `{op_id}` path `{path}` was not sliced with "
+                        f"connection_path_prefix {expected!r}"
+                    )
 
     applied = set()
     walk_schema(sliced, lambda node: applied.add(node.get("x-runtara-label")))

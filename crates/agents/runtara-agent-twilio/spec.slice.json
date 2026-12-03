@@ -2152,6 +2152,7 @@
         "tags": [
           "Api20100401Call"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-summary": "List Calls"
       },
       "post": {
@@ -2631,6 +2632,7 @@
         "tags": [
           "Api20100401Call"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-side-effects": true,
         "x-runtara-summary": "Create Call",
         "x-twilio": {
@@ -2677,6 +2679,7 @@
         "tags": [
           "Api20100401Call"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-side-effects": true,
         "x-runtara-summary": "Delete Call"
       },
@@ -2798,6 +2801,7 @@
         "tags": [
           "Api20100401Call"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-summary": "Get Call"
       },
       "post": {
@@ -3163,6 +3167,7 @@
         "tags": [
           "Api20100401Call"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-side-effects": true,
         "x-runtara-summary": "Update Call"
       }
@@ -3452,6 +3457,7 @@
         "tags": [
           "Api20100401IncomingPhoneNumber"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-summary": "List Incoming Phone Numbers"
       }
     },
@@ -3577,6 +3583,7 @@
         "tags": [
           "Api20100401IncomingPhoneNumber"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-summary": "Get Incoming Phone Number"
       }
     },
@@ -4006,6 +4013,7 @@
         "tags": [
           "Api20100401Message"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-summary": "List Messages"
       },
       "post": {
@@ -4536,6 +4544,7 @@
         "tags": [
           "Api20100401Message"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-first": true,
         "x-runtara-side-effects": true,
         "x-runtara-summary": "Send Message",
@@ -4587,6 +4596,7 @@
         "tags": [
           "Api20100401Message"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-side-effects": true,
         "x-runtara-summary": "Delete Message"
       },
@@ -4694,6 +4704,7 @@
         "tags": [
           "Api20100401Message"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-summary": "Get Message"
       },
       "post": {
@@ -4864,6 +4875,7 @@
         "tags": [
           "Api20100401Message"
         ],
+        "x-runtara-connection-path-prefix": "/2010-04-01/Accounts/{AccountSid}",
         "x-runtara-side-effects": true,
         "x-runtara-summary": "Update Message"
       }

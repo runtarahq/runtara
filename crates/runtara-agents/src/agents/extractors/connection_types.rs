@@ -3233,6 +3233,10 @@ pub struct TwilioCredentialsParams {
 }
 
 /// HTTP extractor for Twilio connections.
+///
+/// Authentication is attached by `seal` (`twilio_secrets`), never read here,
+/// so a real saved connection whose `auth_token` is stored sealed still
+/// extracts its account-scoped base URL cleanly.
 pub struct TwilioExtractor;
 
 impl HttpConnectionExtractor for TwilioExtractor {
@@ -3241,31 +3245,28 @@ impl HttpConnectionExtractor for TwilioExtractor {
     }
 
     fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: TwilioCredentialsParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid twilio_credentials connection parameters: {e}"))?;
-
-        let username = twilio_basic_username(&p.account_sid, p.api_key_sid.as_deref())?;
-        let auth_token = p.auth_token.trim();
-        if auth_token.is_empty() {
-            return Err(
-                "Invalid twilio_credentials connection parameters: auth_token must not be empty"
-                    .to_string(),
-            );
-        }
-        let credentials = format!("{username}:{auth_token}");
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!(
-                "Basic {}",
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, credentials)
-            ),
-        );
+        let account_sid = params
+            .get("account_sid")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "Invalid twilio_credentials connection parameters: missing account_sid".to_string()
+            })?;
+        let api_key_sid = match params.get("api_key_sid") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.as_str()),
+            Some(_) => {
+                return Err(
+                    "Invalid twilio_credentials connection parameters: api_key_sid must be a string"
+                        .to_string(),
+                );
+            }
+        };
+        twilio_basic_username(account_sid, api_key_sid)?;
 
         Ok(HttpConnectionConfig {
-            headers,
+            headers: HashMap::new(),
             query_parameters: HashMap::new(),
-            url_prefix: twilio_base_url(&p.account_sid)?,
+            url_prefix: twilio_base_url(account_sid)?,
             rate_limit_config: None,
         })
     }
