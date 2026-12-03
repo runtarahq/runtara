@@ -1898,14 +1898,37 @@ async fn a_twilio_credential_is_allowed_only_on_its_scoped_subpaths() {
     assert!(is_sealed(&prod_stored["auth_token"]));
     assert!(!without_sealed(&prod_stored).to_string().contains(SECRET));
 
-    for refused_url in [
-        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}"),
-        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}.json"),
-        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Keys.json"),
-        format!("https://api.twilio.com/2010-04-01/Accounts/{other_sid}/Messages.json"),
-        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json.evil"),
-        format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/MessagesExtra/SM1.json"),
-        format!("https://evil.example.com/2010-04-01/Accounts/{account_sid}/Messages.json"),
+    for (case, refused_url) in [
+        (
+            "bare account xml",
+            format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}"),
+        ),
+        (
+            "account json",
+            format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}.json"),
+        ),
+        (
+            "keys endpoint",
+            format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Keys.json"),
+        ),
+        (
+            "other account",
+            format!("https://api.twilio.com/2010-04-01/Accounts/{other_sid}/Messages.json"),
+        ),
+        (
+            "messages json suffix bypass",
+            format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json.evil"),
+        ),
+        (
+            "messages prefix boundary bypass",
+            format!(
+                "https://api.twilio.com/2010-04-01/Accounts/{account_sid}/MessagesExtra/SM1.json"
+            ),
+        ),
+        (
+            "untrusted host",
+            format!("https://evil.example.com/2010-04-01/Accounts/{account_sid}/Messages.json"),
+        ),
     ] {
         let error = prod_sealed
             .send_bounded(
@@ -1920,10 +1943,10 @@ async fn a_twilio_credential_is_allowed_only_on_its_scoped_subpaths() {
                 64 * 1024,
             )
             .await
-            .expect_err(&refused_url);
+            .expect_err(case);
         assert!(
             matches!(&error, SendError::Seal(seal_err) if seal_err.code == SealErrorCode::PolicyDenied),
-            "{refused_url}: {error:?}"
+            "{case}: {error:?}"
         );
     }
 
