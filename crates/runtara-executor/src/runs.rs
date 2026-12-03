@@ -437,6 +437,9 @@ impl Runs {
             artifact,
             spec,
             slot_wait_ms,
+            // This executor keeps every tenant's runs apart already: a guest
+            // kept under another tenant runs as that one, whose work it does.
+            for_tenant: _,
         } = place;
         if spec.protocol != RUN_PROTOCOL {
             return Err(PlaceError::Invalid(format!(

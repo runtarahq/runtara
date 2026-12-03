@@ -119,6 +119,12 @@ pub struct Place {
     /// The workflow's digest: the SHA-256 of its component.
     pub artifact: String,
     pub spec: RunSpec,
+    /// The tenant whose work the guest does, when its artifact is kept
+    /// under another `tenant` (a compiler, kept once for every tenant): an
+    /// executor that keeps tenants apart places it as this one's. Left out,
+    /// it works for `tenant`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_tenant: Option<String>,
     /// How long, at most, to wait for a slot before refusing for capacity;
     /// left out, the executor's own wait. A server with another executor to
     /// try sends 0.

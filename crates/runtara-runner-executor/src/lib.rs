@@ -362,49 +362,20 @@ impl Provider for ExecutorProvider {
         artifact: &str,
         binding: &Binding,
     ) -> Result<String, String> {
-        let candidates = self.executors.candidates();
-        let mut refused = "no executor is here to place a run with".to_owned();
-        for (index, executor) in candidates.iter().enumerate() {
-            let mut place = json!({
-                "tenant": tenant_segment(&binding.tenant_id),
-                "artifact": artifact,
-                "spec": spec,
-            });
-            // With another to try, a full executor says so at once.
-            if index + 1 < candidates.len() {
-                place["slot_wait_ms"] = json!(0);
-            }
-            let answer = call(
-                executor,
-                http::Method::POST,
-                "/v1/runs",
-                Bytes::from(place.to_string()),
-                PLACE_TIMEOUT,
-            )
-            .await;
-            match answer {
-                Ok((status, body)) if status.is_success() => {
-                    let placed = serde_json::from_slice::<Placed>(&body)
-                        .map_err(|_| "the executor's answer is not a placed run".to_owned())?;
-                    self.executors.placed(&executor.boot);
-                    return Ok(format!("{}:{}", executor.boot, placed.run));
-                }
-                Ok((http::StatusCode::SERVICE_UNAVAILABLE, body)) => {
-                    self.executors.pass_over(&executor.boot, FULL_FOR);
-                    refused = refusal(http::StatusCode::SERVICE_UNAVAILABLE, &body);
-                }
-                Ok((status, body)) => return Err(refusal(status, &body)),
-                Err(unanswered) if unanswered.never_sent => {
-                    self.executors.pass_over(&executor.boot, UNREACHABLE_FOR);
-                    refused = unanswered.why;
-                }
-                Err(unanswered) => {
-                    self.executors.pass_over(&executor.boot, UNREACHABLE_FOR);
-                    return Err(unanswered.why);
-                }
-            }
-        }
-        Err(refused)
+        self.place_with(spec, artifact, &binding.tenant_id, None)
+            .await
+    }
+
+    /// Placed under `kept_under`, naming the tenant it works for.
+    async fn place_kept(
+        &self,
+        spec: Value,
+        artifact: &str,
+        binding: &Binding,
+        kept_under: &str,
+    ) -> Result<String, String> {
+        self.place_with(spec, artifact, kept_under, Some(&binding.tenant_id))
+            .await
     }
 
     async fn stop(&self, run: &str) {
@@ -500,6 +471,67 @@ impl Provider for ExecutorProvider {
                 None
             }
         }
+    }
+}
+
+impl ExecutorProvider {
+    /// Places a guest kept under `tenant` with the executor that has the
+    /// most room, and with the next if that one is full or was never
+    /// reached. An executor that may have taken the run is not followed by
+    /// another: a run must not start twice.
+    async fn place_with(
+        &self,
+        spec: Value,
+        artifact: &str,
+        tenant: &str,
+        for_tenant: Option<&str>,
+    ) -> Result<String, String> {
+        let candidates = self.executors.candidates();
+        let mut refused = "no executor is here to place a run with".to_owned();
+        for (index, executor) in candidates.iter().enumerate() {
+            let mut place = json!({
+                "tenant": tenant_segment(tenant),
+                "artifact": artifact,
+                "spec": spec,
+            });
+            if let Some(for_tenant) = for_tenant {
+                place["for_tenant"] = json!(tenant_segment(for_tenant));
+            }
+            // With another to try, a full executor says so at once.
+            if index + 1 < candidates.len() {
+                place["slot_wait_ms"] = json!(0);
+            }
+            let answer = call(
+                executor,
+                http::Method::POST,
+                "/v1/runs",
+                Bytes::from(place.to_string()),
+                PLACE_TIMEOUT,
+            )
+            .await;
+            match answer {
+                Ok((status, body)) if status.is_success() => {
+                    let placed = serde_json::from_slice::<Placed>(&body)
+                        .map_err(|_| "the executor's answer is not a placed run".to_owned())?;
+                    self.executors.placed(&executor.boot);
+                    return Ok(format!("{}:{}", executor.boot, placed.run));
+                }
+                Ok((http::StatusCode::SERVICE_UNAVAILABLE, body)) => {
+                    self.executors.pass_over(&executor.boot, FULL_FOR);
+                    refused = refusal(http::StatusCode::SERVICE_UNAVAILABLE, &body);
+                }
+                Ok((status, body)) => return Err(refusal(status, &body)),
+                Err(unanswered) if unanswered.never_sent => {
+                    self.executors.pass_over(&executor.boot, UNREACHABLE_FOR);
+                    refused = unanswered.why;
+                }
+                Err(unanswered) => {
+                    self.executors.pass_over(&executor.boot, UNREACHABLE_FOR);
+                    return Err(unanswered.why);
+                }
+            }
+        }
+        Err(refused)
     }
 }
 

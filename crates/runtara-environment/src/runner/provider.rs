@@ -146,6 +146,24 @@ pub trait Provider: Send + Sync {
         artifact: &str,
         binding: &Binding,
     ) -> std::result::Result<String, String>;
+    /// Places a guest whose artifact is kept under the tenant `kept_under`
+    /// (a compiler, kept once for every tenant) though it works for
+    /// `binding`'s tenant. By default it is placed as `kept_under`'s; a
+    /// provider that keeps tenants apart where it places guests overrides
+    /// this to place it as the tenant it works for.
+    async fn place_kept(
+        &self,
+        spec: Value,
+        artifact: &str,
+        binding: &Binding,
+        kept_under: &str,
+    ) -> std::result::Result<String, String> {
+        let kept_as = Binding {
+            tenant_id: kept_under.to_owned(),
+            ..binding.clone()
+        };
+        self.place(spec, artifact, &kept_as).await
+    }
     /// Stops run `run`; its runner posts its failed outcome if it can.
     async fn stop(&self, run: &str);
     /// Waits up to `timeout` for run `run` to end; `None` if it has not.
@@ -757,16 +775,12 @@ async fn place_guest(
         // Its runner may fetch this artifact, and no other, from before it
         // is placed until it is over.
         let _served = workflows.serve(&launch, artifact.clone());
-        let kept_as = Binding {
-            tenant_id: kept_under.to_owned(),
-            ..binding.clone()
-        };
         let patient_until = tokio::time::Instant::now() + PLACE_PATIENCE;
         while provider.none_here() && tokio::time::Instant::now() < patient_until {
             tokio::time::sleep(WAIT).await;
         }
         let run = provider
-            .place(spec, artifact.as_str(), &kept_as)
+            .place_kept(spec, artifact.as_str(), &binding, kept_under)
             .await
             .map_err(|error| format!("{} did not take {what}: {error}", provider.name()))?;
         launches.open_start(&launch);
@@ -1008,13 +1022,9 @@ impl WarmCompilers {
         let placed = async {
             on.channel.attach(&mut spec, on.launches, &binding)?;
             let served = on.workflows.serve(&launch, compile.compiler.clone());
-            let kept_as = Binding {
-                tenant_id: COMPILER_TENANT.to_owned(),
-                ..binding.clone()
-            };
             let run = on
                 .provider
-                .place(spec, compile.compiler.as_str(), &kept_as)
+                .place_kept(spec, compile.compiler.as_str(), &binding, COMPILER_TENANT)
                 .await
                 .map_err(|error| {
                     format!(
