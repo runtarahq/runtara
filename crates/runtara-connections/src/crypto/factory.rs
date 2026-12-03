@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 use super::aes_gcm::AesGcmCipher;
 use super::cipher::CredentialCipher;
+use super::tenant_keyed::TenantKeyedCipher;
 
 /// Name of the environment variable that supplies the AES-256 data key.
 ///
@@ -30,7 +31,62 @@ pub const ENCRYPTION_KEY_ID_ENV: &str = "RUNTARA_CONNECTIONS_ENCRYPTION_KEY_ID";
 /// current key.
 pub const RETIRED_KEYS_ENV: &str = "RUNTARA_CONNECTIONS_RETIRED_KEYS";
 
-/// Build a cipher by reading [`ENCRYPTION_KEY_ENV`].
+/// A file of each tenant's own keys, for a process serving several tenants
+/// each under keys of its own: a JSON object of tenant to the three settings
+/// above (`{"acme": {"RUNTARA_CONNECTIONS_ENCRYPTION_KEY": "...",
+/// "RUNTARA_CONNECTIONS_ENCRYPTION_KEY_ID": "k2",
+/// "RUNTARA_CONNECTIONS_RETIRED_KEYS": "k1:..."}}`). With it, every tenant's
+/// credentials are sealed under that tenant's keys, and a tenant the file
+/// gives no keys has none sealed or opened at all
+/// ([`TenantKeyedCipher::without_default`]). Readable by the server alone.
+pub const TENANT_KEYS_FILE_ENV: &str = "RUNTARA_CONNECTIONS_TENANT_KEYS_FILE";
+
+/// One keyring: the current key and id, and the retired `kid:base64,...`.
+fn keyring(key_b64: &str, key_id: &str, retired: &str) -> Result<AesGcmCipher, String> {
+    AesGcmCipher::from_base64_key(key_b64, key_id)
+        .and_then(|cipher| {
+            retired
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .try_fold(cipher, |cipher, entry| {
+                    let (retired_id, retired_key) = entry.split_once(':').ok_or_else(|| {
+                        super::cipher::CipherError::InvalidKey(format!(
+                            "{RETIRED_KEYS_ENV} entries are kid:base64"
+                        ))
+                    })?;
+                    cipher.with_retired_base64_key(retired_key, retired_id)
+                })
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// The cipher of [`TENANT_KEYS_FILE_ENV`]'s contents: each tenant under its
+/// own keys, and no default.
+pub fn tenant_keyed_from_file_contents(raw: &str) -> Result<TenantKeyedCipher, String> {
+    let tenants: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+        serde_json::from_str(raw).map_err(|_| {
+            format!("{TENANT_KEYS_FILE_ENV} is not an object of tenant to its key settings")
+        })?;
+    let mut cipher = TenantKeyedCipher::without_default();
+    for (tenant, settings) in &tenants {
+        let setting = |name: &str| settings.get(name).map(String::as_str);
+        let key = setting(ENCRYPTION_KEY_ENV)
+            .filter(|key| !key.trim().is_empty())
+            .ok_or_else(|| {
+                format!("{TENANT_KEYS_FILE_ENV}: {tenant} has no {ENCRYPTION_KEY_ENV}")
+            })?;
+        let key_id = setting(ENCRYPTION_KEY_ID_ENV).unwrap_or("env");
+        let own = keyring(key, key_id, setting(RETIRED_KEYS_ENV).unwrap_or_default())
+            .map_err(|e| format!("{TENANT_KEYS_FILE_ENV}: {tenant}'s keys are invalid: {e}"))?;
+        cipher = cipher.with_tenant(tenant.clone(), Arc::new(own));
+    }
+    Ok(cipher)
+}
+
+/// Build a cipher by reading [`TENANT_KEYS_FILE_ENV`] when it is set, else
+/// [`ENCRYPTION_KEY_ENV`]. Setting both is refused: which keys seal what
+/// would be unclear.
 ///
 /// Connection parameters are always encrypted at rest: there is no plaintext
 /// fallback. Returns:
@@ -39,6 +95,25 @@ pub const RETIRED_KEYS_ENV: &str = "RUNTARA_CONNECTIONS_RETIRED_KEYS";
 /// - `Err` if the key is missing, empty or invalid, or a retired key is
 ///   malformed. The caller is expected to refuse to start.
 pub fn cipher_from_env() -> Result<Arc<dyn CredentialCipher>, String> {
+    if let Some(path) = std::env::var(TENANT_KEYS_FILE_ENV)
+        .ok()
+        .filter(|path| !path.trim().is_empty())
+    {
+        if std::env::var(ENCRYPTION_KEY_ENV).is_ok_and(|key| !key.trim().is_empty()) {
+            return Err(format!(
+                "{TENANT_KEYS_FILE_ENV} and {ENCRYPTION_KEY_ENV} are both set; set one"
+            ));
+        }
+        let raw = Zeroizing::new(
+            std::fs::read_to_string(path.trim())
+                .map_err(|e| format!("{TENANT_KEYS_FILE_ENV} {}: {e}", path.trim()))?,
+        );
+        let cipher = tenant_keyed_from_file_contents(&raw)?;
+        tracing::info!(
+            "Connection parameter encryption ENABLED (AES-256-GCM), each tenant under its own keys"
+        );
+        return Ok(Arc::new(cipher));
+    }
     let key_b64 = match std::env::var(ENCRYPTION_KEY_ENV) {
         Ok(v) if !v.trim().is_empty() => v,
         _ => {
@@ -56,22 +131,8 @@ pub fn cipher_from_env() -> Result<Arc<dyn CredentialCipher>, String> {
     let key_material = Zeroizing::new(key_b64);
     let key_id = std::env::var(ENCRYPTION_KEY_ID_ENV).unwrap_or_else(|_| "env".to_string());
 
-    let cipher = AesGcmCipher::from_base64_key(&key_material, &key_id)
-        .and_then(|cipher| {
-            let retired = Zeroizing::new(std::env::var(RETIRED_KEYS_ENV).unwrap_or_default());
-            retired
-                .split(',')
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .try_fold(cipher, |cipher, entry| {
-                    let (retired_id, retired_key) = entry.split_once(':').ok_or_else(|| {
-                        super::cipher::CipherError::InvalidKey(format!(
-                            "{RETIRED_KEYS_ENV} entries are kid:base64"
-                        ))
-                    })?;
-                    cipher.with_retired_base64_key(retired_key, retired_id)
-                })
-        })
+    let retired = Zeroizing::new(std::env::var(RETIRED_KEYS_ENV).unwrap_or_default());
+    let cipher = keyring(&key_material, &key_id, &retired)
         .map_err(|e| format!("{ENCRYPTION_KEY_ENV} is invalid: {e}"))?;
 
     tracing::info!(
@@ -135,6 +196,36 @@ mod tests {
 
     // There is no plaintext fallback: a missing or bad key must stop the
     // process from starting rather than store credentials in cleartext.
+
+    #[test]
+    fn a_tenant_keys_file_seals_each_tenant_under_its_own_keys_only() {
+        use super::super::cipher::CipherContext;
+        let key = |byte: u8| BASE64.encode([byte; 32]);
+        let raw = serde_json::json!({
+            "acme": {ENCRYPTION_KEY_ENV: key(1), ENCRYPTION_KEY_ID_ENV: "k2",
+                     RETIRED_KEYS_ENV: format!("k1:{}", key(3))},
+            "beta": {ENCRYPTION_KEY_ENV: key(2)},
+        })
+        .to_string();
+        let cipher = tenant_keyed_from_file_contents(&raw).unwrap();
+        let value = serde_json::json!({"token": "t"});
+        let context = |tenant_id| CipherContext {
+            tenant_id,
+            connection_id: "c1",
+        };
+        let sealed = cipher.encrypt(&value, &context("acme")).unwrap();
+        assert_eq!(cipher.decrypt(&sealed, &context("acme")).unwrap(), value);
+        assert!(cipher.decrypt(&sealed, &context("beta")).is_err());
+        assert!(cipher.encrypt(&value, &context("gamma")).is_err());
+    }
+
+    #[test]
+    fn a_tenant_keys_file_with_a_tenant_without_a_key_is_refused() {
+        let raw = r#"{"acme": {"RUNTARA_CONNECTIONS_ENCRYPTION_KEY_ID": "k1"}}"#;
+        let error = tenant_keyed_from_file_contents(raw).err().unwrap();
+        assert!(error.contains("acme"), "{error}");
+        assert!(tenant_keyed_from_file_contents("not json").is_err());
+    }
 
     #[test]
     fn fails_when_key_missing() {
