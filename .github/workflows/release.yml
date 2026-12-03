@@ -492,10 +492,9 @@ jobs:
           cat SHA256SUMS
 
       # The dev snapshot's validation package is versioned per build
-      # (<version>-dev-<run>), so its file name changes every time. A copy
-      # under a fixed name gives the frontend one URL to follow dev by:
-      # releases/download/dev/runtara-validation-wasm-dev.tgz. The upload
-      # below takes it with the versioned one (runtara-validation-wasm-*.tgz).
+      # (<version>-dev-<run>, inside the package), which would change its file
+      # name every time. It is attached under a fixed name instead, one URL to
+      # follow dev by: releases/download/dev/runtara-validation-wasm-dev.tgz.
       - name: Name the dev validation package for the rolling release
         if: steps.get_version.outputs.is_dev == 'true'
         working-directory: artifacts
@@ -505,7 +504,7 @@ jobs:
               echo "::error::expected one validation package, found: $*"
               exit 1
           fi
-          cp "$1" runtara-validation-wasm-dev.tgz
+          mv "$1" runtara-validation-wasm-dev.tgz
 
       - name: Delete existing dev release
         if: steps.get_version.outputs.is_dev == 'true'
