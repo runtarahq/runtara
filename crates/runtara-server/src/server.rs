@@ -2653,7 +2653,7 @@ async fn start_as_intake(
             std::process::exit(1);
         }
     };
-    if let Some(source) = options.entitlements.clone() {
+    if let Some(source) = crate::entitlements_file::installed(options.entitlements.clone()) {
         config::install_entitlement_source(source);
     }
 
@@ -2896,7 +2896,7 @@ async fn start_as_api(
             std::process::exit(1);
         }
     };
-    if let Some(source) = options.entitlements.clone() {
+    if let Some(source) = crate::entitlements_file::installed(options.entitlements.clone()) {
         config::install_entitlement_source(source);
     }
 
@@ -3198,7 +3198,7 @@ async fn start_as_platform(
             std::process::exit(1);
         }
     };
-    if let Some(source) = options.entitlements.clone() {
+    if let Some(source) = crate::entitlements_file::installed(options.entitlements.clone()) {
         config::install_entitlement_source(source);
     }
 

@@ -117,6 +117,12 @@ services:
       RUNTARA_UI_PUBLIC_URL: "http://localhost:${RUNTARA_PORT:-3000}/"
       # No OTLP collector in this stack — silence the exporter.
       OTEL_SDK_DISABLED: "true"
+      # Tenants' plans and limits can change without a restart: name a file
+      # of `{"<tenant>": {"pricingTier": "...", "entitlements": {...},
+      # "overrides": {...}}}`, mounted into the container, and the server
+      # reads it again as it changes. Unset, entitlements come from the
+      # environment, read once.
+      #   RUNTARA_TENANT_ENTITLEMENTS_FILE: /config/entitlements.json
       # As `runtara_server`, the plain role `db-setup` makes: not `runtara`,
       # this Postgres's administrator, which row-level security does not bind.
       RUNTARA_SERVER_DATABASE_URL: postgres://runtara_server:runtara_server@postgres/runtara_server

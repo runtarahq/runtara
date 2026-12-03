@@ -24,6 +24,7 @@ pub mod embedded_runtara;
 pub mod engine;
 pub mod entitlement_error;
 pub mod entitlements;
+pub mod entitlements_file;
 pub mod environment_client;
 pub mod expression_eval;
 pub mod mcp;
