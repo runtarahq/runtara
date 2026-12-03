@@ -4,7 +4,8 @@
 #
 # Self-hosted runtara as its compose files bring it up, from an image built
 # from this checkout: the default stack, then the default stack with
-# docker-compose.executor.yml. Each must come up healthy, take this
+# docker-compose.executor.yml, and that again with warm compilers and
+# prewarm on. Each must come up healthy, take this
 # checkout's examples (examples/seed.py), and run the conditional example to
 # its output; with executors, the run must be placed on an executor.
 #
@@ -49,7 +50,13 @@ check() {
     mkdir -p "${root}/target"
     echo "==> ${stack}: up"
     docker compose "${files[@]}" pull --ignore-pull-failures --quiet >/dev/null 2>&1 || true
-    docker compose "${files[@]}" up -d --pull never --wait --wait-timeout 300
+    # Every service but the stack's own seeder, a one-shot `--wait` would
+    # count as failed once it exits: this check seeds this checkout's
+    # examples itself.
+    local services
+    services=$(docker compose "${files[@]}" config --services | grep -vx seeder)
+    # shellcheck disable=SC2086
+    docker compose "${files[@]}" up -d --pull never --wait --wait-timeout 300 ${services}
 
     local api="http://127.0.0.1:${RUNTARA_API_PORT}/api/runtime"
     echo "==> ${stack}: seeding this checkout's examples"
@@ -75,10 +82,11 @@ check() {
     [ "${status}" = completed ] || { echo "${stack}: the run ended ${status}" >&2; exit 1; }
     [ "$(echo "${outputs}" | json tier)" = high ] || { echo "${stack}: wrong output" >&2; exit 1; }
 
-    if [ "${stack}" = executor ]; then
-        docker compose "${files[@]}" logs executor 2>&1 | grep -q "run placed" \
-            || { echo "executor: no run was placed on the executor" >&2; exit 1; }
-        echo "executor: the run was placed on the executor"
+    if [ "${stack}" != default ]; then
+        local placed
+        placed=$(docker compose "${files[@]}" logs --no-color executor 2>&1 | grep -c "run placed" || true)
+        [ "${placed}" -gt 0 ] || { echo "${stack}: no run was placed on the executor" >&2; exit 1; }
+        echo "${stack}: ${placed} guests (compiles, validations, the run) were placed on the executor"
     fi
     cleanup
     stack=""
@@ -86,4 +94,8 @@ check() {
 
 check default -f "${root}/docker-compose.yml"
 check executor -f "${root}/docker-compose.yml" -f "${root}/docker-compose.executor.yml"
-echo "==> self-hosted compose: both stacks run workflows"
+# The same, with warm compilers and workflows offered ahead of their first
+# run, which must leave the same workflow running to the same output.
+RUNTARA_EXECUTOR_WARM_COMPILERS=true RUNTARA_EXECUTOR_PREWARM=true \
+    check executor-warm -f "${root}/docker-compose.yml" -f "${root}/docker-compose.executor.yml"
+echo "==> self-hosted compose: every stack runs workflows"
