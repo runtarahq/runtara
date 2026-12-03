@@ -104,6 +104,10 @@ services:
       # on an executor and taking them one after another, rather than a
       # compiler started for each compile.
       RUNTARA_EXECUTOR_WARM_COMPILERS: "${RUNTARA_EXECUTOR_WARM_COMPILERS:-false}"
+      # Each workflow is offered to the executors as soon as it is
+      # compiled, which fetch and compile it then, so its first run does not
+      # wait for that.
+      RUNTARA_EXECUTOR_PREWARM: "${RUNTARA_EXECUTOR_PREWARM:-false}"
     volumes:
       - executor_pki_server:/pki:ro
 

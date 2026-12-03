@@ -54,6 +54,21 @@ async fn place(State(api): State<Api>, Json(place): Json<Place>) -> Response {
     }
 }
 
+async fn prewarm(
+    State(api): State<Api>,
+    Json(prewarm): Json<crate::protocol::Prewarm>,
+) -> Response {
+    match api.runs.prewarm(prewarm) {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(PlaceError::Invalid(message)) => refuse(StatusCode::BAD_REQUEST, "invalid", message),
+        Err(_) => refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "the executor could not prewarm the workflow",
+        ),
+    }
+}
+
 #[derive(Deserialize)]
 struct Wait {
     #[serde(default)]
@@ -84,6 +99,7 @@ async fn stop(State(api): State<Api>, Path(run): Path<String>) -> Response {
 pub fn router(api: Api) -> Router {
     Router::new()
         .route("/v1/runs", post(place))
+        .route(crate::protocol::PREWARM_PATH, post(prewarm))
         .route("/v1/runs/{run}", get(state).delete(stop))
         .with_state(api)
 }

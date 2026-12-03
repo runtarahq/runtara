@@ -840,6 +840,12 @@ pub trait Runner: Send + Sync {
         None
     }
 
+    /// Offers `tenant`'s workflow `workflow` to wherever this runner runs
+    /// guests, ahead of its first run, so that run does not wait for it to
+    /// be fetched and made ready there. Best effort: nothing waits on it, and
+    /// a runner that runs its guests in this process does nothing.
+    async fn prewarm(&self, _tenant: &str, _workflow: &runtara_artifact_store::Digest) {}
+
     /// Launch an instance without waiting for completion, but only when
     /// runner capacity is immediately available.
     ///

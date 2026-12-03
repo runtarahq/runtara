@@ -7,6 +7,7 @@
 //! | `POST /v1/runs` | place a run: [`Place`] → [`Placed`] |
 //! | `GET /v1/runs/{id}?wait_ms=` | the run's [`RunState`], waiting up to `wait_ms` for it to end |
 //! | `DELETE /v1/runs/{id}` | stop it |
+//! | `POST /v1/prewarm` | hold a workflow ahead of its first run: [`Prewarm`]; optional, a server ignores a 404 |
 //!
 //! A refusal is a [`Refusal`] with a 4xx or 5xx status.
 //!
@@ -124,6 +125,23 @@ pub struct Place {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_wait_ms: Option<u64>,
 }
+
+/// `POST /v1/prewarm`: hold `tenant`'s workflow `artifact` ahead of its
+/// first run, fetched over `channel` (whose credential opens that workflow
+/// alone) and made ready as a placed run's would be, so its first run does
+/// not wait for it. Answered 202 at once; what becomes of it is the
+/// executor's. An executor that does not prewarm answers 404, and the
+/// server goes on without it.
+#[derive(Serialize, Deserialize)]
+pub struct Prewarm {
+    pub tenant: String,
+    /// The workflow's digest: the SHA-256 of its component.
+    pub artifact: String,
+    pub channel: Channel,
+}
+
+/// Where an executor is offered a workflow ahead of its first run.
+pub const PREWARM_PATH: &str = "/v1/prewarm";
 
 /// A placed run.
 #[derive(Debug, Serialize, Deserialize)]

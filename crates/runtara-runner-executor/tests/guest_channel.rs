@@ -66,6 +66,7 @@ async fn runs_reach_the_guest_listener_without_a_certificate_and_only_by_credent
         run_channel_endpoint: format!("https://{run_channel}"),
         runner_limit: 4,
         warm_compilers: None,
+        prewarm: false,
         guest: Some(runtara_runner_executor::GuestChannel {
             listen: guest,
             endpoint: format!("https://{guest}"),

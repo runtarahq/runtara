@@ -1,6 +1,6 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Warm compilers ([`WarmCompilers`]): a tenant's compiles go to one compiler
+//! Guests placed ahead of need. Warm compilers ([`WarmCompilers`]): a tenant's compiles go to one compiler
 //! placed as the tenant and kept running, which takes them one after another
 //! over `/v1/compiles/*`; a compile it cannot take is placed on its own.
 
@@ -179,4 +179,93 @@ async fn a_tenants_compiles_go_to_one_warm_compiler() {
         .unwrap()
         .unwrap();
     assert_eq!(placed.load(Ordering::SeqCst), 2);
+}
+
+/// A provider that keeps what it is offered for prewarm.
+struct Offered {
+    offers: Arc<Mutex<Vec<(String, String, Value)>>>,
+}
+
+#[async_trait]
+impl Provider for Offered {
+    fn name(&self) -> &'static str {
+        "offered"
+    }
+    fn spec(&self, _options: &LaunchOptions, _component_bytes: u64) -> Value {
+        json!({})
+    }
+    async fn stage(&self, _tenant: &str, bytes: &[u8]) -> Result<String, String> {
+        Ok(runtara_artifact_store::Digest::of(bytes)
+            .as_str()
+            .to_owned())
+    }
+    async fn place(
+        &self,
+        _spec: Value,
+        _artifact: &str,
+        _binding: &Binding,
+    ) -> Result<String, String> {
+        unreachable!("nothing is placed")
+    }
+    async fn stop(&self, _run: &str) {}
+    async fn ended(&self, _run: &str, _timeout: Duration) -> Option<ProviderEnd> {
+        None
+    }
+    async fn prewarm(&self, tenant: &str, artifact: &str, channel: Value) {
+        self.offers
+            .lock()
+            .unwrap()
+            .push((tenant.to_owned(), artifact.to_owned(), channel));
+    }
+}
+
+#[tokio::test]
+async fn a_prewarmed_workflow_is_offered_with_a_credential_that_fetches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
+    let workflow = artifacts.put(b"\0asm\x01\0\0\0 workflow").await.unwrap();
+    let launches = Arc::new(ApiLaunches::default());
+    let workflows = Arc::new(LaunchWorkflows::default());
+    let offers = Arc::new(Mutex::new(Vec::new()));
+    let runner = ProviderRunner::new(
+        Arc::new(Offered {
+            offers: offers.clone(),
+        }),
+        RunnerParts {
+            persistence: Arc::new(InMemoryPersistence::new()),
+            event_observer: None,
+            services: HostServices::default(),
+            artifacts,
+        },
+        launches.clone(),
+        1,
+    )
+    .with_run_channel(RunChannel {
+        endpoint: "https://127.0.0.1:1".into(),
+        ca_pem: "ca".into(),
+        pin: None,
+        server_name: None,
+    })
+    .with_launch_workflows(workflows.clone());
+
+    runner.prewarm("acme", &workflow).await;
+
+    let (tenant, artifact, channel) = offers.lock().unwrap().pop().expect("offered");
+    assert_eq!(tenant, "acme");
+    assert_eq!(artifact, workflow.as_str());
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {}", channel["credential"].as_str().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let binding = launches.credential_launch(&headers).expect("a credential");
+    assert_eq!(binding.tenant_id, "acme");
+    let fetched = workflows
+        .get(&binding.launch_id, workflow.as_str())
+        .await
+        .unwrap()
+        .expect("the workflow is served to it");
+    assert_eq!(fetched, b"\0asm\x01\0\0\0 workflow");
 }

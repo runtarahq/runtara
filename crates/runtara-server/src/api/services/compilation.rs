@@ -1966,6 +1966,8 @@ impl CompilationService {
             "Successfully registered image {} with ID {}",
             image_name, result.image_id
         );
+        // Offered where it will run, ahead of its first run.
+        crate::prewarm::offer(registration.tenant_id, &compilation_result.binary_checksum);
 
         Ok(result.image_id)
     }

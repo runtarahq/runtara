@@ -133,6 +133,10 @@ pub trait Provider: Send + Sync {
     fn links_workflow_stdlib(&self) -> bool {
         false
     }
+    /// Offers `tenant`'s staged workflow `artifact` ahead of its first run,
+    /// fetchable over `channel` (a run spec's `channel`, whose credential
+    /// opens that workflow alone). Best effort; by default nothing.
+    async fn prewarm(&self, _tenant: &str, _artifact: &str, _channel: Value) {}
     /// Stages a workflow component for `tenant`; what a placement names it by.
     async fn stage(&self, tenant: &str, bytes: &[u8]) -> std::result::Result<String, String>;
     /// Places a run of `artifact` with `spec`; the provider's run id.
@@ -712,6 +716,9 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
 /// (an executor's machine code) is made once, not once for each tenant.
 /// Each compile is still a guest of its own.
 pub const COMPILER_TENANT: &str = "runtara-compiler";
+
+/// How long a workflow offered for prewarm may be fetched.
+const PREWARM_SERVED_FOR: Duration = Duration::from_secs(120);
 
 /// How long past its lifetime a compiler is waited for before it is given up.
 const COMPILE_GRACE: Duration = Duration::from_secs(30);
@@ -1316,6 +1323,54 @@ impl Runner for ProviderRunner {
     /// guests (`DirectStdlibMode::Linked`).
     fn links_workflow_stdlib(&self) -> bool {
         self.provider.links_workflow_stdlib()
+    }
+
+    async fn prewarm(&self, tenant: &str, workflow: &runtara_artifact_store::Digest) {
+        let (Some(channel), Some(workflows)) = (self.run_channel.as_ref(), self.workflows.as_ref())
+        else {
+            return;
+        };
+        let Ok(Some(component)) = self.artifacts.get(workflow).await else {
+            return;
+        };
+        let artifact = match self.provider.stage(tenant, &component).await {
+            Ok(artifact) => artifact,
+            Err(error) => {
+                tracing::debug!(tenant, %error, "a workflow was not staged to prewarm");
+                return;
+            }
+        };
+        // A launch that runs nothing: its credential fetches this workflow,
+        // for as long as it is served, and opens nothing else that matters.
+        let launch = format!("prewarm-{}", uuid::Uuid::new_v4().simple());
+        let binding = Binding {
+            tenant_id: tenant.to_owned(),
+            instance_id: String::new(),
+            launch_id: launch.clone(),
+            root_lease_epoch: 0,
+        };
+        if self
+            .launches
+            .begin_compile(binding.clone(), Vec::new(), Default::default())
+            .is_err()
+        {
+            return;
+        }
+        let mut spec = json!({});
+        if channel.attach(&mut spec, &self.launches, &binding).is_err() {
+            self.launches.finish(&launch);
+            return;
+        }
+        let served = workflows.serve(&launch, workflow.clone());
+        self.provider
+            .prewarm(tenant, &artifact, spec["channel"].take())
+            .await;
+        let launches = self.launches.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(PREWARM_SERVED_FOR).await;
+            drop(served);
+            launches.finish(&launch);
+        });
     }
 
     async fn try_launch_detached(&self, options: &LaunchOptions) -> Result<RunnerHandle> {

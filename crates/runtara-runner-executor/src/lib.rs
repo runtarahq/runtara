@@ -96,6 +96,11 @@ pub struct Config {
     /// `RUNTARA_EXECUTOR_COMPILE_DEFLATE=true` has it hand back deflated).
     /// Unset, each compile places a compiler of its own.
     pub warm_compilers: Option<WarmSettings>,
+    /// Each workflow registered here is offered to the executors ahead of
+    /// its first run, which fetch and compile it then
+    /// (`RUNTARA_EXECUTOR_PREWARM=true`). Unset, an executor does so when
+    /// the first run is placed with it.
+    pub prewarm: bool,
 }
 
 /// The run channel for runs that present no client certificate.
@@ -162,6 +167,11 @@ impl Config {
                     ..WarmSettings::default()
                 }),
                 Some(_) => return Err("RUNTARA_EXECUTOR_WARM_COMPILERS is true or false".into()),
+            },
+            prewarm: match var("RUNTARA_EXECUTOR_PREWARM").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => return Err("RUNTARA_EXECUTOR_PREWARM is true or false".into()),
             },
         }))
     }
@@ -260,6 +270,8 @@ pub struct ExecutorProvider {
     unreachable: Mutex<HashMap<String, Instant>>,
     /// Whether executors link `runtara_workflow_stdlib.wasm` on descriptor 5.
     links_stdlib: bool,
+    /// Whether workflows are offered to executors ahead of their first run.
+    prewarm: bool,
 }
 
 impl ExecutorProvider {
@@ -269,7 +281,15 @@ impl ExecutorProvider {
             executors,
             unreachable: Mutex::default(),
             links_stdlib: false,
+            prewarm: false,
         }
+    }
+
+    /// Offer each workflow registered here to the executors ahead of its
+    /// first run ([`Provider::prewarm`]).
+    pub fn with_prewarm(mut self, enabled: bool) -> Self {
+        self.prewarm = enabled;
+        self
     }
 
     /// Enable host-linked workflow stdlib (`DirectStdlibMode::Linked`) when the
@@ -395,6 +415,35 @@ impl Provider for ExecutorProvider {
                 &format!("/v1/runs/{id}"),
                 Bytes::new(),
                 CALL_TIMEOUT,
+            )
+            .await;
+        }
+    }
+
+    /// Offered to every executor here, each answering at once; one that
+    /// does not prewarm answers 404, and is passed over.
+    async fn prewarm(&self, tenant: &str, artifact: &str, channel: Value) {
+        if !self.prewarm {
+            return;
+        }
+        let Ok(channel) = serde_json::from_value(channel) else {
+            return;
+        };
+        let body = match serde_json::to_vec(&runtara_executor::protocol::Prewarm {
+            tenant: tenant_segment(tenant),
+            artifact: artifact.to_owned(),
+            channel,
+        }) {
+            Ok(body) => Bytes::from(body),
+            Err(_) => return,
+        };
+        for executor in self.executors.candidates() {
+            let _ = call(
+                &executor,
+                http::Method::POST,
+                runtara_executor::protocol::PREWARM_PATH,
+                body.clone(),
+                PLACE_TIMEOUT,
             )
             .await;
         }
@@ -586,8 +635,11 @@ pub async fn prepare_with_stdlib(
         EXECUTOR_NAME,
         in_platform_scope(runs_router.merge(registry::router(executors.clone()))),
     ));
-    let provider =
-        Arc::new(ExecutorProvider::new(executors.clone()).with_linked_stdlib(links_stdlib));
+    let provider = Arc::new(
+        ExecutorProvider::new(executors.clone())
+            .with_linked_stdlib(links_stdlib)
+            .with_prewarm(config.prewarm),
+    );
     let limit = config.runner_limit;
     let warm = config
         .warm_compilers
