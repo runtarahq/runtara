@@ -38,8 +38,10 @@ env:
   SQLX_OFFLINE: true
 
 jobs:
-  # The validation WASM package and openapi.json that runtarahq/runtara-frontend
-  # builds against, attached to the release below.
+  # The validation WASM package runtarahq/runtara-frontend builds against,
+  # attached to the release below. A browser (wasm32-unknown-unknown) build the
+  # bundle does not make, so it runs on its own, beside the components. The
+  # frontend's other input, openapi.json, comes from the linux x86_64 bundle job.
   frontend-inputs:
     name: Frontend Inputs
     uses: ./.github/workflows/frontend-inputs.yml
@@ -151,6 +153,16 @@ jobs:
             --output-dir target/bundle \
             --version "${{ steps.get_version.outputs.version }}"
 
+      # openapi.json for the release, from the dump_openapi binary the bundle
+      # build above already compiled (`cargo build --release -p runtara-server`
+      # builds every binary of the package), rather than a second compile of
+      # the server elsewhere. Once, from linux x86_64.
+      - name: Dump the runtime API's OpenAPI document
+        if: matrix.os == 'linux' && matrix.arch == 'x86_64'
+        run: |
+          target/release/dump_openapi > target/bundle/openapi.json
+          jq -e '.openapi and .paths' target/bundle/openapi.json >/dev/null
+
       # The bundle's agent-component gate lives in
       # scripts/build-bundle.sh, which invokes scripts/build-agent-components.sh
       # to drive `cargo build --target wasm32-wasip2` and emit the sidecar meta.json for all
@@ -168,6 +180,7 @@ jobs:
           path: |
             target/bundle/runtara-*.tar.gz
             target/bundle/runtara-*.tar.gz.sha256
+            target/bundle/openapi.json
 
   smoke:
     name: Smoke Bundle

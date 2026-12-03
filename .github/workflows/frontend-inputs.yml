@@ -7,8 +7,10 @@ name: Frontend Inputs
 #     <version>-dev-<build number> on a dev snapshot
 #   openapi.json — the runtime API the frontend's client is generated from
 #
-# release.yml calls this for every release and attaches the files itself. Run
-# it by hand to attach them to a release that predates this workflow.
+# release.yml calls this for every release for the validation package alone,
+# and takes openapi.json from its bundle build (which already compiles
+# dump_openapi). Run this by hand to attach both to a release that predates
+# this workflow.
 
 on:
   workflow_call:
@@ -77,7 +79,11 @@ jobs:
           fi
           (cd "$out/pkg" && npm pack --pack-destination "$out")
 
+      # Only by hand: in a release the bundle job dumps it from the server it
+      # has already built, and a second compile here took 9 of this job's 11
+      # minutes.
       - name: Dump the runtime API's OpenAPI document
+        if: github.event_name == 'workflow_dispatch'
         run: |
           cargo run -q -p runtara-server --bin dump_openapi \
               > target/frontend-inputs/openapi.json
