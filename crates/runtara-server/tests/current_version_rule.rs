@@ -33,6 +33,16 @@ async fn get_test_pool() -> PgPool {
 /// A workflow with `versions` versions, each compiled as `statuses` says
 /// (`None`: never compiled). Returns (tenant, workflow id).
 async fn seed(pool: &PgPool, statuses: &[Option<&str>]) -> (String, String) {
+    seed_with(pool, statuses, &[]).await
+}
+
+/// As [`seed`], with the versions in `no_source` saved without Lisp source:
+/// as a graph, or as the empty version a workflow is created with.
+async fn seed_with(
+    pool: &PgPool,
+    statuses: &[Option<&str>],
+    no_source: &[i32],
+) -> (String, String) {
     let tenant = format!("t-{}", Uuid::new_v4());
     let workflow_id = Uuid::new_v4().to_string();
     let latest = statuses.len() as i32;
@@ -51,14 +61,15 @@ async fn seed(pool: &PgPool, statuses: &[Option<&str>]) -> (String, String) {
         let definition = json!({"name": format!("v{version}"), "steps": {}, "executionPlan": []});
         let file_size = serde_json::to_vec(&definition).unwrap().len() as i32;
         sqlx::query(
-            "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events)
-             VALUES ($1, $2, $3, $4, $5, false)",
+            "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events, lisp_source)
+             VALUES ($1, $2, $3, $4, $5, false, $6)",
         )
         .bind(&tenant)
         .bind(&workflow_id)
         .bind(version)
         .bind(&definition)
         .bind(file_size)
+        .bind((!no_source.contains(&version)).then(|| format!("(defn run [data] {version})")))
         .execute(pool)
         .await
         .expect("seeding a version must succeed");
@@ -134,6 +145,18 @@ async fn a_chosen_version_stays_current() {
     // What the API shows keeps the choice; the engine's own choice is its
     // record, so the latest runnable is what it runs when it has none.
     assert_eq!(current(&pool, &tenant, &workflow).await, (Some(1), Some(3)));
+}
+
+#[tokio::test]
+async fn a_version_with_no_lisp_source_is_not_fallen_back_to() {
+    let pool = get_test_pool().await;
+    // The empty version a workflow is created with, then a save that fails
+    // to compile: the save is what runs, and says why it cannot.
+    let (tenant, workflow) = seed_with(&pool, &[None, Some("failed")], &[1]).await;
+    assert_eq!(current(&pool, &tenant, &workflow).await, (Some(2), Some(2)));
+    // A version with source that compiled is still fallen back to.
+    let (tenant, workflow) = seed_with(&pool, &[None, Some("success"), Some("failed")], &[1]).await;
+    assert_eq!(current(&pool, &tenant, &workflow).await, (Some(2), Some(2)));
 }
 
 #[tokio::test]

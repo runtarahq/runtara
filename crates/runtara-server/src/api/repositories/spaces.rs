@@ -624,48 +624,11 @@ impl SpaceRepository {
         Ok(())
     }
 
-    pub async fn upsert_member(
-        &self,
-        org_id: &str,
-        user_id: &str,
-        email: &str,
-        name: Option<&str>,
-        role: MemberRole,
-    ) -> Result<MemberRow, sqlx::Error> {
-        let row: MemberTuple = sqlx::query_as(
-            "INSERT INTO workspace_members (org_id, user_id, email, name, role) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (org_id, user_id) DO UPDATE SET \
-                 email = CASE WHEN EXCLUDED.email <> '' THEN EXCLUDED.email ELSE workspace_members.email END, \
-                 name = COALESCE(EXCLUDED.name, workspace_members.name), \
-                 role = EXCLUDED.role, \
-                 updated_at = NOW() \
-             RETURNING org_id, user_id, email, name, role, space_ids, joined_at, updated_at",
-        )
-        .bind(org_id)
-        .bind(user_id)
-        .bind(email)
-        .bind(name)
-        .bind(role.as_str())
-        .fetch_one(&self.pool)
-        .await?;
-
-        Ok(MemberRow {
-            org_id: row.0,
-            user_id: row.1,
-            email: row.2,
-            name: row.3,
-            role: MemberRole::parse(&row.4).unwrap_or(MemberRole::Member),
-            space_ids: serde_json::from_value(row.5).unwrap_or_default(),
-            joined_at: row.6,
-            updated_at: row.7,
-        })
-    }
-
     pub async fn list_members(&self, org_id: &str) -> Result<Vec<MemberRow>, sqlx::Error> {
         let rows: Vec<MemberTuple> = sqlx::query_as(
             "SELECT org_id, user_id, email, name, role, space_ids, joined_at, updated_at \
-             FROM workspace_members WHERE org_id = $1 ORDER BY joined_at ASC, user_id ASC",
+             FROM workspace_members WHERE org_id = $1 AND removed_at IS NULL \
+             ORDER BY joined_at ASC, user_id ASC",
         )
         .bind(org_id)
         .fetch_all(&self.pool)
@@ -682,6 +645,51 @@ impl SpaceRepository {
                 space_ids: serde_json::from_value(r.5).unwrap_or_default(),
                 joined_at: r.6,
                 updated_at: r.7,
+            })
+            .collect())
+    }
+
+    /// The tenant's open invitations, newest first. Their tokens are not kept, so no link.
+    pub async fn list_invitations(
+        &self,
+        org_id: &str,
+    ) -> Result<Vec<crate::api::dto::people::Invitation>, sqlx::Error> {
+        type Row = (
+            String,
+            String,
+            String,
+            Option<String>,
+            DateTime<Utc>,
+            Option<String>,
+            DateTime<Utc>,
+            Option<String>,
+        );
+        // The inviter is named as their member record names them.
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT i.id, i.email, i.role, i.space_id, i.created_at, i.invited_by, i.expires_at, \
+                    COALESCE(NULLIF(trim(m.name), ''), NULLIF(trim(m.email), '')) \
+             FROM workspace_invitations i \
+             LEFT JOIN workspace_members m \
+                 ON m.org_id = i.org_id AND m.user_id = i.invited_by \
+             WHERE i.org_id = $1 AND i.accepted_at IS NULL AND i.expires_at > now() \
+             ORDER BY i.created_at DESC, i.id ASC",
+        )
+        .bind(org_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| crate::api::dto::people::Invitation {
+                id: r.0,
+                email: r.1,
+                role: MemberRole::parse(&r.2).unwrap_or(MemberRole::Member),
+                space_id: r.3,
+                invited_at: r.4,
+                invited_by: r.5,
+                invited_by_name: r.7,
+                expires_at: r.6,
+                link: None,
+                emailed: None,
             })
             .collect())
     }

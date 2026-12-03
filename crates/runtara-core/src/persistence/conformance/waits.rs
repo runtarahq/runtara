@@ -474,6 +474,114 @@ pub async fn lifecycle(p: &dyn Persistence) {
         .unwrap();
 }
 
+/// A run that ends, however it ends, takes its own waits with it, open or
+/// resolved and not yet released: it will neither read nor release them. A
+/// wait of another run on it (a parent's) is that run's, and stays to be
+/// woken and read.
+pub async fn waiter_ends(p: &dyn Persistence) {
+    let w = waits(p);
+    for how in ["completed", "failed", "status", "cancelled"] {
+        let family = Family::new(p, &format!("ends-{how}")).await;
+        let (open, done) = (family.child(p, "open").await, family.child(p, "done").await);
+        w.register_or_evaluate(
+            &family.tenant,
+            &family.waiter,
+            "open",
+            &family.spec(&[&open], WaitMode::All),
+        )
+        .await
+        .unwrap();
+        finish(p, &done, InstanceStatus::Completed).await;
+        let resolved = w
+            .register_or_evaluate(
+                &family.tenant,
+                &family.waiter,
+                "resolved",
+                &family.spec(&[&done], WaitMode::All),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved.resolution(), Some(WaitResolution::Satisfied));
+        // Another run of the tenant waits for the waiter.
+        let parent = format!("{}-parent", family.tenant);
+        p.register_instance(&parent, &family.tenant).await.unwrap();
+        p.update_instance_status(&parent, InstanceStatus::Running, None)
+            .await
+            .unwrap();
+        w.register_or_evaluate(
+            &family.tenant,
+            &parent,
+            "on-waiter",
+            &WaitSpec::new([family.waiter.clone()], WaitMode::All, None),
+        )
+        .await
+        .unwrap();
+
+        match how {
+            "completed" => finish(p, &family.waiter, InstanceStatus::Completed).await,
+            "failed" => {
+                p.complete_instance(
+                    CompleteInstanceParams::new(&family.waiter, InstanceStatus::Failed)
+                        .with_error("boom"),
+                )
+                .await
+                .unwrap();
+            }
+            "status" => p
+                .update_instance_status(&family.waiter, InstanceStatus::Failed, None)
+                .await
+                .unwrap(),
+            _ => {
+                // Cancelled while parked on its open wait.
+                family.park(p, &["open"]).await;
+                p.insert_signal(&family.waiter, SignalType::Cancel, b"")
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    p.cancel_suspended_instances(Some(&family.waiter), 1)
+                        .await
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+        }
+        assert!(
+            p.get_instance(&family.waiter)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+                .is_terminal(),
+            "{how}"
+        );
+        for wait_id in ["open", "resolved"] {
+            assert_eq!(
+                w.poll_wait(&family.tenant, &family.waiter, wait_id)
+                    .await
+                    .unwrap_err(),
+                WaitError::NotFound,
+                "{how}: {wait_id}"
+            );
+        }
+        // The parent's wait on the ended run stays, and holds.
+        let parents = w
+            .poll_wait(&family.tenant, &parent, "on-waiter")
+            .await
+            .unwrap();
+        assert_eq!(
+            parents.resolution(),
+            Some(WaitResolution::Satisfied),
+            "{how}"
+        );
+        assert_eq!(ids(&parents.finished), [family.waiter.as_str()], "{how}");
+        // A target of the ended run's wait that ends later finds nothing to
+        // wake.
+        finish(p, &open, InstanceStatus::Completed).await;
+        family.cleanup(p, &[&open, &done, &parent]).await;
+    }
+}
+
 /// Parking: a finish wakes the parked waiter once; a target that finished
 /// before the park self-wakes it; `all` waits for every target; a missing
 /// wait wakes at once; a paused waiter is never woken.
@@ -706,5 +814,6 @@ pub async fn run_all(p: &dyn Persistence) {
     replay(p).await;
     deadline(p).await;
     lifecycle(p).await;
+    waiter_ends(p).await;
     park(p).await;
 }

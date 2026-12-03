@@ -121,7 +121,7 @@ assert_ref_resolves_to() {
     for _ in {1..90}; do
         resp=$(curl -sS "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // .status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     err=$(echo "${resp}" | jq -r '.data.error // .error // empty')
@@ -149,7 +149,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_agent_http.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_http.wasm runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -285,8 +285,7 @@ SPLIT_SOURCE=$(cat <<'LISP'
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 1
-                         :input-schema {:conn {:type :connection :integration "api_key" :required true}}} (map-indexed (fn [idx item] (let [call (http/http-request {:url "https://example.com/probe" :method "GET"}
+  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [call (http/http-request {:url "https://example.com/probe" :method "GET"}
                                                         {:connection (:conn item)})]
                             {:out call})) (:items data))]
     {:results split}))
@@ -319,7 +318,7 @@ SPLIT_STATUS=""
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${SPLIT_INSTANCE}")
     SPLIT_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${SPLIT_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${SPLIT_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 SPLIT_ERR=$(echo "${RESP}" | jq -r '.data.error // .error // empty')

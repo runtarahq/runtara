@@ -135,6 +135,16 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
         None => None,
     };
 
+    // Seating people as the platform, if that is what was asked.
+    let members_command = match crate::members_command::parse_args(std::env::args_os()) {
+        Some(Ok(command)) => Some(command),
+        Some(Err(msg)) => {
+            eprintln!("{msg}");
+            std::process::exit(2);
+        }
+        None => None,
+    };
+
     // What to do with the platform's apps, if that is what was asked.
     let apps_command = match crate::oauth_apps::parse_args(std::env::args_os()) {
         Some(Ok(args)) => Some(args),
@@ -254,6 +264,14 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
         if let Err(msg) =
             crate::object_model::run(pool, args, options.credential_cipher.clone()).await
         {
+            eprintln!("❌ {msg}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if let Some(command) = members_command {
+        crate::observability::init_cli_logging();
+        if let Err(msg) = crate::members_command::run(pool, command).await {
             eprintln!("❌ {msg}");
             std::process::exit(1);
         }

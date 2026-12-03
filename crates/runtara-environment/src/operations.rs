@@ -263,6 +263,10 @@ pub struct DecisionSourceRow {
     pub closure_reason: Option<String>,
     /// Persistence closure timestamp if closed.
     pub closed_at: Option<DateTime<Utc>>,
+    /// The owning run's label, where it has one.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub run_label: Option<String>,
 }
 
 impl DecisionSourceRow {
@@ -298,7 +302,7 @@ impl InstanceRepository {
                     r.request_id, r.signal_id, r.action_key, r.spec, r.created_at, \
                     r.deadline, r.on_timeout, r.reminded_at, r.state, \
                     r.receipt_id, r.operation_id, r.accepted_payload, r.acceptance_context, \
-                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at \
+                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at, i.run_label \
              FROM instance_input_requests r \
              JOIN instances i ON i.instance_id = r.instance_id \
              LEFT JOIN instance_images ii ON ii.instance_id = i.instance_id \
@@ -334,7 +338,7 @@ impl InstanceRepository {
                     r.request_id, r.signal_id, r.action_key, r.spec, r.created_at, \
                     r.deadline, r.on_timeout, r.reminded_at, r.state, \
                     r.receipt_id, r.operation_id, r.accepted_payload, r.acceptance_context, \
-                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at \
+                    r.accepted_at, r.note, r.answered_by, r.closure_reason, r.closed_at, i.run_label \
              FROM instance_input_requests r \
              JOIN instances i ON i.instance_id = r.instance_id \
              LEFT JOIN instance_images ii ON ii.instance_id = i.instance_id \
@@ -453,7 +457,14 @@ impl InstanceRepository {
         .await?;
 
         type LatestRunRow = (String, String, DateTime<Utc>, String, Option<String>);
-        type OpenDecisionRow = (String, String, String, String, DateTime<Utc>);
+        type OpenDecisionRow = (
+            String,
+            String,
+            String,
+            String,
+            DateTime<Utc>,
+            Option<String>,
+        );
 
         let latest_rows: Vec<LatestRunRow> = sqlx::query_as(&format!(
             "SELECT DISTINCT ON (split_part(img.name, ':', 1)) \
@@ -472,7 +483,7 @@ impl InstanceRepository {
 
         let decision_rows: Vec<OpenDecisionRow> = sqlx::query_as(
             "SELECT r.request_id, split_part(img.name, ':', 1) AS workflow_id, \
-                    i.instance_id, r.spec, r.created_at \
+                    i.instance_id, r.spec, r.created_at, i.run_label \
              FROM instance_input_requests r \
              JOIN instances i ON i.instance_id = r.instance_id \
              JOIN instance_images ii ON ii.instance_id = i.instance_id \
@@ -618,24 +629,32 @@ impl InstanceRepository {
         let open_decisions = decision_rows
             .into_iter()
             .map(
-                |(decision_id, workflow_id, instance_id, spec_raw, asked_at)| {
+                |(decision_id, workflow_id, instance_id, spec_raw, asked_at, run_label)| {
+                    // Titled as the decisions queue titles it; where nothing
+                    // names it, the caller names it by its workflow.
                     let question = serde_json::from_str::<Value>(&spec_raw)
                         .ok()
                         .and_then(|v| {
-                            v.pointer("/metadata/message")
-                                .or_else(|| v.pointer("/metadata/step_name"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_owned)
+                            let metadata = v.get("metadata")?;
+                            runtara_core::persistence::inputs::action_title(metadata).or_else(
+                                || {
+                                    metadata
+                                        .get("message")
+                                        .and_then(Value::as_str)
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_owned)
+                                },
+                            )
                         })
-                        .unwrap_or_else(|| "Decision requested".to_string());
+                        .unwrap_or_default();
                     RuntimeOpenDecision {
                         decision_id,
                         workflow_id,
                         instance_id,
                         question,
                         asked_at,
+                        run_label,
                     }
                 },
             )
@@ -743,10 +762,14 @@ pub struct RuntimeOpenDecision {
     pub workflow_id: String,
     /// Owning instance ID.
     pub instance_id: String,
-    /// Human-readable question prompt.
+    /// Human-readable question prompt; empty when nothing in the request
+    /// names it.
     pub question: String,
     /// Timestamp when the decision was requested.
     pub asked_at: DateTime<Utc>,
+    /// The run's label, where it has one.
+    #[serde(default)]
+    pub run_label: Option<String>,
 }
 
 /// Count of child-workflow handoffs recorded today for a parent/child pair.

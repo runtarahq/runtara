@@ -102,10 +102,10 @@ use crate::dependency_analysis::{DependencyGraph, WorkflowReference};
 use runtara_dsl::{
     CompositeInner, ExecutionGraph, InputMapping, MappingValue, SchemaField, SchemaFieldType, Step,
 };
-// The runtime's own path tokenizer, so validation splits a reference into
-// exactly the segments a lookup will walk — in particular treating a
-// bracket-quoted body like `data["a.b"]` as one opaque key, not a nested path.
-use runtara_workflow_stdlib::reference_path::{
+// The one path tokenizer, so validation splits a reference into exactly the
+// segments a lookup will walk — in particular treating a bracket-quoted body
+// like `data["a.b"]` as one opaque key, not a nested path.
+use runtara_dsl::reference_path::{
     PathDefect, WORKFLOW_REFERENCE_ROOTS, array_index, is_array_index_token, reference_root,
     reference_segments, tokenize_reference,
 };
@@ -271,17 +271,21 @@ pub struct LispIssue {
 }
 
 impl LispIssue {
-    /// Convert a Lisp [`Diagnostic`](runtara_dsl::lisp::Diagnostic) against the
+    /// Convert a Lisp [`Diagnostic`](runtara_lisp::Diagnostic) against the
     /// source it was found in. `nodes` (the workflow's projected flow nodes)
     /// give the step the diagnostic is in; pass none for a parse error.
     pub fn from_diagnostic(
         source: &str,
-        diag: &runtara_dsl::lisp::Diagnostic,
-        nodes: &[runtara_dsl::lisp::FlowNode],
+        diag: &runtara_lisp::Diagnostic,
+        nodes: &[runtara_dsl::lisp_steps::flow_projection::FlowNode],
     ) -> Self {
-        let view = runtara_dsl::lisp::LineIndex::new(source).span_view(diag.span);
-        let step_id = runtara_dsl::lisp::find_node_at_span(nodes, diag.span.start, diag.span.end)
-            .and_then(|n| n.runtime_step_id.clone());
+        let view = runtara_lisp::LineIndex::new(source).span_view(diag.span);
+        let step_id = runtara_dsl::lisp_steps::flow_projection::find_node_at_span(
+            nodes,
+            diag.span.start,
+            diag.span.end,
+        )
+        .and_then(|n| n.runtime_step_id.clone());
         Self {
             code: diag.code.clone(),
             message: diag.message.clone(),
@@ -2685,23 +2689,25 @@ pub fn validate_lisp_workflow_closure(
     catalog: &runtara_dsl::agent_meta::AgentCatalog,
     children: &[LispClosureChild],
 ) -> ClosureValidationReport {
-    use runtara_dsl::lisp::{
-        DiagnosticSeverity, parse_workflow, validate_workflow as validate_lisp,
-    };
+    use runtara_dsl::lisp_steps::parse_workflow;
+    use runtara_lisp::DiagnosticSeverity;
+
+    let validate_lisp =
+        |wf: &runtara_lisp::ast::LispWorkflow| crate::lisp_check::check_lisp_workflow(wf, catalog);
 
     let mut report = ClosureValidationReport::default();
 
     let push_lisp_diags = |target: &mut ValidationResult,
                            source: &str,
-                           wf: Option<&runtara_dsl::lisp::LispWorkflow>,
-                           diags: Vec<runtara_dsl::lisp::Diagnostic>| {
+                           wf: Option<&runtara_lisp::ast::LispWorkflow>,
+                           diags: Vec<runtara_lisp::Diagnostic>| {
         let nodes = match wf {
             Some(wf) if !diags.is_empty() => {
-                runtara_dsl::lisp::project_flow_graph_with_options(
+                runtara_dsl::lisp_steps::flow_projection::project_flow_graph_with_options(
                     wf,
                     Some(source),
                     None,
-                    &runtara_dsl::lisp::FlowProjectionOptions::default(),
+                    &runtara_dsl::lisp_steps::flow_projection::FlowProjectionOptions::default(),
                 )
                 .nodes
             }
@@ -2727,11 +2733,11 @@ pub fn validate_lisp_workflow_closure(
         &mut report.root,
         root_source,
         Some(&root_wf),
-        validate_lisp(&root_wf, Some(catalog)),
+        validate_lisp(&root_wf),
     );
 
     // Index and parse each unique `(workflow_id, version)` child.
-    let mut parsed_children: HashMap<String, (i32, runtara_dsl::lisp::LispWorkflow)> =
+    let mut parsed_children: HashMap<String, (i32, runtara_lisp::ast::LispWorkflow)> =
         HashMap::new();
     let mut seen_versions: HashSet<(String, i32)> = HashSet::new();
     for child in children {
@@ -2745,7 +2751,7 @@ pub fn validate_lisp_workflow_closure(
                     &mut child_res,
                     &child.lisp_source,
                     Some(&cwf),
-                    validate_lisp(&cwf, Some(catalog)),
+                    validate_lisp(&cwf),
                 );
                 parsed_children.insert(child.workflow_id.clone(), (child.version, cwf));
             }
@@ -2766,7 +2772,7 @@ pub fn validate_lisp_workflow_closure(
         workflow_id: root_workflow_id.to_string(),
         version: 0,
     };
-    for embed in root_wf.collect_embed_steps() {
+    for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(&root_wf) {
         if let Some((ver, _)) = parsed_children.get(&embed.child_workflow_id) {
             dep_graph.add_edge(
                 root_ref.clone(),
@@ -2794,7 +2800,7 @@ pub fn validate_lisp_workflow_closure(
             workflow_id: cid.clone(),
             version: *ver,
         };
-        for embed in cwf.collect_embed_steps() {
+        for embed in runtara_dsl::lisp_steps::summary::collect_embed_steps(cwf) {
             if let Some((gc_ver, _)) = parsed_children.get(&embed.child_workflow_id) {
                 dep_graph.add_edge(
                     cref.clone(),
@@ -2929,123 +2935,6 @@ impl ClosureValidationReport {
     }
 }
 
-/// Save-time backstop: run the compiler's own support gate on a graph that
-/// passed every other check, so a shape the emitter cannot lower is rejected
-/// at save with the compiler's reason instead of only at compile (E138).
-/// `children` is the closure keyed by call-site step id, as the compiler sees
-/// it; a child's own unsupported shapes are reported on the child, so the
-/// embed features that only repeat them are skipped here.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-fn report_unsupported_graph_shapes(
-    graph: &ExecutionGraph,
-    children: &[crate::compile::ChildWorkflowInput],
-    result: &mut ValidationResult,
-) {
-    if result.has_errors() {
-        return;
-    }
-    let report =
-        crate::direct_wasm::analyze_direct_wasm_support_with_child_workflows(graph, children);
-    let mut seen = HashSet::new();
-    for feature in report.unsupported {
-        if feature.feature.starts_with("embed-workflow")
-            || !seen.insert((feature.step_id.clone(), feature.feature.clone()))
-        {
-            continue;
-        }
-        result.errors.push(ValidationError::UnsupportedGraphShape {
-            step_id: feature.step_id,
-            feature: feature.feature,
-            reason: feature.reason,
-        });
-    }
-}
-
-/// Every EmbedWorkflow call site in `graph` (Split/While bodies included)
-/// paired with the child graph it runs, in the compiler's input shape.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-fn collect_closure_call_sites(
-    graph: &ExecutionGraph,
-    children_map: &HashMap<String, ExecutionGraph>,
-    out: &mut Vec<crate::compile::ChildWorkflowInput>,
-) {
-    for (step_id, step) in &graph.steps {
-        match step {
-            Step::EmbedWorkflow(embed) => {
-                if let Some(child) = children_map.get(&embed.child_workflow_id) {
-                    out.push(crate::compile::ChildWorkflowInput {
-                        step_id: step_id.clone(),
-                        workflow_id: embed.child_workflow_id.clone(),
-                        version_requested: "latest".to_string(),
-                        version_resolved: 0,
-                        execution_graph: child.clone(),
-                    });
-                }
-            }
-            Step::Split(split_step) => {
-                collect_closure_call_sites(&split_step.subgraph, children_map, out)
-            }
-            Step::While(while_step) => {
-                collect_closure_call_sites(&while_step.subgraph, children_map, out)
-            }
-            _ => {}
-        }
-    }
-}
-
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-fn report_closure_unsupported_shapes(
-    root: &ExecutionGraph,
-    root_result: &mut ValidationResult,
-    children: &[ClosureChildGraph],
-    child_reports: &mut [ChildValidationReport],
-    children_map: &HashMap<String, ExecutionGraph>,
-) {
-    let mut call_sites = Vec::new();
-    collect_closure_call_sites(root, children_map, &mut call_sites);
-    let mut seen = HashSet::new();
-    for child in children {
-        if seen.insert((child.workflow_id.as_str(), child.version)) {
-            collect_closure_call_sites(&child.execution_graph, children_map, &mut call_sites);
-        }
-    }
-    report_unsupported_graph_shapes(root, &call_sites, root_result);
-    for report in child_reports {
-        if let Some(child) = children
-            .iter()
-            .find(|c| c.workflow_id == report.workflow_id && c.version == report.version)
-        {
-            report_unsupported_graph_shapes(
-                &child.execution_graph,
-                &call_sites,
-                &mut report.result,
-            );
-        }
-    }
-}
-
-#[cfg(not(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-)))]
-fn report_closure_unsupported_shapes(
-    _root: &ExecutionGraph,
-    _root_result: &mut ValidationResult,
-    _children: &[ClosureChildGraph],
-    _child_reports: &mut [ChildValidationReport],
-    _children_map: &HashMap<String, ExecutionGraph>,
-) {
-}
-
 /// Recursively validate a workflow and its full static child closure.
 ///
 /// Every graph in the closure — the root and each unique child at any
@@ -3156,14 +3045,6 @@ pub fn validate_workflow_closure(
             .errors
             .push(ValidationError::DuplicateEmbedStepId { step_id });
     }
-    report_closure_unsupported_shapes(
-        root,
-        &mut root_result,
-        children,
-        &mut child_reports,
-        &children_map,
-    );
-
     ClosureValidationReport {
         root: root_result,
         children: child_reports,
@@ -9905,8 +9786,6 @@ mod tests {
             "other_search",
         ] {
             let graph = mcp_with_ordinary_tool(label, false);
-            let support = crate::direct_wasm::analyze_direct_wasm_support(&graph);
-            assert!(support.supported, "{label}: {support:?}");
             let result = validate_workflow(&graph, &test_catalog());
             assert!(
                 !result.errors.iter().any(|error| matches!(
@@ -9941,100 +9820,6 @@ mod tests {
                 "{label}: {:?}",
                 result.errors
             );
-        }
-    }
-
-    #[test]
-    fn mcp_generated_names_rejected_in_nested_graphs_and_public_compilation() {
-        use crate::direct_wasm::{
-            DirectCompilationInput, DirectCompileError, compile_direct_workflow,
-        };
-        use serde_json::json;
-
-        for label in ["github_search", "github_invoke"] {
-            for scope in ["root", "While", "Split", "EmbedWorkflow"] {
-                let child = mcp_with_ordinary_tool(label, false);
-                let mut children = Vec::new();
-                let graph = match scope {
-                    "While" | "Split" => {
-                        let step = if scope == "While" {
-                            json!({"id":"outer","stepType":"While","config":{"maxIterations":1},
-                                "condition":{"type":"operation","op":"EQ","arguments":[{"valueType":"immediate","value":1},{"valueType":"immediate","value":1}]},"subgraph":child})
-                        } else {
-                            json!({"id":"outer","stepType":"Split","config":{"value":{"valueType":"immediate","value":[{}]},"sequential":true},"subgraph":child})
-                        };
-                        serde_json::from_value(json!({"entryPoint":"outer","steps":{
-                            "outer":step,"finish":{"id":"finish","stepType":"Finish"}},
-                            "executionPlan":[{"fromStep":"outer","toStep":"finish"}]}))
-                        .unwrap()
-                    }
-                    "EmbedWorkflow" => {
-                        children.push(crate::ChildWorkflowInput {
-                            step_id: "outer".into(),
-                            workflow_id: "child".into(),
-                            version_requested: "latest".into(),
-                            version_resolved: 1,
-                            execution_graph: child,
-                        });
-                        serde_json::from_value(json!({"entryPoint":"outer","steps":{
-                            "outer":{"id":"outer","stepType":"EmbedWorkflow","childWorkflowId":"child","childVersion":"latest"},
-                            "finish":{"id":"finish","stepType":"Finish"}},
-                            "executionPlan":[{"fromStep":"outer","toStep":"finish"}]})).unwrap()
-                    }
-                    _ => child,
-                };
-                let closure_children: Vec<_> = children
-                    .iter()
-                    .map(|child| ClosureChildGraph {
-                        workflow_id: child.workflow_id.clone(),
-                        version: child.version_resolved,
-                        execution_graph: child.execution_graph.clone(),
-                    })
-                    .collect();
-                let result =
-                    validate_workflow_closure("root", &graph, &test_catalog(), &closure_children);
-                let expected_origin = (scope == "EmbedWorkflow").then_some(("child", 1));
-                assert!(
-                    result
-                        .errors()
-                        .any(|(origin, error)| origin == expected_origin
-                            && matches!(error,
-                    ValidationError::AiAgentDuplicateToolLabel { step_id, label: actual }
-                    if step_id == "ai" && actual == label)),
-                    "{scope}: {result:?}"
-                );
-
-                let dir = tempfile::tempdir().unwrap();
-                let error = compile_direct_workflow(DirectCompilationInput {
-                    workflow_id: "mcp-name-collision".into(),
-                    version: 1,
-                    source_checksum: None,
-                    execution_graph: graph,
-                    child_workflows: children,
-                    output_dir: dir.path().into(),
-                    track_events: false,
-                    agent_catalog: None,
-                    agent_slug: None,
-                })
-                .unwrap_err();
-                let DirectCompileError::Unsupported { report } = error else {
-                    panic!("expected a public support rejection for {scope}: {error:?}");
-                };
-                assert!(
-                    report
-                        .unsupported
-                        .iter()
-                        .any(|feature| feature.feature == "ai-agent-tool-name-collision"
-                            && feature.step_id.as_deref() == Some("ai")
-                            && feature.reason.contains(label)),
-                    "{scope}: {report:?}"
-                );
-                assert_eq!(
-                    std::fs::read_dir(dir.path()).unwrap().count(),
-                    0,
-                    "invalid graph must not produce artifacts: {scope}"
-                );
-            }
         }
     }
 
@@ -15534,7 +15319,7 @@ mod tests {
     /// A bracket-quoted body is one opaque key, so `data.nested["a.b"]`
     /// addresses the literal field `a.b` under `nested` rather than descending
     /// `a` then `b`. Validation and the runtime resolver share one tokenizer
-    /// (`runtara_workflow_stdlib::reference_path`), so what validates here is
+    /// (`runtara_dsl::reference_path`), so what validates here is
     /// what resolves at run time — previously the runtime split this path and
     /// silently produced null for a reference the validator had accepted.
     ///
@@ -20167,35 +19952,6 @@ mod edge_shape_tests {
                 {"fromStep": "ai", "toStep": "h1", "label": "onError", "condition": cond(), "priority": 2},
                 {"fromStep": "ai", "toStep": "h2", "label": "onError", "condition": cond(), "priority": 1}]}));
         assert!(codes.is_empty(), "{codes:?}");
-    }
-
-    /// The backstop reports the compiler's own reason for a shape no targeted
-    /// rule names, and stays quiet once another error explains the graph.
-    #[test]
-    fn the_support_gate_backstop_reports_only_otherwise_valid_graphs() {
-        let graph: ExecutionGraph = serde_json::from_value(json!({"entryPoint": "c", "steps": {
-            "c": {"stepType": "Conditional", "id": "c", "condition": cond()}, "t": fin("t")},
-            "executionPlan": [{"fromStep": "c", "toStep": "t", "label": "true"}]}))
-        .unwrap();
-        let mut clean = ValidationResult::default();
-        report_unsupported_graph_shapes(&graph, &[], &mut clean);
-        assert!(!clean.errors.is_empty());
-        assert!(clean.errors.iter().all(|error| error.code() == "E138"));
-        assert!(
-            clean.errors[0]
-                .to_string()
-                .contains("compiler cannot build")
-        );
-
-        let mut explained = ValidationResult::default();
-        explained
-            .errors
-            .push(ValidationError::ConditionalMissingBranch {
-                step_id: "c".into(),
-                branch: "false".into(),
-            });
-        report_unsupported_graph_shapes(&graph, &[], &mut explained);
-        assert_eq!(explained.errors.len(), 1);
     }
 }
 

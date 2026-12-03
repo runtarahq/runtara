@@ -85,6 +85,9 @@ pub struct DecisionQuestionsResponseDto {
 pub struct InboxCountsDto {
     pub me: i64,
     pub team: i64,
+    /// Every open decision in the workspace.
+    #[serde(default)]
+    pub all: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]

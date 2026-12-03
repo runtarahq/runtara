@@ -104,12 +104,13 @@ pub async fn eval_repl(
             match stored_source {
                 None => workflow_source,
                 Some(expr) => {
-                    let wf = runtara_dsl::lisp::parse_workflow(&workflow_source).map_err(|d| {
-                        rmcp::ErrorData::invalid_params(
-                            format!("the stored workflow does not parse: {d}"),
-                            None,
-                        )
-                    })?;
+                    let wf =
+                        runtara_dsl::lisp_steps::parse_workflow(&workflow_source).map_err(|d| {
+                            rmcp::ErrorData::invalid_params(
+                                format!("the stored workflow does not parse: {d}"),
+                                None,
+                            )
+                        })?;
                     for spec in &wf.requires {
                         if !requires.iter().any(|r| r.namespace == spec.namespace) {
                             requires.push(EvalReplRequireParam {
@@ -119,7 +120,7 @@ pub async fn eval_repl(
                         }
                     }
                     for helper in &wf.helpers {
-                        helpers.push(runtara_dsl::lisp::format_workflow_helper(&wf, helper));
+                        helpers.push(runtara_lisp_analysis::format_workflow_helper(&wf, helper));
                     }
                     expr
                 }
@@ -156,6 +157,64 @@ pub async fn eval_repl(
     }
 
     let result = api_post(server, "/api/runtime/repl/eval", Some(Value::Object(body))).await?;
+    Ok(CallToolResult::success(vec![ContentBlock::text(
+        serde_json::to_string_pretty(&result).unwrap_or_default(),
+    )]))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EvaluateExpressionParams {
+    #[schemars(
+        description = "A pure Runtara Lisp expression (no effect: no agent call, no wf/ call)."
+    )]
+    pub source: String,
+    #[schemars(description = "Optional JSON object bound to `data`")]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub data: Option<Value>,
+    #[schemars(description = "Optional JSON object bound to `variables`")]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub variables: Option<Value>,
+    #[schemars(description = "Optional JSON object bound to `run`")]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub run: Option<Value>,
+    #[schemars(
+        description = "Optional JSON object of names the expression reads as locals (e.g. the values of earlier `let` bindings)"
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub bindings: Option<Value>,
+    #[schemars(
+        description = "A form's values: the expression is a schema field's `:visible-when` / `:required-when`, and a bare name is one of the form's fields. `data`, `variables`, `run` and `bindings` are then not read."
+    )]
+    #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
+    pub form: Option<Value>,
+}
+
+/// One pure expression, compiled and run on the engine
+/// (`POST /api/runtime/expressions/evaluate`).
+pub async fn evaluate_expression(
+    server: &SmoMcpServer,
+    params: EvaluateExpressionParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let mut body = serde_json::Map::new();
+    body.insert("source".to_string(), json!(params.source));
+    for (name, value) in [
+        ("data", params.data),
+        ("variables", params.variables),
+        ("run", params.run),
+        ("bindings", params.bindings),
+        ("form", params.form),
+    ] {
+        if let Some(value) = value {
+            body.insert(name.to_string(), normalize_json_arg(value, name)?);
+        }
+    }
+    let result = api_post(
+        server,
+        "/api/runtime/expressions/evaluate",
+        Some(Value::Object(body)),
+    )
+    .await?;
     Ok(CallToolResult::success(vec![ContentBlock::text(
         serde_json::to_string_pretty(&result).unwrap_or_default(),
     )]))

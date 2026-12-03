@@ -241,6 +241,7 @@ pub enum GettingStartedKey {
     FirstWorkflow,
     DecideNext,
     AiTool,
+    Invite,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]

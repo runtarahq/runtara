@@ -641,6 +641,12 @@ impl ApiLaunches {
     }
 
     /// The `/v1` router over these launches, as a component-host transport.
+    /// The services themselves, for a caller in this process that holds a
+    /// launch's binding: what the HTTP routes are served from.
+    pub fn backend(self: &Arc<Self>) -> Arc<dyn runtara_workflow_api::server::WorkflowApiBackend> {
+        Arc::new(Backend(Arc::clone(self)))
+    }
+
     pub fn transport(self: &Arc<Self>) -> Arc<dyn WorkflowApiTransport> {
         Arc::new(RouterTransport(self.router()))
     }

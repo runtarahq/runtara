@@ -302,6 +302,14 @@ pub async fn list_instances(
                 " ORDER BY i.finished_at DESC NULLS LAST, i.instance_id DESC"
             }
             Some("finished_at_asc") => " ORDER BY i.finished_at ASC NULLS LAST, i.instance_id ASC",
+            // When a run started, or was made where it has not started yet: newest first,
+            // across workflows.
+            Some("started_at_desc") => {
+                " ORDER BY COALESCE(i.started_at, i.created_at) DESC, i.instance_id DESC"
+            }
+            Some("started_at_asc") => {
+                " ORDER BY COALESCE(i.started_at, i.created_at) ASC, i.instance_id ASC"
+            }
             _ => " ORDER BY i.created_at DESC, i.instance_id DESC",
         });
     }

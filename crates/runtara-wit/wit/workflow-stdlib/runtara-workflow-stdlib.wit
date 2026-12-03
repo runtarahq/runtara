@@ -97,18 +97,6 @@ interface json {
         decision: bool,
     ) -> result<list<u8>, string>;
 
-    process-switch: func(
-        ctx: u64,
-        switch-id: u32,
-        source: list<u8>,
-    ) -> result<string, string>;
-
-    value-switch: func(
-        ctx: u64,
-        switch-id: u32,
-        source: list<u8>,
-    ) -> result<list<u8>, string>;
-
     split-items: func(
         ctx: u64,
         split-id: u32,
@@ -261,12 +249,6 @@ interface json {
         step-result: list<u8>,
     ) -> result<list<u8>, string>;
 
-    filter: func(
-        ctx: u64,
-        filter-id: u32,
-        source: list<u8>,
-    ) -> result<list<u8>, string>;
-
     log-event: func(
         ctx: u64,
         log-id: u32,
@@ -296,12 +278,6 @@ interface json {
         step-id: string,
         error: list<u8>,
         steps: list<u8>,
-    ) -> result<list<u8>, string>;
-
-    group-by: func(
-        ctx: u64,
-        group-id: u32,
-        source: list<u8>,
     ) -> result<list<u8>, string>;
 
     delay-duration-ms: func(

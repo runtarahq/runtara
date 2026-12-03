@@ -94,17 +94,12 @@ fn permitted(caller: &AuthContext, needs: &[Permission]) -> bool {
     if needs.is_empty() {
         return true;
     }
-    let policy = crate::auth::membership_policy();
     needs.iter().any(|permission| {
         caller
             .api_key_scope
             .permits(Some(*permission), &axum::http::Method::POST)
-            && crate::middleware::authorization::require_permission(
-                policy,
-                caller.role,
-                *permission,
-            )
-            .is_ok()
+            && crate::middleware::authorization::require_permission(caller.role, *permission)
+                .is_ok()
     })
 }
 
@@ -482,6 +477,12 @@ operations! {
     |engine, op| for Some(&op.tenant_id) => engine
         .get_scope_ancestors(&op.tenant_id, &op.instance_id, &op.scope_id)
         .await;
+
+    LispModuleSteps { tenant_id: String, instance_id: String }
+        -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.lisp_module_steps(&op.tenant_id, &op.instance_id).await;
 
     ListCheckpoints {
         tenant_id: String,
@@ -863,6 +864,46 @@ operations! {
     needs [],
     |engine, op| for None => engine.api_key_by_hash(&op.key_hash).await;
 
+    // ---- Who belongs ---------------------------------------------------------------
+    // Each made by the caller, in the caller's tenant.
+    InvitePeople { auth: AuthContext, request: crate::api::dto::people::InviteRequest }
+        -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.invite_people(op.auth, op.request).await;
+
+    RevokeInvitation { auth: AuthContext, id: String } -> Result<(), crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.revoke_invitation(op.auth, &op.id).await;
+
+    SetMemberRole { auth: AuthContext, user_id: String, role: String }
+        -> Result<(), crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine
+        .set_member_role(op.auth, &op.user_id, &op.role)
+        .await;
+
+    RemoveMember { auth: AuthContext, user_id: String } -> Result<(), crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.remove_member(op.auth, &op.user_id).await;
+
+    // Any member may leave; the engine keeps the last owner.
+    LeaveWorkspace { auth: AuthContext } -> Result<(), crate::members::MembersError>,
+    needs [],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.leave_workspace(op.auth).await;
+
+    // Asked by someone who is not a member yet: what their identity provider
+    // vouches for decides.
+    AcceptInvitation { auth: AuthContext, token: String }
+        -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError>,
+    needs [],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.accept_invitation(op.auth, &op.token).await;
+
+    // The tenants the caller belongs to. Asked as of the tenant the request
+    // resolved to, with no membership there required: it is the caller's own.
+    MyTenants { auth: AuthContext } -> Result<Vec<crate::members::MyTenant>, String>,
+    needs [],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.my_tenants(op.auth).await;
+
     ConversationTokenByHash { token_hash: String }
         -> Result<crate::api::services::conversation_tokens::TokenGrant, String>,
     needs [],
@@ -962,6 +1003,16 @@ operations! {
     needs [WorkflowExecute],
     |engine, op| for Some(&op.tenant_id) => engine
         .eval_lisp_repl(&op.tenant_id, op.request)
+        .await;
+
+    // ---- One pure expression, evaluated -------------------------------------------
+    EvaluateExpression {
+        tenant_id: String,
+        request: crate::api::dto::repl::EvaluateExpressionRequest,
+    } -> Result<crate::api::dto::repl::EvaluateExpressionResponse, ReplEvalError>,
+    needs [WorkflowRead],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .evaluate_expression(&op.tenant_id, op.request)
         .await;
 
     // ---- Dry runs ---------------------------------------------------------------

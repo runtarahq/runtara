@@ -43,6 +43,51 @@ impl InputAuthority {
     }
 }
 
+/// The name a wait step's metadata gives it, unless it is the placeholder a
+/// step without a name carries (`Unnamed`).
+pub fn named_step(metadata: &Value) -> Option<&str> {
+    metadata
+        .get("step_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("unnamed"))
+}
+
+/// An action key as a person reads it: `large_order_approval` is
+/// "Large order approval".
+pub fn humanize_action_key(key: &str) -> Option<String> {
+    let words: Vec<&str> = key
+        .split(|c: char| c == '_' || c == '-' || c == '.' || c == '/' || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut title = words.join(" ").to_lowercase();
+    let first = title.chars().next()?;
+    title.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+    Some(title)
+}
+
+/// What an open request is titled by, from its metadata: its wait step's own
+/// name, the tool it asks about, or its action key made readable. `None` when
+/// none of them names it, for the caller to fall back to its workflow.
+pub fn action_title(metadata: &Value) -> Option<String> {
+    named_step(metadata)
+        .map(str::to_owned)
+        .or_else(|| {
+            metadata
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            metadata
+                .get("action_key")
+                .and_then(Value::as_str)
+                .and_then(humanize_action_key)
+        })
+}
+
 /// Maximum character length allowed on a human decision note.
 pub const MAX_INPUT_NOTE_CHARS: usize = 2000;
 
@@ -736,6 +781,30 @@ pub async fn submit_input_with_context_and_note(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_action_is_titled_by_its_step_its_tool_or_its_key_never_unnamed() {
+        assert_eq!(
+            action_title(&json!({"step_name": "Approve refund", "action_key": "refund"}))
+                .as_deref(),
+            Some("Approve refund")
+        );
+        assert_eq!(
+            action_title(&json!({"step_name": "Unnamed", "action_key": "large_order_approval"}))
+                .as_deref(),
+            Some("Large order approval")
+        );
+        assert_eq!(
+            action_title(&json!({"step_name": "Unnamed", "tool_name": "slugify"})).as_deref(),
+            Some("slugify")
+        );
+        assert_eq!(action_title(&json!({"step_name": "Unnamed"})), None);
+        assert_eq!(humanize_action_key("__"), None);
+        assert_eq!(
+            humanize_action_key("orders/ship-now").as_deref(),
+            Some("Orders ship now")
+        );
+    }
 
     #[test]
     fn user_attribution_preserves_payload_retries_without_weakening_control_identity() {

@@ -14,14 +14,18 @@ use crate::types::DEFAULT_MEMORY_MB;
 /// The newest version of the workflow `alias` names that is not known to fail
 /// to compile: one that compiled, or one not compiled yet (compiled on demand),
 /// but never one whose compilation failed. A failed save does not take a
-/// workflow over (docs/workflow-authoring-gaps.md, 1).
+/// workflow over (docs/workflow-authoring-gaps.md, 1). A version with no Lisp
+/// source is one that cannot compile either: it was saved as a graph, or is
+/// the empty version a workflow is created with, and when the version after
+/// it fails a run must not fall back to it.
 fn latest_runnable_version_sql(alias: &str) -> String {
     format!(
         "(SELECT MAX(d.version) FROM workflow_definitions d \
          LEFT JOIN workflow_compilations c \
            ON c.tenant_id = d.tenant_id AND c.workflow_id = d.workflow_id AND c.version = d.version \
          WHERE d.tenant_id = {alias}.tenant_id AND d.workflow_id = {alias}.workflow_id \
-           AND d.deleted_at IS NULL AND c.compilation_status IS DISTINCT FROM 'failed')"
+           AND d.deleted_at IS NULL AND d.lisp_source IS NOT NULL \
+           AND c.compilation_status IS DISTINCT FROM 'failed')"
     )
 }
 
@@ -1159,10 +1163,10 @@ impl WorkflowRepository {
                     supports_chat: row
                         .10
                         .as_deref()
-                        .and_then(|src| runtara_dsl::lisp::parse_workflow(src).ok())
+                        .and_then(|src| runtara_dsl::lisp_steps::parse_workflow(src).ok())
                         .map_or_else(
                             || graph_supports_chat(&execution_graph),
-                            |wf| wf.supports_chat(),
+                            |wf| runtara_dsl::lisp_steps::summary::supports_chat(&wf),
                         ),
                     space_id: row.11.clone(),
                     tags: serde_json::from_value(row.12.clone()).unwrap_or_default(),
@@ -1294,10 +1298,10 @@ impl WorkflowRepository {
                 supports_chat: r
                     .9
                     .as_deref()
-                    .and_then(|src| runtara_dsl::lisp::parse_workflow(src).ok())
+                    .and_then(|src| runtara_dsl::lisp_steps::parse_workflow(src).ok())
                     .map_or_else(
                         || graph_supports_chat(execution_graph),
-                        |wf| wf.supports_chat(),
+                        |wf| runtara_dsl::lisp_steps::summary::supports_chat(&wf),
                     ),
                 space_id: r.11.clone(),
                 tags: serde_json::from_value(r.12.clone()).unwrap_or_default(),
@@ -1609,6 +1613,30 @@ impl WorkflowRepository {
     // ============================================================================
 
     /// Update the path (folder) of a workflow
+    /// Set a workflow's space and/or tags; `None` leaves each as it is. `false` when there is
+    /// no such workflow.
+    pub async fn update_placement(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        space_id: Option<&str>,
+        tags: Option<&[String]>,
+    ) -> Result<bool, sqlx::Error> {
+        let tags = tags.map(|tags| serde_json::json!(tags));
+        let updated = sqlx::query(
+            "UPDATE workflows \
+             SET space_id = COALESCE($3, space_id), tags = COALESCE($4, tags), updated_at = NOW() \
+             WHERE tenant_id = $1 AND workflow_id = $2 AND deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(workflow_id)
+        .bind(space_id)
+        .bind(tags)
+        .execute(&self.pool)
+        .await?;
+        Ok(updated.rows_affected() > 0)
+    }
+
     pub async fn update_path(
         &self,
         tenant_id: &str,

@@ -137,8 +137,8 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] \
-    || { print_error "Missing component ${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm — run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] \
+    || { print_error "Missing component ${COMPONENTS_DIR}/runtara_lisp_component.wasm — run scripts/build-agent-components.sh"; exit 1; }
 command -v openssl >/dev/null || { print_error "openssl is required"; exit 1; }
 
 # seal's binary, at the revision the server's own seal is.

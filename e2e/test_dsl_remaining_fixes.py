@@ -59,7 +59,7 @@ def check_ai_agent_error_handling():
                                  "aws_region": "us-east-1"}})
     assert status == 201, (status, body)
     connection = body["connectionId"]
-    source = workflow_source("rf-ai-on-error", f"""(wf/try
+    source = workflow_source("rf-ai-on-error", f"""(try
     (fn [] (let [ai (wf/ai-agent {{:connection "{connection}" :system "s" :user "u"}})] {{:ok (:response ai)}}))
     (fn [err] (cond (= (:code err) "A") {{:handled "a"}}
                     (= (:code err) "B") {{:handled "b"}}
@@ -147,10 +147,10 @@ BOOM = '(transform/from-json-string {:value "{not json"} {:max-retries 0 :id "%s
 
 
 def check_on_error_inside_handler():
-    source = workflow_source("rf-nested-on-error", f"""(wf/try
+    source = workflow_source("rf-nested-on-error", f"""(try
     (fn [] {BOOM % "first"})
     (fn [first-error]
-      (wf/try
+      (try
         (fn [] {BOOM % "recover"})
         (fn [err] {{:stage "inner handler" :failed (:stepId err) :first (:stepId first-error)}}))))""",
                              requires=["transform :as transform"])
@@ -162,7 +162,7 @@ def check_on_error_inside_handler():
 
     body = "{:deep true}"
     for level in reversed(range(5)):
-        body = f"(wf/try (fn [] {BOOM % f's{level}'}) (fn [e{level}] {body}))"
+        body = f"(try (fn [] {BOOM % f's{level}'}) (fn [e{level}] {body}))"
     ok, detail = refused_with("rf-deep-on-error", workflow_source(
         "rf-deep-on-error", body, requires=["transform :as transform"]), "E149")
     check("D-onError handler nesting past 4 levels is refused (E149)", ok, detail)
@@ -325,8 +325,8 @@ def check_memory_tier():
 def check_on_wait_step_ids():
     def with_on_wait(inner):
         return workflow_source("rf-on-wait-ids", f"""(let [w (wf/wait-for-signal
-            {{:timeout-ms 1000
-              :on-wait (fn [s] (let [{inner} (testkit/return-input {{:value 1}})] {inner}))}})
+            {{:timeout-ms 1000}}
+            {{:on-wait (fn [s] (let [{inner} (testkit/return-input {{:value 1}})] {inner}))}})
         x (testkit/return-input {{:value 2}})]
     x)""", ":durable true", requires=["testkit :as testkit"])
     ok, detail = refused_with("rf-on-wait-ids", with_on_wait("x"), "E152")

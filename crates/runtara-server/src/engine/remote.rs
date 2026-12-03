@@ -273,6 +273,12 @@ impl<T> Unanswered for Option<T> {
     }
 }
 
+impl From<Away> for crate::members::MembersError {
+    fn from(away: Away) -> Self {
+        Self::Internal(away.to_string())
+    }
+}
+
 impl From<Away> for ExecutionError {
     fn from(away: Away) -> Self {
         Self::NotConnected(away.to_string())
@@ -955,6 +961,19 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn lisp_module_steps(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>
+    {
+        self.ask(wire::LispModuleSteps {
+            tenant_id: tenant_id.to_owned(),
+            instance_id: instance_id.to_owned(),
+        })
+        .await
+    }
+
     async fn list_checkpoints(
         &self,
         tenant_id: &str,
@@ -1427,6 +1446,78 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn invite_people(
+        &self,
+        auth: crate::auth::AuthContext,
+        request: crate::api::dto::people::InviteRequest,
+    ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError> {
+        self.ask(wire::InvitePeople { auth, request }).await
+    }
+
+    async fn revoke_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::RevokeInvitation {
+            auth,
+            id: id.to_owned(),
+        })
+        .await
+    }
+
+    async fn set_member_role(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+        role: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::SetMemberRole {
+            auth,
+            user_id: user_id.to_owned(),
+            role: role.to_owned(),
+        })
+        .await
+    }
+
+    async fn remove_member(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::RemoveMember {
+            auth,
+            user_id: user_id.to_owned(),
+        })
+        .await
+    }
+
+    async fn leave_workspace(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<(), crate::members::MembersError> {
+        self.ask(wire::LeaveWorkspace { auth }).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        token: &str,
+    ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError> {
+        self.ask(wire::AcceptInvitation {
+            auth,
+            token: token.to_owned(),
+        })
+        .await
+    }
+
+    async fn my_tenants(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<Vec<crate::members::MyTenant>, String> {
+        self.ask(wire::MyTenants { auth }).await
+    }
+
     async fn conversation_token_by_hash(
         &self,
         token_hash: &str,
@@ -1663,6 +1754,21 @@ impl Engine for RemoteEngine {
     ) -> Result<ReplEvalResponse, ReplEvalError> {
         self.ask_within(
             wire::EvalLispRepl {
+                tenant_id: tenant_id.to_owned(),
+                request,
+            },
+            HELD,
+        )
+        .await
+    }
+
+    async fn evaluate_expression(
+        &self,
+        tenant_id: &str,
+        request: crate::api::dto::repl::EvaluateExpressionRequest,
+    ) -> Result<crate::api::dto::repl::EvaluateExpressionResponse, ReplEvalError> {
+        self.ask_within(
+            wire::EvaluateExpression {
                 tenant_id: tenant_id.to_owned(),
                 request,
             },
@@ -2371,7 +2477,8 @@ mod tests {
             .collect();
         // What the engine says of itself, whose a key is and what a
         // conversation token grants are no tenant's; agents are listed to
-        // every caller.
+        // every caller; a caller's own tenants are theirs to see, any member
+        // may leave, and an invitation is accepted by someone not yet a member.
         assert_eq!(
             open,
             [
@@ -2383,6 +2490,9 @@ mod tests {
                 "AgentNamed",
                 "ComponentsStatusOf",
                 "ApiKeyByHash",
+                "LeaveWorkspace",
+                "AcceptInvitation",
+                "MyTenants",
                 "ConversationTokenByHash",
                 "RecordPendingTriggerSample"
             ]
@@ -2495,6 +2605,12 @@ mod tests {
             ),
             (
                 "ListStepSummaries",
+                vec![get(
+                    "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
+                )],
+            ),
+            (
+                "LispModuleSteps",
                 vec![get(
                     "/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps",
                 )],
@@ -2629,6 +2745,10 @@ mod tests {
                 )],
             ),
             ("EvalLispRepl", vec![post("/api/runtime/repl/eval")]),
+            (
+                "EvaluateExpression",
+                vec![post("/api/runtime/expressions/evaluate")],
+            ),
             ("DryRun", vec![post("/api/runtime/workflows/dry-run")]),
             (
                 "SpaceConnections",

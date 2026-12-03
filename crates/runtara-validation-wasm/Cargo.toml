@@ -22,6 +22,9 @@ lisp-poc = ["runtara-dsl/lisp-poc", "runtara-workflows/lisp-poc"]
 # `GET /api/runtime/agents` on app boot. That's why we don't depend on
 # `runtara-agents` anymore.
 runtara-dsl = { path = "../runtara-dsl", version = "12.0" }
+# The Runtara Lisp language: its tree, its evaluator and its formatter.
+runtara-lisp = { workspace = true }
+runtara-lisp-analysis = { workspace = true }
 runtara-workflows = { path = "../runtara-workflows", version = "12.0", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }

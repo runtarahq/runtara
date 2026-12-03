@@ -27,12 +27,19 @@ def component_names(workspace: Path) -> list[str]:
     if not agents:
         raise ValueError("workspace declares no agent components")
     return agents + [
-        "runtara_workflow_stdlib",
         # Composed around workflow logic for the workflow API ABI.
         "runtara_workflow_api_run",
         "runtara_api_component",
         # Composed in place of an agent by a dry-run compile.
         "runtara_dry_run_mock",
+        # The runtime module the Runtara Lisp compiler links into a workflow
+        # that becomes a component. It has metadata so that it is published
+        # in the server's component release, which a compile reads it from.
+        "runtara_lisp_component",
+        # The plain runtime module, which an expression the engine evaluates
+        # is compiled with. It has metadata for the same reason: the engine
+        # finds it in the release it compiles from.
+        "runtara_rt_plain",
     ]
 
 
@@ -45,6 +52,9 @@ TOOLS = [
     "runtara-compile-guest.wasm",
     # The save-time validator, placed on an executor as the compiler is.
     "runtara-validate-placed.wasm",
+    # The runtime module of a workflow compiled to a bare core module, which
+    # tests run against a host that answers its imports.
+    "runtara_lisp_module.wasm",
 ]
 
 

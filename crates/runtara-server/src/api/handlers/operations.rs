@@ -437,7 +437,6 @@ async fn authorize_view_workflow(
         .await
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read workflow"))?;
     crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         tenant,
         auth.role,
         crate::authz::Permission::WorkflowUpdate,

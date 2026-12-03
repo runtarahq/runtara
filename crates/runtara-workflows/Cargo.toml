@@ -14,8 +14,6 @@ default = ["compiler"]
 compiler = [
     # Every runtara WIT contract, resolved for the emitter.
     "dep:runtara-wit",
-    # Typed suspension contract: layout, caps and error codes.
-    "dep:runtara-agent-suspension",
     "dep:wasm-encoder",
     "dep:wit-component",
     "dep:wit-parser",
@@ -23,6 +21,9 @@ compiler = [
     "dep:wac-resolver",
     "dep:wac-graph",
     "dep:wasmparser",
+    # The Runtara Lisp compiler.
+    "dep:runtara-lisp-forms",
+    "dep:runtara-compiler",
     # A compile request's and outcome's bytes, carried as JSON.
     "dep:base64",
     # AgentCatalog::from_meta_dir for the runtara-compile CLI.
@@ -32,16 +33,11 @@ direct-wasm-integration-tests = []
 lisp-poc = ["runtara-dsl/lisp-poc"]
 
 [[test]]
-name = "compile_request"
-path = "tests/compile_request.rs"
-required-features = ["direct-wasm-integration-tests"]
-
-[[test]]
 name = "direct_wasm_execute"
 path = "tests/direct_wasm_execute.rs"
 required-features = ["direct-wasm-integration-tests"]
 
-# Standalone compiler CLI: workflow JSON (+ --child graphs) → composed
+# Standalone compiler CLI: a workflow (+ --child workflows) → composed
 # workflow.wasm, no server or database. See src/bin/compile.rs.
 [[bin]]
 name = "runtara-compile"
@@ -49,13 +45,12 @@ path = "src/bin/compile.rs"
 required-features = ["compiler"]
 
 [dependencies]
-runtara-agent-suspension = { path = "../runtara-agent-suspension", version = "12.0", optional = true }
 runtara-dsl = { path = "../runtara-dsl", version = "12.0" }
-# Reference-path tokenization (`reference_path`), so validation splits a path
-# into exactly the segments the runtime will resolve. `default-features = false`
-# drops the SDK/HTTP runtime, leaving serde + serde_json + minijinja — all of
-# which this crate already depends on, so the dependency graph is unchanged.
-runtara-workflow-stdlib = { path = "../runtara-workflow-stdlib", version = "12.0", default-features = false }
+# The Runtara Lisp compiler.
+runtara-lisp = { workspace = true }
+runtara-lisp-forms = { workspace = true, optional = true }
+runtara-lisp-analysis = { workspace = true }
+runtara-compiler = { workspace = true, optional = true }
 runtara-wit = { path = "../runtara-wit", version = "12.0", features = ["resolve"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { workspace = true }
@@ -75,21 +70,17 @@ wasmparser = { version = "0.247", optional = true }
 
 [dev-dependencies]
 runtara-core = { path = "../runtara-core", features = ["test-support"] }
+# The outbound service the component host's tests share (`tests/common/outbound.rs`).
 reqwest = { version = "0.12", features = ["rustls-tls"], default-features = false }
-runtara-database-contract = { path = "../runtara-database-contract" }
 wat = "1"
 anyhow = "1"
-runtara-agent-trusted = { path = "../runtara-agent-trusted" }
-# Execute emitted retry predicates at u32 boundaries without billions of invocations.
+# A test links a component of every allowlisted import against the agent linker.
 wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "cranelift"] }
 async-trait = "0.1"
 tempfile = "3"
 base64 = { workspace = true }
 wasmparser = "0.247"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# Embedded-vs-CLI A/B in tests/direct_wasm_execute.rs: the composed component
-# must behave identically under the in-process WorkflowExecutor.
+# tests/direct_wasm_execute.rs runs compiled workflows in the in-process
+# WorkflowExecutor.
 runtara-component-host = { path = "../runtara-component-host", features = ["test-incremental-cache"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
-# Precompile fixtures draw per-launch nonces the way the embedded runner does.
-getrandom = "0.3"

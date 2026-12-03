@@ -28,9 +28,10 @@ use crate::api::dto::workflows::{
     InstanceCommandOutcomeDto, ListCheckpointsQuery, ListCheckpointsResponse, ListInstancesQuery,
     ListStepTypesResponse, MoveWorkflowRequest, MoveWorkflowResponse, PageWorkflowDto,
     PageWorkflowInstanceHistoryDto, RenameFolderRequest, RenameFolderResponse,
-    ReplayInstanceResponse, StepTypeInfo, UpdateTrackEventsRequest, VersionSchemasResponse,
-    WorkflowDependency, WorkflowDependent, WorkflowDto, WorkflowInstanceDto,
-    WorkflowValidationErrorResponse, WorkflowVersionInfoDto, validate_workflow_inputs,
+    ReplayInstanceResponse, StepTypeInfo, UpdateTrackEventsRequest, UpdateWorkflowPlacementRequest,
+    VersionSchemasResponse, WorkflowDependency, WorkflowDependent, WorkflowDto,
+    WorkflowInstanceDto, WorkflowValidationErrorResponse, WorkflowVersionInfoDto,
+    validate_workflow_inputs,
 };
 use crate::api::handlers::common::{execution_error_response, execution_error_response_with};
 use crate::api::repositories::workflows::WorkflowRepository;
@@ -79,6 +80,13 @@ pub struct CreateWorkflowRequest {
     pub space_id: Option<String>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
+    /// Lisp source for the first version, validated as an update's is. Without it the first
+    /// version is empty.
+    #[serde(default, rename = "lispSource")]
+    pub lisp_source: Option<String>,
+    /// Canvas layout sidecar for `lispSource`.
+    #[serde(default, rename = "layoutSidecar")]
+    pub layout_sidecar: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, Default, ToSchema)]
@@ -280,6 +288,8 @@ pub async fn create_workflow_handler(
             request.path,
             resolved_space,
             resolved_tags,
+            request.lisp_source,
+            request.layout_sidecar,
         )
         .await
     {
@@ -344,6 +354,27 @@ pub async fn create_workflow_handler(
     }
 }
 
+/// What an update answers: the version it stored, as a number, as compiling and
+/// setting the current version take it.
+fn saved_version_response(
+    workflow_id: &str,
+    version: i32,
+    warnings: &[String],
+    compilation_status: &str,
+) -> Value {
+    json!({
+        "success": true,
+        "message": "Workflow saved successfully",
+        "workflowId": workflow_id,
+        "version": version,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "warnings": warnings,
+        "compilation": {
+            "status": compilation_status
+        }
+    })
+}
+
 /// Update a workflow by creating a new version
 #[utoipa::path(
     post,
@@ -385,7 +416,6 @@ pub async fn update_workflow_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -496,17 +526,7 @@ pub async fn update_workflow_handler(
         "manual_required"
     };
 
-    let response = json!({
-        "success": true,
-        "message": "Workflow saved successfully",
-        "workflowId": workflow_id,
-        "version": version_num.to_string(),
-        "timestamp": chrono::Utc::now().to_rfc3339(),
-        "warnings": warnings,
-        "compilation": {
-            "status": compilation_status
-        }
-    });
+    let response = saved_version_response(&workflow_id, version_num, &warnings, compilation_status);
     live_events::publish_workflow_changed(
         &pool,
         engine.as_ref(),
@@ -561,7 +581,6 @@ pub async fn patch_version_graph_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -621,7 +640,7 @@ pub async fn patch_version_graph_handler(
         "success": true,
         "message": "Version graph updated in-place",
         "workflowId": workflow_id,
-        "version": version.to_string(),
+        "version": version,
         "timestamp": chrono::Utc::now().to_rfc3339(),
         "warnings": warnings,
     });
@@ -668,7 +687,6 @@ pub async fn toggle_track_events_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -751,7 +769,6 @@ pub async fn update_workflow_slug_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -830,7 +847,6 @@ pub async fn publish_workflow_agent_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -991,7 +1007,6 @@ pub async fn unpublish_workflow_agent_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -1340,7 +1355,6 @@ pub async fn delete_workflow_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowDelete,
@@ -1739,7 +1753,7 @@ pub async fn compile_workflow_handler(
                 "success": true,
                 "message": "Workflow compiled successfully",
                 "workflowId": result.workflow_id,
-                "version": result.version.to_string(),
+                "version": result.version,
                 "buildDir": result.build_dir,
                 "binarySize": result.binary_size,
                 "binaryChecksum": result.binary_checksum,
@@ -3129,7 +3143,6 @@ pub async fn set_current_version_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,
@@ -3779,6 +3792,120 @@ pub async fn move_workflow_handler(
     }
 }
 
+/// Change a workflow's space and/or tags, validated as creating one validates them. Answers the
+/// workflow's summary, and publishes `workflow.changed` to the spaces it left and joined.
+///
+/// Authorization: gated by `workflow:update`, as moving a workflow between folders is (see
+/// `move_workflow_handler` on why no ownership check applies).
+#[utoipa::path(
+    patch,
+    path = "/api/runtime/workflows/{id}/placement",
+    request_body = UpdateWorkflowPlacementRequest,
+    params(
+        ("id" = String, Path, description = "Workflow identifier")
+    ),
+    responses(
+        (status = 200, description = "Placement changed; the workflow's summary", body = Value),
+        (status = 400, description = "Neither spaceId nor tags given", body = Value),
+        (status = 404, description = "No such workflow, space or tag space", body = Value)
+    ),
+    tag = "workflow-controller"
+)]
+pub async fn update_workflow_placement_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
+    State(live_bus): State<Arc<LiveEventBus>>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateWorkflowPlacementRequest>,
+) -> (StatusCode, Json<Value>) {
+    if request.space_id.is_none() && request.tags.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
+                "message": "Give a spaceId, tags, or both.",
+            })),
+        );
+    }
+    let space_service = crate::api::services::spaces::SpaceService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
+    );
+    let (space_id, tags) = match space_service
+        .validate_space_and_tags(
+            &tenant_id,
+            request.space_id.as_deref(),
+            request.tags.as_deref(),
+            false,
+        )
+        .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return err.into_http_response(),
+    };
+    let (prev_space, prev_tags, _) = space_service
+        .workflow_placement_and_table_refs(&tenant_id, &id)
+        .await;
+    let repository = WorkflowRepository::new(pool.clone());
+    match repository
+        .update_placement(
+            &tenant_id,
+            &id,
+            space_id.as_deref(),
+            request.tags.is_some().then_some(tags.as_slice()),
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "success": false,
+                    "error": "not_found",
+                    "code": "not_found",
+                    "message": format!("Workflow '{id}' not found"),
+                })),
+            );
+        }
+        Err(e) => {
+            return map_service_error_to_response(ServiceError::DatabaseError(e.to_string()));
+        }
+    }
+    live_events::publish_workflow_changed(
+        &pool,
+        engine.as_ref(),
+        live_bus.as_ref(),
+        &tenant_id,
+        &id,
+        prev_space.as_deref(),
+        &prev_tags,
+        &[],
+    )
+    .await;
+    match space_service
+        .get_workflow_summary(&tenant_id, engine.as_ref(), &id)
+        .await
+    {
+        Ok(Some(summary)) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(ApiResponse::success(summary)).unwrap()),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": format!("Workflow '{id}' not found"),
+            })),
+        ),
+        Err(err) => err.into_http_response(),
+    }
+}
+
 /// List all folders (distinct paths) for a tenant
 #[utoipa::path(
     get,
@@ -3884,6 +4011,12 @@ mod create_request_wire_tests {
         let request: CreateWorkflowRequest =
             serde_json::from_str(r#"{"name": "wf", "description": ""}"#).expect("deserialize");
         assert_eq!(request.path, None);
+    }
+
+    #[test]
+    fn an_update_answers_its_version_as_a_number() {
+        let response = super::saved_version_response("wf", 2, &[], "queued");
+        assert_eq!(response["version"], serde_json::json!(2));
     }
 
     #[test]

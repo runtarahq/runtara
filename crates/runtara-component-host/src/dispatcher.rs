@@ -572,9 +572,27 @@ impl ComponentDispatcherService {
         &self.declared_connection_types
     }
 
-    /// Execute one capability and return a `TestResult` shaped for the
-    /// server's existing `TestResult` DTO.
-    pub async fn test_capability(&self, req: TestCapabilityRequest) -> Result<TestResult> {
+    /// Call one capability of an agent in a store of its own, for `req`'s
+    /// tenant, and say how the call ended. The agent reaches its connection
+    /// over a standalone launch of that tenant: it is served connections and
+    /// outbound HTTP, and nothing that needs a run.
+    pub async fn invoke_agent(
+        &self,
+        req: &TestCapabilityRequest,
+        timeout: Duration,
+    ) -> Result<AgentInvocation> {
+        self.invoke_agent_for(req, timeout, None).await
+    }
+
+    /// [`Self::invoke_agent`], for a run when `run` is given: the agent is
+    /// then served the workflow API as that run's launch, as an agent
+    /// composed into a workflow is, and not a standalone launch of its own.
+    pub async fn invoke_agent_for(
+        &self,
+        req: &TestCapabilityRequest,
+        timeout: Duration,
+        run: Option<&RunLaunch>,
+    ) -> Result<AgentInvocation> {
         let agent = self
             .agents
             .get(&canonical_agent_id(&req.agent_id))
@@ -611,49 +629,59 @@ impl ComponentDispatcherService {
         // The outbound service uses it as an absolute upper bound, so a guest cannot start
         // a fresh 120-second HTTP timeout immediately before this interactive
         // invocation's shorter watchdog expires.
-        let deadline = tokio::time::Instant::now() + self.test_timeout;
+        let deadline = tokio::time::Instant::now() + timeout;
         let mut state = HostState::new(ctx).with_http_deadline(deadline);
         // An agent on the guest SDK reaches its connections over the
-        // workflow API: a standalone launch of the call's tenant.
-        let _launch = {
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let (launches, transport) = self.workflow_api();
-            let binding = runtara_workflow_api::Binding {
-                tenant_id: req.tenant_id.clone(),
-                instance_id: String::new(),
-                launch_id: format!(
-                    "agent-test-{}-{}",
-                    std::process::id(),
-                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                ),
-                root_lease_epoch: 0,
-            };
-            launches
-                .begin_standalone_with_alarm(
-                    binding.clone(),
-                    // Unpinned, as test calls always were. Only the control
-                    // agent acts for the tenant (with no calling run).
-                    crate::api_launches::StandaloneTrust::Unpinned,
-                    if canonical_agent_id(&req.agent_id)
-                        == runtara_dsl::agent_meta::CONTROL_AGENT_ID
-                    {
-                        crate::api_launches::StandaloneControl::Tenant
-                    } else {
-                        crate::api_launches::StandaloneControl::Denied
-                    },
-                    // The call's own cleanup alarm, which its guards watch.
-                    Some(state.cleanup_alarm.clone()),
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-            let launch = TestLaunch {
-                launches: Arc::clone(launches),
-                launch_id: binding.launch_id.clone(),
-            };
+        // workflow API: its run's launch, or outside a run a standalone
+        // launch of the call's tenant.
+        let _launch = if let Some(run) = run {
+            let binding = run.binding.clone();
             state.api_hooks = crate::workflow_api::WorkflowApiHooks::for_run(
-                Some(Arc::clone(transport)),
+                Some(run.launches.transport()),
                 Some(Arc::new(move || Some(binding.clone()))),
             );
-            launch
+            None
+        } else {
+            Some({
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let (launches, transport) = self.workflow_api();
+                let binding = runtara_workflow_api::Binding {
+                    tenant_id: req.tenant_id.clone(),
+                    instance_id: String::new(),
+                    launch_id: format!(
+                        "agent-test-{}-{}",
+                        std::process::id(),
+                        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    ),
+                    root_lease_epoch: 0,
+                };
+                launches
+                    .begin_standalone_with_alarm(
+                        binding.clone(),
+                        // Unpinned, as test calls always were. Only the control
+                        // agent acts for the tenant (with no calling run).
+                        crate::api_launches::StandaloneTrust::Unpinned,
+                        if canonical_agent_id(&req.agent_id)
+                            == runtara_dsl::agent_meta::CONTROL_AGENT_ID
+                        {
+                            crate::api_launches::StandaloneControl::Tenant
+                        } else {
+                            crate::api_launches::StandaloneControl::Denied
+                        },
+                        // The call's own cleanup alarm, which its guards watch.
+                        Some(state.cleanup_alarm.clone()),
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                let launch = TestLaunch {
+                    launches: Arc::clone(launches),
+                    launch_id: binding.launch_id.clone(),
+                };
+                state.api_hooks = crate::workflow_api::WorkflowApiHooks::for_run(
+                    Some(Arc::clone(transport)),
+                    Some(Arc::new(move || Some(binding.clone()))),
+                );
+                launch
+            })
         };
         state.set_limits(self.memory_max_bytes, DEFAULT_GUEST_TABLE_MAX_ELEMENTS);
         let (mut store, instance) = instantiate(&self.engine, &agent.pre, state).await?;
@@ -688,7 +716,7 @@ impl ComponentDispatcherService {
         let started = Instant::now();
         let outcome = call_with_guards(
             &mut store,
-            self.test_timeout,
+            timeout,
             invoke,
             (req.capability_id.clone(), input_bytes),
         )
@@ -698,7 +726,10 @@ impl ComponentDispatcherService {
         let (result,) = match outcome {
             GuardOutcome::Returned(ret) => ret,
             GuardOutcome::TimedOut => {
-                return Ok(timeout_result(elapsed_ms, self.test_timeout));
+                return Ok(AgentInvocation {
+                    ended: AgentEnded::TimedOut,
+                    elapsed_ms,
+                });
             }
             GuardOutcome::Trapped(trap) => {
                 // A guest that blew the memory cap traps on the failed grow; the
@@ -706,20 +737,40 @@ impl ComponentDispatcherService {
                 // opaque wasm trap. Any other trap is a genuine guest fault and
                 // propagates as before (the server maps it to an ExecutionError).
                 if store.data().limiter.denied_memory_grow {
-                    return Ok(memory_limit_result(
+                    return Ok(AgentInvocation {
+                        ended: AgentEnded::OutOfMemory {
+                            max_memory_bytes: store.data().limiter.max_memory_bytes,
+                        },
                         elapsed_ms,
-                        store.data().limiter.max_memory_bytes,
-                    ));
+                    });
                 }
                 return Err(trap);
             }
         };
+        Ok(AgentInvocation {
+            ended: match result {
+                Ok(Outcome::Completed(bytes)) => AgentEnded::Completed(bytes),
+                Ok(Outcome::Suspended(_)) => AgentEnded::Suspended,
+                Err(error) => AgentEnded::Failed(error),
+            },
+            elapsed_ms,
+        })
+    }
 
+    /// Execute one capability and return a `TestResult` shaped for the
+    /// server's existing `TestResult` DTO.
+    pub async fn test_capability(&self, req: TestCapabilityRequest) -> Result<TestResult> {
+        let invocation = self.invoke_agent(&req, self.test_timeout).await?;
+        let elapsed_ms = invocation.elapsed_ms;
         // A test call cannot park: a suspension outside a workflow is an error.
-        let result = match result {
-            Ok(Outcome::Completed(out_bytes)) => Ok(out_bytes),
-            Ok(Outcome::Suspended(_)) => Err(unexpected_suspend(&req.capability_id)),
-            Err(error) => Err(error),
+        let result = match invocation.ended {
+            AgentEnded::Completed(out_bytes) => Ok(out_bytes),
+            AgentEnded::Suspended => Err(unexpected_suspend(&req.capability_id)),
+            AgentEnded::Failed(error) => Err(error),
+            AgentEnded::TimedOut => return Ok(timeout_result(elapsed_ms, self.test_timeout)),
+            AgentEnded::OutOfMemory { max_memory_bytes } => {
+                return Ok(memory_limit_result(elapsed_ms, max_memory_bytes));
+            }
         };
         Ok(match result {
             Ok(out_bytes) => TestResult {
@@ -742,6 +793,35 @@ impl ComponentDispatcherService {
             },
         })
     }
+}
+
+/// The launch of a run an agent is called for: where it is served the
+/// workflow API, and as what.
+#[derive(Clone)]
+pub struct RunLaunch {
+    pub launches: Arc<crate::api_launches::ApiLaunches>,
+    pub binding: runtara_workflow_api::Binding,
+}
+
+/// How a call of an agent's capability ended ([`ComponentDispatcherService::invoke_agent`]).
+#[derive(Debug)]
+pub struct AgentInvocation {
+    pub ended: AgentEnded,
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug)]
+pub enum AgentEnded {
+    /// The capability's output, as the JSON bytes the agent gave.
+    Completed(Vec<u8>),
+    /// The agent asked to be parked, which a call outside a run cannot do.
+    Suspended,
+    Failed(ErrorInfo),
+    TimedOut,
+    /// The agent grew past its memory limit.
+    OutOfMemory {
+        max_memory_bytes: usize,
+    },
 }
 
 /// Outcome of a host-guarded guest call (see [`call_with_guards`]).

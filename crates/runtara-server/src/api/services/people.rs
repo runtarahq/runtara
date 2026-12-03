@@ -70,6 +70,10 @@ impl PeopleService {
             })
             .collect();
 
-        Ok(People { members })
+        let invitations = self.repo.list_invitations(tenant_id).await?;
+        Ok(People {
+            members,
+            invitations,
+        })
     }
 }

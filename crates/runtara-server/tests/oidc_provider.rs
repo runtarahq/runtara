@@ -85,31 +85,21 @@ impl TestIdp {
 }
 
 async fn build_provider(idp: &TestIdp, tenant_id: &str) -> OidcProvider {
-    build_provider_with_jti(idp, tenant_id, false).await
-}
-
-async fn build_provider_with_jti(
-    idp: &TestIdp,
-    tenant_id: &str,
-    require_jti: bool,
-) -> OidcProvider {
-    build_provider_with_audience(idp, tenant_id, None, require_jti).await
+    build_provider_with_audience(idp, tenant_id, None).await
 }
 
 async fn build_provider_with_audience(
     idp: &TestIdp,
     tenant_id: &str,
     audience: Option<&str>,
-    require_jti: bool,
 ) -> OidcProvider {
-    build_provider_full(idp, tenant_id, audience, require_jti, false).await
+    build_provider_full(idp, tenant_id, audience, false).await
 }
 
 async fn build_provider_full(
     idp: &TestIdp,
     tenant_id: &str,
     audience: Option<&str>,
-    require_jti: bool,
     require_audience_present: bool,
 ) -> OidcProvider {
     let jwks_cache = JwksCache::new(idp.jwks_uri()).await;
@@ -118,9 +108,7 @@ async fn build_provider_full(
             jwks_uri: idp.jwks_uri(),
             issuer: idp.issuer.clone(),
             audience: audience.map(str::to_string),
-            require_jti,
             require_audience_present,
-            require_org_id: true,
         },
         jwks_cache,
         tenant_id.to_string(),
@@ -140,7 +128,6 @@ async fn accepts_valid_token_with_matching_tenant() {
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
     }));
@@ -148,24 +135,6 @@ async fn accepts_valid_token_with_matching_tenant() {
     let ctx = provider.authenticate(&bearer(&token), None).await.unwrap();
     assert_eq!(ctx.org_id, "org_123");
     assert_eq!(ctx.user_id, "user-1");
-}
-
-#[tokio::test]
-async fn rejects_token_with_mismatched_tenant() {
-    let idp = TestIdp::start().await;
-    let provider = build_provider(&idp, "org_expected").await;
-
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "org_id": "org_other",
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    match provider.authenticate(&bearer(&token), None).await {
-        Err(AuthError::TenantMismatch(id)) => assert_eq!(id, "org_other"),
-        other => panic!("expected TenantMismatch, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -200,7 +169,6 @@ async fn rejects_token_signed_with_unknown_kid() {
     let token = idp.sign_with_kid(
         &json!({
             "sub": "user-1",
-            "org_id": "org_123",
             "iss": idp.issuer,
             "exp": chrono::Utc::now().timestamp() + 3600,
         }),
@@ -222,7 +190,6 @@ async fn rejects_expired_token() {
     // token to land safely past the leeway window.
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() - 3600,
     }));
@@ -236,13 +203,12 @@ async fn rejects_expired_token() {
 #[tokio::test]
 async fn accepts_token_with_namespaced_claims() {
     // Auth0 may emit custom claims only under the namespaced key. runtara normalizes them,
-    // so a token carrying `https://runtara.io/org_id` authenticates exactly like a raw one.
+    // so a token carrying `https://runtara.io/jti` authenticates exactly like a raw one.
     let idp = TestIdp::start().await;
     let provider = build_provider(&idp, "org_123").await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "https://runtara.io/org_id": "org_123",
         "https://runtara.io/jti": "jti-1",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
@@ -251,41 +217,6 @@ async fn accepts_token_with_namespaced_claims() {
     let ctx = provider.authenticate(&bearer(&token), None).await.unwrap();
     assert_eq!(ctx.org_id, "org_123");
     assert_eq!(ctx.user_id, "user-1");
-}
-
-#[tokio::test]
-async fn rejects_token_without_jti_when_required() {
-    let idp = TestIdp::start().await;
-    let provider = build_provider_with_jti(&idp, "org_123", true).await;
-
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "org_id": "org_123",
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    match provider.authenticate(&bearer(&token), None).await {
-        Err(AuthError::InvalidToken) => {}
-        other => panic!("expected InvalidToken for missing jti, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn accepts_token_with_jti_when_required() {
-    let idp = TestIdp::start().await;
-    let provider = build_provider_with_jti(&idp, "org_123", true).await;
-
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "org_id": "org_123",
-        "jti": "jti-1",
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    let ctx = provider.authenticate(&bearer(&token), None).await.unwrap();
-    assert_eq!(ctx.org_id, "org_123");
 }
 
 // ── Audience matrix (SYN-523: MCP JWT audience posture) ─────────────────
@@ -297,11 +228,10 @@ async fn accepts_token_with_matching_audience() {
     // Audience configured (OAUTH2_MCP_AUDIENCE posture) + token carrying the
     // matching `aud` → an AuthContext is produced.
     let idp = TestIdp::start().await;
-    let provider = build_provider_with_audience(&idp, "org_123", Some(MCP_AUDIENCE), false).await;
+    let provider = build_provider_with_audience(&idp, "org_123", Some(MCP_AUDIENCE)).await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "aud": MCP_AUDIENCE,
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
@@ -315,11 +245,10 @@ async fn accepts_token_with_matching_audience() {
 #[tokio::test]
 async fn rejects_token_with_wrong_audience() {
     let idp = TestIdp::start().await;
-    let provider = build_provider_with_audience(&idp, "org_123", Some(MCP_AUDIENCE), false).await;
+    let provider = build_provider_with_audience(&idp, "org_123", Some(MCP_AUDIENCE)).await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "aud": "https://some-other-api.example.com",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
@@ -340,11 +269,10 @@ async fn accepts_token_without_aud_claim_even_when_audience_configured() {
     // If this test starts failing, audience enforcement was tightened —
     // update the SYN-523 posture docs accordingly.
     let idp = TestIdp::start().await;
-    let provider = build_provider_with_audience(&idp, "org_123", Some(MCP_AUDIENCE), false).await;
+    let provider = build_provider_with_audience(&idp, "org_123", Some(MCP_AUDIENCE)).await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
     }));
@@ -361,11 +289,10 @@ async fn rejects_token_without_aud_claim_under_strict_audience() {
     // accepts_token_without_aud_claim_even_when_audience_configured — is now rejected,
     // closing the fail-open.
     let idp = TestIdp::start().await;
-    let provider = build_provider_full(&idp, "org_123", Some(MCP_AUDIENCE), false, true).await;
+    let provider = build_provider_full(&idp, "org_123", Some(MCP_AUDIENCE), true).await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
     }));
@@ -381,11 +308,10 @@ async fn accepts_token_with_correct_aud_under_strict_audience() {
     // The strict flag only adds a presence requirement; a token carrying the correct
     // `aud` still authenticates.
     let idp = TestIdp::start().await;
-    let provider = build_provider_full(&idp, "org_123", Some(MCP_AUDIENCE), false, true).await;
+    let provider = build_provider_full(&idp, "org_123", Some(MCP_AUDIENCE), true).await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "aud": MCP_AUDIENCE,
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
@@ -403,11 +329,10 @@ async fn accepts_token_with_any_audience_when_unconfigured() {
     // accepted regardless of its `aud`. The startup warn in
     // `oidc_from_env` exists precisely because of this posture.
     let idp = TestIdp::start().await;
-    let provider = build_provider_with_audience(&idp, "org_123", None, false).await;
+    let provider = build_provider_with_audience(&idp, "org_123", None).await;
 
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "aud": "https://an-audience-nobody-asked-for.example.com",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
@@ -417,108 +342,10 @@ async fn accepts_token_with_any_audience_when_unconfigured() {
     assert_eq!(ctx.org_id, "org_123");
 }
 
-// ── Native (top-level, non-namespaced) org_id claim + audience ──────────
-
 #[tokio::test]
-async fn accepts_native_org_id_claim_with_audience() {
-    // Auth0 Organizations emits `org_id` as a top-level, non-namespaced
-    // claim ("org_abc..."). It must authenticate with audience validation on.
-    let idp = TestIdp::start().await;
-    let provider =
-        build_provider_with_audience(&idp, "org_abc12345XYZ", Some(MCP_AUDIENCE), false).await;
-
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "org_id": "org_abc12345XYZ",
-        "aud": MCP_AUDIENCE,
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    let ctx = provider.authenticate(&bearer(&token), None).await.unwrap();
-    assert_eq!(ctx.org_id, "org_abc12345XYZ");
-}
-
-#[tokio::test]
-async fn rejects_native_org_id_mismatch_with_audience() {
-    // Right audience, wrong org → TenantMismatch (audience alone must not
-    // grant cross-tenant access).
-    let idp = TestIdp::start().await;
-    let provider =
-        build_provider_with_audience(&idp, "org_expected", Some(MCP_AUDIENCE), false).await;
-
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "org_id": "org_intruder",
-        "aud": MCP_AUDIENCE,
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    match provider.authenticate(&bearer(&token), None).await {
-        Err(AuthError::TenantMismatch(id)) => assert_eq!(id, "org_intruder"),
-        other => panic!("expected TenantMismatch, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn accepts_token_without_jti_when_not_required() {
-    // Early rollout posture: jti not yet emitted by Auth0, so a token without it must
-    // still authenticate.
-    let idp = TestIdp::start().await;
-    let provider = build_provider_with_jti(&idp, "org_123", false).await;
-
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "org_id": "org_123",
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    let ctx = provider.authenticate(&bearer(&token), None).await.unwrap();
-    assert_eq!(ctx.org_id, "org_123");
-}
-
-/// A provider for a deployment that requires membership: tokens need not name a tenant.
-async fn build_tenantless_provider(idp: &TestIdp, tenant_id: &str) -> OidcProvider {
-    let jwks_cache = JwksCache::new(idp.jwks_uri()).await;
-    OidcProvider::new(
-        JwtConfig {
-            jwks_uri: idp.jwks_uri(),
-            issuer: idp.issuer.clone(),
-            audience: None,
-            require_jti: false,
-            require_audience_present: false,
-            require_org_id: false,
-        },
-        jwks_cache,
-        tenant_id.to_string(),
-    )
-}
-
-#[tokio::test]
-async fn rejects_token_without_org_id_by_default() {
+async fn a_token_acts_for_the_requested_tenant() {
     let idp = TestIdp::start().await;
     let provider = build_provider(&idp, "org_123").await;
-    let token = idp.sign(&json!({
-        "sub": "user-1",
-        "iss": idp.issuer,
-        "exp": chrono::Utc::now().timestamp() + 3600,
-    }));
-
-    match provider
-        .authenticate(&bearer(&token), Some("org_123"))
-        .await
-    {
-        Err(AuthError::InvalidToken) => {}
-        other => panic!("expected InvalidToken, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn a_token_without_org_id_acts_for_the_requested_tenant_when_membership_decides() {
-    let idp = TestIdp::start().await;
-    let provider = build_tenantless_provider(&idp, "org_123").await;
     let token = idp.sign(&json!({
         "sub": "user-1",
         "iss": idp.issuer,
@@ -538,12 +365,11 @@ async fn a_token_without_org_id_acts_for_the_requested_tenant_when_membership_de
 }
 
 #[tokio::test]
-async fn a_token_naming_its_tenant_is_refused_under_another_tenants_path() {
+async fn a_request_for_a_tenant_this_process_does_not_serve_is_refused() {
     let idp = TestIdp::start().await;
-    let provider = build_tenantless_provider(&idp, "org_123").await;
+    let provider = build_provider(&idp, "org_123").await;
     let token = idp.sign(&json!({
         "sub": "user-1",
-        "org_id": "org_123",
         "iss": idp.issuer,
         "exp": chrono::Utc::now().timestamp() + 3600,
     }));

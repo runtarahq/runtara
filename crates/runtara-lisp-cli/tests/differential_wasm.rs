@@ -16,26 +16,24 @@ use runtara_component_host::{
     EngineConfig, InvokeExit, WorkflowExecutor, WorkflowLimits, WorkflowRunSpec, build_engine,
     spawn_epoch_ticker,
 };
-use runtara_dsl::lisp::parse_workflow;
 use runtara_lisp_cli::{ReplSession, WasmReplExecutor};
-use runtara_workflows::direct_wasm::DirectStdlibMode;
 use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-/// Find the directory containing `runtara_workflow_stdlib.wasm` (preferring a freshly
+/// Find the directory containing `runtara_lisp_component.wasm` (preferring a freshly
 /// rebuilt `target/wasm32-wasip2/release` over `.data/releases/*`).
 fn find_runtime_components_dir() -> Option<PathBuf> {
     let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.parent()?;
     let target_dir = workspace_root.join("target/wasm32-wasip2/release");
-    if target_dir.join("runtara_workflow_stdlib.wasm").exists() {
+    if target_dir.join("runtara_lisp_component.wasm").exists() {
         return Some(target_dir);
     }
     let releases_dir = workspace_root.join(".data/releases");
     if let Ok(entries) = std::fs::read_dir(&releases_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.join("runtara_workflow_stdlib.wasm").exists() {
+            if p.join("runtara_lisp_component.wasm").exists() {
                 return Some(p);
             }
         }
@@ -85,7 +83,7 @@ fn stage_prefixed_agent_as(src_dir: &Path, agent_id: &str, dst_dir: &Path) {
 #[test]
 fn repl_session_handles_pure_exprs_defs_helpers_state_trace_and_workflows() {
     let Some(runtime_dir) = find_runtime_components_dir() else {
-        eprintln!("SKIPPED: prebuilt runtara_workflow_stdlib.wasm not found");
+        eprintln!("SKIPPED: prebuilt runtara_lisp_component.wasm not found");
         return;
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -121,7 +119,7 @@ fn repl_session_handles_pure_exprs_defs_helpers_state_trace_and_workflows() {
     let helpers = repl.eval_input(":helpers").unwrap().unwrap();
     assert!(helpers.contains("bonus"), "{helpers}");
 
-    // Persistent session state via wf/set-state + wf/get-state inside Linked WASM
+    // Persistent session state via wf/set-state + wf/get-state inside WASM
     repl.eval_input(r#"(wf/set-state {:step "started" :count 1})"#)
         .unwrap();
     let st_out = repl.eval_input(":state").unwrap().unwrap();
@@ -130,7 +128,7 @@ fn repl_session_handles_pure_exprs_defs_helpers_state_trace_and_workflows() {
         json!({"count": 1, "step": "started"})
     );
 
-    // Inline workflow updating state inside Linked WASM
+    // Inline workflow updating state inside WASM
     let wf_out = repl
         .eval_input(
             r#"(ns repl.inline
@@ -155,7 +153,7 @@ fn repl_session_handles_pure_exprs_defs_helpers_state_trace_and_workflows() {
         json!({"count": 2, "step": "done"})
     );
 
-    // Captured debug events from Linked WASM `track_events: true`
+    // Captured debug events from WASM `track_events: true`
     let trace = repl.eval_input(":trace").unwrap().unwrap();
     assert!(
         trace.contains("debug_start") || trace.contains("debug_end"),
@@ -237,7 +235,7 @@ fn hierarchical_agents_discovery_hot_reload_and_repl_invocation() {
 #[test]
 fn differential_conformance_repl_matches_compiled_wasm() {
     let Some(runtime_dir) = find_runtime_components_dir() else {
-        eprintln!("SKIPPED: prebuilt runtara_workflow_stdlib.wasm not found");
+        eprintln!("SKIPPED: prebuilt runtara_lisp_component.wasm not found");
         return;
     };
     let Some(prebuilt_agents) = find_prebuilt_agents_dir() else {
@@ -283,7 +281,6 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                 tenant_id: "diff-test".to_string(),
                 version: 1,
                 track_events: false,
-                stdlib: Some(DirectStdlibMode::Fused),
             },
         )
         .unwrap_or_else(|e| panic!("{name}: compile_lisp_workflow failed: {e}"));
@@ -292,7 +289,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
             .block_on(executor.prepare_path(&compiled.binary_path))
             .unwrap_or_else(|e| panic!("{name}: prepare_path failed: {e}"));
 
-        // 2. Prepare Linked-WASM REPL executor with the exact same hierarchical agents dirs & child workflows
+        // 2. Prepare the WASM REPL executor with the exact same hierarchical agents dirs & child workflows
         let mut repl_exec = WasmReplExecutor::new(
             rt.handle().clone(),
             agents_dirs.clone(),
@@ -304,7 +301,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
             repl_exec.register_child_source(cid.clone(), csrc.clone());
         }
 
-        // 3. Execute every input through BOTH Linked-WASM REPL and Fused compiled workflow.wasm!
+        // 3. Execute every input through both the WASM REPL and the compiled workflow.wasm
         for input in inputs {
             let repl_res = repl_exec.eval_workflow_source(
                 clj_src,
@@ -336,7 +333,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                         .unwrap_or_else(|e| panic!("{name}: invalid JSON from wasm: {e}"));
                     assert_eq!(
                         rr.value, wasm_val,
-                        "{name} (input={input}): Linked-WASM REPL output != Fused workflow.wasm output"
+                        "{name} (input={input}): WASM REPL output != workflow.wasm output"
                     );
                 }
                 (Err(re), InvokeExit::Failed(we)) => {
@@ -386,7 +383,6 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                 tenant_id: "diff-test".to_string(),
                 version: 1,
                 track_events: false,
-                stdlib: Some(DirectStdlibMode::Fused),
             },
         )
         .expect("compile the loop");
@@ -420,7 +416,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
         }
     }
 
-    // A failed future fails where it is read: a `wf/try` around the read catches it, the
+    // A failed future fails where it is read: a `try` around the read catches it, the
     // other futures keep their values, and one never read fails nothing.
     let futures_fail_src = r#"(ns diff.futures-fail
              (:require [runtara.core :as wf]
@@ -432,7 +428,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
              (let [a       (future (testkit/calculate {:expression "1/0" :variables {}}))
                    b       (future (testkit/return-input-string {:value "b"}))
                    _unread (future (testkit/calculate {:expression "2/0" :variables {}}))
-                   caught  (wf/try (fn [] @a) (fn [err] (:code err)))]
+                   caught  (try (fn [] @a) (fn [err] (:code err)))]
                {:caught caught :b @b}))"#;
     run_differential(
         "futures_fail",
@@ -452,7 +448,6 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                 tenant_id: "diff-test".to_string(),
                 version: 1,
                 track_events: false,
-                stdlib: Some(DirectStdlibMode::Fused),
             },
         )
         .expect("compile the failing futures");
@@ -510,7 +505,6 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                 tenant_id: "diff-test".to_string(),
                 version: 1,
                 track_events: false,
-                stdlib: Some(DirectStdlibMode::Fused),
             },
         )
         .expect("compile the futures");
@@ -564,7 +558,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
         ],
     );
 
-    // Case 2: Branching cond + multi-arity `<=` + `contains? #{...}` + bare-default `case` + `if` + `wf/fail`
+    // Case 2: Branching cond + multi-arity `<=` + `contains? #{...}` + bare-default `case` + `if` + `fail`
     run_differential(
         "branching_pricing",
         r#"(ns diff.tier-pricing
@@ -585,7 +579,7 @@ fn differential_conformance_repl_matches_compiled_wasm() {
                           {:tier tier :discount 0.2}
                           {:tier tier :discount 0.05})
                  "pending" {:tier tier :discount 0.0}
-                 (wf/fail {:category :permanent
+                 (fail {:category :permanent
                            :code "INVALID_STATUS"
                            :message "Bad status"
                            :id "bad-status"}))))"#,
@@ -926,11 +920,11 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
                  {:tier tier :region "NA" :discount 0.05})
                {:tier tier :region "INTL" :discount 0.0})
       "pending" {:tier tier :region "HOLD" :discount 0.0}
-      (wf/fail {:category :permanent :code "BAD_STATUS" :message "Unknown status" :id "bad"}))))"#;
+      (fail {:category :permanent :code "BAD_STATUS" :message "Unknown status" :id "bad"}))))"#;
 
     // Workflow 2: Full orchestration using `defn-`, keyword fns, `->`/`->>`, `if-let`, `when-let`,
-    // `first`/`second`, `#(...)`, `mapv`, `vec+map-indexed`, `future`, `loop`, `wf/try`,
-    // `wf/fail`, `wf/set-state`, `wf/get-state`, `wf/log`, `filter`, `group-by`, `runtara.string`
+    // `first`/`second`, `#(...)`, `mapv`, `vec+map-indexed`, `future`, `loop`, `try`,
+    // `fail`, `wf/set-state`, `wf/get-state`, `wf/log`, `filter`, `group-by`, `runtara.string`
     let orch_src = r#"(ns demo.orchestration
   (:require [runtara.core :as wf]
             [runtara.string :as str]))
@@ -961,12 +955,12 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
         bonus   (when-let [tag (:tag data)]
                   (str "ok:" tag))
         counted (loop [prev nil i 0] (let [_ (wf/log :info "tick")] (if (and (< i 5) (< i 3) (not= (:done prev) true)) (recur {:iter i :hadPrev (some? prev)} (inc i)) prev)))
-        left (future (wf/try
-                             (fn [] (wf/fail {:category :transient :code "RETRY_ME" :message "flaky"}))
+        left (future (try
+                             (fn [] (fail {:category :transient :code "RETRY_ME" :message "flaky"}))
                              (fn [err]
                                (cond
                                  (= (:category err) "transient") {:recovered (:code err)}
-                                 :else (wf/fail {:category :permanent :code "FATAL" :message (:message err)}))))) right (future {:count (count mapped) :stage (:stage st)})]
+                                 :else (fail {:category :permanent :code "FATAL" :message (:message err)}))))) right (future {:count (count mapped) :stage (:stage st)})]
     {:ids ids
      :grouped grouped
      :mapped mapped
@@ -1127,16 +1121,16 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
         mi       (map-indexed (fn [i x] (let [_ (wf/log :info "m")] [i x])) [:a])
         ;; Futures: a step after them runs alongside, a failure surfaces only at `@`.
         fut-ok   (future (let [_ (wf/log :info "f")] #{1}))
-        fut-bad  (future (wf/fail {:category :permanent :code "FUT" :message "bad"}))
-        _unread  (future (wf/fail {:category :permanent :code "UNREAD" :message "never read"}))
+        fut-bad  (future (fail {:category :permanent :code "FUT" :message "bad"}))
+        _unread  (future (fail {:category :permanent :code "UNREAD" :message "never read"}))
         between  (let [_ (wf/log :info "between")] :kw)
-        caught   (wf/try (fn [] @fut-bad) (fn [err] (:code err)))
+        caught   (try (fn [] @fut-bad) (fn [err] (:code err)))
         ;; A failure before the end of a try's body ends the body there.
-        nontail  (wf/try (fn [] (let [_ (when (:z data) (wf/fail {:category :permanent :code "NT" :message "x"}))] 1))
+        nontail  (try (fn [] (let [_ (when (:z data) (fail {:category :permanent :code "NT" :message "x"}))] 1))
                          (fn [err] (:code err)))
         ;; Each try keeps the error it caught, whatever fails after it.
-        t1       (wf/try (fn [] (wf/fail {:category :permanent :code "T1" :message "a"})) (fn [err] (:code err)))
-        t2       (wf/try (fn [] (wf/fail {:category :permanent :code "T2" :message "b"})) (fn [err] (:code err)))]
+        t1       (try (fn [] (fail {:category :permanent :code "T1" :message "a"})) (fn [err] (:code err)))
+        t2       (try (fn [] (fail {:category :permanent :code "T2" :message "b"})) (fn [err] (:code err)))]
     {:stageIsShipped (= (:stage st) :shipped)
      :stage (:stage st)
      :tags (:tags st)
@@ -1197,11 +1191,11 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
         ]
     });
 
-    // 2. Runtara Linked-WASM REPL baseline
+    // 2. Runtara WASM REPL baseline
 
-    // 2. Runtara Linked-WASM REPL baseline
+    // 2. Runtara WASM REPL baseline
     let Some(runtime_dir) = find_runtime_components_dir() else {
-        eprintln!("SKIPPED: prebuilt runtara_workflow_stdlib.wasm not found");
+        eprintln!("SKIPPED: prebuilt runtara_lisp_component.wasm not found");
         return;
     };
     let rt_baseline = tokio::runtime::Builder::new_multi_thread()
@@ -1350,7 +1344,6 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
                     tenant_id: "diff-test".to_string(),
                     version: 1,
                     track_events: false,
-                    stdlib: Some(DirectStdlibMode::Fused),
                 },
             )
             .unwrap_or_else(|e| panic!("compile {label} workflow: {e}"));
@@ -1385,10 +1378,9 @@ fn workflows_give_their_recorded_results_in_the_repl_and_compiled() {
 }
 
 #[test]
-fn direct_lisp_lowering_emits_zero_dsl39_tables_runs_bind_expr_fused_and_linked_and_publishes_agent()
- {
+fn a_branch_bound_to_a_name_and_truthiness_agree_in_the_repl_and_compiled() {
     let Some(runtime_dir) = find_runtime_components_dir() else {
-        eprintln!("SKIPPED: prebuilt runtara_workflow_stdlib.wasm not found");
+        eprintln!("SKIPPED: prebuilt runtara_lisp_component.wasm not found");
         return;
     };
     let Some(prebuilt_agents) = find_prebuilt_agents_dir() else {
@@ -1425,9 +1417,6 @@ fn direct_lisp_lowering_emits_zero_dsl39_tables_runs_bind_expr_fused_and_linked_
     let engine = build_engine(&EngineConfig::default()).unwrap();
     spawn_epoch_ticker(Arc::clone(&engine));
     let executor = WorkflowExecutor::new(engine).unwrap();
-    executor.set_workflow_stdlib_source(runtara_component_host::stdlib_link::from_dir(
-        runtime_dir.clone(),
-    ));
 
     let repl_exec = WasmReplExecutor::new(
         rt.handle().clone(),
@@ -1437,13 +1426,8 @@ fn direct_lisp_lowering_emits_zero_dsl39_tables_runs_bind_expr_fused_and_linked_
     )
     .unwrap();
 
-    // Test both Fused and Linked stdlib modes, and track_events = true!
-    for (mode_label, stdlib_mode, track_events) in [
-        ("fused_plain", DirectStdlibMode::Fused, false),
-        ("fused_tracked", DirectStdlibMode::Fused, true),
-        ("linked_plain", DirectStdlibMode::Linked, false),
-        ("linked_tracked", DirectStdlibMode::Linked, true),
-    ] {
+    // With and without step events.
+    for (mode_label, track_events) in [("plain", false), ("tracked", true)] {
         let build_dir = tmp.path().join(format!("build_{mode_label}"));
         let compiled = compile_lisp_workflow(
             src,
@@ -1456,48 +1440,14 @@ fn direct_lisp_lowering_emits_zero_dsl39_tables_runs_bind_expr_fused_and_linked_
                 tenant_id: "diff-test".to_string(),
                 version: 1,
                 track_events,
-                stdlib: Some(stdlib_mode),
             },
         )
         .unwrap_or_else(|e| panic!("{mode_label}: compile failed: {e}"));
 
-        // Verify emitted manifest.json carries ZERO DSL 3.9 Switch/Filter/GroupBy/Edge tables
-        // and uses PureExpr conditions + BindExpr step!
-        let manifest_path = compiled.build_dir.join("manifest.json");
-        let manifest_json: Value =
-            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        let graph = &manifest_json["graph"];
-        assert!(
-            graph["filters"].as_array().is_none_or(Vec::is_empty),
-            "expected zero DSL 3.9 filters in manifest: {manifest_json}"
-        );
-        assert!(
-            graph["switches"].as_array().is_none_or(Vec::is_empty),
-            "expected zero DSL 3.9 switches in manifest: {manifest_json}"
-        );
-        assert!(
-            graph["groupBys"].as_array().is_none_or(Vec::is_empty),
-            "expected zero DSL 3.9 groupBys in manifest: {manifest_json}"
-        );
-        for step in graph["steps"].as_array().unwrap() {
-            assert!(
-                step["edges"].as_array().is_none_or(Vec::is_empty),
-                "expected zero DSL 3.9 edges on step: {step}"
-            );
-        }
-        let conditions = graph["conditions"].as_array().unwrap();
-        assert!(!conditions.is_empty(), "expected PureExpr condition");
-        for cond in conditions {
-            assert_eq!(cond["value"]["type"], "pureExpr", "{cond}");
-        }
-        assert!(
-            graph["steps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|s| s["stepType"] == "BindExpr"),
-            "expected BindExpr step for compound effectful let binding: {graph}"
-        );
+        // The compiler's description is written beside the artifact; there
+        // is no manifest (`docs/lisp-module.md`).
+        assert!(compiled.build_dir.join("description.json").exists());
+        assert!(!compiled.build_dir.join("manifest.json").exists());
 
         let prepared = rt
             .block_on(executor.prepare_path(&compiled.binary_path))
@@ -1543,38 +1493,4 @@ fn direct_lisp_lowering_emits_zero_dsl39_tables_runs_bind_expr_fused_and_linked_
             );
         }
     }
-
-    // Verify WorkflowRole::PublishedAgent direct compilation of a Lisp workflow!
-    let pub_dir = tmp.path().join("published_agent");
-    let pub_wf = parse_workflow(
-        r#"(ns demo.pure-agent
-  (:require [runtara.core :as wf]))
-
-(def config
-  {:name "Pure Published Agent"
-   :inputs {:x {:type :integer :required true}}})
-
-(defn run [data]
-  {:doubled (* (:x data) 2)})"#,
-    )
-    .unwrap();
-    let pub_out = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-        runtara_workflows::direct_wasm::DirectLispCompilationInput {
-            workflow_id: "pure-agent".to_string(),
-            version: 1,
-            source_checksum: None,
-            workflow: pub_wf,
-            child_workflows: Vec::new(),
-            agent_id_map: HashMap::new(),
-            output_dir: pub_dir,
-            track_events: false,
-            agent_catalog: None,
-            agent_slug: Some("pure-agent".to_string()),
-        },
-        runtara_workflows::direct_wasm::WorkflowRole::PublishedAgent,
-        true,
-    )
-    .expect("PublishedAgent Lisp compilation should succeed");
-    assert!(pub_out.wasm_path.exists());
-    assert!(pub_out.workflow_logic_wasm_path.exists());
 }

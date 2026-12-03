@@ -181,8 +181,6 @@ class TestServer:
         self.valkey, valkey_port = self.container("valkey/valkey:8-alpine", 6379)
         eventually(lambda: subprocess.run(["docker", "exec", self.valkey, "valkey-cli", "PING"],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
-        self.command("docker", "exec", self.valkey, "valkey-cli", "SET", "member:cancel-owner", '{"role":"owner"}')
-        self.command("docker", "exec", self.valkey, "valkey-cli", "SET", "member:cancel-viewer", '{"role":"viewer"}')
         # Construct isolated DB endpoints in memory; never print or persist them.
         database_url = lambda name: "postgresql://postgres@127.0.0.1:" + str(pg_port) + "/" + name
         env = {name: os.environ[name] for name in ["PATH", "HOME", "TMPDIR"] if name in os.environ}
@@ -193,8 +191,7 @@ class TestServer:
             "RUNTARA_DATABASE_URL": database_url("runtime"),
             "OBJECT_MODEL_DATABASE_URL": database_url("objects"),
             "VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": str(valkey_port),
-            "AUTH_PROVIDER": "oidc", "RUNTARA_AUTH_MEMBERSHIP_POLICY": "required",
-            "RUNTARA_AUTH_REQUIRE_JTI": "true", "TENANT_ID": self.tenant,
+            "AUTH_PROVIDER": "oidc", "TENANT_ID": self.tenant,
             "OAUTH2_JWKS_URI": self.fixture.url + "/jwks", "OAUTH2_ISSUER": self.fixture.url,
             "OAUTH2_AUDIENCE": "cancellation-api", "OAUTH2_MCP_AUDIENCE": "cancellation-mcp",
             "SERVER_HOST": "127.0.0.1", "RUNTARA_EMBEDDED": "true",
@@ -205,6 +202,11 @@ class TestServer:
         })
         self.server_env = env
         self.base, _ = self.launch_server("owner")
+        # The tenant's members, once the server has made their table.
+        for subject, role in [("cancel-owner", "owner"), ("cancel-viewer", "viewer")]:
+            self.sql("server", "WITH seated AS (INSERT INTO workspace_members (org_id, user_id, email, role) "
+                     f"VALUES ('{self.tenant}', '{subject}', '{subject}@example.test', '{role}') RETURNING 1) "
+                     "SELECT to_json(count(*)) FROM seated")
 
     def launch_server(self, label):
         env = self.server_env.copy()
@@ -227,7 +229,8 @@ class TestServer:
             assert process.poll() is None, "server exited; inspect the isolated server log"
             try:
                 status, _ = self.request("/api/runtime/workflows/instances/" + str(uuid.uuid4()) + "/stop", {}, base=base)
-                return status == 404
+                # Up and authenticating: refused before the members are seated, not found after.
+                return status in (403, 404)
             except (urllib.error.URLError, ConnectionError):
                 return False
         eventually(api_ready, 120)
@@ -285,7 +288,7 @@ class TestServer:
    :durable true})
 
 (defn run [data]
-  (let [outcome (wf/try
+  (let [outcome (try
                   (fn []
                     (http/http-request {:url @FETCH@ :timeout_ms 90000}
                                        {:id "fetch" :max-retries 3}))
@@ -343,7 +346,8 @@ class TestServer:
             for label, token, expected in [
                 ("missing", False, 401),
                 ("invalid", "invalid", 401),
-                ("wrong tenant", self.fixture.token("another-tenant"), 403),
+                # A token names no tenant: who belongs is the tenant's own record.
+                ("not a member", self.fixture.token(self.tenant, "cancel-stranger"), 403),
                 ("viewer", self.fixture.token(self.tenant, "cancel-viewer"), 403),
             ]:
                 status, _ = self.request(path, {}, token, base=stop_base)
@@ -364,7 +368,7 @@ class TestServer:
             assert call["requests"] == 1, "cancellation retried the request"
             assert self.fixture.unexpected_calls == 0, "cancellation ran success or error continuation"
             status, _ = self.request(path, {}, base=stop_base)
-            assert status == 200, "duplicate Stop must remain idempotent"
+            assert status == 200, ("duplicate Stop must remain idempotent", status)
             assert self.state(ident)["launches"] == state["launches"], "duplicate Stop relaunched workflow"
             print(f"PASS authenticated {mode} cancellation cross_owner={cross_owner} ({time.monotonic()-started:.3f}s); auth rejection and duplicate Stop", flush=True)
             if peer:

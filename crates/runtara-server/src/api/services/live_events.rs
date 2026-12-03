@@ -10,7 +10,7 @@ use sqlx::PgPool;
 
 use crate::api::dto::executions::{RunStatus, RunSummary};
 use crate::api::dto::onboarding::AiToolState;
-use crate::api::dto::spaces::{Space, WorkflowSummary};
+use crate::api::dto::spaces::Space;
 use crate::api::dto::triggers::PendingStart;
 use crate::api::handlers::executions::dto_to_run_summary;
 use crate::api::handlers::step_summaries::{
@@ -613,48 +613,6 @@ pub(crate) async fn publish_ai_tool_connected(
         .await;
 }
 
-pub(crate) async fn publish_sample_run_started(
-    pool: &PgPool,
-    _engine: &dyn Engine,
-    bus: &LiveEventBus,
-    tenant_id: &str,
-    workflow: &WorkflowSummary,
-    run_id: &str,
-) {
-    let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
-    let Ok(scope_data) = space_service.load_run_scope_data(tenant_id).await else {
-        return;
-    };
-    let (scope_ctx, _) = build_scope_match_and_paths(
-        &scope_data.tree,
-        &workflow.space_id,
-        &workflow.tags,
-        None,
-        &[],
-    );
-    let run = RunSummary {
-        id: run_id.to_string(),
-        workflow_id: workflow.id.clone(),
-        workflow_name: workflow.name.clone(),
-        space_id: Some(workflow.space_id.clone()),
-        space_path: scope_data
-            .tree
-            .path_below(&workflow.space_id, &scope_data.tree.top.id),
-        started_by: "sample".to_string(),
-        started_at: Utc::now(),
-        duration_ms: Some(0),
-        status: RunStatus::Sample,
-        status_text: Some("Sample trigger".to_string()),
-        decision_id: None,
-        run_label: None,
-    };
-    bus.publish(
-        tenant_id,
-        LiveBusEventPayload::RunStarted { run, scope_ctx },
-    )
-    .await;
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn publish_queued_run_started(
     pool: &PgPool,
@@ -687,6 +645,7 @@ pub(crate) async fn publish_queued_run_started(
             .tree
             .path_below(eff_space, &scope_data.tree.top.id),
         started_by: started_by.to_string(),
+        started_by_user: None,
         started_at: Utc::now(),
         duration_ms: None,
         status: RunStatus::Running,
@@ -736,6 +695,7 @@ pub(crate) async fn publish_outbox_run_expired(
             .tree
             .path_below(eff_space, &scope_data.tree.top.id),
         started_by: "trigger".to_string(),
+        started_by_user: None,
         started_at,
         duration_ms: Some(
             Utc::now()
@@ -788,15 +748,15 @@ pub(crate) async fn publish_run_lifecycle(
     }
     let outbox = ExecutionOutbox::new(pool.clone());
     if let Ok(mut sources) = outbox.request_sources_for_instances(tenant_id, &ids).await {
+        let (started_by, user) = sources
+            .remove(instance_id)
+            .unwrap_or_else(|| ("manual".to_string(), None));
         dto.started_by = if dto.parent_instance_id.is_some() {
             Some("child_run".to_string())
         } else {
-            Some(
-                sources
-                    .remove(instance_id)
-                    .unwrap_or_else(|| "manual".to_string()),
-            )
+            Some(started_by)
         };
+        dto.started_by_user = user;
     }
     if dto.status_text.is_none() {
         let disp = workflow_instance_display_status(&dto);

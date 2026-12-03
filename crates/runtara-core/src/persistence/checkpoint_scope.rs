@@ -80,10 +80,40 @@ type Tuple = (String, String, Vec<Frame>, Loops, Value);
 /// version 2 key or its address is longer than [`MAX_SCOPE_BYTES`]. A row
 /// with no address is never collapsed.
 pub fn scope(checkpoint_id: &str) -> Option<String> {
+    if let Some(address) = module_address(checkpoint_id) {
+        return bounded(address.to_string());
+    }
     let key = Key::parse(checkpoint_id)?;
     let mut segments = key.position();
     segments.extend(key.tag());
     bounded(encode(&segments))
+}
+
+/// What parts a key of a workflow compiled to a module from its address
+/// (`docs/lisp-module.md`): the key its plug wrote, then this, then where the
+/// record is among the workflow's steps.
+pub const MODULE_ADDRESS: &str = "@m:";
+
+/// What the address of a step's outcome ends with. Everything recorded
+/// inside the step, on the same pass, has the address less this, then `/`,
+/// before its own.
+pub const MODULE_STEP_OUTCOME: &str = "=";
+
+/// The address a module's runtime gave `checkpoint_id`, with its mark.
+fn module_address(checkpoint_id: &str) -> Option<&str> {
+    if checkpoint_id.starts_with(V2_PREFIX) {
+        return None;
+    }
+    let at = checkpoint_id.find(MODULE_ADDRESS)?;
+    Some(&checkpoint_id[at + 1..])
+}
+
+/// A module's key as its plug wrote it, without the address after it.
+pub fn module_key(checkpoint_id: &str) -> &str {
+    match module_address(checkpoint_id) {
+        Some(address) => &checkpoint_id[..checkpoint_id.len() - address.len() - 1],
+        None => checkpoint_id,
+    }
 }
 
 /// What recording a result row makes obsolete: the rows its step owns, and
@@ -174,6 +204,16 @@ impl SharedChildSteps {
 /// failed attempt is a suffixed row, so it never deletes the work a retry
 /// will reuse.
 pub fn closure(checkpoint_id: &str) -> Option<ScopeClosure> {
+    if let Some(address) = module_address(checkpoint_id) {
+        // A step's outcome stands for everything recorded inside the step:
+        // replay takes the outcome and enters the step no more.
+        let inside = address.strip_suffix(MODULE_STEP_OUTCOME)?;
+        return Some(ScopeClosure {
+            owned: bounded(address.to_string())?,
+            inner: bounded(format!("{inside}/"))?,
+            child_step: None,
+        });
+    }
     let key = Key::parse(checkpoint_id).filter(|key| !key.suffixed)?;
     let (_, rule) = RULES.iter().find(|(kind, _)| *kind == key.kind)?;
     rule(&key)
@@ -2038,5 +2078,42 @@ mod tests {
             Some(&parents_real_ab),
             Some(&steps_real_ab),
         ));
+    }
+
+    /// A workflow compiled to a module records under keys of its plug's,
+    /// each with the place of the record among the workflow's steps: a
+    /// step's outcome closes what was recorded inside the step on its pass,
+    /// and nothing else.
+    #[test]
+    fn a_module_s_step_outcome_closes_what_was_recorded_inside_the_step() {
+        // The mapping form 1, whose items' steps are 2 (a call, with its
+        // site 0 and a retry's delay at site 1) and 3.
+        let form = "g/1@m:1=";
+        let closed = closure(form).expect("a step's outcome closes its step");
+        assert_eq!(scope(form).as_deref(), Some("m:1="));
+        for inside in [
+            "g/2/0@m:1/2.0=",
+            "e/0/0/1@m:1/2.0/e0.0.1",
+            "lisp/delay/1/0/0@m:1/2.0/delay1.0.0",
+            "g/3/7@m:1/3.7=",
+            "lisp/state/2/0/3@m:1/2.0/state3",
+        ] {
+            let address = scope(inside).expect("a module's record has an address");
+            assert!(closed.covers(&address), "{inside}");
+        }
+        // What is outside it, and the form on another pass of a loop around
+        // it, are kept.
+        for outside in ["g/0@m:0=", "e/9@m:e9", "g/10@m:10=", "g/1/1@m:5.1/1.1="] {
+            let address = scope(outside).expect("a module's record has an address");
+            assert!(!closed.covers(&address), "{outside}");
+        }
+        // An effect's outcome closes nothing, and a key with no address has
+        // none, as before.
+        assert_eq!(closure("e/0/0/1@m:1/2.0/e0.0.1"), None);
+        assert_eq!(scope("g/1"), None);
+        assert_eq!(module_key(form), "g/1");
+        assert_eq!(module_key("g/1"), "g/1");
+        let (low, high) = closed.inner_bounds();
+        assert!(low < "m:1/2.0=" && "m:1/2.0=" < high.as_str());
     }
 }

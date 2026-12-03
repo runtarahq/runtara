@@ -25,16 +25,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use runtara_dsl::agent_meta::{AgentCatalog, canonical_agent_id};
-use runtara_workflows::ExecutionGraph;
-use runtara_workflows::compile::{
-    CompilationInput, DirectWorkflowCompileOptions, compile_workflow_direct,
-};
-use runtara_workflows::dependency_analysis::WorkflowReference;
-use runtara_workflows::direct_wasm::analyze_direct_wasm_support_with_child_workflows;
-use runtara_workflows::standalone::resolve_child_workflows;
-use runtara_workflows::validation::{
-    ClosureChildGraph, ClosureValidationReport, validate_workflow_closure,
-};
+use runtara_workflows::compile::DirectWorkflowCompileOptions;
+use runtara_workflows::validation::ClosureValidationReport;
 use sha2::{Digest, Sha256};
 
 fn print_usage() {
@@ -45,8 +37,9 @@ Compile a workflow JSON file into a composed workflow.wasm component.
 
 OPTIONS:
     --workflow <path>        Path to workflow JSON file (required)
-    --components-dir <dir>   Directory with prebuilt stdlib/runtime/agent
-                             components and their meta.json sidecars
+    --components-dir <dir>   Directory with the runtime module, the prebuilt
+                             shared and agent components and their
+                             meta.json sidecars
                              (default: $RUNTARA_DIRECT_WASM_COMPONENTS_DIR,
                              then $RUNTARA_AGENT_COMPONENTS_DIR)
     --child <id>=<path>      Execution graph for child workflow <id>
@@ -71,9 +64,7 @@ OPTIONS:
                              recursive: the full platform validator runs on
                              this workflow and every --child graph, matching
                              the server's save gate.
-    --no-validate            Skip validation before compiling (the
-                             direct-emitter support gate still applies)
-    --analyze                Print the direct-emitter support report as JSON
+    --no-validate            Skip validation before compiling
     --debug                  Enable step-event tracking in the artifact
     --verbose                Show compilation progress
     --help                   Show this help message
@@ -109,7 +100,6 @@ struct Args {
     build_dir: Option<PathBuf>,
     validate_only: bool,
     no_validate: bool,
-    analyze_only: bool,
     track_events: bool,
     verbose: bool,
 }
@@ -128,7 +118,6 @@ fn parse_args() -> Result<Args, String> {
     let mut build_dir: Option<PathBuf> = None;
     let mut validate_only = false;
     let mut no_validate = false;
-    let mut analyze_only = false;
     let mut track_events = false;
     let mut verbose = false;
 
@@ -184,7 +173,6 @@ fn parse_args() -> Result<Args, String> {
             "--build-dir" => build_dir = Some(PathBuf::from(take_value(&mut i, "--build-dir")?)),
             "--validate" => validate_only = true,
             "--no-validate" => no_validate = true,
-            "--analyze" => analyze_only = true,
             "--debug" => track_events = true,
             "--verbose" => verbose = true,
             other => return Err(format!("Unknown option: {other}")),
@@ -206,7 +194,6 @@ fn parse_args() -> Result<Args, String> {
         build_dir,
         validate_only,
         no_validate,
-        analyze_only,
         track_events,
         verbose,
     })
@@ -289,13 +276,6 @@ fn catalog_with_workflow_agents(
     Ok(AgentCatalog::from_agents(agents))
 }
 
-fn read_json(path: &Path, what: &str) -> Result<serde_json::Value, String> {
-    let bytes = fs::read(path)
-        .map_err(|e| format!("Failed to read {what} file {}: {e}", path.display()))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("Invalid JSON in {what} file {}: {e}", path.display()))
-}
-
 fn build_output_dir(args: &Args) -> PathBuf {
     args.build_dir.clone().unwrap_or_else(|| {
         let data_dir = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| ".data".into()));
@@ -333,10 +313,10 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
     })?;
     let catalog = catalog_with_workflow_agents(catalog, &args.extra_components_dirs)?;
 
-    let root_wf = runtara_dsl::lisp::parse_workflow(&root_source)
+    let root_wf = runtara_lisp::parse_workflow(&root_source)
         .map_err(|d| format!("Workflow Lisp parse error: {d}"))?;
     let mut child_sources: HashMap<String, String> = HashMap::new();
-    let mut child_asts: HashMap<String, runtara_dsl::lisp::LispWorkflow> = HashMap::new();
+    let mut child_asts: HashMap<String, runtara_lisp::ast::LispWorkflow> = HashMap::new();
     for (id, path) in &args.children {
         let src = fs::read_to_string(path).map_err(|e| {
             format!(
@@ -344,7 +324,7 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
                 path.display()
             )
         })?;
-        let ast = runtara_dsl::lisp::parse_workflow(&src)
+        let ast = runtara_lisp::parse_workflow(&src)
             .map_err(|d| format!("Child workflow '{id}' Lisp parse error: {d}"))?;
         child_sources.insert(id.clone(), src);
         child_asts.insert(id.clone(), ast);
@@ -381,24 +361,6 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
             );
             return Ok(());
         }
-    }
-
-    if args.analyze_only {
-        let summary = runtara_workflows::direct_wasm::analyze_lisp_workflow_features(
-            &root_wf,
-            &HashMap::new(),
-        );
-        let report = runtara_workflows::direct_wasm::DirectWorkflowSupportReport {
-            supported: true,
-            unsupported: Vec::new(),
-            feature_summary: summary,
-        };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("Failed to serialize support report: {e}"))?
-        );
-        return Ok(());
     }
 
     let mut hasher = Sha256::new();
@@ -439,7 +401,6 @@ fn run_lisp(args: &Args, root_source: String, workflow_id: String) -> Result<(),
             extra_component_dirs: args.extra_components_dirs.clone(),
             components_dir,
             source_checksum: Some(source_checksum),
-            stdlib: None,
         },
     )
     .map_err(|e| format!("Compilation failed: {e}"))?;
@@ -483,173 +444,23 @@ fn run() -> Result<(), String> {
             .unwrap_or_else(|| "workflow".to_string())
     });
 
-    if let Ok(raw_text) = fs::read_to_string(&args.workflow_path)
-        && is_lisp_workflow_file(&args.workflow_path, &raw_text)
-    {
-        return run_lisp(&args, raw_text, workflow_id);
-    }
-
-    let workflow_value = read_json(&args.workflow_path, "workflow")?;
-    let execution_graph: ExecutionGraph = serde_json::from_value(workflow_value.clone())
-        .map_err(|e| format!("Workflow is not a valid execution graph: {e}"))?;
-
-    let components_dir = resolve_components_dir(args.components_dir.clone())?;
-    let catalog = AgentCatalog::from_meta_dir(&components_dir).map_err(|e| {
+    // A workflow is Runtara Lisp. One saved as a graph is no longer compiled.
+    let source = fs::read_to_string(&args.workflow_path).map_err(|e| {
         format!(
-            "Failed to load agent catalog from {}: {e}",
-            components_dir.display()
+            "Failed to read workflow {}: {e}",
+            args.workflow_path.display()
         )
     })?;
-    let catalog = catalog_with_workflow_agents(catalog, &args.extra_components_dirs)?;
+    if !is_lisp_workflow_file(&args.workflow_path, &source) {
+        return Err(format!(
+            "{} is not Runtara Lisp source: a workflow saved as a JSON graph is no longer compiled",
+            args.workflow_path.display()
+        ));
+    }
     if args.verbose {
-        eprintln!(
-            "Loaded {} agents from {}",
-            catalog.agents().len(),
-            components_dir.display()
-        );
+        eprintln!("Compiling {}", args.workflow_path.display());
     }
-
-    // Resolve the static child-workflow closure (children, grandchildren, …)
-    // from the provided --child files, mirroring the server's DB traversal.
-    let mut provided: HashMap<String, serde_json::Value> = HashMap::new();
-    for (id, path) in &args.children {
-        let graph = read_json(path, &format!("child workflow '{id}'"))?;
-        provided.insert(id.clone(), graph);
-    }
-    let root_ref = WorkflowReference {
-        workflow_id: workflow_id.clone(),
-        version: args.version as i32,
-    };
-    let child_workflows = resolve_child_workflows(&root_ref, &workflow_value, &provided)?;
-    if args.verbose && !child_workflows.is_empty() {
-        eprintln!(
-            "Resolved {} child workflow reference(s): {}",
-            child_workflows.len(),
-            child_workflows
-                .iter()
-                .map(|c| format!("{} (step '{}')", c.workflow_id, c.step_id))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-
-    // Recursive closure validation — the same gate the server applies on
-    // save: the root graph and every (grand)child are fully validated, with
-    // errors attributed to the graph they live in.
-    if args.validate_only && args.no_validate {
-        return Err("--validate and --no-validate are mutually exclusive".to_string());
-    }
-    if !args.no_validate {
-        let closure_children: Vec<ClosureChildGraph> = child_workflows
-            .iter()
-            .map(|c| ClosureChildGraph {
-                workflow_id: c.workflow_id.clone(),
-                version: c.version_resolved,
-                execution_graph: c.execution_graph.clone(),
-            })
-            .collect();
-        let report =
-            validate_workflow_closure(&workflow_id, &execution_graph, &catalog, &closure_children);
-        let warning_count = report_validation(&report)?;
-        if args.validate_only {
-            println!(
-                "Workflow and {} child workflow(s) are valid ({} warning(s))",
-                report.children.len(),
-                warning_count
-            );
-            return Ok(());
-        }
-    }
-
-    if args.analyze_only {
-        let report =
-            analyze_direct_wasm_support_with_child_workflows(&execution_graph, &child_workflows);
-        let supported = report.supported;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("Failed to serialize support report: {e}"))?
-        );
-        if !supported {
-            return Err("Workflow is not supported by the direct emitter".to_string());
-        }
-        return Ok(());
-    }
-
-    // Same checksum recipe as the server: SHA-256 over the re-serialized
-    // definition JSON.
-    let source_checksum = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&workflow_value).unwrap_or_default())
-    );
-
-    let progress_callback = args.verbose.then(|| {
-        Arc::new(|stage: &str, message: &str| eprintln!("[{stage}] {message}"))
-            as runtara_workflows::compile::ProgressCallback
-    });
-
-    let started = Instant::now();
-    let result = compile_workflow_direct(
-        CompilationInput {
-            tenant_id: args.tenant_id.clone(),
-            workflow_id: workflow_id.clone(),
-            version: args.version,
-            execution_graph,
-            track_events: args.track_events,
-            child_workflows,
-            agent_catalog: Some(Arc::new(catalog)),
-            agent_slug: None,
-            progress_callback,
-        },
-        DirectWorkflowCompileOptions {
-            output_dir: build_output_dir(&args),
-            extra_component_dirs: args.extra_components_dirs.clone(),
-            components_dir,
-            source_checksum: Some(source_checksum),
-            stdlib: None,
-        },
-    )
-    .map_err(|e| format!("Compilation failed: {e}"))?;
-
-    let binary_path = if let Some(output) = &args.output_path {
-        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
-        }
-        fs::copy(&result.binary_path, output).map_err(|e| {
-            format!(
-                "Failed to copy {} to {}: {e}",
-                result.binary_path.display(),
-                output.display()
-            )
-        })?;
-        output.clone()
-    } else {
-        result.binary_path.clone()
-    };
-
-    println!(
-        "Compiled {workflow_id} v{} in {:.2?}",
-        args.version,
-        started.elapsed()
-    );
-    println!("  binary:    {}", binary_path.display());
-    println!("  size:      {} bytes", result.binary_size);
-    println!("  sha256:    {}", result.binary_checksum);
-    println!("  build dir: {}", result.build_dir.display());
-    if !result.child_dependencies.is_empty() {
-        println!(
-            "  children:  {}",
-            result
-                .child_dependencies
-                .iter()
-                .map(|c| format!("{} v{}", c.child_workflow_id, c.child_version_resolved))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
-
-    Ok(())
+    run_lisp(&args, source, workflow_id)
 }
 
 fn main() -> ExitCode {

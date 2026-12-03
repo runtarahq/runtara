@@ -19,7 +19,7 @@ use crate::api::repositories::spaces::{
 use crate::api::services::spaces::{
     SpaceError, SpaceService, slugify, unique_slug, workspace_host,
 };
-use crate::auth::{AuthContext, MembershipPolicy};
+use crate::auth::AuthContext;
 use crate::authz::Permission;
 use crate::entitlement_error::EntitlementDenial;
 use crate::entitlements::FeatureKey;
@@ -80,7 +80,6 @@ impl OnboardingError {
 
 fn require_user_management_access(
     auth: &AuthContext,
-    policy: MembershipPolicy,
     method: &Method,
 ) -> Result<(), OnboardingError> {
     auth.api_key_scope
@@ -93,7 +92,6 @@ fn require_user_management_access(
             ))
         })?;
     crate::middleware::authorization::require_permission(
-        policy,
         auth.role,
         Permission::UserManagementAccess,
     )
@@ -250,10 +248,9 @@ impl OnboardingService {
         &self,
         tenant_id: &str,
         auth: &AuthContext,
-        policy: MembershipPolicy,
         patch: SetupPatch,
     ) -> Result<SetupState, OnboardingError> {
-        patch_setup_with_store(self, tenant_id, auth, policy, patch).await
+        patch_setup_with_store(self, tenant_id, auth, patch).await
     }
 
     pub async fn finish_setup(
@@ -542,6 +539,9 @@ impl OnboardingService {
             .await?;
         let setup = self.repo.get_onboarding_setup(tenant_id).await?;
         let workflows = self.repo.list_workflow_records(tenant_id).await?;
+        // The team is invited once someone else belongs, or is invited.
+        let invited = self.repo.list_members(tenant_id).await?.len() > 1
+            || !self.repo.list_invitations(tenant_id).await?.is_empty();
 
         let first = workflows.first();
         let first_id = first.map(|w| w.workflow_id.clone());
@@ -595,6 +595,16 @@ impl OnboardingService {
                     detail: ai_detail,
                     workflow_id: None,
                 },
+                GettingStartedItem {
+                    key: GettingStartedKey::Invite,
+                    state: if invited {
+                        GettingStartedItemState::Done
+                    } else {
+                        GettingStartedItemState::Open
+                    },
+                    detail: None,
+                    workflow_id: None,
+                },
             ],
         })
     }
@@ -611,10 +621,14 @@ impl OnboardingService {
         self.getting_started(tenant_id, auth).await
     }
 
+    /// Starter suggestions for the areas the workspace helps with. `connection_apps` are the
+    /// integration ids of the tenant's connections: the suggestion started by another app names
+    /// the one most of them are for, and is left out when there are none.
     pub async fn suggestions(
         &self,
         tenant_id: &str,
         auth: &AuthContext,
+        connection_apps: &[String],
     ) -> Result<SuggestionsResponse, OnboardingError> {
         self.space_service
             .ensure_workspace_and_top_space(tenant_id, auth)
@@ -622,17 +636,6 @@ impl OnboardingService {
         let setup = self.repo.get_onboarding_setup(tenant_id).await?;
 
         let canonical = [
-            (
-                HelpArea::Orders,
-                Suggestion {
-                    id: "sug_orders".to_string(),
-                    area: HelpArea::Orders,
-                    name: "Release new orders to the warehouse".to_string(),
-                    source: StartSource::App,
-                    source_label: "Another app · Shopify".to_string(),
-                    app: Some("Shopify".to_string()),
-                },
-            ),
             (
                 HelpArea::Documents,
                 Suggestion {
@@ -679,8 +682,22 @@ impl OnboardingService {
             ),
         ];
 
-        let suggestions = canonical
+        let orders = most_used_app(connection_apps).map(|app| {
+            (
+                HelpArea::Orders,
+                Suggestion {
+                    id: "sug_orders".to_string(),
+                    area: HelpArea::Orders,
+                    name: "Release new orders to the warehouse".to_string(),
+                    source: StartSource::App,
+                    source_label: format!("Another app · {app}"),
+                    app: Some(app),
+                },
+            )
+        });
+        let suggestions = orders
             .into_iter()
+            .chain(canonical)
             .filter(|(area, _)| setup.areas.contains(area))
             .map(|(_, s)| s)
             .collect();
@@ -702,11 +719,10 @@ async fn patch_setup_with_store(
     store: &impl OnboardingSetupStore,
     tenant_id: &str,
     auth: &AuthContext,
-    policy: MembershipPolicy,
     patch: SetupPatch,
 ) -> Result<SetupState, OnboardingError> {
     if patch.company.is_some() {
-        require_user_management_access(auth, policy, &Method::PATCH)?;
+        require_user_management_access(auth, &Method::PATCH)?;
     }
 
     store.ensure_workspace(tenant_id, auth).await?;
@@ -864,9 +880,39 @@ pub fn error_json(status: StatusCode, code: &str, message: &str) -> (StatusCode,
     )
 }
 
+/// The app most of a tenant's connections are for, by its display name; ties go to the first
+/// by name. `None` when the tenant has no connection to an app.
+pub(crate) fn most_used_app(integration_ids: &[String]) -> Option<String> {
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for id in integration_ids {
+        let id = id.trim();
+        if !id.is_empty() {
+            *counts.entry(id).or_default() += 1;
+        }
+    }
+    let (best, _) = counts
+        .into_iter()
+        .fold(None::<(&str, usize)>, |best, (id, n)| match best {
+            Some((_, m)) if m >= n => best,
+            _ => Some((id, n)),
+        })?;
+    Some(crate::api::services::spaces::format_connection_display_name(best))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_app_suggestion_names_the_tenants_own_app_or_none() {
+        assert_eq!(most_used_app(&[]), None);
+        assert_eq!(most_used_app(&["  ".to_string()]), None);
+        let apps: Vec<String> = ["acme_erp", "acme_erp", "wholesale_portal"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(most_used_app(&apps).as_deref(), Some("Acme Erp"));
+    }
     use std::sync::Mutex;
 
     use crate::auth::AuthMethod;
@@ -978,7 +1024,6 @@ mod tests {
             &store,
             "acme",
             &viewer,
-            MembershipPolicy::Required,
             SetupPatch {
                 page: Some(2),
                 areas: Some(vec![HelpArea::Orders]),
@@ -1006,7 +1051,6 @@ mod tests {
                 &store,
                 "acme",
                 &caller,
-                MembershipPolicy::Required,
                 SetupPatch {
                     company: Some(SetupCompanyPatch {
                         name: Some("Acme".to_string()),
@@ -1034,7 +1078,6 @@ mod tests {
             &owner_store,
             "acme",
             &owner,
-            MembershipPolicy::Required,
             SetupPatch {
                 company: Some(SetupCompanyPatch {
                     name: Some("Acme".to_string()),

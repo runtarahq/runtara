@@ -106,6 +106,38 @@ pub mod paths;
 /// Validation for editable workflow schema field rows.
 pub mod schema_fields_validation;
 
+/// The check of a workflow in Runtara Lisp before it is compiled.
+pub mod lisp_check;
+
+/// What a step of a workflow in Runtara Lisp may not do where it stands.
+mod lisp_step_rules;
+
+/// The effects Runtara declares to the Runtara Lisp language.
+pub mod lisp_declarations;
+
+/// Runtara's forms for the Runtara Lisp compiler: retries, a wait's handlers,
+/// a child workflow run in place, the AI agent.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_forms;
+
+/// A workflow compiled by the Runtara Lisp compiler to a core module.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_module;
+
+/// A workflow compiled by the Runtara Lisp compiler to the logic of a
+/// workflow component.
+#[cfg(all(
+    feature = "compiler",
+    not(all(target_family = "wasm", not(target_os = "wasi")))
+))]
+pub mod lisp_component;
+
 /// Standalone Lisp workflow compilation against hierarchical agent directories.
 #[cfg(all(
     feature = "compiler",
@@ -128,8 +160,8 @@ mod retry_budget;
 /// Workflow validation for security and correctness.
 pub mod validation;
 
-/// Workflow feature analysis for direct-emitter planning and gating.
-pub mod workflow_features;
+/// A graph step's kind and breakpoint, for validation.
+mod workflow_features;
 
 // Re-export main types
 #[cfg(all(
@@ -137,9 +169,8 @@ pub mod workflow_features;
     not(all(target_family = "wasm", not(target_os = "wasi")))
 ))]
 pub use compile::{
-    ChildDependency, ChildWorkflowInput, CompilationInput, DirectWorkflowCompileOptions,
-    NativeCompilationResult, TEMPLATE_MAJOR_VERSION, WorkflowCompilerMode, compile_workflow_direct,
-    direct_lowering_tag,
+    ChildDependency, ChildWorkflowInput, DirectWorkflowCompileOptions, NativeCompilationResult,
+    TEMPLATE_MAJOR_VERSION, WorkflowCompilerMode, direct_lowering_tag,
 };
 pub use dependency_analysis::{DependencyGraph, WorkflowReference};
 pub use input_validation::{
@@ -156,9 +187,6 @@ pub use validation::{
     LispClosureChild, LispClosureValidationInput, LispIssue, MissingInputField, ValidationError,
     ValidationResult, validate_closure_request, validate_lisp_workflow_closure, validate_workflow,
     validate_workflow_closure, validate_workflow_with_children,
-};
-pub use workflow_features::{
-    ChildWorkflowReference, WorkflowFeature, WorkflowFeatureSummary, analyze_workflow_features,
 };
 
 // Re-export DSL types for convenience

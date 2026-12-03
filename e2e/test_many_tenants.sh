@@ -243,10 +243,10 @@ tenant_load() {
         status=""
         for _ in $(seq 1 $((RUN_TIMEOUT * 4))); do
             status=$(curl -sS -H "Authorization: Bearer ${key}" "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-            case "${status}" in finished|failed|crashed|stopped) break ;; esac
+            case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
             sleep 0.25
         done
-        [ "${status}" = finished ] || echo "FAIL run ${instance} ${status}" >> "${out}"
+        [ "${status}" = completed ] || echo "FAIL run ${instance} ${status}" >> "${out}"
         echo "run ${instance} $(( $(date +%s) - run_started ))" >> "${out}.durations"
         t=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' -H "Authorization: Bearer ${key}" "${API}/workflows")
         echo "list ${t}" >> "${out}"

@@ -1,6 +1,6 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `runtara-lisp` CLI: interactive Linked-WASM REPL, WASM workflow runner,
+//! `runtara-lisp` CLI: interactive WASM REPL, WASM workflow runner,
 //! validator, and compiler sharing a unified hierarchical `--agents-dir`
 //! (`<ns>/<id>.wasm` + `<ns>/<id>.meta.json`).
 
@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_dsl::lisp::{DiagnosticSeverity, parse_workflow, validate_workflow};
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_lisp::DiagnosticSeverity;
 use runtara_lisp_cli::repl::ReplSession;
 use runtara_lisp_cli::wasm_repl::{WasmReplExecutor, read_child_lisp_sources};
-use runtara_workflows::direct_wasm::DirectStdlibMode;
 use runtara_workflows::lisp_compile::{
     LispCompileOptions, compile_lisp_workflow, discover_lisp_agents,
 };
@@ -25,18 +25,17 @@ fn usage() {
 
 COMMANDS:
     repl                  Start interactive Runtara Lisp WASM REPL
-    run <file.rt>        Compile & execute a workflow inside the Linked-WASM sandbox
+    run <file.rt>        Compile & execute a workflow inside the WASM sandbox
     compile <file.rt>    Compile a workflow to a composed workflow.wasm
     check <file.rt>      Parse and statically validate a workflow
 
 COMMON OPTIONS:
     --agents-dir <dir>         Hierarchical agents directory (<ns>/<id>.wasm + .meta.json)
     --extra-agents-dir <dir>   Additional ad-hoc agents directory (repeatable)
-    --runtime-dir <dir>        Directory with runtara_workflow_stdlib.wasm & runtara_api_component.wasm
+    --runtime-dir <dir>        Directory with runtara_lisp_component.wasm & runtara_api_component.wasm
     --workflows-dir <dir>      Directory with child .rt workflows for embed-workflow
     --data <json>              Workflow input JSON object (for `run`)
     -o, --output <path>        Output path for compiled workflow.wasm (for `compile`)
-    --linked                   Use linked stdlib mode instead of self-contained fused mode
     --trace                    Print step execution trace (for `run`)
     -h, --help                 Show this help message"#
     );
@@ -51,7 +50,6 @@ struct CliOpts {
     workflows_dir: Option<PathBuf>,
     data_json: Option<String>,
     output: Option<PathBuf>,
-    linked: bool,
     trace: bool,
 }
 
@@ -103,7 +101,6 @@ fn parse_cli() -> Result<CliOpts, String> {
                 let v = args.get(i).ok_or("--output requires a file path")?;
                 opts.output = Some(PathBuf::from(v));
             }
-            "--linked" => opts.linked = true,
             "--trace" => opts.trace = true,
             arg if !arg.starts_with('-') && opts.file.is_none() => {
                 opts.file = Some(PathBuf::from(arg));
@@ -170,7 +167,7 @@ fn run_repl(rt_handle: tokio::runtime::Handle, opts: CliOpts) -> Result<(), Stri
     .map_err(|e| e.to_string())?;
 
     println!(
-        "Runtara Lisp WASM REPL (Linked stdlib) — {} agent(s) loaded. Type `:help` for commands.",
+        "Runtara Lisp WASM REPL — {} agent(s) loaded. Type `:help` for commands.",
         session.executor.catalog().len()
     );
 
@@ -294,7 +291,10 @@ fn check_file(opts: CliOpts) -> Result<(), String> {
         let discovered = discover_lisp_agents(&opts.agents_dirs)?;
         AgentCatalog::from_agents(discovered.into_iter().map(|a| a.namespace_info).collect())
     };
-    let diags = validate_workflow(&wf, (!catalog.is_empty()).then_some(&catalog));
+    let diags = runtara_workflows::lisp_check::check_lisp_workflow_against(
+        &wf,
+        (!catalog.is_empty()).then_some(&catalog),
+    );
     let mut has_error = false;
     for d in &diags {
         if d.severity == DiagnosticSeverity::Error {
@@ -316,7 +316,7 @@ fn compile_file(opts: CliOpts) -> Result<(), String> {
     let runtime_dir = opts
         .runtime_dir
         .or_else(|| opts.agents_dirs.first().cloned())
-        .ok_or("`compile` requires --runtime-dir (containing runtara_workflow_stdlib.wasm)")?;
+        .ok_or("`compile` requires --runtime-dir (containing runtara_lisp_component.wasm)")?;
     let src = std::fs::read_to_string(&path)
         .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     let children = match &opts.workflows_dir {
@@ -345,11 +345,6 @@ fn compile_file(opts: CliOpts) -> Result<(), String> {
             tenant_id: "local".to_string(),
             version: 1,
             track_events: false,
-            stdlib: Some(if opts.linked {
-                DirectStdlibMode::Linked
-            } else {
-                DirectStdlibMode::Fused
-            }),
         },
     )?;
 

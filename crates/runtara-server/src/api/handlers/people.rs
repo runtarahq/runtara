@@ -3,8 +3,10 @@
 //! NOTE: Returns PLAIN JSON (no `{ success, data }` envelope) and plain
 //! `{ error, code, message }` error bodies.
 
+use std::sync::Arc;
+
 use axum::{
-    extract::{Extension, State},
+    extract::{Extension, Path, State},
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
@@ -14,13 +16,14 @@ use crate::api::dto::people::*;
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::services::people::PeopleService;
 use crate::auth::AuthContext;
+use crate::engine::Engine;
 use crate::middleware::tenant_auth::OrgId;
 
 #[utoipa::path(
     get,
     path = "/api/runtime/people",
     responses(
-        (status = 200, description = "Workspace members", body = People),
+        (status = 200, description = "Workspace members and open invitations", body = People),
         (status = 500, description = "Internal server error", body = PlainErrorResponse)
     ),
     tag = "people-controller",
@@ -35,5 +38,153 @@ pub async fn get_people(
     match service.get_people(&tenant_id, &auth).await {
         Ok(people) => (StatusCode::OK, Json(people)).into_response(),
         Err(err) => err.into_http_response().into_response(),
+    }
+}
+
+fn members_error(error: crate::members::MembersError) -> Response {
+    let (status, body) = error.into_http();
+    (status, Json(body)).into_response()
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/runtime/people/invitations",
+    request_body = InviteRequest,
+    responses(
+        (status = 201, description = "Invitations made, each with its link, and emails skipped", body = InviteResponse),
+        (status = 403, description = "Forbidden", body = PlainErrorResponse),
+        (status = 404, description = "Space not found", body = PlainErrorResponse),
+        (status = 422, description = "Invalid role", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn create_invitations(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+    Json(request): Json<InviteRequest>,
+) -> Response {
+    match engine.invite_people(auth, request).await {
+        Ok(made) => (StatusCode::CREATED, Json(made)).into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/runtime/people/invitations/{id}",
+    params(("id" = String, Path, description = "Invitation ID")),
+    responses(
+        (status = 204, description = "Invitation withdrawn"),
+        (status = 403, description = "Forbidden", body = PlainErrorResponse),
+        (status = 404, description = "Invitation not found", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn delete_invitation(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(id): Path<String>,
+) -> Response {
+    match engine.revoke_invitation(auth, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/runtime/people/{userId}",
+    params(("userId" = String, Path, description = "The member's user ID")),
+    request_body = SetRoleRequest,
+    responses(
+        (status = 204, description = "Role changed"),
+        (status = 403, description = "Forbidden", body = PlainErrorResponse),
+        (status = 404, description = "No such member", body = PlainErrorResponse),
+        (status = 409, description = "The workspace's last owner", body = PlainErrorResponse),
+        (status = 422, description = "Invalid role", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn set_member_role(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(user_id): Path<String>,
+    Json(request): Json<SetRoleRequest>,
+) -> Response {
+    match engine.set_member_role(auth, &user_id, &request.role).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/runtime/people/{userId}",
+    params(("userId" = String, Path, description = "The member's user ID")),
+    responses(
+        (status = 204, description = "Member removed, and the keys they issued revoked"),
+        (status = 403, description = "Forbidden", body = PlainErrorResponse),
+        (status = 404, description = "No such member", body = PlainErrorResponse),
+        (status = 409, description = "The workspace's last owner", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn remove_member(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(user_id): Path<String>,
+) -> Response {
+    match engine.remove_member(auth, &user_id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/runtime/people/leave",
+    responses(
+        (status = 204, description = "The caller left the workspace"),
+        (status = 404, description = "The caller is not a member", body = PlainErrorResponse),
+        (status = 409, description = "The caller is the workspace's last owner", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn leave_workspace(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+) -> Response {
+    match engine.leave_workspace(auth).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/runtime/invitations/accept",
+    request_body = AcceptInvitationRequest,
+    responses(
+        (status = 200, description = "Accepted: the caller is a member", body = AcceptedInvitation),
+        (status = 403, description = "Sent to another email, or no verified email", body = PlainErrorResponse),
+        (status = 404, description = "No such invitation", body = PlainErrorResponse),
+        (status = 409, description = "Expired, already accepted, or lapsed", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn accept_invitation(
+    engine: Arc<dyn Engine>,
+    Extension(auth): Extension<AuthContext>,
+    Json(request): Json<AcceptInvitationRequest>,
+) -> Response {
+    match engine.accept_invitation(auth, &request.token).await {
+        Ok(accepted) => (StatusCode::OK, Json(accepted)).into_response(),
+        Err(error) => members_error(error),
     }
 }

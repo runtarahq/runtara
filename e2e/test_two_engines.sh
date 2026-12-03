@@ -300,7 +300,7 @@ echo "  killed $(name_of "${VICTIM}"), which ran ${INSTANCE}"
 STATUS=""
 for _ in $(seq 1 120); do
     STATUS=$(instance_status "${INSTANCE}")
-    case "${STATUS}" in finished|failed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|stopped) break ;; esac
     sleep 2
 done
 [ "${STATUS}" = "completed" ] || { print_error "The run is ${STATUS:-unknown} after its engine was killed"; exit 1; }

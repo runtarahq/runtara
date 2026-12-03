@@ -3,13 +3,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Build every runtara-agent-* crate as a WebAssembly Component, then build the
-# shared workflow stdlib component used by the direct workflow emitter.
+# runtime module the Runtara Lisp compiler links into every workflow and the
+# shared components a workflow's artifact is composed with.
 # Each agent ships as a pair:
 #   target/wasm32-wasip2/release/runtara_agent_<id>.wasm
 #   target/wasm32-wasip2/release/runtara_agent_<id>.meta.json
-# The direct shared workflow component ships as:
-#   target/wasm32-wasip2/release/runtara_workflow_stdlib.wasm
-#   target/wasm32-wasip2/release/runtara_workflow_stdlib.meta.json
+# The runtime module ships as:
+#   target/wasm32-wasip2/release/runtara_lisp_component.wasm
+#   target/wasm32-wasip2/release/runtara_lisp_component.meta.json
+# and the plain runtime module, which expressions are compiled with, as:
+#   target/wasm32-wasip2/release/runtara_rt_plain.wasm
+#   target/wasm32-wasip2/release/runtara_rt_plain.meta.json
 #
 # Components are built with plain `cargo build --target wasm32-wasip2`:
 # bindings come from each crate's in-source `wit_bindgen::generate!` macro and
@@ -18,8 +22,8 @@
 # component new` step.
 #
 # Set RUNTARA_AGENT_COMPONENTS_DIR=<workspace>/target/agent-components in
-# the server env to load agents at boot and to let direct composition find the
-# shared workflow components.
+# the server env to load agents at boot and to let composition find the
+# runtime module and the shared components.
 
 set -euo pipefail
 
@@ -154,12 +158,6 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
     # The compiler as a WASI command, which an engine compiles workflows in
     # (RUNTARA_COMPILER_WASM, docs/roles.md). It ships beside the components.
     #
-    # Built before the workflow stdlib, not after: the compiler depends on the
-    # stdlib with other features, so building it writes
-    # runtara_workflow_stdlib.wasm too. The stdlib's own build below must be
-    # the last to write that file, or its meta.json names a checksum the file
-    # no longer has and no workflow composes.
-    #
     # Two of it: one for a sandbox in the engine's own process, which shows
     # it the component files, and one that asks its host for them over the
     # workflow API, for a guest placed on an executor
@@ -171,15 +169,51 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
         --bin runtara-validate-placed
 fi
 
-echo "==> runtara-workflow-stdlib"
-cargo build --release --target wasm32-wasip2 -p runtara-workflow-stdlib --no-default-features --features direct-component
+# Runtara's runtime module for a workflow the Runtara Lisp compiler compiles
+# to a bare core module (runtara_workflows::lisp_module), which tests run
+# against a host that answers its imports. It is a core module itself, built
+# for wasm32-unknown-unknown with a profile of its own, and kept beside the
+# components.
+echo "==> runtara-lisp-module"
+cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-module
+cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_module.wasm" "$out_dir/runtara_lisp_module.wasm"
+
+# The plain runtime module: the language's runtime and nothing else. An
+# expression the engine evaluates outside a run (a dry run's function mock,
+# the editor's evaluation) is compiled with it and run with no imports
+# (runtara_component_host::expression).
+echo "==> runtara-rt-plain"
+cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-rt-plain
+cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_rt_plain.wasm" "$out_dir/runtara_rt_plain.wasm"
+# With its metadata it is published in the server's component release, which
+# is where the engine finds it, as a compile finds the runtime module below.
+# A core module, as that one is.
 emit_workflow_component_meta \
-    "runtara-workflow-stdlib" \
-    "runtara:workflow-stdlib" \
-    "workflow-stdlib" \
-    "runtara:workflow-stdlib/json@1.0.0" \
-    "$out_dir/runtara_workflow_stdlib.wasm" \
-    "$out_dir/runtara_workflow_stdlib.meta.json"
+    "runtara-rt-plain" \
+    "runtara:rt-plain" \
+    "plain-runtime-module" \
+    "evaluate" \
+    "$out_dir/runtara_rt_plain.wasm" \
+    "$out_dir/runtara_rt_plain.meta.json"
+
+# The runtime module of every workflow that runs: the compiler links it into
+# the component of the workflow's world (runtara_workflows::lisp_component).
+# The same runtime, with the run's services reached through runtara:api and
+# the workflow's entry. Built apart from the one above: one build of both
+# would be one module.
+echo "==> runtara-lisp-component"
+cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-component
+cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_component.wasm" "$out_dir/runtara_lisp_component.wasm"
+# With its metadata it is published in the server's component release, which
+# is what a compile reads it from. It is a core module, not a component:
+# nothing composes it, the compiler links it in.
+emit_workflow_component_meta \
+    "runtara-lisp-component" \
+    "runtara:lisp-component" \
+    "lisp-runtime-module" \
+    "run" \
+    "$out_dir/runtara_lisp_component.wasm" \
+    "$out_dir/runtara_lisp_component.meta.json"
 
 # Test fixture for the workflow API entry (runtara-component-host's
 # workflow_api_entry tests). Built here so CI has it before the component
@@ -240,20 +274,20 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
     wasm_count=$count
     meta_count=$count
 fi
-workflow_wasm_count=$(find "$out_dir" -maxdepth 1 -name 'runtara_workflow_stdlib.wasm' 2>/dev/null | wc -l | tr -d ' ')
-workflow_meta_count=$(find "$out_dir" -maxdepth 1 -name 'runtara_workflow_stdlib.meta.json' 2>/dev/null | wc -l | tr -d ' ')
+workflow_wasm_count=$(find "$out_dir" -maxdepth 1 -name 'runtara_lisp_component.wasm' 2>/dev/null | wc -l | tr -d ' ')
+workflow_meta_count=$(find "$out_dir" -maxdepth 1 -name 'runtara_lisp_component.meta.json' 2>/dev/null | wc -l | tr -d ' ')
 
 echo
 if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
     echo "✓ Built $count agent component crate(s); $wasm_count .wasm + $meta_count .meta.json staged in $out_dir"
 fi
-echo "✓ Built shared workflow stdlib component; $workflow_wasm_count .wasm + $workflow_meta_count .meta.json staged in $out_dir"
+echo "✓ Built the workflow runtime module; $workflow_wasm_count .wasm + $workflow_meta_count .meta.json staged in $out_dir"
 if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ] && [ "$wasm_count" -ne "$meta_count" ]; then
     echo "✗ wasm/meta count mismatch — some agent must be added to runtara-agent-bundle-emit's agent list" >&2
     exit 1
 fi
 if [ "$workflow_wasm_count" -ne 1 ] || [ "$workflow_meta_count" -ne 1 ]; then
-    echo "✗ expected the shared workflow stdlib .wasm and .meta.json files" >&2
+    echo "✗ expected the workflow runtime module's .wasm and .meta.json files" >&2
     exit 1
 fi
 

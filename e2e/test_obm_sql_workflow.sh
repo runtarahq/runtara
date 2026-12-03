@@ -163,7 +163,7 @@ wait_completed() {
     local id="$1" status=""
     for i in {1..90}; do
         status=$(instance_status "${id}")
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     if [ "${status}" != "completed" ]; then
@@ -183,7 +183,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1

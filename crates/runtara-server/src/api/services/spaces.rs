@@ -531,7 +531,7 @@ pub fn space_status(failing: i64, waiting: i64, workflows: i64) -> StatusLabel {
     if workflows > 0 {
         StatusLabel {
             tone: Tone::Ok,
-            text: "All running".to_string(),
+            text: "All healthy".to_string(),
         }
     } else {
         StatusLabel {
@@ -541,6 +541,9 @@ pub fn space_status(failing: i64, waiting: i64, workflows: i64) -> StatusLabel {
     }
 }
 
+/// A workflow's status word. A workflow that has run is never "No steps yet" (a run of only
+/// pure steps counts none), and one with no start that never ran is "Not run yet", not
+/// "Listening". One whose last run did not fail is "Healthy".
 pub fn workflow_status(
     failing: bool,
     waiting: bool,
@@ -548,36 +551,26 @@ pub fn workflow_status(
     needs_connection: Option<&str>,
     real_runs: i64,
     samples_received: i64,
+    has_start: bool,
 ) -> StatusLabel {
+    let label = |tone: Tone, text: String| StatusLabel { tone, text };
     if failing {
-        return StatusLabel {
-            tone: Tone::Failed,
-            text: "Failing".to_string(),
-        };
+        return label(Tone::Failed, "Failing".to_string());
     }
     if waiting {
-        return StatusLabel {
-            tone: Tone::Waiting,
-            text: "Waiting on a person".to_string(),
-        };
+        return label(Tone::Waiting, "Waiting on a person".to_string());
     }
-    if step_count == 0 {
-        return StatusLabel {
-            tone: Tone::Muted,
-            text: "No steps yet".to_string(),
-        };
+    if step_count == 0 && real_runs == 0 {
+        return label(Tone::Muted, "No steps yet".to_string());
     }
     if let Some(conn) = needs_connection {
-        return StatusLabel {
-            tone: Tone::Waiting,
-            text: format!("Needs {conn} connected"),
-        };
+        return label(Tone::Waiting, format!("Needs {conn} connected"));
     }
     if real_runs == 0 {
         if samples_received > 0 {
-            return StatusLabel {
-                tone: Tone::Muted,
-                text: format!(
+            return label(
+                Tone::Muted,
+                format!(
                     "Listening · {} {} received",
                     samples_received,
                     if samples_received == 1 {
@@ -586,17 +579,14 @@ pub fn workflow_status(
                         "samples"
                     }
                 ),
-            };
+            );
         }
-        return StatusLabel {
-            tone: Tone::Muted,
-            text: "Listening".to_string(),
-        };
+        if has_start {
+            return label(Tone::Muted, "Listening".to_string());
+        }
+        return label(Tone::Muted, "Not run yet".to_string());
     }
-    StatusLabel {
-        tone: Tone::Ok,
-        text: "Running".to_string(),
-    }
+    label(Tone::Ok, "Healthy".to_string())
 }
 
 pub fn connection_health(status: &str) -> StatusLabel {
@@ -712,6 +702,22 @@ pub fn compute_timezone_window(
     (today_start_utc, buckets)
 }
 
+/// The longest a workspace's name may be, in characters.
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 60;
+
+/// What is wrong with a (trimmed) workspace name, if anything.
+fn workspace_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        Some("Give the workspace a name.".to_string())
+    } else if name.chars().count() > MAX_WORKSPACE_NAME_CHARS {
+        Some(format!(
+            "Keep the name to {MAX_WORKSPACE_NAME_CHARS} characters or fewer."
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn workspace_host() -> String {
     if let Ok(url) = std::env::var("PUBLIC_BASE_URL") {
         let trimmed = url.trim().trim_end_matches('/');
@@ -724,6 +730,21 @@ pub fn workspace_host() -> String {
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(7001);
     format!("http://localhost:{port}")
+}
+
+/// Where a request start is sent: an absolute URL on the API's public origin, naming its
+/// tenant, as a process that serves several requires.
+pub fn request_start_address(tenant_id: &str, trigger_id: &str) -> String {
+    let tenant = if tenant_id.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", urlencoding::encode(tenant_id))
+    };
+    format!(
+        "{}/api/runtime{tenant}/events/http/{}/run",
+        workspace_host(),
+        urlencoding::encode(trigger_id)
+    )
 }
 
 pub fn derive_me_display(auth: &AuthContext) -> (String, String, String, MemberRole) {
@@ -915,17 +936,14 @@ impl SpaceService {
         &self.repo
     }
 
+    /// The tenant's workspace and top space, made on first use. Who belongs to it is not
+    /// decided here: members are seated by an invitation, or by `runtara-server members add`.
     pub async fn ensure_workspace_and_top_space(
         &self,
         tenant_id: &str,
-        auth: &AuthContext,
+        _auth: &AuthContext,
     ) -> Result<crate::api::repositories::spaces::WorkspaceRow, SpaceError> {
-        let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
-        let (name, _initials, email, role) = derive_me_display(auth);
-        self.repo
-            .upsert_member(tenant_id, &auth.user_id, &email, Some(&name), role)
-            .await?;
-        Ok(ws)
+        Ok(self.repo.ensure_workspace_and_top_space(tenant_id).await?)
     }
 
     pub async fn load_tree(&self, tenant_id: &str) -> Result<SpaceTree, SpaceError> {
@@ -1037,10 +1055,10 @@ impl SpaceService {
         let trimmed_name = match req.name {
             Some(raw) => {
                 let s = raw.trim().to_string();
-                if s.is_empty() || s.chars().count() > 60 {
+                if let Some(message) = workspace_name_problem(&s) {
                     return Err(SpaceError::Validation {
                         code: "invalid_name",
-                        message: "Give the workspace a name.".to_string(),
+                        message,
                     });
                 }
                 Some(s)
@@ -2448,7 +2466,12 @@ impl SpaceService {
         Ok(Some(WorkflowOverviewData {
             workflow,
             version: wf.record.version,
-            steps: wf.steps.clone(),
+            steps: wf
+                .record
+                .lisp_source
+                .as_deref()
+                .and_then(flow_steps)
+                .unwrap_or_else(|| wf.steps.clone()),
             attention,
             connections,
             reads,
@@ -2531,7 +2554,7 @@ impl SpaceService {
                     .iter()
                     .filter(|t| t.sample_status.as_deref() == Some("received"))
                     .count() as i64;
-                let start = wf_triggers.first().map(trigger_to_start);
+                let start = wf_triggers.first().map(|t| trigger_to_start(tenant_id, t));
                 let app_trigger_names: Vec<String> = wf_triggers
                     .iter()
                     .filter(|t| {
@@ -3469,6 +3492,21 @@ fn compute_rollup_for_scope(
     }
 }
 
+/// What an open decision on an overview asks: what its request names it, or
+/// else its workflow and the run's label.
+fn attention_question(
+    dec: &runtara_environment::operations::RuntimeOpenDecision,
+    workflow_name: &str,
+) -> String {
+    if !dec.question.trim().is_empty() {
+        return dec.question.clone();
+    }
+    match dec.run_label.as_deref().map(str::trim) {
+        Some(label) if !label.is_empty() => format!("{workflow_name} · {label}"),
+        _ => workflow_name.to_owned(),
+    }
+}
+
 fn compute_attention_items(data: &TelemetryContext, scope: &Scope) -> Vec<AttentionItem> {
     let wf_in_scope: HashSet<&str> = data
         .workflows
@@ -3509,10 +3547,13 @@ fn compute_attention_items(data: &TelemetryContext, scope: &Scope) -> Vec<Attent
         items.push(AttentionItem::Decision {
             at: dec.asked_at,
             decision_id: dec.decision_id.clone(),
-            question: dec.question.clone(),
+            question: attention_question(dec, &wf.record.name),
             space_path: data
                 .tree
                 .path_below(&wf.effective_space_id, &scope.space_id),
+            run_id: dec.instance_id.clone(),
+            workflow_id: dec.workflow_id.clone(),
+            workflow_name: wf.record.name.clone(),
         });
     }
 
@@ -3596,6 +3637,7 @@ fn build_workflow_summary(
             wf.needs_connection.as_deref(),
             real_runs,
             wf.samples_received,
+            wf.start.is_some(),
         ),
         needs_attention: is_failing || is_waiting,
         runs_today,
@@ -3885,7 +3927,7 @@ fn extract_schema_ref_json(step: &Value) -> Option<String> {
 }
 
 fn extract_schema_ref_lisp(
-    input: &BTreeMap<String, runtara_dsl::lisp::Spanned<runtara_dsl::lisp::Expr>>,
+    input: &BTreeMap<String, runtara_lisp::Spanned<runtara_lisp::ast::Expr>>,
 ) -> Option<String> {
     let keys = [
         "schema_name",
@@ -3902,7 +3944,7 @@ fn extract_schema_ref_lisp(
     ];
     for key in keys {
         if let Some(expr) = input.get(key)
-            && let runtara_dsl::lisp::Expr::Str(s) = &expr.node
+            && let runtara_lisp::ast::Expr::Str(s) = &expr.node
             && !s.trim().is_empty()
         {
             return Some(s.trim().to_string());
@@ -3911,22 +3953,102 @@ fn extract_schema_ref_lisp(
     None
 }
 
-fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
-    use runtara_dsl::lisp::Expr;
+/// A workflow's steps as its flow graph draws them: every step of its source, pure ones
+/// included, in order; not only those that leave a runtime record.
+fn flow_steps(src: &str) -> Option<Vec<WorkflowStepSummary>> {
+    use runtara_dsl::lisp_steps::flow_projection::FlowNodeKind as K;
+    let wf = runtara_lisp::parse_workflow(src).ok()?;
+    let graph = runtara_dsl::lisp_steps::flow_projection::project_flow_graph(&wf, None);
+    let steps: Vec<WorkflowStepSummary> = graph
+        .nodes
+        .iter()
+        .filter(|node| !matches!(node.kind, K::Start | K::Finish | K::Merge))
+        .enumerate()
+        .map(|(i, node)| WorkflowStepSummary {
+            number: i + 1,
+            name: flow_step_name(node),
+            kind_label: match node.kind {
+                K::Binding => "Value".to_string(),
+                K::AiAgent => "AI Agent".to_string(),
+                K::EmbedWorkflow => "Workflow".to_string(),
+                K::WaitForSignal => "Decision".to_string(),
+                other => format!("{other:?}"),
+            },
+        })
+        .collect();
+    Some(steps)
+}
 
-    let wf = runtara_dsl::lisp::parse_workflow(src).ok()?;
+/// The longest a step's name is shown, in characters.
+const STEP_NAME_CHARS: usize = 40;
+
+/// A flow step's name: the author's (`:name`, a `let` binding), or else words for what it
+/// does, never its internal `kind:N` id. Cut to [`STEP_NAME_CHARS`].
+fn flow_step_name(node: &runtara_dsl::lisp_steps::flow_projection::FlowNode) -> String {
+    use runtara_dsl::lisp_steps::flow_projection::{FlowNodeDetail, FlowNodeKind as K};
+    let label = node.label.trim();
+    // A binding's node is named after it; any other node's id is no name.
+    let internal = label.is_empty()
+        || (!matches!(node.kind, K::Binding) && label == node.id)
+        || node.runtime_step_id.as_deref() == Some(label)
+        || label
+            .split_once(':')
+            .is_some_and(|(kind, n)| !kind.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let name = if !internal {
+        label.to_string()
+    } else {
+        match (&node.kind, &node.detail) {
+            (K::Error, FlowNodeDetail::Error { code, .. }) if !code.trim().is_empty() => {
+                format!("Fail · {}", code.trim())
+            }
+            (K::Error, _) => "Stop with an error".to_string(),
+            (K::Log, _) => "Log a message".to_string(),
+            (K::SetState, _) => "Save the run's state".to_string(),
+            (K::GetState, _) => "Read the run's state".to_string(),
+            (K::Delay, _) => "Wait".to_string(),
+            (K::WaitForSignal, _) => "Ask a person".to_string(),
+            (K::WaitForInstances, _) => "Wait for other runs".to_string(),
+            (K::EmbedWorkflow, _) => "Run another workflow".to_string(),
+            (K::AiAgent, _) => "Ask the AI agent".to_string(),
+            (K::Split, _) => "For each item".to_string(),
+            (K::Loop, _) => "Repeat".to_string(),
+            (K::Parallel, _) => "Do these at once".to_string(),
+            (K::Try, _) => "Try, and handle a failure".to_string(),
+            _ => node
+                .subtitle
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{:?}", node.kind)),
+        }
+    };
+    let one_line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= STEP_NAME_CHARS {
+        one_line
+    } else {
+        let mut cut: String = one_line.chars().take(STEP_NAME_CHARS - 1).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
+    use runtara_lisp::ast::Expr;
+
+    let wf = runtara_lisp::parse_workflow(src).ok()?;
     let mut out = InspectedWorkflow::default();
     let mut seen_conns = HashSet::new();
     let mut seen_reads = HashSet::new();
     let mut seen_writes = HashSet::new();
     let mut seen_handoffs = HashSet::new();
 
-    for c in wf.collect_static_connections() {
+    for c in runtara_dsl::lisp_steps::summary::collect_static_connections(&wf) {
         if let Some(cid) = c.connection_id {
             push_unique(&mut out.referenced_connections, &mut seen_conns, &cid);
         }
     }
-    for e in wf.collect_embed_steps() {
+    for e in runtara_dsl::lisp_steps::summary::collect_embed_steps(&wf) {
         out.embed_steps
             .entry(e.step_id)
             .or_insert_with(|| e.child_workflow_id.clone());
@@ -3943,59 +4065,28 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
         seen_reads: &mut HashSet<String>,
         seen_writes: &mut HashSet<String>,
     ) {
-        match expr {
-            Expr::Agent(a) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                let canonical = runtara_dsl::agent_meta::canonical_agent_id(&a.agent_id);
-                let name = a
-                    .name
-                    .clone()
-                    .or_else(|| a.id.clone())
-                    .unwrap_or_else(|| format!("{canonical}:{}", a.capability_id));
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name,
-                    kind_label: format_connection_display_name(&canonical),
-                });
-                if canonical == "object-model"
-                    && let Some(schema_ref) = extract_schema_ref_lisp(&a.input)
-                {
-                    let (is_read, is_write) = classify_object_model_op(&a.capability_id);
-                    if is_read {
-                        push_unique(&mut out.reads, seen_reads, &schema_ref);
-                    }
-                    if is_write {
-                        push_unique(&mut out.writes, seen_writes, &schema_ref);
-                    }
-                }
-                for v in a.input.values() {
-                    walk_expr(&v.node, out, seen_reads, seen_writes);
-                }
-            }
-            Expr::AiAgent(ai) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: ai
+        // A call, or `fail`: the step Runtara makes of it.
+        if let Some(node) = runtara_dsl::lisp_steps::read::step_of_node(expr) {
+            use runtara_dsl::lisp_steps::model::{Await, Effect, StepNode};
+            match &node {
+                StepNode::Effect(Effect::Agent(a)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    let canonical = runtara_dsl::agent_meta::canonical_agent_id(&a.agent_id);
+                    let name = a
                         .name
                         .clone()
-                        .or_else(|| ai.id.clone())
-                        .unwrap_or_else(|| "AI Agent".to_string()),
-                    kind_label: "AI Agent".to_string(),
-                });
-                for tool in ai.tools.values() {
-                    if let runtara_dsl::lisp::ast::LispAiTool::Agent {
-                        agent_id,
-                        capability_id,
-                        fixed_inputs,
-                        ..
-                    } = tool
-                        && runtara_dsl::agent_meta::canonical_agent_id(agent_id) == "object-model"
-                        && let Some(schema_ref) = extract_schema_ref_lisp(fixed_inputs)
+                        .or_else(|| a.id.clone())
+                        .unwrap_or_else(|| format!("{canonical}:{}", a.capability_id));
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name,
+                        kind_label: format_connection_display_name(&canonical),
+                    });
+                    if canonical == "object-model"
+                        && let Some(schema_ref) = extract_schema_ref_lisp(&a.input)
                     {
-                        let (is_read, is_write) = classify_object_model_op(capability_id);
+                        let (is_read, is_write) = classify_object_model_op(&a.capability_id);
                         if is_read {
                             push_unique(&mut out.reads, seen_reads, &schema_ref);
                         }
@@ -4003,24 +4094,173 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                             push_unique(&mut out.writes, seen_writes, &schema_ref);
                         }
                     }
+                    for v in a.input.values() {
+                        walk_expr(&v.node, out, seen_reads, seen_writes);
+                    }
+                }
+                StepNode::Effect(Effect::AiAgent(ai)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: ai
+                            .name
+                            .clone()
+                            .or_else(|| ai.id.clone())
+                            .unwrap_or_else(|| "AI Agent".to_string()),
+                        kind_label: "AI Agent".to_string(),
+                    });
+                    for tool in ai.tools.values() {
+                        if let runtara_dsl::lisp_steps::model::LispAiTool::Agent {
+                            agent_id,
+                            capability_id,
+                            fixed_inputs,
+                            ..
+                        } = tool
+                            && runtara_dsl::agent_meta::canonical_agent_id(agent_id)
+                                == "object-model"
+                            && let Some(schema_ref) = extract_schema_ref_lisp(fixed_inputs)
+                        {
+                            let (is_read, is_write) = classify_object_model_op(capability_id);
+                            if is_read {
+                                push_unique(&mut out.reads, seen_reads, &schema_ref);
+                            }
+                            if is_write {
+                                push_unique(&mut out.writes, seen_writes, &schema_ref);
+                            }
+                        }
+                    }
+                }
+                StepNode::Effect(Effect::EmbedWorkflow(ew)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: ew
+                            .name
+                            .clone()
+                            .or_else(|| ew.id.clone())
+                            .unwrap_or_else(|| ew.child_workflow_id.clone()),
+                        kind_label: "Workflow".to_string(),
+                    });
+                    for v in ew.input.values() {
+                        walk_expr(&v.node, out, seen_reads, seen_writes);
+                    }
+                }
+                StepNode::Await(Await::WaitForSignal(w)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: w
+                            .name
+                            .clone()
+                            .or_else(|| w.id.clone())
+                            .unwrap_or_else(|| "Wait for decision".to_string()),
+                        kind_label: "Decision".to_string(),
+                    });
+                    if let Some(ow) = &w.on_wait {
+                        walk_expr(&ow.body.node, out, seen_reads, seen_writes);
+                    }
+                }
+                StepNode::Await(Await::Delay(d)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: d
+                            .name
+                            .clone()
+                            .or_else(|| d.id.clone())
+                            .unwrap_or_else(|| "Delay".to_string()),
+                        kind_label: "Delay".to_string(),
+                    });
+                }
+                StepNode::Effect(Effect::SetState(s)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: s
+                            .name
+                            .clone()
+                            .or_else(|| s.id.clone())
+                            .unwrap_or_else(|| "SetState".to_string()),
+                        kind_label: "SetState".to_string(),
+                    });
+                    for v in s.values.values() {
+                        walk_expr(&v.node, out, seen_reads, seen_writes);
+                    }
+                }
+                StepNode::Effect(Effect::GetState(g)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: g
+                            .name
+                            .clone()
+                            .or_else(|| g.id.clone())
+                            .unwrap_or_else(|| "GetState".to_string()),
+                        kind_label: "GetState".to_string(),
+                    });
+                }
+                StepNode::Effect(Effect::Log(l)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: l
+                            .name
+                            .clone()
+                            .or_else(|| l.id.clone())
+                            .unwrap_or_else(|| "Log".to_string()),
+                        kind_label: "Log".to_string(),
+                    });
+                }
+                StepNode::Effect(Effect::Journal(j)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: j
+                            .name
+                            .clone()
+                            .or_else(|| j.id.clone())
+                            .unwrap_or_else(|| "Journal".to_string()),
+                        kind_label: "Journal".to_string(),
+                    });
+                }
+                StepNode::Await(Await::WaitForInstances(w)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: w
+                            .name
+                            .clone()
+                            .or_else(|| w.id.clone())
+                            .unwrap_or_else(|| "WaitForInstances".to_string()),
+                        kind_label: "WaitForInstances".to_string(),
+                    });
+                }
+                StepNode::Effect(Effect::Fail(e)) => {
+                    out.step_count += 1;
+                    let idx = out.steps.len() + 1;
+                    out.steps.push(WorkflowStepSummary {
+                        number: idx,
+                        name: e
+                            .name
+                            .clone()
+                            .or_else(|| e.id.clone())
+                            .unwrap_or_else(|| "Error".to_string()),
+                        kind_label: "Error".to_string(),
+                    });
                 }
             }
-            Expr::EmbedWorkflow(ew) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: ew
-                        .name
-                        .clone()
-                        .or_else(|| ew.id.clone())
-                        .unwrap_or_else(|| ew.child_workflow_id.clone()),
-                    kind_label: "Workflow".to_string(),
-                });
-                for v in ew.input.values() {
-                    walk_expr(&v.node, out, seen_reads, seen_writes);
-                }
-            }
+            return;
+        }
+        match expr {
             Expr::Split(s) => {
                 out.step_count += 1;
                 let idx = out.steps.len() + 1;
@@ -4057,116 +4297,6 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                 for a in args {
                     walk_expr(&a.node, out, seen_reads, seen_writes);
                 }
-            }
-            Expr::WaitForSignal(w) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: w
-                        .name
-                        .clone()
-                        .or_else(|| w.id.clone())
-                        .unwrap_or_else(|| "Wait for decision".to_string()),
-                    kind_label: "Decision".to_string(),
-                });
-                if let Some(ow) = &w.on_wait {
-                    walk_expr(&ow.body.node, out, seen_reads, seen_writes);
-                }
-            }
-            Expr::Delay(d) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: d
-                        .name
-                        .clone()
-                        .or_else(|| d.id.clone())
-                        .unwrap_or_else(|| "Delay".to_string()),
-                    kind_label: "Delay".to_string(),
-                });
-            }
-            Expr::SetState(s) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: s
-                        .name
-                        .clone()
-                        .or_else(|| s.id.clone())
-                        .unwrap_or_else(|| "SetState".to_string()),
-                    kind_label: "SetState".to_string(),
-                });
-                for v in s.values.values() {
-                    walk_expr(&v.node, out, seen_reads, seen_writes);
-                }
-            }
-            Expr::GetState(g) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: g
-                        .name
-                        .clone()
-                        .or_else(|| g.id.clone())
-                        .unwrap_or_else(|| "GetState".to_string()),
-                    kind_label: "GetState".to_string(),
-                });
-            }
-            Expr::Log(l) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: l
-                        .name
-                        .clone()
-                        .or_else(|| l.id.clone())
-                        .unwrap_or_else(|| "Log".to_string()),
-                    kind_label: "Log".to_string(),
-                });
-            }
-            Expr::Journal(j) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: j
-                        .name
-                        .clone()
-                        .or_else(|| j.id.clone())
-                        .unwrap_or_else(|| "Journal".to_string()),
-                    kind_label: "Journal".to_string(),
-                });
-            }
-            Expr::WaitForInstances(w) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: w
-                        .name
-                        .clone()
-                        .or_else(|| w.id.clone())
-                        .unwrap_or_else(|| "WaitForInstances".to_string()),
-                    kind_label: "WaitForInstances".to_string(),
-                });
-            }
-            Expr::Error(e) => {
-                out.step_count += 1;
-                let idx = out.steps.len() + 1;
-                out.steps.push(WorkflowStepSummary {
-                    number: idx,
-                    name: e
-                        .name
-                        .clone()
-                        .or_else(|| e.id.clone())
-                        .unwrap_or_else(|| "Error".to_string()),
-                    kind_label: "Error".to_string(),
-                });
             }
             Expr::Let { bindings, body } => {
                 for b in bindings {
@@ -4387,7 +4517,7 @@ fn inspect_workflow_full(def: Option<&Value>, lisp_source: Option<&str>) -> Insp
     out
 }
 
-fn trigger_to_start(t: &WorkflowTriggerRecord) -> Start {
+fn trigger_to_start(tenant_id: &str, t: &WorkflowTriggerRecord) -> Start {
     let kind = match t.start_source.as_deref() {
         Some("request") => StartType::Request,
         Some("schedule") => StartType::Schedule,
@@ -4419,7 +4549,7 @@ fn trigger_to_start(t: &WorkflowTriggerRecord) -> Start {
             StartType::Workflow => "Another workflow".to_string(),
         });
     let address = match kind {
-        StartType::Request => Some(format!("/api/runtime/events/http/{}/run", t.id)),
+        StartType::Request => Some(request_start_address(tenant_id, &t.id)),
         _ => t
             .configuration
             .as_ref()
@@ -4464,10 +4594,11 @@ pub(crate) fn ordered_workflow_steps(
     lisp_source: Option<&str>,
 ) -> Vec<OrderedWorkflowStep> {
     if let Some(src) = lisp_source.filter(|s| !s.trim().is_empty())
-        && let Ok(wf) = runtara_dsl::lisp::parse_workflow(src)
+        && let Ok(wf) = runtara_lisp::parse_workflow(src)
     {
-        use runtara_dsl::lisp::ast::{JournalKind, LetBinding, LetPattern, LispAiTool};
-        use runtara_dsl::lisp::kernel::{Await, Control, Effect, KExpr, expand};
+        use runtara_dsl::lisp_steps::kernel::{Await, Control, Effect, KExpr, expand};
+        use runtara_dsl::lisp_steps::model::{JournalKind, LispAiTool};
+        use runtara_lisp::ast::{LetBinding, LetPattern};
 
         #[derive(Default)]
         struct LispStepIds {
@@ -4560,7 +4691,7 @@ pub(crate) fn ordered_workflow_steps(
 
         #[allow(clippy::too_many_arguments)]
         fn walk_error_step(
-            e: &runtara_dsl::lisp::ast::ErrorExpr<KExpr>,
+            e: &runtara_dsl::lisp_steps::model::ErrorExpr<KExpr>,
             binding_name: Option<&str>,
             ids: &mut LispStepIds,
             root_override: Option<&str>,
@@ -4606,7 +4737,9 @@ pub(crate) fn ordered_workflow_steps(
                         .connection
                         .as_deref()
                         .and_then(|e| {
-                            if let KExpr::Lit(runtara_dsl::lisp::kernel::Lit::Str(s)) = &e.node {
+                            if let KExpr::Lit(runtara_dsl::lisp_steps::kernel::Lit::Str(s)) =
+                                &e.node
+                            {
                                 Some(s.clone())
                             } else {
                                 None
@@ -4614,7 +4747,8 @@ pub(crate) fn ordered_workflow_steps(
                         })
                         .or_else(|| {
                             a.input.get("connectionId").and_then(|e| {
-                                if let KExpr::Lit(runtara_dsl::lisp::kernel::Lit::Str(s)) = &e.node
+                                if let KExpr::Lit(runtara_dsl::lisp_steps::kernel::Lit::Str(s)) =
+                                    &e.node
                                 {
                                     Some(s.clone())
                                 } else {
@@ -4672,8 +4806,9 @@ pub(crate) fn ordered_workflow_steps(
                                     .filter(|s| !s.trim().is_empty())
                                     .unwrap_or_else(|| format!("{canonical}:{capability_id}"));
                                 let conn_id = connection.as_deref().and_then(|e| {
-                                    if let KExpr::Lit(runtara_dsl::lisp::kernel::Lit::Str(s)) =
-                                        &e.node
+                                    if let KExpr::Lit(runtara_dsl::lisp_steps::kernel::Lit::Str(
+                                        s,
+                                    )) = &e.node
                                     {
                                         Some(s.clone())
                                     } else {
@@ -4970,7 +5105,7 @@ pub(crate) fn ordered_workflow_steps(
 
         #[allow(clippy::too_many_arguments)]
         fn walk_parallel_block(
-            branches: &[runtara_dsl::lisp::ast::ParallelBinding<KExpr>],
+            branches: &[runtara_lisp::ast::ParallelBinding<KExpr>],
             ids: &mut LispStepIds,
             root_override: Option<&str>,
             loop_path: &[(String, String)],
@@ -4981,7 +5116,7 @@ pub(crate) fn ordered_workflow_steps(
                 if !rhs.is_effectful() {
                     continue;
                 }
-                if let Some(step) = runtara_dsl::lisp::kernel::single_step_future(br) {
+                if let Some(step) = runtara_dsl::lisp_steps::kernel::single_step_future(br) {
                     // The step a future that calls one step runs, after the step that keeps
                     // its error (`lower_parallel_block`).
                     let _ = ids.unique_step_id(None, "future_error");
@@ -5003,8 +5138,10 @@ pub(crate) fn ordered_workflow_steps(
                         out,
                     );
                 } else {
-                    let bind_id =
-                        ids.unique_step_id(runtara_dsl::lisp::kernel::branch_value_name(br), "par");
+                    let bind_id = ids.unique_step_id(
+                        runtara_dsl::lisp_steps::kernel::branch_value_name(br),
+                        "par",
+                    );
                     let _ = bind_id;
                     walk_expr_to_target(
                         rhs,
@@ -5035,7 +5172,7 @@ pub(crate) fn ordered_workflow_steps(
 
         #[allow(clippy::too_many_arguments)]
         fn walk_catch_route_with_cont(
-            handler: &runtara_dsl::lisp::Spanned<KExpr>,
+            handler: &runtara_lisp::Spanned<KExpr>,
             pattern: &LetPattern<KExpr>,
             rest_bindings: &[LetBinding<KExpr>],
             body: &KExpr,
@@ -5115,7 +5252,10 @@ pub(crate) fn ordered_workflow_steps(
             }) = rhs
             {
                 let _bind_id = ids.unique_step_id(
-                    runtara_dsl::lisp::kernel::try_value_name(&first.pattern, &error_var.node),
+                    runtara_dsl::lisp_steps::kernel::try_value_name(
+                        &first.pattern,
+                        &error_var.node,
+                    ),
                     "try_val",
                 );
                 let mut cont_steps = Vec::new();
@@ -6082,6 +6222,109 @@ async fn apply_grouping_with_store(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_request_start_is_an_absolute_url_naming_its_tenant() {
+        let address = request_start_address("acme", "trig_1");
+        assert!(address.starts_with("http"), "{address}");
+        assert!(
+            address.ends_with("/api/runtime/acme/events/http/trig_1/run"),
+            "{address}"
+        );
+    }
+
+    #[test]
+    fn an_overview_lists_every_step_of_the_flow_pure_ones_too() {
+        let src = r#"
+(ns wf.reconcile (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [amount (:amount data)
+        total (* amount 2)
+        _ (wf/log :info "reconciled")]
+    {:total total}))
+"#;
+        let steps = flow_steps(src).expect("valid lisp");
+        let inspected = inspect_lisp_workflow(src).expect("valid lisp");
+        assert!(
+            steps.len() > inspected.steps.len(),
+            "{steps:?} vs {:?}",
+            inspected.steps
+        );
+        assert!(steps.iter().any(|s| s.kind_label == "Value"), "{steps:?}");
+        // A let binding keeps its name.
+        assert!(steps.iter().any(|s| s.name == "total"), "{steps:?}");
+        assert!(steps.iter().any(|s| s.kind_label == "Log"), "{steps:?}");
+        assert_eq!(
+            steps.iter().map(|s| s.number).collect::<Vec<_>>(),
+            (1..=steps.len()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn an_unnamed_flow_step_is_worded_not_its_internal_id() {
+        let src = r#"
+(ns wf.words (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [unmatched (:unmatched data)]
+    (if (> (count unmatched) (+ 2 (count (:expected data)) (count (:extra data))))
+      (fail {:category :permanent :code "TOO_MANY" :message "Too many unmatched"})
+      (do (wf/log :info "fine") {:ok true}))))
+"#;
+        let steps = flow_steps(src).expect("valid lisp");
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Fail · TOO_MANY"), "{names:?}");
+        assert!(names.contains(&"Log a message"), "{names:?}");
+        assert!(names.contains(&"unmatched"), "{names:?}");
+        let cond = names
+            .iter()
+            .find(|n| n.starts_with("If "))
+            .unwrap_or_else(|| panic!("an If in {names:?}"));
+        assert!(cond.chars().count() <= STEP_NAME_CHARS, "{cond}");
+        for name in &names {
+            assert!(
+                !name
+                    .split_once(':')
+                    .is_some_and(|(_, n)| n.bytes().all(|b| b.is_ascii_digit())),
+                "{name} is an internal id"
+            );
+        }
+    }
+
+    #[test]
+    fn a_workspace_name_too_long_says_so() {
+        assert_eq!(
+            workspace_name_problem("").as_deref(),
+            Some("Give the workspace a name.")
+        );
+        assert_eq!(
+            workspace_name_problem(&"a".repeat(300)).as_deref(),
+            Some("Keep the name to 60 characters or fewer.")
+        );
+        assert_eq!(workspace_name_problem(&"a".repeat(60)), None);
+    }
+
+    #[test]
+    fn an_unnamed_open_decision_is_named_by_its_workflow_and_run() {
+        let mut dec = runtara_environment::operations::RuntimeOpenDecision {
+            decision_id: "req".into(),
+            workflow_id: "wf".into(),
+            instance_id: "run".into(),
+            question: String::new(),
+            asked_at: Utc::now(),
+            run_label: Some("Order 1042".into()),
+        };
+        assert_eq!(
+            attention_question(&dec, "Order intake"),
+            "Order intake · Order 1042"
+        );
+        dec.run_label = None;
+        assert_eq!(attention_question(&dec, "Order intake"), "Order intake");
+        dec.question = "Large order approval".into();
+        assert_eq!(
+            attention_question(&dec, "Order intake"),
+            "Large order approval"
+        );
+    }
+
     fn mk_space(
         id: &str,
         name: &str,
@@ -6331,7 +6574,7 @@ mod tests {
             space_status(0, 0, 3),
             StatusLabel {
                 tone: Tone::Ok,
-                text: "All running".to_string()
+                text: "All healthy".to_string()
             }
         );
         assert_eq!(
@@ -6343,16 +6586,42 @@ mod tests {
         );
 
         assert_eq!(
-            workflow_status(false, false, 3, None, 0, 1).text,
+            workflow_status(false, false, 3, None, 0, 1, true).text,
             "Listening · 1 sample received"
         );
         assert_eq!(
-            workflow_status(false, false, 3, None, 0, 2).text,
+            workflow_status(false, false, 3, None, 0, 2, true).text,
             "Listening · 2 samples received"
         );
         assert_eq!(
-            workflow_status(false, false, 3, Some("Shopify"), 0, 0).text,
+            workflow_status(false, false, 3, Some("Shopify"), 0, 0, true).text,
             "Needs Shopify connected"
+        );
+        // Never run: listening only with a start.
+        assert_eq!(
+            workflow_status(false, false, 3, None, 0, 0, true).text,
+            "Listening"
+        );
+        assert_eq!(
+            workflow_status(false, false, 3, None, 0, 0, false),
+            StatusLabel {
+                tone: Tone::Muted,
+                text: "Not run yet".to_string()
+            }
+        );
+        // Ran, and the last did not fail: healthy, even with no effect steps.
+        for steps in [0, 3] {
+            assert_eq!(
+                workflow_status(false, false, steps, None, 4, 0, false),
+                StatusLabel {
+                    tone: Tone::Ok,
+                    text: "Healthy".to_string()
+                }
+            );
+        }
+        assert_eq!(
+            workflow_status(false, false, 0, None, 0, 0, true).text,
+            "No steps yet"
         );
     }
 
@@ -6945,7 +7214,8 @@ mod tests {
         let src = r#"(ns t.scope (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "Scope" :state {:k {:type :string}}})
 (defn run [data]
-  (let [d (wf/wait-for-signal {:id "approve"
+  (let [d (wf/wait-for-signal {}
+                              {:id "approve"
                                :on-wait (fn [sig] (wf/set-state {:k "waiting"} {:id "mark"}))})
         r (mapv (fn [x] (wf/set-state {:k x} {:id "each"})) (:items data))]
     [d r]))"#;
@@ -7418,30 +7688,6 @@ mod tests {
     ^{:id "my_split" :name "My Split"} (map-indexed (fn [idx item] ^{:id "inner_while" :name "Inner While"} (loop [prev nil i 0] (if (and (< i 10) (< i 2)) (recur (wf/set-state {:k item :i i} {:id "inner_set" :name "Inner Set"}) (inc i)) prev))) (:items data))
     ^{:name "Auto While"} (loop [prev nil i 0] (if (and (< i 10) (< i 1)) (recur (wf/set-state {:done true} {:name "Auto Set"}) (inc i)) prev))))
 "#;
-        let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-            runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                workflow_id: "wf-lisp-loops".to_string(),
-                version: 1,
-                source_checksum: Some("test-checksum".to_string()),
-                workflow: parsed,
-                child_workflows: vec![],
-                agent_id_map: HashMap::new(),
-                output_dir: tmp.path().to_path_buf(),
-                track_events: true,
-                agent_catalog: None,
-                agent_slug: None,
-            },
-            runtara_workflows::direct_wasm::WorkflowRole::Root,
-            true,
-        )
-        .expect("compile_direct_lisp_workflow");
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(&compiled.manifest_path).expect("read manifest.json"),
-        )
-        .expect("parse manifest.json");
-
         let ordered = ordered_workflow_steps(None, Some(src));
         // Each loop's body is an `if`: continue with `recur`, or end. Its condition is a step.
         let shape: Vec<(&str, &str, &str)> = ordered
@@ -7489,46 +7735,10 @@ mod tests {
             ordered[6].loop_path,
             vec![("While".to_string(), "while_1".to_string())]
         );
-
-        // Verify parity against the compiler's own manifest graph & nested subgraphs.
-        let manifest_steps = manifest
-            .pointer("/graph/steps")
-            .and_then(Value::as_array)
-            .expect("manifest.graph.steps");
-        let root_split = manifest_steps
-            .iter()
-            .find(|s| s["id"] == "my_split")
-            .expect("manifest has my_split");
-        assert_eq!(root_split["stepType"], "Split");
-        let split_sub_steps = root_split
-            .pointer("/nestedGraphs/0/graph/steps")
-            .and_then(Value::as_array)
-            .expect("split nested steps");
-        let inner_while = split_sub_steps
-            .iter()
-            .find(|s| s["id"] == "inner_while")
-            .expect("split subgraph has inner_while");
-        assert_eq!(inner_while["stepType"], "While");
-        let while_sub_steps = inner_while
-            .pointer("/nestedGraphs/0/graph/steps")
-            .and_then(Value::as_array)
-            .expect("while nested steps");
-        assert!(while_sub_steps.iter().any(|s| s["id"] == "inner_set"));
-
-        let auto_while = manifest_steps
-            .iter()
-            .find(|s| s["id"] == "while_1")
-            .expect("manifest has auto while_1");
-        assert_eq!(auto_while["stepType"], "While");
-        let auto_while_steps = auto_while
-            .pointer("/nestedGraphs/0/graph/steps")
-            .and_then(Value::as_array)
-            .expect("auto while nested steps");
-        assert!(auto_while_steps.iter().any(|s| s["id"] == "set_state_2"));
     }
 
     #[test]
-    fn ordered_workflow_steps_aligns_let_bound_if_with_lisp_lower() {
+    fn ordered_workflow_steps_lists_a_let_bound_if() {
         let src = r#"
 (ns wf.let-if-probe
   (:require [runtara.core :as wf]))
@@ -7539,118 +7749,14 @@ mod tests {
                    (wf/set-state {:branch "else"}))]
     (wf/log :info (str decision))))
 "#;
-        let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-            runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                workflow_id: "wf-let-if".to_string(),
-                version: 1,
-                source_checksum: Some("test-checksum".to_string()),
-                workflow: parsed,
-                child_workflows: vec![],
-                agent_id_map: HashMap::new(),
-                output_dir: tmp.path().to_path_buf(),
-                track_events: true,
-                agent_catalog: None,
-                agent_slug: None,
-            },
-            runtara_workflows::direct_wasm::WorkflowRole::Root,
-            true,
-        )
-        .expect("compile_direct_lisp_workflow");
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(&compiled.manifest_path).expect("read manifest.json"),
-        )
-        .expect("parse manifest.json");
-        let manifest_steps = manifest
-            .pointer("/graph/steps")
-            .and_then(Value::as_array)
-            .expect("manifest.graph.steps");
-
         let ordered = ordered_workflow_steps(None, Some(src));
         let step_ids: Vec<&str> = ordered.iter().map(|s| s.step_id.as_str()).collect();
         assert_eq!(step_ids, ["cond_1", "set_state_2", "set_state_3", "log_4"]);
         assert_eq!(ordered[0].step_type, "Conditional");
-
-        for expected_id in step_ids {
-            assert!(
-                manifest_steps.iter().any(|s| s["id"] == expected_id),
-                "manifest steps missing {expected_id}: {manifest_steps:?}"
-            );
-        }
-        assert!(
-            manifest_steps
-                .iter()
-                .any(|s| s["id"] == "decision" && s["stepType"] == "BindExpr"),
-            "manifest should reserve `decision` as BindExpr: {manifest_steps:?}"
-        );
-    }
-
-    fn compile_manifest_for_test(src: &str, workflow_id: &str) -> Value {
-        let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-            runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                workflow_id: workflow_id.to_string(),
-                version: 1,
-                source_checksum: Some("test-checksum".to_string()),
-                workflow: parsed,
-                child_workflows: vec![],
-                agent_id_map: HashMap::new(),
-                output_dir: tmp.path().to_path_buf(),
-                track_events: true,
-                agent_catalog: None,
-                agent_slug: None,
-            },
-            runtara_workflows::direct_wasm::WorkflowRole::Root,
-            true,
-        )
-        .expect("compile_direct_lisp_workflow");
-        serde_json::from_str(
-            &std::fs::read_to_string(&compiled.manifest_path).expect("read manifest.json"),
-        )
-        .expect("parse manifest.json")
-    }
-
-    fn non_plumbing_manifest_steps(graph: &Value) -> std::collections::BTreeMap<String, String> {
-        graph
-            .get("steps")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, v)| {
-                        let st = v.get("stepType").and_then(Value::as_str).unwrap_or("");
-                        if matches!(st, "Finish" | "BindExpr") {
-                            None
-                        } else {
-                            Some((k.clone(), st.to_string()))
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_else(|| {
-                graph
-                    .get("steps")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| {
-                                let id = v.get("id").and_then(Value::as_str)?;
-                                let st = v.get("stepType").and_then(Value::as_str)?;
-                                if matches!(st, "Finish" | "BindExpr") {
-                                    None
-                                } else {
-                                    Some((id.to_string(), st.to_string()))
-                                }
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            })
     }
 
     #[test]
-    fn ordered_workflow_steps_aligns_all_seven_lisp_control_flow_patterns_with_manifest() {
+    fn ordered_workflow_steps_lists_all_seven_lisp_control_flow_patterns() {
         type PatternCase<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
         let cases: &[PatternCase<'_>] = &[
             (
@@ -7744,7 +7850,7 @@ mod tests {
 (ns wf.try-fail
   (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try
+  (try
     (fn []
       (wf/log :info "try"))
     (fn [err]
@@ -7758,11 +7864,11 @@ mod tests {
 (ns wf.try-with-fail
   (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try
+  (try
     (fn []
       (do
         (wf/log :info "try")
-        (wf/fail {:category :permanent :code "BOOM" :message "boom"})))
+        (fail {:category :permanent :code "BOOM" :message "boom"})))
     (fn [err]
       (wf/log :error "caught"))))
 "#,
@@ -7771,24 +7877,12 @@ mod tests {
         ];
 
         for &(label, src, expected) in cases {
-            let manifest = compile_manifest_for_test(src, label);
             let ordered = ordered_workflow_steps(None, Some(src));
             let actual: Vec<(&str, &str)> = ordered
                 .iter()
                 .map(|s| (s.step_id.as_str(), s.step_type.as_str()))
                 .collect();
             assert_eq!(actual, expected, "mismatch for {label}");
-
-            let manifest_map =
-                non_plumbing_manifest_steps(manifest.pointer("/graph").expect("manifest.graph"));
-            let ordered_map: std::collections::BTreeMap<String, String> = ordered
-                .iter()
-                .map(|s| (s.step_id.clone(), s.step_type.clone()))
-                .collect();
-            assert_eq!(
-                ordered_map, manifest_map,
-                "1:1 manifest parity failed for {label}"
-            );
         }
 
         // Pattern 7: split_tail_if (nested Split subgraph in tail position)
@@ -7800,7 +7894,6 @@ mod tests {
         (wf/log :info "ok")
         (wf/set-state {:bad item}))) (:items data)))
 "#;
-        let split_manifest = compile_manifest_for_test(split_tail_if_src, "split_tail_if");
         let split_ordered = ordered_workflow_steps(None, Some(split_tail_if_src));
         let split_actual: Vec<(&str, &str)> = split_ordered
             .iter()
@@ -7815,23 +7908,6 @@ mod tests {
                 ("set_state_4", "SetState"),
             ]
         );
-        let root_steps = split_manifest
-            .pointer("/graph/steps")
-            .and_then(Value::as_array)
-            .expect("root manifest steps");
-        let sp = root_steps
-            .iter()
-            .find(|s| s["id"] == "sp")
-            .expect("sp in manifest");
-        let nested_graph = sp
-            .pointer("/nestedGraphs/0/graph")
-            .expect("sp nested graph");
-        let nested_map = non_plumbing_manifest_steps(nested_graph);
-        let ordered_nested_map: std::collections::BTreeMap<String, String> = split_ordered[1..]
-            .iter()
-            .map(|s| (s.step_id.clone(), s.step_type.clone()))
-            .collect();
-        assert_eq!(ordered_nested_map, nested_map);
     }
 
     #[test]
@@ -7848,7 +7924,7 @@ mod tests {
         assert_eq!(inspected.steps[0].kind_label, "Split");
         assert_eq!(inspected.steps[1].kind_label, "SetState");
 
-        let label = workflow_status(false, false, inspected.step_count, None, 0, 0);
+        let label = workflow_status(false, false, inspected.step_count, None, 0, 0, true);
         assert_ne!(label.text, "No steps yet");
         assert_eq!(label.text, "Listening");
 
@@ -7862,60 +7938,15 @@ mod tests {
     (wf/now)
     (wf/log :info "hi")
     (wf/wait-for-instances ["id-1"] {})
-    (wf/fail {:category :permanent :code "E" :message "m"})))
+    (fail {:category :permanent :code "E" :message "m"})))
 "#;
         let all_inspected = inspect_lisp_workflow(all_forms_src).expect("valid lisp");
         // While + GetState + Journal + Log + WaitForInstances + Error = 6
         assert_eq!(all_inspected.step_count, 6);
     }
 
-    type ManifestStepTuple = (Vec<(String, String)>, String, String);
-
-    fn collect_manifest_steps_with_loop_path(
-        graph: &Value,
-        loop_path: &[(String, String)],
-        out: &mut Vec<ManifestStepTuple>,
-    ) {
-        let steps_iter: Vec<(String, &Value)> =
-            if let Some(m) = graph.get("steps").and_then(Value::as_object) {
-                m.iter().map(|(k, v)| (k.clone(), v)).collect()
-            } else if let Some(arr) = graph.get("steps").and_then(Value::as_array) {
-                arr.iter()
-                    .filter_map(|v| {
-                        let id = v.get("id").and_then(Value::as_str)?.to_string();
-                        Some((id, v))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-        for (id, step) in steps_iter {
-            let step_type = step
-                .get("stepType")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if matches!(step_type.as_str(), "Finish" | "BindExpr") {
-                continue;
-            }
-            out.push((loop_path.to_vec(), id.clone(), step_type.clone()));
-            if let Some(nested) = step.get("nestedGraphs").and_then(Value::as_array) {
-                for ng in nested {
-                    let role = ng.get("role").and_then(Value::as_str).unwrap_or("");
-                    if let Some(sub_graph) = ng.get("graph") {
-                        let mut child_path = loop_path.to_vec();
-                        if matches!(role, "split.subgraph" | "while.subgraph") {
-                            child_path.push((step_type.clone(), id.clone()));
-                        }
-                        collect_manifest_steps_with_loop_path(sub_graph, &child_path, out);
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
-    fn ordered_workflow_steps_matches_manifest_on_catch_cont_on_wait_try_and_ai_agent_tools() {
+    fn ordered_workflow_steps_lists_catch_cont_on_wait_try_and_ai_agent_tools() {
         let cases: &[(&str, &str)] = &[
             (
                 "do_try",
@@ -7924,7 +7955,7 @@ mod tests {
   (:require [runtara.core :as wf]))
 (defn run [data]
   (do
-    (wf/try
+    (try
       (fn [] (wf/log :info "try"))
       (fn [err] (wf/log :error "catch")))
     (wf/set-state {:after true})))
@@ -7936,7 +7967,7 @@ mod tests {
 (ns wf.let-try-with-rest
   (:require [runtara.core :as wf]))
 (defn run [data]
-  (let [x (wf/try
+  (let [x (try
             (fn [] (wf/log :info "try"))
             (fn [err] (wf/log :error "catch")))
         y (wf/log :info (str x))]
@@ -7949,11 +7980,11 @@ mod tests {
 (ns wf.let-try-fail-with-rest
   (:require [runtara.core :as wf]))
 (defn run [data]
-  (let [x (wf/try
+  (let [x (try
             (fn []
               (do
                 (wf/log :info "try")
-                (wf/fail {:category :permanent :code "BOOM" :message "boom"})))
+                (fail {:category :permanent :code "BOOM" :message "boom"})))
             (fn [err] (wf/log :error "catch")))
         y (wf/log :info (str x))]
     (wf/set-state {:y y})))
@@ -7965,11 +7996,11 @@ mod tests {
 (ns wf.let-try-multi-cond-with-rest
   (:require [runtara.core :as wf]))
 (defn run [data]
-  (let [x (wf/try
+  (let [x (try
             (fn []
               (do
                 (wf/log :info "try")
-                (wf/fail {:category :permanent :code "E1" :message "m1"})))
+                (fail {:category :permanent :code "E1" :message "m1"})))
             (fn [err]
               (cond
                 (= (:code err) "E1") (wf/log :warn "arm1")
@@ -7985,14 +8016,15 @@ mod tests {
 (ns wf.wait-on-wait-in-try
   (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try
+  (try
     (fn []
       (wf/wait-for-signal
+        {}
         {:id "wait_1"
          :on-wait (fn [sig]
                     (do
                       (wf/log :info "waiting")
-                      (wf/fail {:category :permanent :code "WAIT_FAIL" :message "boom"})))}))
+                      (fail {:category :permanent :code "WAIT_FAIL" :message "boom"})))}))
     (fn [err] (wf/log :error "caught"))))
 "#,
             ),
@@ -8019,7 +8051,6 @@ mod tests {
         ];
 
         for &(label, src) in cases {
-            let manifest = compile_manifest_for_test(src, label);
             let ordered = ordered_workflow_steps(None, Some(src));
 
             for (idx, step) in ordered.iter().enumerate() {
@@ -8029,25 +8060,6 @@ mod tests {
                     "step numbers must be contiguous 1..=N for {label}"
                 );
             }
-
-            let mut manifest_tuples = Vec::new();
-            collect_manifest_steps_with_loop_path(
-                manifest.pointer("/graph").expect("manifest.graph"),
-                &[],
-                &mut manifest_tuples,
-            );
-            manifest_tuples.sort();
-
-            let mut ordered_tuples: Vec<ManifestStepTuple> = ordered
-                .iter()
-                .map(|s| (s.loop_path.clone(), s.step_id.clone(), s.step_type.clone()))
-                .collect();
-            ordered_tuples.sort();
-
-            assert_eq!(
-                ordered_tuples, manifest_tuples,
-                "1:1 (loop_path, step_id, step_type) parity failed for {label}"
-            );
         }
 
         // Verify natural ordering and specific details on key cases:

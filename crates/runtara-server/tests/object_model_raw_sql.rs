@@ -26,7 +26,7 @@ use runtara_connections::{
 };
 use runtara_server::api::handlers::object_model::{self as handlers, ObjectModelState};
 use runtara_server::api::repositories::object_model::ObjectStoreManager;
-use runtara_server::auth::{AuthContext, AuthMethod, MembershipPolicy};
+use runtara_server::auth::{AuthContext, AuthMethod};
 use runtara_server::authz::{ApiKeyScope, Role};
 use runtara_server::middleware::authorization::authorize;
 use runtara_server::product_events::ProductEventSink;
@@ -179,7 +179,7 @@ impl Fixture {
                 "/api/runtime/object-model/sql/execute",
                 post(handlers::execute_sql),
             )
-            .route_layer(from_fn(authorize(MembershipPolicy::Required)))
+            .route_layer(from_fn(authorize()))
             .route_layer(from_fn(inject))
             .with_state(self.state.clone())
     }

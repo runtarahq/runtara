@@ -11,7 +11,6 @@
 //! Requires the explicit `db-integration-tests` feature and a live Postgres.
 
 use runtara_server::api::repositories::workflows::WorkflowRepository;
-use runtara_server::auth::MembershipPolicy;
 use runtara_server::authz::{Permission, Role};
 use runtara_server::middleware::authorization::require_ownership;
 use sqlx::PgPool;
@@ -88,7 +87,6 @@ async fn member_may_update_any_workflow_but_only_delete_own() {
     // A different Member may UPDATE it: workflow:update is tenant-wide Allow (collaborative).
     assert!(
         require_ownership(
-            MembershipPolicy::Required,
             &tenant,
             Some(Role::Member),
             Permission::WorkflowUpdate,
@@ -102,7 +100,6 @@ async fn member_may_update_any_workflow_but_only_delete_own() {
     // ...but a different Member may NOT delete it: workflow:delete stays Own.
     assert!(
         require_ownership(
-            MembershipPolicy::Required,
             &tenant,
             Some(Role::Member),
             Permission::WorkflowDelete,
@@ -116,7 +113,6 @@ async fn member_may_update_any_workflow_but_only_delete_own() {
     // The creator may delete their own.
     assert!(
         require_ownership(
-            MembershipPolicy::Required,
             &tenant,
             Some(Role::Member),
             Permission::WorkflowDelete,
@@ -147,7 +143,6 @@ async fn owner_and_admin_bypass_ownership_on_any_workflow() {
     for role in [Role::Owner, Role::Admin] {
         assert!(
             require_ownership(
-                MembershipPolicy::Required,
                 &tenant,
                 Some(role),
                 Permission::WorkflowDelete,
@@ -181,7 +176,6 @@ async fn unowned_legacy_workflow_is_member_denied_but_admin_allowed() {
     // exercise the ownership path)...
     assert!(
         require_ownership(
-            MembershipPolicy::Required,
             &tenant,
             Some(Role::Member),
             Permission::WorkflowDelete,
@@ -194,7 +188,6 @@ async fn unowned_legacy_workflow_is_member_denied_but_admin_allowed() {
     // ...but Owner/Admin still can.
     assert!(
         require_ownership(
-            MembershipPolicy::Required,
             &tenant,
             Some(Role::Admin),
             Permission::WorkflowDelete,
@@ -204,39 +197,6 @@ async fn unowned_legacy_workflow_is_member_denied_but_admin_allowed() {
         .is_ok(),
         "Admin must still manage an unowned workflow"
     );
-
-    cleanup(&pool, &tenant).await;
-}
-
-#[tokio::test]
-async fn ownership_is_dormant_unless_membership_is_required() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
-    let repo = WorkflowRepository::new(pool.clone());
-    let tenant = format!("t-{}", Uuid::new_v4());
-
-    // member-a owns it; member-b would normally be denied — but under Disabled/Logging the
-    // ownership check never blocks (the local-mode / early-rollout posture).
-    let workflow_id = seed_workflow(&repo, &tenant, Some("member-a")).await;
-    let owner = repo
-        .owner(&tenant, &workflow_id)
-        .await
-        .expect("owner query");
-
-    for policy in [MembershipPolicy::Disabled, MembershipPolicy::Logging] {
-        assert!(
-            require_ownership(
-                policy,
-                &tenant,
-                Some(Role::Member),
-                Permission::WorkflowDelete,
-                owner.as_deref(),
-                "member-b",
-            )
-            .is_ok(),
-            "ownership must be dormant under {policy:?}"
-        );
-    }
 
     cleanup(&pool, &tenant).await;
 }
@@ -257,7 +217,6 @@ async fn owner_query_returns_none_for_missing_workflow() {
     assert_eq!(owner, None);
     assert!(
         require_ownership(
-            MembershipPolicy::Required,
             &tenant,
             Some(Role::Member),
             Permission::WorkflowDelete,

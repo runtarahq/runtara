@@ -181,14 +181,14 @@ KEY_TOKEN=$(api POST /api-keys '{"name":"moved"}' | jq -r '.key // .data.key // 
 [ -n "${KEY_TOKEN}" ] || { print_error "api key create failed"; exit 1; }
 ANSWER_WF=$(compiled Answer "${ANSWER}")
 DONE_RUN=$(api POST "/workflows/${ANSWER_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId')
-until_status "${DONE_RUN}" finished 60
+until_status "${DONE_RUN}" completed 60
 # A conversation with it, with a title, and something said in it.
 CHAT=$(api POST "/workflows/${ANSWER_WF}/conversations/moved-chat/messages?wait=60" '{"id":"m-1","text":"before the move"}')
 [ "$(echo "${CHAT}" | jq -r '.data.turn.settled')" = "true" ] || { print_error "the conversation's first turn did not settle: ${CHAT:0:300}"; exit 1; }
 api PUT "/workflows/${ANSWER_WF}/conversations/moved-chat" '{"title":"Moved with its tenant"}' >/dev/null
 NAP_WF=$(compiled Nap "${NAP}")
 NAP_RUN=$(api POST "/workflows/${NAP_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId')
-until_status "${NAP_RUN}" waiting 30
+until_status "${NAP_RUN}" suspended 30
 RESP=$(api POST /triggers "{\"workflow_id\": \"${ANSWER_WF}\", \"trigger_type\": \"HTTP\", \"active\": true}")
 TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty')
 [ -n "${TRIGGER}" ] || { print_error "trigger create failed: ${RESP:0:300}"; exit 1; }
@@ -220,8 +220,8 @@ start to "${OTHER}" "${MOVED}"
 AUTH=(-H "Authorization: Bearer ${KEY_TOKEN}")
 NAMES=$(api GET /workflows | jq -r '[(.data.content // .data // [])[] | .name] | sort | join(",")')
 [ "${NAMES}" = "Answer,Nap" ] || { print_error "the moved tenant's workflows are '${NAMES}'"; exit 1; }
-[ "$(status_of "${DONE_RUN}")" = finished ] || { print_error "the completed run is $(status_of "${DONE_RUN}")"; exit 1; }
-until_status "${NAP_RUN}" finished 90
+[ "$(status_of "${DONE_RUN}")" = completed ] || { print_error "the completed run is $(status_of "${DONE_RUN}")"; exit 1; }
+until_status "${NAP_RUN}" completed 90
 CODE=$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${MOVED}/events/http/${TRIGGER}/run")
 case "${CODE}" in 2??) ;; *) print_error "the moved webhook answered ${CODE}"; exit 1 ;; esac
 for _ in {1..120}; do
@@ -261,7 +261,12 @@ print_step "4. A tenant already on the target's databases has only its artifacts
 DB_SIDE=to start near "${NEAR}"
 NEAR_KEY=$(api POST /api-keys '{"name":"near"}' | jq -r '.key // .data.key // empty')
 [ -n "${NEAR_KEY}" ] || { print_error "api key create failed"; exit 1; }
-NEAR_WF=$(compiled Near "${ANSWER}")
+# A workflow of its own: an artifact is kept by its contents, and one whose
+# contents the target's store already has is not copied again, nor counted.
+# A workflow compiled to a module is the same artifact for the same source,
+# whichever tenant or workflow it is, so the source the other tenants
+# compiled would be in the target's store already.
+NEAR_WF=$(compiled Near "${ANSWER//42/43}")
 stop
 MIGRATE_FROM_SERVER_DATABASE_URL="$(url to_server)" MIGRATE_FROM_RUNTIME_DATABASE_URL="$(url to_runtime)" \
 MIGRATE_FROM_DATA_DIR="${TEST_DATA_DIR}/near" \
@@ -280,7 +285,7 @@ start to "${OTHER}" "${MOVED},${NEAR}"
 AUTH=(-H "Authorization: Bearer ${NEAR_KEY}")
 RUN=$(api POST "/workflows/${NEAR_WF}/execute" '{"inputs":{"data":{}}}' | jq -r '.data.instanceId // empty')
 [ -n "${RUN}" ] || { print_error "the near tenant's workflow did not start"; exit 1; }
-until_status "${RUN}" finished 60
+until_status "${RUN}" completed 60
 AUTH=()
 stop
 echo "  only its artifacts copied ($(echo "${REPORT}" | jq -c '{artifacts, shared}')); the target ran its compiled workflow by its key ✓"

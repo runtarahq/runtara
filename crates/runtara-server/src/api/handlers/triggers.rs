@@ -57,6 +57,95 @@ fn resolve_app_integration_id(app_name: &str) -> String {
     key
 }
 
+/// A schedule start's cron expression and time zone, from its configuration; a new one that
+/// has none yet runs every day at 09:00 UTC.
+fn schedule_of(t: &InvocationTrigger) -> (String, String) {
+    let text = |key: &str| {
+        t.configuration
+            .as_ref()
+            .and_then(|c| c.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    (
+        text("expression").unwrap_or_else(|| "0 9 * * *".to_string()),
+        text("timezone").unwrap_or_else(|| "UTC".to_string()),
+    )
+}
+
+/// A cron expression as a person reads it: "Every day at 06:00 UTC", "Weekdays at 08:30
+/// Europe/Warsaw", "Every 15 minutes". One it cannot word is shown as it is.
+pub(crate) fn describe_schedule(expression: &str, timezone: &str) -> String {
+    let mut fields: Vec<&str> = expression.split_whitespace().collect();
+    // A six-field expression leads with seconds.
+    if fields.len() == 6 && fields[0] == "0" {
+        fields.remove(0);
+    }
+    let fallback = || format!("Cron {expression} ({timezone})");
+    let [minute, hour, day, month, weekday] = fields.as_slice() else {
+        return fallback();
+    };
+    let number = |s: &str, max: u32| s.parse::<u32>().ok().filter(|n| *n <= max);
+    if *day != "*" || *month != "*" {
+        return fallback();
+    }
+    if *hour == "*" && *weekday == "*" {
+        if let Some(step) = minute.strip_prefix("*/").and_then(|n| number(n, 59)) {
+            return if step == 1 {
+                "Every minute".to_string()
+            } else {
+                format!("Every {step} minutes")
+            };
+        }
+        if *minute == "*" {
+            return "Every minute".to_string();
+        }
+        if number(minute, 59) == Some(0) {
+            return "Every hour".to_string();
+        }
+        if let Some(m) = number(minute, 59) {
+            return format!("Every hour at :{m:02}");
+        }
+        return fallback();
+    }
+    let (Some(m), Some(h)) = (number(minute, 59), number(hour, 23)) else {
+        return fallback();
+    };
+    let at = format!("{h:02}:{m:02} {timezone}");
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    match *weekday {
+        "*" => format!("Every day at {at}"),
+        "1-5" | "MON-FRI" | "mon-fri" => format!("Weekdays at {at}"),
+        "0,6" | "6,0" | "SAT,SUN" | "sat,sun" => format!("Weekends at {at}"),
+        one => match number(one, 7) {
+            Some(d) => format!("Every {} at {at}", DAYS[(d % 7) as usize]),
+            None => fallback(),
+        },
+    }
+}
+
+/// The app a pending start names: an app start must say which app starts it.
+fn start_app(source: &str, app: Option<&str>) -> Result<Option<String>, &'static str> {
+    let app = app
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if source == "app" && app.is_none() {
+        return Err("Say which app starts it.");
+    }
+    Ok(app)
+}
+
 fn default_pending_name(source: &str, app: Option<&str>) -> String {
     match source {
         "request" => "HTTP request start".to_string(),
@@ -96,7 +185,10 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
     let (heading, value, value_action, waiting_line, secondary_action) = match source.as_str() {
         "request" => (
             "Send a request to this URL".to_string(),
-            format!("/api/runtime/events/http/{}/run", t.id),
+            crate::api::services::spaces::request_start_address(
+                t.tenant_id.as_deref().unwrap_or_default(),
+                &t.id,
+            ),
             Some("copy".to_string()),
             if status == "received" {
                 "Sample request received".to_string()
@@ -111,7 +203,10 @@ pub(crate) fn pending_start_from_trigger(t: &InvocationTrigger) -> PendingStart 
         ),
         "schedule" => (
             "Runs on a schedule".to_string(),
-            "Every day at 09:00 UTC".to_string(),
+            {
+                let (expression, timezone) = schedule_of(t);
+                describe_schedule(&expression, &timezone)
+            },
             Some("edit".to_string()),
             if status == "received" {
                 "Sample schedule payload ready".to_string()
@@ -210,6 +305,17 @@ async fn ensure_app_stub_connection(
     }
 }
 
+/// The trigger as it is answered: a request start carries its address.
+fn addressed(mut trigger: InvocationTrigger) -> InvocationTrigger {
+    if trigger.trigger_type == TriggerType::Http {
+        trigger.address = Some(crate::api::services::spaces::request_start_address(
+            trigger.tenant_id.as_deref().unwrap_or_default(),
+            &trigger.id,
+        ));
+    }
+    trigger
+}
+
 /// Create a new invocation trigger
 #[utoipa::path(
     post,
@@ -280,8 +386,10 @@ pub async fn create_invocation_trigger(
                     .await;
                 }
 
-                let response =
-                    ApiResponse::success_with_message("Trigger created successfully", trigger);
+                let response = ApiResponse::success_with_message(
+                    "Trigger created successfully",
+                    addressed(trigger),
+                );
                 Ok((
                     StatusCode::CREATED,
                     Json(serde_json::to_value(response).unwrap()),
@@ -346,24 +454,18 @@ pub async fn create_invocation_trigger(
         }
     };
 
-    let resolved_app = if issue.source == "app" {
-        Some(
-            issue
-                .app
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Stripe")
-                .to_string(),
+    let resolved_app = start_app(&issue.source, issue.app.as_deref()).map_err(|message| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "success": false,
+                "error": "validation_error",
+                "code": "validation_error",
+                "message": message,
+                "data": Value::Null
+            })),
         )
-    } else {
-        issue
-            .app
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
+    })?;
 
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
     let (resolved_space, resolved_tags) = space_service
@@ -452,6 +554,7 @@ pub async fn list_invocation_triggers(
 
     match service.list_triggers(Some(&tenant_id)).await {
         Ok(triggers) => {
+            let triggers: Vec<InvocationTrigger> = triggers.into_iter().map(addressed).collect();
             let response = ApiResponse::success(triggers);
             Ok((
                 StatusCode::OK,
@@ -501,7 +604,7 @@ pub async fn get_invocation_trigger(
                 serde_json::to_value(ApiResponse::success(pending_start_from_trigger(&trigger)))
                     .unwrap()
             } else {
-                serde_json::to_value(ApiResponse::success(trigger)).unwrap()
+                serde_json::to_value(ApiResponse::success(addressed(trigger))).unwrap()
             };
             Ok((StatusCode::OK, Json(response)))
         }
@@ -561,7 +664,6 @@ pub async fn update_invocation_trigger(
     // Own-scoped authorization: a Member may update only triggers they created.
     let owner = repository.owner(&id).await.ok().flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::TriggerUpdate,
@@ -598,7 +700,7 @@ pub async fn update_invocation_trigger(
             } else {
                 serde_json::to_value(ApiResponse::success_with_message(
                     "Trigger updated successfully",
-                    trigger,
+                    addressed(trigger),
                 ))
                 .unwrap()
             };
@@ -638,6 +740,97 @@ pub async fn update_invocation_trigger(
     }
 }
 
+/// Give a request start a new address (`POST /api/runtime/triggers/{id}/address`).
+///
+/// The address is the trigger's id, so the start gets a new id; the old
+/// address stops working at once. Its settings, workflow and webhook check
+/// stay as they were. Runs it started before keep naming the old id.
+#[utoipa::path(
+    post,
+    path = "/api/runtime/triggers/{id}/address",
+    params(
+        ("id" = String, Path, description = "Invocation trigger ID")
+    ),
+    responses(
+        (status = 200, description = "The start, under its new id and address", body = ApiResponse<InvocationTrigger>),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "No request start with this ID"),
+        (status = 500, description = "Internal server error")
+    ),
+    tag = "Invocation Triggers"
+)]
+pub async fn replace_trigger_address(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
+    State(pool): State<PgPool>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let repository = TriggerRepository::new(pool.clone());
+
+    // Own-scoped, as an update is: a Member may change only triggers they created.
+    let owner = repository.owner(&id).await.ok().flatten();
+    if let Err(denial) = crate::middleware::authorization::require_ownership(
+        &tenant_id,
+        role,
+        crate::authz::Permission::TriggerUpdate,
+        owner.as_deref(),
+        &user_id,
+    ) {
+        return Err((StatusCode::FORBIDDEN, Json(denial.json_body())));
+    }
+
+    match repository.replace_id(&id, &tenant_id).await {
+        Ok(Some(trigger)) => {
+            if let (Some(wf_id), Some(bus)) = (trigger.workflow_id.as_deref(), engine.live_bus()) {
+                crate::api::services::live_events::publish_workflow_changed(
+                    &pool,
+                    engine.as_ref(),
+                    bus.as_ref(),
+                    &tenant_id,
+                    wf_id,
+                    None,
+                    &[],
+                    &[],
+                )
+                .await;
+            }
+            let response = ApiResponse::success_with_message(
+                "The start has a new address",
+                addressed(trigger),
+            );
+            Ok((
+                StatusCode::OK,
+                Json(serde_json::to_value(response).unwrap()),
+            ))
+        }
+        Ok(None) => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({
+                "success": false,
+                "error": "not_found",
+                "code": "not_found",
+                "message": "No request start with this ID",
+                "data": Value::Null
+            })),
+        )),
+        Err(e) => {
+            tracing::error!(error = %e, "failed to give a trigger a new address");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "success": false,
+                    "error": "internal_error",
+                    "code": "internal_error",
+                    "message": "The start could not be given a new address",
+                    "data": Value::Null
+                })),
+            ))
+        }
+    }
+}
+
 /// Delete an invocation trigger by ID
 #[utoipa::path(
     delete,
@@ -666,7 +859,6 @@ pub async fn delete_invocation_trigger(
     // Own-scoped authorization: a Member may delete only triggers they created.
     let owner = repository.owner(&id).await.ok().flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::TriggerDelete,
@@ -783,11 +975,14 @@ pub async fn sample_invocation_trigger(
             TriggerType::Application => "app",
         });
     let payload = match source {
-        "schedule" => json!({
-            "scheduledAt": chrono::Utc::now().to_rfc3339(),
-            "cron": "0 9 * * *",
-            "timezone": "UTC",
-        }),
+        "schedule" => {
+            let (expression, timezone) = schedule_of(&existing);
+            json!({
+                "scheduledAt": chrono::Utc::now().to_rfc3339(),
+                "cron": expression,
+                "timezone": timezone,
+            })
+        }
         "email" => json!({
             "from": "customer@example.com",
             "to": format!("start+{}@inbound.runtara.local", &existing.id[..8.min(existing.id.len())]),
@@ -984,6 +1179,8 @@ pub async fn create_workflow_from_trigger(
             None,
             resolved_space.clone(),
             resolved_tags.clone(),
+            None,
+            None,
         )
         .await
         .map_err(|err| {
@@ -1090,15 +1287,7 @@ pub async fn create_workflow_from_trigger(
             &[],
         )
         .await;
-        crate::api::services::live_events::publish_sample_run_started(
-            &pool,
-            engine.as_ref(),
-            bus.as_ref(),
-            &tenant_id,
-            &workflow_summary,
-            &sample_run_id,
-        )
-        .await;
+        // The sample is no run: it is published, listed and counted as none.
     }
     let resp = WorkflowFromTriggerResponse {
         workflow: workflow_summary,
@@ -1161,6 +1350,74 @@ mod tests {
             sample_status: sample_status.map(str::to_owned),
             sample_payload: sample_status.map(|_| json!({"ok": true})),
             received_via: received_via.map(str::to_owned),
+            address: None,
+        }
+    }
+
+    #[test]
+    fn an_app_start_says_which_app() {
+        assert_eq!(start_app("app", None), Err("Say which app starts it."));
+        assert_eq!(
+            start_app("app", Some("  ")),
+            Err("Say which app starts it.")
+        );
+        assert_eq!(
+            start_app("app", Some(" Acme ERP ")),
+            Ok(Some("Acme ERP".to_string()))
+        );
+        assert_eq!(start_app("request", None), Ok(None));
+    }
+
+    #[test]
+    fn a_schedule_is_worded_from_its_expression() {
+        assert_eq!(
+            describe_schedule("0 6 * * *", "UTC"),
+            "Every day at 06:00 UTC"
+        );
+        assert_eq!(
+            describe_schedule("30 8 * * 1-5", "Europe/Warsaw"),
+            "Weekdays at 08:30 Europe/Warsaw"
+        );
+        assert_eq!(
+            describe_schedule("0 9 * * 1", "UTC"),
+            "Every Monday at 09:00 UTC"
+        );
+        assert_eq!(
+            describe_schedule("0 0 7 * * *", "UTC"),
+            "Every day at 07:00 UTC"
+        );
+        assert_eq!(describe_schedule("*/15 * * * *", "UTC"), "Every 15 minutes");
+        assert_eq!(describe_schedule("0 * * * *", "UTC"), "Every hour");
+        assert_eq!(
+            describe_schedule("0 9 1 * *", "UTC"),
+            "Cron 0 9 1 * * (UTC)"
+        );
+    }
+
+    #[test]
+    fn a_request_start_is_answered_with_its_address_and_no_other_kind_is() {
+        let request = addressed(sample_trigger(TriggerType::Http, None, None, None, None));
+        let address = request
+            .address
+            .as_deref()
+            .expect("a request start has an address");
+        assert!(address.starts_with("http"), "{address}");
+        assert!(
+            address.ends_with("/api/runtime/acme/events/http/trig_test_01/run"),
+            "{address}"
+        );
+        let json = serde_json::to_value(&request).unwrap();
+        assert_eq!(json["address"], address);
+
+        for kind in [
+            TriggerType::Cron,
+            TriggerType::Email,
+            TriggerType::Application,
+        ] {
+            let other = addressed(sample_trigger(kind.clone(), None, None, None, None));
+            assert!(other.address.is_none(), "{kind:?}");
+            let json = serde_json::to_value(&other).unwrap();
+            assert!(json.get("address").is_none(), "{kind:?}: {json}");
         }
     }
 
@@ -1176,9 +1433,14 @@ mod tests {
         assert_eq!(req_pending.status, "listening");
         assert_eq!(req_pending.value_action.as_deref(), Some("copy"));
         assert!(
+            req_pending.value.starts_with("http"),
+            "{}",
+            req_pending.value
+        );
+        assert!(
             req_pending
                 .value
-                .contains("/api/runtime/events/http/trig_test_01/run")
+                .ends_with("/api/runtime/acme/events/http/trig_test_01/run")
         );
         assert!(req_pending.secondary_action.is_some());
 
@@ -1211,6 +1473,19 @@ mod tests {
         assert_eq!(sched.status, "received");
         assert_eq!(sched.received_via.as_deref(), Some("sample"));
         assert_eq!(sched.value_action.as_deref(), Some("edit"));
+        assert_eq!(sched.value, "Every day at 09:00 UTC");
+        let mut edited = sample_trigger(
+            TriggerType::Cron,
+            Some("schedule"),
+            None,
+            Some("listening"),
+            None,
+        );
+        edited.configuration = Some(json!({"expression": "0 6 * * 1-5", "timezone": "UTC"}));
+        assert_eq!(
+            pending_start_from_trigger(&edited).value,
+            "Weekdays at 06:00 UTC"
+        );
         assert!(sched.payload.is_some());
 
         let email = pending_start_from_trigger(&sample_trigger(

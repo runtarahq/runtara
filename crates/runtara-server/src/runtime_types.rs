@@ -508,6 +508,10 @@ pub enum ListInstancesOrder {
     FinishedAtDesc,
     /// Earliest finished first.
     FinishedAtAsc,
+    /// Most recently started first (made, where not started yet).
+    StartedAtDesc,
+    /// Earliest started first.
+    StartedAtAsc,
 }
 
 impl ListInstancesOrder {
@@ -518,6 +522,8 @@ impl ListInstancesOrder {
             Self::CreatedAtAsc => "created_at_asc",
             Self::FinishedAtDesc => "finished_at_desc",
             Self::FinishedAtAsc => "finished_at_asc",
+            Self::StartedAtDesc => "started_at_desc",
+            Self::StartedAtAsc => "started_at_asc",
         }
     }
 }
@@ -1955,6 +1961,11 @@ mod tests {
             ListInstancesOrder::FinishedAtAsc.as_str(),
             "finished_at_asc"
         );
+        assert_eq!(
+            ListInstancesOrder::StartedAtDesc.as_str(),
+            "started_at_desc"
+        );
+        assert_eq!(ListInstancesOrder::StartedAtAsc.as_str(), "started_at_asc");
     }
 
     #[test]

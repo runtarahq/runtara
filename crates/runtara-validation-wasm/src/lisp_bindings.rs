@@ -1,24 +1,36 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! UI-agnostic browser WASM bindings for the Runtara DSL 4.0 Lisp PoC.
+//! UI-agnostic browser WASM bindings for Runtara Lisp workflows.
 //!
 //! Exposes parsing, static validation, canonical formatting, pure expression
 //! evaluation, `FlowGraphView` + `LayoutSidecar` projection, sidecar pruning,
 //! typed AST edits (`apply_ui_edit`), and metadata extraction so any frontend
 //! (code editor, structured flow canvas, or hybrid) can consume the exact Rust
 //! implementation without writing a JS Lisp parser or formatter.
+//!
+//! The language is the Runtara Lisp language's own (`runtara_lisp`,
+//! `runtara_lisp_analysis`); what Runtara makes of a workflow written in it
+//! (its steps, its settings, the canvas, the visual edits) is
+//! `runtara_dsl::lisp_steps`, and a workflow is checked as the server checks
+//! it (`runtara_workflows::lisp_check`).
 
-use std::collections::BTreeMap;
-
-use runtara_dsl::lisp::{
-    Diagnostic, DiagnosticSeverity, EvalContext, FlowGraphView, FlowProjectionOptions,
-    LayoutSidecar, LineIndex, RequireKind, SourceSpanView, UiEdit, apply_ui_edit,
-    attach_diagnostic_node_ids, build_repl_step_context, eval_pure_expr, find_node_at_offset,
-    format_workflow, get_terminal_errors, parse_expr, parse_workflow,
-    project_flow_graph_with_options, prune_sidecar, validate_workflow,
+use runtara_dsl::agent_meta::AgentCatalog;
+use runtara_dsl::lisp_steps::flow_projection::{
+    FlowGraphView, FlowProjectionOptions, attach_diagnostic_node_ids, find_node_at_offset,
+    project_flow_graph_with_options, prune_sidecar,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_dsl::lisp_steps::repl_wrap::build_repl_step_context;
+use runtara_dsl::lisp_steps::settings::read_settings;
+use runtara_dsl::lisp_steps::summary::get_terminal_errors;
+use runtara_dsl::lisp_steps::ui_edits::{UiEdit, apply_ui_edit};
+use runtara_dsl::lisp_steps::{CORE_NAMESPACE, WORKFLOW_NAMESPACE_PREFIX};
+use runtara_lisp::ast::{LayoutSidecar, LispWorkflow, RequireKind};
+use runtara_lisp::{Diagnostic, DiagnosticSeverity, LineIndex, SourceSpanView};
+use runtara_lisp_analysis::format_workflow;
+use runtara_workflows::lisp_check::check_lisp_workflow_against;
+use serde::Serialize;
+use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 use crate::{cached_catalog, to_json_string};
@@ -86,19 +98,10 @@ struct FindNodeAtOffsetResponse {
     span: Option<SourceSpanView>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EvalContextInput {
-    #[serde(default)]
-    form: Option<Value>,
-    #[serde(default)]
-    data: Value,
-    #[serde(default)]
-    variables: Value,
-    #[serde(default)]
-    run: Value,
-    #[serde(default, alias = "locals")]
-    bindings: BTreeMap<String, Value>,
+/// Everything wrong with `wf` and everything worth a warning: the language's
+/// rules, Runtara's settings and Runtara's steps, as the server checks them.
+fn validate_workflow(wf: &LispWorkflow, catalog: Option<&AgentCatalog>) -> Vec<Diagnostic> {
+    check_lisp_workflow_against(wf, catalog)
 }
 
 /// Parse, validate against the cached agent catalog, extract terminal errors,
@@ -420,46 +423,23 @@ pub fn build_repl_step_context_json(source: &str, node_id: &str) -> String {
     }
 }
 
-/// Evaluate a pure Runtara Lisp expression against JSON context data.
-///
-/// Pass `{"form": {...}}` for form-mode sibling resolution (`:visible-when` /
-/// `:required-when`), or `{"data": ..., "variables": ..., "run": ..., "bindings": ...}`
-/// for workflow expression evaluation.
+/// Expressions are not evaluated in the browser: the server compiles one and
+/// runs it in a sandbox, `POST /api/runtime/expressions/evaluate`, which
+/// takes the same context (`data`, `variables`, `run`, `bindings`, or `form`
+/// for a schema field's condition). Kept so that a caller is told where to
+/// go rather than finding the export gone.
 #[wasm_bindgen(js_name = evaluateLispExpressionJson)]
-pub fn evaluate_lisp_expression_json(expr_source: &str, context_json: &str) -> String {
-    let input = match serde_json::from_str::<EvalContextInput>(context_json) {
-        Ok(c) => c,
-        Err(e) => {
-            return to_json_string(&json!({
-                "success": false,
-                "error": format!("Failed to parse evaluation context JSON: {e}")
-            }));
-        }
-    };
-    let li = LineIndex::new(expr_source);
-    let expr = match parse_expr(expr_source) {
-        Ok(e) => e,
-        Err(diag) => {
-            let dv = DiagnosticView::from_diag(&li, &diag);
-            return to_json_string(&json!({
-                "success": false,
-                "diagnostic": dv,
-                "error": diag.to_string()
-            }));
-        }
-    };
-    let ctx = if let Some(form_data) = input.form {
-        EvalContext::form(form_data)
-    } else {
-        let mut ctx = EvalContext::workflow(input.data, input.variables, input.run);
-        ctx.locals = input.bindings;
-        ctx
-    };
-    match eval_pure_expr(&expr.node, &ctx) {
-        Ok(value) => to_json_string(&json!({ "success": true, "value": value })),
-        Err(err) => to_json_string(&json!({ "success": false, "error": err.to_string() })),
-    }
+pub fn evaluate_lisp_expression_json(_expr_source: &str, _context_json: &str) -> String {
+    to_json_string(&json!({
+        "success": false,
+        "error": EVALUATED_ON_THE_SERVER,
+    }))
 }
+
+/// What [`evaluate_lisp_expression_json`] answers.
+const EVALUATED_ON_THE_SERVER: &str = "expressions are evaluated on the server: \
+     POST /api/runtime/expressions/evaluate with {source, data, variables, run, bindings} \
+     or {source, form}";
 
 /// Extract structured workflow metadata (name, description, schemas, variables,
 /// requires, child workflow references, terminal errors) directly from Lisp source.
@@ -478,24 +458,24 @@ pub fn extract_lisp_workflow_metadata_json(source: &str) -> String {
         }
     };
     let terminal_errors = get_terminal_errors(&wf);
-    let required_agents: Vec<&str> = wf
-        .requires
-        .iter()
-        .filter(|r| matches!(r.kind, RequireKind::Agent))
-        .map(|r| r.namespace.as_str())
+    // A namespace of effects is the engine's own, another workflow, or an
+    // agent.
+    let effects = || {
+        wf.requires
+            .iter()
+            .filter(|r| matches!(r.kind, RequireKind::Effects))
+            .map(|r| r.namespace.as_str())
+            .filter(|namespace| *namespace != CORE_NAMESPACE)
+    };
+    let required_agents: Vec<&str> = effects()
+        .filter(|namespace| !namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX))
         .collect();
-    let child_workflows: Vec<&str> = wf
-        .requires
-        .iter()
-        .filter_map(|r| match &r.kind {
-            RequireKind::Workflow { .. } => Some(
-                r.namespace
-                    .strip_prefix("workflow.")
-                    .unwrap_or(r.namespace.as_str()),
-            ),
-            _ => None,
-        })
+    let child_workflows: Vec<&str> = effects()
+        .filter_map(|namespace| namespace.strip_prefix(WORKFLOW_NAMESPACE_PREFIX))
         .collect();
+    // Runtara's settings are the header keys the language leaves unread; a
+    // header that does not read has none here, and validation says why.
+    let settings = read_settings(&wf).unwrap_or_default();
     to_json_string(&json!({
         "success": true,
         "metadata": {
@@ -504,14 +484,14 @@ pub fn extract_lisp_workflow_metadata_json(source: &str) -> String {
             "description": wf.description,
             "inputKeys": wf.inputs.keys().collect::<Vec<_>>(),
             "outputKeys": wf.outputs.keys().collect::<Vec<_>>(),
-            "stateKeys": wf.state.keys().collect::<Vec<_>>(),
+            "stateKeys": settings.state.keys().collect::<Vec<_>>(),
             "variableKeys": wf.variables.keys().collect::<Vec<_>>(),
             "requiredAgents": required_agents,
             "childWorkflows": child_workflows,
             "terminalErrors": terminal_errors,
-            "durable": wf.durable,
-            "keepLatestPerLabel": wf.keep_latest_per_label,
-            "carryStateForward": wf.carry_state_forward,
+            "durable": settings.durable,
+            "keepLatestPerLabel": settings.keep_latest_per_label,
+            "carryStateForward": settings.carry_state_forward,
         }
     }))
 }
@@ -541,6 +521,7 @@ fn parse_optional_options(options_json: Option<&str>) -> Result<FlowProjectionOp
 mod tests {
     use super::*;
     use crate::init_agent_catalog;
+    use serde_json::Value;
 
     const LISP_TEST_CATALOG: &str = r#"[
         {
@@ -651,49 +632,14 @@ mod tests {
         assert!(pruned_sidecar["nodes"]["resp"].is_object());
         assert!(pruned_sidecar["nodes"].get("stale_step").is_none());
 
-        // 5. Pure expression evaluation (form mode & workflow mode)
-        let eval_form: Value = serde_json::from_str(&evaluate_lisp_expression_json(
+        // 5. Expressions are evaluated on the server.
+        let eval: Value = serde_json::from_str(&evaluate_lisp_expression_json(
             r#"(= (:role form) "admin")"#,
             r#"{"form": {"role": "admin"}}"#,
         ))
         .unwrap();
-        assert_eq!(eval_form, json!({"success": true, "value": true}));
-
-        let eval_wf: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(-> (:items data) second :id)"#,
-            r#"{"data": {"items": [{"id": "a"}, {"id": "b"}]}}"#,
-        ))
-        .unwrap();
-        assert_eq!(eval_wf, json!({"success": true, "value": "b"}));
-
-        let eval_kw_filter: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(->> (:items data) (filter :active) first :id)"#,
-            r#"{"data": {"items": [{"id": "a", "active": false}, {"id": "b", "active": true}]}}"#,
-        ))
-        .unwrap();
-        assert_eq!(eval_kw_filter, json!({"success": true, "value": "b"}));
-
-        let eval_pure_ops: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(-> (:order data) (dissoc :tmp) (update :qty inc) (assoc :total (* (:price (:order data)) (inc (:qty (:order data))))))"#,
-            r#"{"data": {"order": {"price": 15, "qty": 2, "tmp": 1}}}"#,
-        ))
-        .unwrap();
-        assert_eq!(
-            eval_pure_ops,
-            json!({"success": true, "value": {"price": 15, "qty": 3, "total": 45}})
-        );
-
-        let eval_pure_core: Value = serde_json::from_str(&evaluate_lisp_expression_json(
-            r#"(let [[hi & rest] (reverse (sort-by :v (:rows data)))
-                     total (reduce + 0 (mapv :v (:rows data)))]
-                 {:top (:v hi) :restCount (count rest) :total total})"#,
-            r#"{"data": {"rows": [{"v": 10}, {"v": 30}, {"v": 20}]}}"#,
-        ))
-        .unwrap();
-        assert_eq!(
-            eval_pure_core,
-            json!({"success": true, "value": {"top": 30, "restCount": 2, "total": 60}})
-        );
+        assert_eq!(eval["success"], false);
+        assert!(eval["error"].as_str().unwrap().contains("on the server"));
 
         // 6. Native Lisp metadata extraction
         let meta: Value =
@@ -715,11 +661,13 @@ mod tests {
         assert_eq!(bad["diagnostics"][0]["code"], "L010");
         assert!(bad["diagnostics"][0]["span"]["startLine"].as_u64().unwrap() >= 1);
         assert!(bad["diagnostics"][0]["span"]["endCol"].as_u64().unwrap() >= 1);
+        // The hint is the language's: it knows no effect by name.
         assert!(
             bad["diagnostics"][0]["hint"]
                 .as_str()
                 .unwrap()
-                .contains("wf/set-state")
+                .contains("no mutable state"),
+            "{bad}"
         );
     }
 
@@ -728,7 +676,8 @@ mod tests {
         let _guard = crate::tests::CATALOG_TEST_LOCK.lock().unwrap();
         let _ = init_agent_catalog(LISP_TEST_CATALOG);
 
-        // 1. E135 validation diagnostic links to nodeId with SourceSpanView
+        // 1. A step Runtara cannot read is a diagnostic linked to its nodeId, with a
+        //    SourceSpanView
         let bad_state_src = r#"(ns demo.bad-state
   (:require [runtara.core :as wf]))
 
@@ -738,7 +687,7 @@ mod tests {
    :state {:stage {:type :string}}})
 
 (defn run [data]
-  (let [_ (wf/set-state {:undeclared "x"} {:id "bad-state"})]
+  (let [_ (wf/set-state {:stage "x"} {:id "bad-state" :retries 3})]
     {:ok true}))"#;
         let val_bad: Value =
             serde_json::from_str(&validate_lisp_workflow_json(bad_state_src, None, None)).unwrap();
@@ -746,7 +695,11 @@ mod tests {
         assert_eq!(val_bad["valid"], false);
         let diags = val_bad["diagnostics"].as_array().unwrap();
         assert!(!diags.is_empty());
-        assert_eq!(diags[0]["code"], "E135");
+        assert_eq!(diags[0]["code"], "L021", "{val_bad}");
+        assert!(
+            diags[0]["message"].as_str().unwrap().contains(":retries"),
+            "{val_bad}"
+        );
         assert_eq!(diags[0]["nodeId"], "bad-state");
         assert!(diags[0]["span"]["startLine"].as_u64().unwrap() > 1);
         assert!(
@@ -937,9 +890,9 @@ mod tests {
 
 (defn run [data]
   (let [ai (wf/ai-agent
-             {:id "ai-1"
-              :system "sys"
-              :user (mk-prompt (:name data))})]
+             {:system "sys"
+              :user (mk-prompt (:name data))}
+             {:id "ai-1"})]
     ai))"#;
 
         let sidecar_no_pos = r#"{"schemaVersion":1,"nodes":{"ai-1":{"collapsed":true}}}"#;
@@ -1021,9 +974,15 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(edited["success"], true);
+        // Only the edited step is written again, as the formatter writes a
+        // call: its options under its arguments. The layout and the comments
+        // around it stay as they were.
         assert_eq!(
             edited["source"].as_str().unwrap(),
-            src.replace("(wf/delay 5", "(wf/delay 6")
+            src.replace(
+                "(wf/delay 5 {:id \"b\"})",
+                "(wf/delay 6\n            {:id \"b\"})"
+            )
         );
 
         let noted: Value = serde_json::from_str(&apply_lisp_ui_edit_json(

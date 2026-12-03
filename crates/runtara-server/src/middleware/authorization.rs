@@ -1,21 +1,14 @@
 //! Role-based authorization gate.
 //!
-//! The auth middleware resolves the caller's [`Role`] from the per-tenant Valkey `member:{sub}`
-//! entry and parks it on [`AuthContext::role`]; the static role → permission map
+//! The auth middleware resolves the caller's [`Role`] from the tenant's members (see
+//! [`crate::members`]) and parks it on [`AuthContext::role`]; the static role → permission map
 //! ([`crate::authz::access_for`]) is the single source of truth for "which role can do what".
 //! This module turns that map into enforcement: a pure route-level decision
 //! ([`require_permission`]) plus a `route_layer`-compatible constructor ([`require`]) that
 //! short-circuits a request with `403 PERMISSION_DENIED` before the handler runs.
 //!
-//! Two deliberate scoping choices:
+//! One deliberate scoping choice:
 //!
-//! - **Enforcement follows the membership posture.** Authorization only blocks under
-//!   [`MembershipPolicy::Required`] — the same switch that makes the Valkey membership lookup
-//!   mandatory. Under `Disabled` the gate is fully dormant; under `Logging` it computes the
-//!   would-be decision and shadow-logs denials (`enforced = false`) while passing the request
-//!   through, mirroring [`crate::middleware::auth::enforce_membership`] so the rollout stays a
-//!   single knob (`disabled → logging → required`) whose logging stage genuinely previews what
-//!   `required` will reject.
 //! - **`Access::Own` passes the route gate.** A `member:update`/`delete`-style permission that
 //!   the map scopes to `Own` means "allowed, *on resources you created*". The route gate
 //!   answers only the coarse question "may this role touch this permission at all?"; the
@@ -31,7 +24,7 @@ use axum::{
 use futures::{FutureExt, future::BoxFuture};
 use serde_json::{Value, json};
 
-use crate::auth::{AuthContext, MembershipPolicy};
+use crate::auth::AuthContext;
 use crate::authz::{Access, ApiKeyScope, Permission, Role, access_for};
 
 /// A route-level authorization denial: the caller's role does not grant `permission`.
@@ -150,9 +143,8 @@ impl IntoResponse for ScopeDenial {
 
 /// The credential-scope gate: may a key scoped to `scope` make this request?
 ///
-/// Deliberately independent of [`MembershipPolicy`] and of whether a role resolved, unlike
-/// [`decision_for`]. A scope is a property of the credential rather than of the SaaS membership
-/// rollout, so it holds in every auth mode — including the non-OIDC self-hosted modes where an
+/// Deliberately independent of whether a role resolved, unlike [`decision_for`]. A scope is a
+/// property of the credential rather than of the caller's membership, so it holds in every auth mode — including the non-OIDC self-hosted modes where an
 /// API key acts as `Role::Owner` outright and this gate is the only thing narrowing it. There is
 /// no shadow-logging stage for the same reason: only keys created with a scope can be caught by
 /// it, so there is no existing traffic to preview against.
@@ -171,105 +163,66 @@ pub fn scope_decision_for(
     }
 }
 
-/// The three-way outcome of the route-level gate for one request: proceed silently, proceed
-/// but record a shadow denial, or block.
-///
-/// This exists so the `Logging` policy can preview enforcement: the would-be decision is
-/// computed even when it cannot block, and [`GateDecision::ShadowDeny`] carries what
-/// `Required` would have rejected. Keeping the split in a pure value (rather than inline in
-/// the middleware) is what makes the preview property testable.
+/// The outcome of the route-level gate for one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateDecision {
-    /// The role permits the permission, or the gate does not apply (policy `Disabled`, or a
-    /// role-less trusted in-process caller). Nothing to record.
+    /// The role permits the permission, or no role resolved (a trusted in-process caller).
     Pass,
-    /// Policy is [`MembershipPolicy::Logging`] and the role would be denied under `Required`:
-    /// the request proceeds, but the denial should be logged and counted with
-    /// `enforced = false` so promoting the tenant to `required` holds no surprises.
-    ShadowDeny(AuthzDenial),
-    /// Policy is [`MembershipPolicy::Required`] and the role is denied: block with `403`.
+    /// The role is denied: block with `403`.
     Deny(AuthzDenial),
 }
 
-/// Compute the route-level gate decision for `permission` (see the module docs for the
-/// scoping rationale):
+/// Compute the route-level gate decision for `permission`:
 ///
-/// - [`MembershipPolicy::Disabled`] → [`GateDecision::Pass`] (gate fully dormant).
-/// - `role == None` → `Pass`. This is not a hole: a JWT request that failed to resolve a role
-///   never reaches enforcement (membership fails closed first), and an API key always resolves
-///   its issuing user's role; the only role-less callers that get here are trusted in-process
-///   calls.
+/// - `role == None` → `Pass`. This is not a hole: a caller signed in through the identity
+///   provider that is no member never reaches enforcement (membership fails closed first), and
+///   an API key always resolves its issuing user's role; the only role-less callers that get
+///   here are trusted in-process calls.
 /// - `Some(role)` → consult [`access_for`]: [`Access::Allow`] and [`Access::Own`] pass (the
-///   `Own` ownership comparison is a handler-level check); [`Access::Deny`] becomes
-///   [`GateDecision::Deny`] under `Required` and [`GateDecision::ShadowDeny`] under `Logging`.
-pub fn decision_for(
-    policy: MembershipPolicy,
-    role: Option<Role>,
-    permission: Permission,
-) -> GateDecision {
-    if policy == MembershipPolicy::Disabled {
-        return GateDecision::Pass;
-    }
+///   `Own` ownership comparison is a handler-level check); [`Access::Deny`] denies.
+pub fn decision_for(role: Option<Role>, permission: Permission) -> GateDecision {
     let Some(role) = role else {
         return GateDecision::Pass;
     };
     match access_for(role, permission) {
         Access::Allow | Access::Own => GateDecision::Pass,
-        Access::Deny => {
-            let denial = AuthzDenial::forbidden(permission);
-            if policy == MembershipPolicy::Required {
-                GateDecision::Deny(denial)
-            } else {
-                GateDecision::ShadowDeny(denial)
-            }
-        }
+        Access::Deny => GateDecision::Deny(AuthzDenial::forbidden(permission)),
     }
 }
 
 /// The pure route-level authorization decision. `Ok(())` lets the request proceed; `Err`
 /// carries the `403` to surface.
-///
-/// This is the blocking half of [`decision_for`]: only [`GateDecision::Deny`] (policy
-/// `Required`, role denied) rejects. A [`GateDecision::ShadowDeny`] under `Logging` is `Ok`
-/// here — pass-through is the contract; emitting the shadow denial log/metric is the
-/// [`authorize`] layer's job, since it owns the request identity context.
-pub fn require_permission(
-    policy: MembershipPolicy,
-    role: Option<Role>,
-    permission: Permission,
-) -> Result<(), AuthzDenial> {
-    match decision_for(policy, role, permission) {
-        GateDecision::Pass | GateDecision::ShadowDeny(_) => Ok(()),
+pub fn require_permission(role: Option<Role>, permission: Permission) -> Result<(), AuthzDenial> {
+    match decision_for(role, permission) {
+        GateDecision::Pass => Ok(()),
         GateDecision::Deny(denial) => Err(denial),
     }
 }
 
 /// Build a `route_layer`-compatible middleware that enforces `permission` on every route it
-/// wraps. `policy` is captured at wiring time (it is process-global and `Copy`), so the layer
-/// needs no state handle.
+/// wraps.
 ///
 /// Usage (route groups are wired to permissions separately):
 ///
 /// ```ignore
 /// let workflows = Router::new()
 ///     .route("/workflows/{id}/delete", post(delete_handler))
-///     .route_layer(from_fn(require(Permission::WorkflowDelete, membership_policy)));
+///     .route_layer(from_fn(require(Permission::WorkflowDelete)));
 /// ```
 ///
 /// The layer reads the caller's role from the [`AuthContext`] the `authenticate` middleware
 /// inserted upstream; a missing `AuthContext` is treated as "no role" and passes, because the
 /// authentication layer — not this gate — owns rejecting unauthenticated requests.
 ///
-/// This layer only enforces: it emits no denial logs or metrics, and no `Logging`-mode shadow
-/// preview — that lives in [`authorize`], the layer the server actually wires.
+/// This layer only enforces: it emits no denial logs or metrics — that lives in [`authorize`],
+/// the layer the server actually wires.
 pub fn require(
     permission: Permission,
-    policy: MembershipPolicy,
 ) -> impl Clone + Send + Sync + 'static + Fn(Request, Next) -> BoxFuture<'static, Response> {
     move |req: Request, next: Next| {
         async move {
             let role = req.extensions().get::<AuthContext>().and_then(|c| c.role);
-            match require_permission(policy, role, permission) {
+            match require_permission(role, permission) {
                 Ok(()) => next.run(req).await,
                 Err(denial) => denial.into_response(),
             }
@@ -355,6 +308,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("PUT", "/api/runtime/workflows/folders/rename") => WorkflowFolderRename,
         // Move is single-workflow authoring → gated like update (tenant-wide Allow for Member).
         ("PUT", "/api/runtime/workflows/{id}/move") => WorkflowUpdate,
+        ("PATCH", "/api/runtime/workflows/{id}/placement") => WorkflowUpdate,
         // A workflow's slug and its publication as an agent are authoring too; their
         // handlers check ownership against WorkflowUpdate. Unmapped, a scoped key was
         // refused them on the method alone, whatever it was granted.
@@ -391,6 +345,8 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         }
         ("POST", "/api/runtime/agents/{name}/capabilities/{capability_id}/test") => WorkflowExecute,
         ("POST", "/api/runtime/repl/eval") => WorkflowExecute,
+        // One pure expression, which reaches nothing: an editor's preview.
+        ("POST", "/api/runtime/expressions/evaluate") => WorkflowRead,
         ("POST", "/api/runtime/workflows/dry-run/prepare") => WorkflowRead,
         ("POST", "/api/runtime/workflows/dry-run") => WorkflowExecute,
         // ── Invocation history (runs, steps, events) ─────────────────────
@@ -451,6 +407,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("PUT", "/api/runtime/triggers/{id}") => TriggerUpdate,
         ("DELETE", "/api/runtime/triggers/{id}") => TriggerDelete,
         ("POST", "/api/runtime/triggers/{id}/sample") => TriggerCreate,
+        ("POST", "/api/runtime/triggers/{id}/address") => TriggerUpdate,
         ("POST", "/api/runtime/triggers/{id}/workflow") => WorkflowCreate,
         // ── Object model (database) ──────────────────────────────────────
         ("POST", "/api/runtime/object-model/schemas") => DatabaseCreate,
@@ -534,6 +491,15 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workspace, spaces, dimensions, people & onboarding ────────────
         ("GET", "/api/runtime/workspace") => WorkflowRead,
         ("PATCH", "/api/runtime/workspace") => UserManagementAccess,
+        // Who belongs: invitations, roles and removal are an owner's or admin's. Accepting an
+        // invitation (`POST /api/runtime/invitations/accept`) is ungated: its caller is not a
+        // member yet, and the engine decides by what their identity provider vouches for.
+        ("POST", "/api/runtime/people/invitations") => UserManagementAccess,
+        ("DELETE", "/api/runtime/people/invitations/{id}") => UserManagementAccess,
+        ("PATCH", "/api/runtime/people/{userId}") => UserManagementAccess,
+        ("DELETE", "/api/runtime/people/{userId}") => UserManagementAccess,
+        // Leaving (`POST /api/runtime/people/leave`) is ungated: any member may leave, and
+        // the engine keeps a workspace's last owner.
         ("GET", "/api/runtime/spaces") => WorkflowRead,
         ("POST", "/api/runtime/spaces") => WorkflowFolderRename,
         ("PATCH", "/api/runtime/spaces/{spaceId}") => WorkflowFolderRename,
@@ -586,27 +552,21 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
 }
 
 /// Build a `route_layer`-compatible middleware that gates every request by the permission
-/// [`permission_for`] assigns to its method + matched route. `policy` is captured at wiring
-/// time (process-global, `Copy`).
+/// [`permission_for`] assigns to its method + matched route.
 ///
 /// Reads the matched route template ([`MatchedPath`], populated by routing) and the caller's
 /// role and credential scope ([`AuthContext`], populated by `authenticate`), all present by the
 /// time a `route_layer` runs. Two gates run in order:
 ///
 /// 1. **Credential scope** ([`scope_decision_for`]) — enforced for every request, regardless of
-///    `policy` and of whether a role resolved, and enforced on *ungated* routes too (on method
+///    whether a role resolved, and enforced on *ungated* routes too (on method
 ///    alone). That last part is what stops a read-only key from `POST`ing to the deliberately
 ///    ungated API-key routes and minting itself an unscoped key.
 /// 2. **Role** ([`decision_for`]) — unchanged: a request whose route has no permission, or whose
-///    role permits it, passes through. A denied role short-circuits with `403 PERMISSION_DENIED`
-///    under `Required`; under `Logging` the same denial is logged and counted with
-///    `enforced = false` while the request passes through, so the shadow stage previews exactly
-///    what promotion to `required` will reject.
-pub fn authorize(
-    policy: MembershipPolicy,
-) -> impl Clone + Send + Sync + 'static + Fn(Request, Next) -> BoxFuture<'static, Response> {
-    move |mut req: Request, next: Next| {
-        req.extensions_mut().insert(policy);
+///    role permits it, passes through. A denied role short-circuits with `403 PERMISSION_DENIED`.
+pub fn authorize()
+-> impl Clone + Send + Sync + 'static + Fn(Request, Next) -> BoxFuture<'static, Response> {
+    move |req: Request, next: Next| {
         // Snapshot the caller identity so denial logs are self-contained rather than relying on
         // parent-span field flattening. `role` and `scope` also drive the gate decisions.
         let (tenant_id, user_id, auth_method, role, scope) = req
@@ -656,31 +616,22 @@ pub fn authorize(
             }
 
             // Gate 2 — role.
-            if let (Some(path), Some(permission)) = (matched.as_deref(), permission) {
-                let decision = decision_for(policy, role, permission);
-                if let GateDecision::ShadowDeny(denial) | GateDecision::Deny(denial) = decision {
-                    let enforced = matches!(decision, GateDecision::Deny(_));
-                    tracing::warn!(
-                        tenant_id = tenant_id.as_deref(),
-                        user_id = user_id.as_deref(),
-                        auth_method,
-                        role = role.map(|r| r.as_str()),
-                        permission = permission.as_str(),
-                        code = AuthzDenial::CODE,
-                        method = method.as_str(),
-                        matched_path = path,
-                        enforced,
-                        "authorization denied"
-                    );
-                    crate::observability::record_permission_denial(
-                        permission.as_str(),
-                        "route",
-                        enforced,
-                    );
-                    if enforced {
-                        return denial.into_response();
-                    }
-                }
+            if let (Some(path), Some(permission)) = (matched.as_deref(), permission)
+                && let GateDecision::Deny(denial) = decision_for(role, permission)
+            {
+                tracing::warn!(
+                    tenant_id = tenant_id.as_deref(),
+                    user_id = user_id.as_deref(),
+                    auth_method,
+                    role = role.map(|r| r.as_str()),
+                    permission = permission.as_str(),
+                    code = AuthzDenial::CODE,
+                    method = method.as_str(),
+                    matched_path = path,
+                    "authorization denied"
+                );
+                crate::observability::record_permission_denial(permission.as_str(), "route", true);
+                return denial.into_response();
             }
             next.run(req).await
         }
@@ -693,26 +644,19 @@ pub fn authorize(
 /// handler loads the resource's `created_by` and this decides whether the caller may act on
 /// *this specific* resource. Mirrors [`decision_for`], one level down:
 ///
-/// - [`MembershipPolicy::Disabled`] or `role == None` → [`GateDecision::Pass`] (gate dormant /
-///   trusted in-process caller).
+/// - `role == None` → [`GateDecision::Pass`] (trusted in-process caller).
 /// - `Access::Allow` → `Pass` (Owner/Admin, who bypass ownership entirely).
 /// - `Access::Own` → `Pass` only when `resource_owner == Some(caller_id)`. A different owner or
 ///   a `None` owner (unowned legacy row, or a resource that does not exist) denies — such rows
 ///   are manageable only by Owner/Admin, by design.
 /// - `Access::Deny` denies (defense in depth; the route gate already blocks these, but a
 ///   handler calling this directly must still fail closed).
-/// - A denial is [`GateDecision::Deny`] under `Required` and [`GateDecision::ShadowDeny`]
-///   under `Logging`, so the shadow stage previews ownership rejections too.
 pub fn ownership_decision_for(
-    policy: MembershipPolicy,
     role: Option<Role>,
     permission: Permission,
     resource_owner: Option<&str>,
     caller_id: &str,
 ) -> GateDecision {
-    if policy == MembershipPolicy::Disabled {
-        return GateDecision::Pass;
-    }
     let Some(role) = role else {
         return GateDecision::Pass;
     };
@@ -724,12 +668,7 @@ pub fn ownership_decision_for(
     if allowed {
         GateDecision::Pass
     } else {
-        let denial = AuthzDenial::forbidden(permission);
-        if policy == MembershipPolicy::Required {
-            GateDecision::Deny(denial)
-        } else {
-            GateDecision::ShadowDeny(denial)
-        }
+        GateDecision::Deny(AuthzDenial::forbidden(permission))
     }
 }
 
@@ -737,22 +676,19 @@ pub fn ownership_decision_for(
 /// `Ok(())` lets the handler proceed; `Err` carries the `403` to surface.
 ///
 /// Unlike the route gate, ownership has no middleware layer — the handler call site is the
-/// emission point — so the denial log and metric live here rather than in a wrapper. Both an
-/// enforced denial (`Required`, returns `Err`) and a shadow denial (`Logging`, returns `Ok`)
-/// emit the same warn line and `record_permission_denial` count, distinguished by the
-/// `enforced` field, keeping the promotion preview symmetric with [`authorize`]. `tenant_id`
-/// exists only to make the denial log self-contained, matching the route-gate log shape.
+/// emission point — so the denial log and metric live here rather than in a wrapper.
+/// `tenant_id` exists only to make the denial log self-contained, matching the route-gate log
+/// shape.
 pub fn require_ownership(
-    policy: MembershipPolicy,
     tenant_id: &str,
     role: Option<Role>,
     permission: Permission,
     resource_owner: Option<&str>,
     caller_id: &str,
 ) -> Result<(), AuthzDenial> {
-    let decision = ownership_decision_for(policy, role, permission, resource_owner, caller_id);
-    if let GateDecision::ShadowDeny(denial) | GateDecision::Deny(denial) = decision {
-        let enforced = matches!(decision, GateDecision::Deny(_));
+    if let GateDecision::Deny(denial) =
+        ownership_decision_for(role, permission, resource_owner, caller_id)
+    {
         tracing::warn!(
             tenant_id,
             user_id = caller_id,
@@ -760,13 +696,10 @@ pub fn require_ownership(
             permission = permission.as_str(),
             code = AuthzDenial::CODE,
             resource_owner,
-            enforced,
             "ownership check denied"
         );
-        crate::observability::record_permission_denial(permission.as_str(), "ownership", enforced);
-        if enforced {
-            return Err(denial);
-        }
+        crate::observability::record_permission_denial(permission.as_str(), "ownership", true);
+        return Err(denial);
     }
     Ok(())
 }
@@ -786,114 +719,21 @@ mod tests {
 
     // ── pure decision: enforcement only under Required ──────────────────────
 
-    #[test]
-    fn disabled_and_logging_never_enforce() {
-        // Even a Viewer hitting a Deny cell (workflow:delete) passes when the policy isn't
-        // Required — the gate never blocks until membership enforcement is on (under Logging
-        // the denial is shadow-logged instead, see the decision_for tests).
-        for policy in [MembershipPolicy::Disabled, MembershipPolicy::Logging] {
-            assert!(
-                require_permission(policy, Some(Role::Viewer), Permission::WorkflowDelete).is_ok(),
-                "policy {policy:?} must not enforce"
-            );
-        }
-    }
-
     // ── pure decision: the Logging shadow preview ────────────────────────────
-
-    #[test]
-    fn decision_shadow_denies_under_logging_and_denies_under_required() {
-        // Viewer + workflow:delete is a Deny cell: Required blocks it, Logging previews it,
-        // Disabled stays fully dormant — not even a shadow denial.
-        let denial = AuthzDenial::forbidden(Permission::WorkflowDelete);
-        assert_eq!(
-            decision_for(
-                MembershipPolicy::Required,
-                Some(Role::Viewer),
-                Permission::WorkflowDelete
-            ),
-            GateDecision::Deny(denial)
-        );
-        assert_eq!(
-            decision_for(
-                MembershipPolicy::Logging,
-                Some(Role::Viewer),
-                Permission::WorkflowDelete
-            ),
-            GateDecision::ShadowDeny(denial)
-        );
-        assert_eq!(
-            decision_for(
-                MembershipPolicy::Disabled,
-                Some(Role::Viewer),
-                Permission::WorkflowDelete
-            ),
-            GateDecision::Pass
-        );
-    }
-
-    #[test]
-    fn decision_logging_passes_allowed_and_roleless_callers_silently() {
-        // An allowed cell and a trusted role-less caller produce no shadow noise under Logging.
-        assert_eq!(
-            decision_for(
-                MembershipPolicy::Logging,
-                Some(Role::Viewer),
-                Permission::WorkflowRead
-            ),
-            GateDecision::Pass
-        );
-        assert_eq!(
-            decision_for(MembershipPolicy::Logging, None, Permission::WorkflowDelete),
-            GateDecision::Pass
-        );
-    }
-
-    #[test]
-    fn logging_preview_matches_required_enforcement_for_every_cell() {
-        // The point of the shadow stage: Logging must preview exactly what Required will
-        // reject — ShadowDeny where Required denies, Pass where Required passes, cell for
-        // cell across the whole Role × Permission grid.
-        for role in Role::ALL {
-            for permission in Permission::ALL {
-                let required = decision_for(MembershipPolicy::Required, Some(role), permission);
-                let logging = decision_for(MembershipPolicy::Logging, Some(role), permission);
-                match required {
-                    GateDecision::Deny(denial) => assert_eq!(
-                        logging,
-                        GateDecision::ShadowDeny(denial),
-                        "({role:?}, {permission}) denied under Required must shadow-deny under Logging"
-                    ),
-                    GateDecision::Pass => assert_eq!(
-                        logging,
-                        GateDecision::Pass,
-                        "({role:?}, {permission}) allowed under Required must pass silently under Logging"
-                    ),
-                    GateDecision::ShadowDeny(_) => {
-                        unreachable!("Required never shadow-denies")
-                    }
-                }
-            }
-        }
-    }
 
     #[test]
     fn required_with_no_role_passes() {
         // Trusted in-process calls reach the gate with role == None and must not be blocked.
-        assert!(
-            require_permission(MembershipPolicy::Required, None, Permission::WorkflowDelete)
-                .is_ok()
-        );
+        assert!(require_permission(None, Permission::WorkflowDelete).is_ok());
     }
 
     // ── pure decision: the role × permission matrix under Required ──────────
 
     #[test]
     fn required_viewer_reads_pass_writes_deny() {
-        let p = MembershipPolicy::Required;
         // Reads allowed.
-        assert!(require_permission(p, Some(Role::Viewer), Permission::WorkflowRead).is_ok());
-        assert!(require_permission(p, Some(Role::Viewer), Permission::ConnectionRead).is_ok());
+        assert!(require_permission(Some(Role::Viewer), Permission::WorkflowRead).is_ok());
+        assert!(require_permission(Some(Role::Viewer), Permission::ConnectionRead).is_ok());
         // Create / execute / update / delete / folder-rename all denied for a read-only role.
         for permission in [
             Permission::WorkflowCreate,
@@ -903,7 +743,7 @@ mod tests {
             Permission::WorkflowFolderRename,
             Permission::ConnectionCreate,
         ] {
-            let err = require_permission(p, Some(Role::Viewer), permission)
+            let err = require_permission(Some(Role::Viewer), permission)
                 .expect_err("viewer must be denied a write");
             assert_eq!(err.code(), AuthzDenial::CODE);
             assert_eq!(err.permission(), permission);
@@ -915,23 +755,22 @@ mod tests {
         // workflow:delete is Own and connection update/delete are Allow for Member. At the route
         // gate Own is indistinguishable from Allow — the created_by comparison is a handler-level
         // check, not this gate — so all of these clear it.
-        let p = MembershipPolicy::Required;
         for permission in [
             Permission::WorkflowDelete,
             Permission::ConnectionUpdate,
             Permission::ConnectionDelete,
         ] {
             assert!(
-                require_permission(p, Some(Role::Member), permission).is_ok(),
+                require_permission(Some(Role::Member), permission).is_ok(),
                 "Member write {permission} must clear the route gate"
             );
         }
         // A Member CAN create/execute, and — collaboratively — update any workflow (all Allow).
-        assert!(require_permission(p, Some(Role::Member), Permission::WorkflowCreate).is_ok());
-        assert!(require_permission(p, Some(Role::Member), Permission::WorkflowExecute).is_ok());
-        assert!(require_permission(p, Some(Role::Member), Permission::WorkflowUpdate).is_ok());
+        assert!(require_permission(Some(Role::Member), Permission::WorkflowCreate).is_ok());
+        assert!(require_permission(Some(Role::Member), Permission::WorkflowExecute).is_ok());
+        assert!(require_permission(Some(Role::Member), Permission::WorkflowUpdate).is_ok());
         // ...but folder rename is Owner/Admin-only — a Member is denied at the gate.
-        let err = require_permission(p, Some(Role::Member), Permission::WorkflowFolderRename)
+        let err = require_permission(Some(Role::Member), Permission::WorkflowFolderRename)
             .expect_err("Member must be denied folder rename");
         assert_eq!(err.permission(), Permission::WorkflowFolderRename);
     }
@@ -941,16 +780,14 @@ mod tests {
         // The collaboration change opens workflow:update to Member, but folder rename — a
         // tenant-wide bulk path-prefix rewrite — must stay Owner/Admin-only. Pin the whole
         // column so a future grant-list edit can't quietly hand it to Member or Viewer.
-        let p = MembershipPolicy::Required;
         for role in [Role::Owner, Role::Admin] {
             assert!(
-                require_permission(p, Some(role), Permission::WorkflowFolderRename).is_ok(),
+                require_permission(Some(role), Permission::WorkflowFolderRename).is_ok(),
                 "{role:?} must be allowed folder rename"
             );
         }
         for role in [Role::Member, Role::Viewer] {
-            let err =
-                require_permission(p, Some(role), Permission::WorkflowFolderRename).unwrap_err();
+            let err = require_permission(Some(role), Permission::WorkflowFolderRename).unwrap_err();
             assert_eq!(
                 err.permission(),
                 Permission::WorkflowFolderRename,
@@ -964,12 +801,10 @@ mod tests {
         // The crux of the collaboration change, at the per-resource layer: with workflow:update
         // now Allow, a Member may update a workflow created by someone else (move rides the same
         // permission, so it follows). Delete stays Own, so a Member may delete only their own.
-        let p = MembershipPolicy::Required;
         let other = Some("member-a");
 
         assert!(
             require_ownership(
-                p,
                 "tenant",
                 Some(Role::Member),
                 Permission::WorkflowUpdate,
@@ -981,7 +816,6 @@ mod tests {
         );
         assert!(
             require_ownership(
-                p,
                 "tenant",
                 Some(Role::Member),
                 Permission::WorkflowDelete,
@@ -995,7 +829,6 @@ mod tests {
         for role in [Role::Owner, Role::Admin] {
             assert!(
                 require_ownership(
-                    p,
                     "tenant",
                     Some(role),
                     Permission::WorkflowDelete,
@@ -1010,11 +843,10 @@ mod tests {
 
     #[test]
     fn required_owner_and_admin_pass_every_permission() {
-        let p = MembershipPolicy::Required;
         for role in [Role::Owner, Role::Admin] {
             for permission in Permission::ALL {
                 assert!(
-                    require_permission(p, Some(role), permission).is_ok(),
+                    require_permission(Some(role), permission).is_ok(),
                     "{role:?} must be allowed {permission}"
                 );
             }
@@ -1025,10 +857,9 @@ mod tests {
     fn required_decision_matches_access_for_for_every_cell() {
         // Cross-check the gate against the map directly: Allow/Own → Ok, Deny → Err, for the
         // whole Role × Permission grid under Required.
-        let p = MembershipPolicy::Required;
         for role in Role::ALL {
             for permission in Permission::ALL {
-                let got = require_permission(p, Some(role), permission);
+                let got = require_permission(Some(role), permission);
                 match access_for(role, permission) {
                     Access::Allow | Access::Own => assert!(
                         got.is_ok(),
@@ -1069,12 +900,7 @@ mod tests {
 
     /// Wrap a route with an injected `AuthContext` (standing in for the `authenticate`
     /// middleware) and the `require` gate, then drive one request through it.
-    async fn run(
-        method_role: Option<Role>,
-        policy: MembershipPolicy,
-        permission: Permission,
-        verb_post: bool,
-    ) -> Response {
+    async fn run(method_role: Option<Role>, permission: Permission, verb_post: bool) -> Response {
         let ctx = ctx_with_role(method_role);
         let inject = move |mut req: Request, next: Next| {
             let ctx = ctx.clone();
@@ -1091,7 +917,7 @@ mod tests {
         };
         let app = Router::new()
             .route("/r", route)
-            .route_layer(from_fn(require(permission, policy)))
+            .route_layer(from_fn(require(permission)))
             .route_layer(from_fn(inject));
 
         let builder = if verb_post {
@@ -1106,13 +932,7 @@ mod tests {
 
     #[tokio::test]
     async fn layer_denies_viewer_write_under_required() {
-        let resp = run(
-            Some(Role::Viewer),
-            MembershipPolicy::Required,
-            Permission::WorkflowDelete,
-            true,
-        )
-        .await;
+        let resp = run(Some(Role::Viewer), Permission::WorkflowDelete, true).await;
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
@@ -1123,13 +943,7 @@ mod tests {
 
     #[tokio::test]
     async fn layer_allows_viewer_read_under_required() {
-        let resp = run(
-            Some(Role::Viewer),
-            MembershipPolicy::Required,
-            Permission::WorkflowRead,
-            false,
-        )
-        .await;
+        let resp = run(Some(Role::Viewer), Permission::WorkflowRead, false).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -1137,27 +951,7 @@ mod tests {
     async fn layer_allows_member_own_scoped_write_under_required() {
         // Member + workflow:delete is Own — the route gate lets it through; the per-resource
         // ownership check happens later in the handler.
-        let resp = run(
-            Some(Role::Member),
-            MembershipPolicy::Required,
-            Permission::WorkflowDelete,
-            true,
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn layer_passes_through_under_logging() {
-        // Same Viewer write that 403s under Required passes under Logging — shadow mode never
-        // blocks (this layer doesn't even log; the preview lives in `authorize`).
-        let resp = run(
-            Some(Role::Viewer),
-            MembershipPolicy::Logging,
-            Permission::WorkflowDelete,
-            true,
-        )
-        .await;
+        let resp = run(Some(Role::Member), Permission::WorkflowDelete, true).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }
 
@@ -1166,10 +960,7 @@ mod tests {
         // No injected AuthContext at all → the gate defers to the auth layer and passes.
         let app = Router::new()
             .route("/r", post(|| async { "ok" }))
-            .route_layer(from_fn(require(
-                Permission::WorkflowDelete,
-                MembershipPolicy::Required,
-            )));
+            .route_layer(from_fn(require(Permission::WorkflowDelete)));
         let resp = app
             .oneshot(HttpRequest::post("/r").body(Body::empty()).unwrap())
             .await
@@ -1220,6 +1011,11 @@ mod tests {
             (
                 Method::PUT,
                 "/api/runtime/workflows/{id}/move",
+                Permission::WorkflowUpdate,
+            ),
+            (
+                Method::PATCH,
+                "/api/runtime/workflows/{id}/placement",
                 Permission::WorkflowUpdate,
             ),
             (
@@ -1328,6 +1124,14 @@ mod tests {
     }
 
     #[test]
+    fn a_start_gets_a_new_address_only_by_whoever_may_change_it() {
+        assert_eq!(
+            permission_for(&Method::POST, "/api/runtime/triggers/{id}/address"),
+            Some(Permission::TriggerUpdate)
+        );
+    }
+
+    #[test]
     fn permission_for_matches_connections_on_both_path_forms() {
         // The nested connections router may surface either the full or the nest-relative
         // template as the matched path; both must resolve identically.
@@ -1379,6 +1183,7 @@ mod tests {
             (Method::GET, "/api/runtime/api-keys"),
             (Method::POST, "/api/runtime/api-keys"),
             (Method::DELETE, "/api/runtime/api-keys/{id}"),
+            (Method::POST, "/api/runtime/people/leave"),
         ] {
             assert_eq!(permission_for(&method, path), None, "{method} {path}");
         }
@@ -1463,20 +1268,20 @@ mod tests {
 
     /// Build an app with two real route templates gated by the `authorize` layer, with an
     /// injected role standing in for `authenticate`.
-    fn matched_path_app(role: Option<Role>, policy: MembershipPolicy) -> Router {
+    fn matched_path_app(role: Option<Role>) -> Router {
         Router::new()
             .route("/api/runtime/workflows", get(|| async { "ok" }))
             .route(
                 "/api/runtime/workflows/{id}/delete",
                 post(|| async { "ok" }),
             )
-            .route_layer(from_fn(authorize(policy)))
+            .route_layer(from_fn(authorize()))
             .route_layer(from_fn(inject(role)))
     }
 
     #[tokio::test]
     async fn authorize_denies_viewer_on_matched_write_route() {
-        let app = matched_path_app(Some(Role::Viewer), MembershipPolicy::Required);
+        let app = matched_path_app(Some(Role::Viewer));
         let resp = app
             .oneshot(
                 HttpRequest::post("/api/runtime/workflows/wf-1/delete")
@@ -1493,7 +1298,7 @@ mod tests {
 
     #[tokio::test]
     async fn authorize_allows_viewer_on_matched_read_route() {
-        let app = matched_path_app(Some(Role::Viewer), MembershipPolicy::Required);
+        let app = matched_path_app(Some(Role::Viewer));
         let resp = app
             .oneshot(
                 HttpRequest::get("/api/runtime/workflows")
@@ -1509,7 +1314,7 @@ mod tests {
     async fn authorize_allows_member_write_route_at_route_level() {
         // workflow:delete is Own for Member → clears the route gate (ownership is checked in
         // the handler, not here).
-        let app = matched_path_app(Some(Role::Member), MembershipPolicy::Required);
+        let app = matched_path_app(Some(Role::Member));
         let resp = app
             .oneshot(
                 HttpRequest::post("/api/runtime/workflows/wf-1/delete")
@@ -1618,7 +1423,7 @@ mod tests {
 
     /// The two gated workflow routes plus the ungated API-key creation route, so one app covers
     /// both arms of the scope decision.
-    fn scoped_app(role: Option<Role>, scope: ApiKeyScope, policy: MembershipPolicy) -> Router {
+    fn scoped_app(role: Option<Role>, scope: ApiKeyScope) -> Router {
         Router::new()
             .route("/api/runtime/workflows", get(|| async { "ok" }))
             .route(
@@ -1626,7 +1431,7 @@ mod tests {
                 post(|| async { "ok" }),
             )
             .route("/api/runtime/api-keys", post(|| async { "ok" }))
-            .route_layer(from_fn(authorize(policy)))
+            .route_layer(from_fn(authorize()))
             .route_layer(from_fn(inject_scoped(role, scope)))
     }
 
@@ -1641,11 +1446,7 @@ mod tests {
     async fn read_only_key_reads_but_cannot_write_even_as_owner() {
         // The headline case: an Owner's key, narrowed at creation. The role would allow the
         // delete; the scope does not.
-        let app = scoped_app(
-            Some(Role::Owner),
-            ApiKeyScope::ReadOnly,
-            MembershipPolicy::Required,
-        );
+        let app = scoped_app(Some(Role::Owner), ApiKeyScope::ReadOnly);
         let (status, _) = status_and_body(
             app.clone()
                 .oneshot(
@@ -1679,11 +1480,7 @@ mod tests {
         // API-key creation is ungated by the permission map, so this passes the role gate for
         // every role — the scope gate is the only thing standing between a read-only key and an
         // unscoped one.
-        let app = scoped_app(
-            Some(Role::Owner),
-            ApiKeyScope::ReadOnly,
-            MembershipPolicy::Required,
-        );
+        let app = scoped_app(Some(Role::Owner), ApiKeyScope::ReadOnly);
         let (status, body) = status_and_body(
             app.oneshot(
                 HttpRequest::post("/api/runtime/api-keys")
@@ -1699,40 +1496,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scope_is_enforced_under_every_membership_policy() {
-        // Unlike the role gate, the scope does not wait for the membership rollout: it is a
-        // property of the credential. `role = None` stands in for the modes where no membership
-        // lookup happens at all.
-        for policy in [
-            MembershipPolicy::Disabled,
-            MembershipPolicy::Logging,
-            MembershipPolicy::Required,
-        ] {
-            let app = scoped_app(None, ApiKeyScope::ReadOnly, policy);
-            let (status, body) = status_and_body(
-                app.oneshot(
-                    HttpRequest::post("/api/runtime/workflows/wf-1/delete")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap(),
-            )
-            .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "policy {policy:?}");
-            assert_eq!(body["code"], ScopeDenial::CODE, "policy {policy:?}");
-        }
-    }
-
-    #[tokio::test]
     async fn scope_never_widens_a_denied_role() {
         // A Viewer with a `Full` key is still a Viewer: the role gate runs after the scope gate
         // and rejects with its own code.
-        let app = scoped_app(
-            Some(Role::Viewer),
-            ApiKeyScope::Full,
-            MembershipPolicy::Required,
-        );
+        let app = scoped_app(Some(Role::Viewer), ApiKeyScope::Full);
         let (status, body) = status_and_body(
             app.oneshot(
                 HttpRequest::post("/api/runtime/workflows/wf-1/delete")
@@ -1750,11 +1517,7 @@ mod tests {
     #[tokio::test]
     async fn unscoped_key_behaves_exactly_as_before() {
         // Regression guard for existing keys: a NULL scope reads as `Full` and changes nothing.
-        let app = scoped_app(
-            Some(Role::Owner),
-            ApiKeyScope::Full,
-            MembershipPolicy::Required,
-        );
+        let app = scoped_app(Some(Role::Owner), ApiKeyScope::Full);
         for request in [
             HttpRequest::get("/api/runtime/workflows"),
             HttpRequest::post("/api/runtime/workflows/wf-1/delete"),
@@ -1774,11 +1537,7 @@ mod tests {
     #[tokio::test]
     async fn unrecognized_scope_denies_everything() {
         // Rollback safety, end to end: a scope name this build cannot parse blocks reads too.
-        let app = scoped_app(
-            Some(Role::Owner),
-            ApiKeyScope::Unrecognized,
-            MembershipPolicy::Required,
-        );
+        let app = scoped_app(Some(Role::Owner), ApiKeyScope::Unrecognized);
         let (status, body) = status_and_body(
             app.oneshot(
                 HttpRequest::get("/api/runtime/workflows")
@@ -1801,7 +1560,7 @@ mod tests {
                 "/api/runtime/workflows/folders/rename",
                 axum::routing::put(|| async { "ok" }),
             )
-            .route_layer(from_fn(authorize(MembershipPolicy::Required)))
+            .route_layer(from_fn(authorize()))
             .route_layer(from_fn(inject(role)))
     }
 
@@ -1831,22 +1590,6 @@ mod tests {
         let resp = app
             .oneshot(
                 HttpRequest::put("/api/runtime/workflows/folders/rename")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn authorize_passes_through_under_logging() {
-        // The denial is shadow-logged and counted (enforced=false), but the request must
-        // still succeed — Logging previews enforcement, it never blocks.
-        let app = matched_path_app(Some(Role::Viewer), MembershipPolicy::Logging);
-        let resp = app
-            .oneshot(
-                HttpRequest::post("/api/runtime/workflows/wf-1/delete")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1899,39 +1642,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authorize_shadow_logs_denial_with_enforced_false_under_logging() {
+    async fn authorize_logs_its_denial() {
         let (capture, _guard) = capture_logs();
-        let app = matched_path_app(Some(Role::Viewer), MembershipPolicy::Logging);
-        let resp = app
-            .oneshot(
-                HttpRequest::post("/api/runtime/workflows/wf-1/delete")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        // The request succeeds — shadow mode never blocks…
-        assert_eq!(resp.status(), StatusCode::OK);
-        // …but the would-be denial is visible, flagged as not enforced, naming the permission.
-        let logs = capture.contents();
-        assert!(
-            logs.contains("authorization denied"),
-            "missing shadow denial line: {logs}"
-        );
-        assert!(
-            logs.contains("enforced=false"),
-            "shadow denial must carry enforced=false: {logs}"
-        );
-        assert!(
-            logs.contains("workflow:delete"),
-            "shadow denial must name the permission: {logs}"
-        );
-    }
-
-    #[tokio::test]
-    async fn authorize_logs_denial_with_enforced_true_under_required() {
-        let (capture, _guard) = capture_logs();
-        let app = matched_path_app(Some(Role::Viewer), MembershipPolicy::Required);
+        let app = matched_path_app(Some(Role::Viewer));
         let resp = app
             .oneshot(
                 HttpRequest::post("/api/runtime/workflows/wf-1/delete")
@@ -1946,42 +1659,15 @@ mod tests {
             logs.contains("authorization denied"),
             "missing denial line: {logs}"
         );
-        assert!(
-            logs.contains("enforced=true"),
-            "enforced denial must carry enforced=true: {logs}"
-        );
-    }
-
-    #[tokio::test]
-    async fn authorize_logs_nothing_for_allowed_requests_under_logging() {
-        // An allowed request under Logging produces no shadow noise.
-        let (capture, _guard) = capture_logs();
-        let app = matched_path_app(Some(Role::Viewer), MembershipPolicy::Logging);
-        let resp = app
-            .oneshot(
-                HttpRequest::get("/api/runtime/workflows")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert!(
-            !capture.contents().contains("authorization denied"),
-            "allowed request must not emit a denial line"
-        );
     }
 
     // ── require_ownership: resource-level Own check ──────────────────────────
-
-    const REQ: MembershipPolicy = MembershipPolicy::Required;
 
     #[test]
     fn ownership_member_allowed_only_on_own_resource() {
         // Member's workflow:delete is Own → may delete a workflow they created, not another's.
         assert!(
             require_ownership(
-                REQ,
                 "tenant",
                 Some(Role::Member),
                 Permission::WorkflowDelete,
@@ -1991,7 +1677,6 @@ mod tests {
             .is_ok()
         );
         let err = require_ownership(
-            REQ,
             "tenant",
             Some(Role::Member),
             Permission::WorkflowDelete,
@@ -2009,7 +1694,6 @@ mod tests {
         // workflow:update is now flat Allow for Member, so it would not exercise the Own path.
         assert!(
             require_ownership(
-                REQ,
                 "tenant",
                 Some(Role::Member),
                 Permission::WorkflowDelete,
@@ -2026,7 +1710,6 @@ mod tests {
         for role in [Role::Owner, Role::Admin] {
             assert!(
                 require_ownership(
-                    REQ,
                     "tenant",
                     Some(role),
                     Permission::WorkflowDelete,
@@ -2037,15 +1720,8 @@ mod tests {
             );
             // even an unowned row:
             assert!(
-                require_ownership(
-                    REQ,
-                    "tenant",
-                    Some(role),
-                    Permission::WorkflowDelete,
-                    None,
-                    "me"
-                )
-                .is_ok()
+                require_ownership("tenant", Some(role), Permission::WorkflowDelete, None, "me")
+                    .is_ok()
             );
         }
     }
@@ -2056,7 +1732,6 @@ mod tests {
         // even against a resource owned by someone else.
         assert!(
             require_ownership(
-                REQ,
                 "tenant",
                 Some(Role::Member),
                 Permission::DatabaseDelete,
@@ -2068,183 +1743,21 @@ mod tests {
     }
 
     #[test]
-    fn ownership_dormant_unless_required() {
-        // Under Logging/Disabled the check never blocks, even a non-owner Member (under
-        // Logging the denial is shadow-logged instead, see the ownership_decision_for tests).
-        for policy in [MembershipPolicy::Disabled, MembershipPolicy::Logging] {
-            assert!(
-                require_ownership(
-                    policy,
-                    "tenant",
-                    Some(Role::Member),
-                    Permission::WorkflowDelete,
-                    Some("u2"),
-                    "u1"
-                )
-                .is_ok()
-            );
-        }
-    }
-
-    #[test]
     fn ownership_no_role_passes() {
         // Trusted internal callers (role None) are not ownership-checked.
         assert!(
-            require_ownership(
-                REQ,
-                "tenant",
-                None,
-                Permission::WorkflowDelete,
-                Some("u2"),
-                "u1"
-            )
-            .is_ok()
+            require_ownership("tenant", None, Permission::WorkflowDelete, Some("u2"), "u1").is_ok()
         );
     }
 
     // ── ownership_decision_for: the Logging shadow preview, one level down ───
 
-    #[test]
-    fn ownership_decision_shadow_denies_non_owner_under_logging() {
-        // Member + workflow:delete is Own: a non-owner is blocked under Required, previewed
-        // under Logging, and invisible under Disabled.
-        let denial = AuthzDenial::forbidden(Permission::WorkflowDelete);
-        let other = Some("member-a");
-        assert_eq!(
-            ownership_decision_for(
-                MembershipPolicy::Required,
-                Some(Role::Member),
-                Permission::WorkflowDelete,
-                other,
-                "member-b"
-            ),
-            GateDecision::Deny(denial)
-        );
-        assert_eq!(
-            ownership_decision_for(
-                MembershipPolicy::Logging,
-                Some(Role::Member),
-                Permission::WorkflowDelete,
-                other,
-                "member-b"
-            ),
-            GateDecision::ShadowDeny(denial)
-        );
-        assert_eq!(
-            ownership_decision_for(
-                MembershipPolicy::Disabled,
-                Some(Role::Member),
-                Permission::WorkflowDelete,
-                other,
-                "member-b"
-            ),
-            GateDecision::Pass
-        );
-    }
-
-    #[test]
-    fn ownership_decision_passes_silently_where_allowed_under_logging() {
-        // No shadow noise for: the actual owner, an Allow-bypassing Admin on someone else's
-        // resource, or a trusted role-less caller.
-        for (role, owner, caller) in [
-            (Some(Role::Member), Some("u1"), "u1"),
-            (Some(Role::Admin), Some("someone-else"), "me"),
-            (None, Some("someone-else"), "me"),
-        ] {
-            assert_eq!(
-                ownership_decision_for(
-                    MembershipPolicy::Logging,
-                    role,
-                    Permission::WorkflowDelete,
-                    owner,
-                    caller
-                ),
-                GateDecision::Pass,
-                "{role:?} owner={owner:?} caller={caller} must pass silently"
-            );
-        }
-    }
-
-    #[test]
-    fn ownership_logging_preview_matches_required_enforcement_for_every_cell() {
-        // Same property the route gate pins, one level down: Logging must preview exactly
-        // what Required will reject — for every Role × Permission across all three owner
-        // relations (caller owns it, someone else owns it, unowned/missing row).
-        for role in Role::ALL {
-            for permission in Permission::ALL {
-                for owner in [Some("caller"), Some("someone-else"), None] {
-                    let required = ownership_decision_for(
-                        MembershipPolicy::Required,
-                        Some(role),
-                        permission,
-                        owner,
-                        "caller",
-                    );
-                    let logging = ownership_decision_for(
-                        MembershipPolicy::Logging,
-                        Some(role),
-                        permission,
-                        owner,
-                        "caller",
-                    );
-                    match required {
-                        GateDecision::Deny(denial) => assert_eq!(
-                            logging,
-                            GateDecision::ShadowDeny(denial),
-                            "({role:?}, {permission}, owner={owner:?}) denied under Required \
-                             must shadow-deny under Logging"
-                        ),
-                        GateDecision::Pass => assert_eq!(
-                            logging,
-                            GateDecision::Pass,
-                            "({role:?}, {permission}, owner={owner:?}) allowed under Required \
-                             must pass silently under Logging"
-                        ),
-                        GateDecision::ShadowDeny(_) => {
-                            unreachable!("Required never shadow-denies")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // ── require_ownership: shadow-denial log emission ────────────────────────
 
     #[test]
-    fn require_ownership_shadow_logs_denial_with_enforced_false_under_logging() {
+    fn require_ownership_logs_its_denial() {
         let (capture, _guard) = capture_logs();
         let result = require_ownership(
-            MembershipPolicy::Logging,
-            "tenant",
-            Some(Role::Member),
-            Permission::WorkflowDelete,
-            Some("member-a"),
-            "member-b",
-        );
-        // The check passes — shadow mode never blocks…
-        assert!(result.is_ok());
-        // …but the would-be denial is visible, flagged as not enforced.
-        let logs = capture.contents();
-        assert!(
-            logs.contains("ownership check denied"),
-            "missing shadow denial line: {logs}"
-        );
-        assert!(
-            logs.contains("enforced=false"),
-            "shadow denial must carry enforced=false: {logs}"
-        );
-        assert!(
-            logs.contains("workflow:delete"),
-            "shadow denial must name the permission: {logs}"
-        );
-    }
-
-    #[test]
-    fn require_ownership_logs_denial_with_enforced_true_under_required() {
-        let (capture, _guard) = capture_logs();
-        let result = require_ownership(
-            MembershipPolicy::Required,
             "tenant",
             Some(Role::Member),
             Permission::WorkflowDelete,
@@ -2257,29 +1770,6 @@ mod tests {
             logs.contains("ownership check denied"),
             "missing denial line: {logs}"
         );
-        assert!(
-            logs.contains("enforced=true"),
-            "enforced denial must carry enforced=true: {logs}"
-        );
-    }
-
-    #[test]
-    fn require_ownership_logs_nothing_for_the_owner_under_logging() {
-        // The owner acting on their own resource produces no shadow noise.
-        let (capture, _guard) = capture_logs();
-        let result = require_ownership(
-            MembershipPolicy::Logging,
-            "tenant",
-            Some(Role::Member),
-            Permission::WorkflowDelete,
-            Some("member-a"),
-            "member-a",
-        );
-        assert!(result.is_ok());
-        assert!(
-            !capture.contents().contains("ownership check denied"),
-            "owner's own action must not emit a denial line"
-        );
     }
 
     // ── coverage guard: the known mutating routes stay gated ─────────────────
@@ -2291,6 +1781,10 @@ mod tests {
     #[test]
     fn known_mutating_routes_are_all_gated() {
         let mutating: &[(Method, &str)] = &[
+            (Method::POST, "/api/runtime/people/invitations"),
+            (Method::DELETE, "/api/runtime/people/invitations/{id}"),
+            (Method::PATCH, "/api/runtime/people/{userId}"),
+            (Method::DELETE, "/api/runtime/people/{userId}"),
             (Method::POST, "/api/runtime/workflows/create"),
             (Method::POST, "/api/runtime/workflows/{id}/update"),
             (
@@ -2300,6 +1794,7 @@ mod tests {
             (Method::POST, "/api/runtime/workflows/{id}/delete"),
             (Method::POST, "/api/runtime/workflows/{id}/unpublish-agent"),
             (Method::PUT, "/api/runtime/workflows/{id}/move"),
+            (Method::PATCH, "/api/runtime/workflows/{id}/placement"),
             (Method::PUT, "/api/runtime/workflows/folders/rename"),
             (Method::POST, "/api/runtime/workflows/{id}/execute"),
             (Method::POST, "/api/runtime/workflows/{id}/clone"),
@@ -2316,6 +1811,7 @@ mod tests {
             (Method::PUT, "/api/runtime/triggers/{id}"),
             (Method::DELETE, "/api/runtime/triggers/{id}"),
             (Method::POST, "/api/runtime/triggers/{id}/sample"),
+            (Method::POST, "/api/runtime/triggers/{id}/address"),
             (Method::POST, "/api/runtime/triggers/{id}/workflow"),
             (Method::POST, "/api/runtime/object-model/schemas"),
             (Method::DELETE, "/api/runtime/object-model/schemas/{id}"),

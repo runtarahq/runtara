@@ -69,10 +69,10 @@ fn pending_input(request: runtara_core::persistence::inputs::InputRequest) -> Pe
             .map(str::to_owned),
         message: metadata
             .get("message")
-            .or_else(|| metadata.get("step_name"))
             .and_then(Value::as_str)
-            .unwrap_or("External input requested")
-            .into(),
+            .map(str::to_owned)
+            .or_else(|| runtara_core::persistence::inputs::action_title(metadata))
+            .unwrap_or_else(|| "External input requested".to_owned()),
         response_schema: request.spec.response_schema,
         ai_agent_step_id: metadata
             .get("ai_agent_step_id")

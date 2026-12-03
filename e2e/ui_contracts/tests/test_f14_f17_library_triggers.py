@@ -1067,7 +1067,7 @@ def test_f16_t1_02_summary_filters_and_sorting(ctx: TestContext) -> None:
     id="F16-T1-03",
     tier=1,
     feature="F16",
-    description="WorkflowSummary.status precedence (No steps yet, Running, Waiting on a person, Failing) & flag=attention",
+    description="WorkflowSummary.status precedence (No steps yet, Healthy, Waiting on a person, Failing) & flag=attention",
 )
 def test_f16_t1_03_status_precedence_and_attention_flag(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
@@ -1077,7 +1077,7 @@ def test_f16_t1_03_status_precedence_and_attention_flag(ctx: TestContext) -> Non
     wf_empty = create_workflow(ctx, ctx.client, name=f"{prefix}-empty", space_id=setup.primary_space_id)
     wf_empty_id = str(wf_empty["id"])
 
-    # 2. Running (compiled Finish executed to completion)
+    # 2. Healthy (compiled Finish executed to completion)
     wf_ok_id, _, _, _ = create_compile_execute_workflow(
         ctx,
         ctx.client,
@@ -1115,7 +1115,7 @@ def test_f16_t1_03_status_precedence_and_attention_flag(ctx: TestContext) -> Non
     by_id = {w["id"]: w for w in all_page["content"]}
 
     assert by_id[wf_empty_id]["status"] == {"tone": "muted", "text": "No steps yet"}
-    assert by_id[wf_ok_id]["status"] == {"tone": "ok", "text": "Running"}
+    assert by_id[wf_ok_id]["status"] == {"tone": "ok", "text": "Healthy"}
     assert by_id[wf_wait_id]["status"] == {"tone": "waiting", "text": "Waiting on a person"}
     assert by_id[wf_wait_id]["needsAttention"] is True
     assert by_id[wf_fail_id]["status"] == {"tone": "failed", "text": "Failing"}
@@ -1332,7 +1332,7 @@ def test_f16_t2_04_status_recovery_failing_to_running(ctx: TestContext) -> None:
     poll_instance_status(ctx.client, run2, "completed")
 
     ov_ok = ctx.client.get(ctx.client.runtime_path(f"/workflows/{wf_id}/overview")).assert_envelope_ok(200)
-    assert ov_ok["workflow"]["status"] == {"tone": "ok", "text": "Running"}
+    assert ov_ok["workflow"]["status"] == {"tone": "ok", "text": "Healthy"}
     assert ov_ok["workflow"]["needsAttention"] is False
 
 

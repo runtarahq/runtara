@@ -144,6 +144,16 @@ async fn caller_of(
     callers: &dyn Callers,
     headers: &mut HeaderMap,
 ) -> Result<Option<AuthContext>, Response> {
+    Ok(presented_caller(callers, headers)
+        .await?
+        .map(|(caller, _)| caller))
+}
+
+/// The caller of a call, verified, with what they presented.
+async fn presented_caller(
+    callers: &dyn Callers,
+    headers: &mut HeaderMap,
+) -> Result<Option<(AuthContext, Presented)>, Response> {
     let Some(value) = headers.remove(wire::PRESENTED) else {
         return Ok(None);
     };
@@ -152,7 +162,8 @@ async fn caller_of(
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok())
         .ok_or_else(|| StatusCode::BAD_REQUEST.into_response())?;
-    callers.verify(&presented).await.map(Some)
+    let caller = callers.verify(&presented).await?;
+    Ok(Some((caller, presented)))
 }
 
 fn refused(status: StatusCode, code: &str, message: &str) -> Response {
@@ -184,14 +195,23 @@ async fn answer(engine: Arc<dyn Engine>, callers: Arc<dyn Callers>, request: Req
         if request.method() != Method::POST {
             return StatusCode::METHOD_NOT_ALLOWED.into_response();
         }
-        let caller = match caller_of(callers.as_ref(), request.headers_mut()).await {
-            Ok(caller) => caller,
-            Err(response) => return response,
-        };
+        let (caller, presented) =
+            match presented_caller(callers.as_ref(), request.headers_mut()).await {
+                Ok(Some((caller, presented))) => (Some(caller), Some(presented)),
+                Ok(None) => (None, None),
+                Err(response) => return response,
+            };
         let Ok(body) = axum::body::to_bytes(request.into_body(), OPERATION_LIMIT).await else {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         };
-        return match wire::answer(engine.as_ref(), name, &body, caller.as_ref(), peer).await {
+        // What the caller presented stays with the call while it is answered, as it does in
+        // the API's process: an operation may ask the caller's identity provider about them.
+        let answering = wire::answer(engine.as_ref(), name, &body, caller.as_ref(), peer);
+        let answered = match presented {
+            Some(presented) => crate::auth::presented::presenting(presented, answering).await,
+            None => answering.await,
+        };
+        return match answered {
             None => StatusCode::NOT_FOUND.into_response(),
             Some(Err(wire::Refused::Unreadable(reason))) => {
                 (StatusCode::BAD_REQUEST, reason).into_response()

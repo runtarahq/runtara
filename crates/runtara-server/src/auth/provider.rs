@@ -154,15 +154,6 @@ impl AuthProviders {
         let issuer = std::env::var("OAUTH2_ISSUER").expect("OAUTH2_ISSUER must be set");
         let api_audience = std::env::var("OAUTH2_AUDIENCE").ok();
         let mcp_audience = std::env::var("OAUTH2_MCP_AUDIENCE").ok();
-        // Off during rollout before the Auth0 Action emits `jti`; flipped on once every
-        // token carries it. See docs/security/user-management-contracts.md.
-        let require_jti = std::env::var("RUNTARA_AUTH_REQUIRE_JTI")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
-        // A token need not name its tenant only where membership authorizes every
-        // request: without it, a token from this issuer would reach any served tenant.
-        let require_org_id = crate::auth::MembershipPolicy::from_env(AuthProviderKind::Oidc, true)
-            != crate::auth::MembershipPolicy::Required;
         // Opt-in strict MCP audience enforcement (SYN-523). Default OFF so existing
         // deployments keep today's lax behavior: audience validation is simply skipped
         // when OAUTH2_MCP_AUDIENCE is unset. When the flag is set, an unset audience is
@@ -199,11 +190,9 @@ impl AuthProviders {
                 jwks_uri: jwks_uri.clone(),
                 issuer: issuer.clone(),
                 audience: api_audience,
-                require_jti,
                 // The API path never requires `aud` to be present; SYN-522 strict mode
                 // is MCP-only. Keep this byte-identical to pre-SYN-522 behavior.
                 require_audience_present: false,
-                require_org_id,
             },
             jwks_cache.clone(),
             tenant_id.clone(),
@@ -214,12 +203,10 @@ impl AuthProviders {
                 jwks_uri,
                 issuer,
                 audience: mcp_audience,
-                require_jti,
                 // Strict MCP posture (SYN-522): when RUNTARA_MCP_REQUIRE_AUDIENCE is on
                 // (which already forced OAUTH2_MCP_AUDIENCE to be Some above), reject a
                 // token that omits `aud`. Default off keeps today's lax pass-through.
                 require_audience_present: require_mcp_audience,
-                require_org_id,
             },
             jwks_cache.clone(),
             tenant_id,

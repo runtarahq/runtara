@@ -53,11 +53,6 @@ path = "tests/outbox_claim_scope.rs"
 required-features = ["db-integration-tests", "valkey-integration-tests"]
 
 [[test]]
-name = "control_events_revocation"
-path = "tests/control_events_revocation.rs"
-required-features = ["db-integration-tests", "valkey-integration-tests"]
-
-[[test]]
 name = "tenant_row_security"
 path = "tests/tenant_row_security.rs"
 required-features = ["db-integration-tests"]
@@ -75,6 +70,26 @@ required-features = ["db-integration-tests"]
 [[test]]
 name = "workflow_trigger_cleanup"
 path = "tests/workflow_trigger_cleanup.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "trigger_address"
+path = "tests/trigger_address.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "members"
+path = "tests/members.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "workflow_placement"
+path = "tests/workflow_placement.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
+name = "api_keys"
+path = "tests/api_keys.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
@@ -110,16 +125,6 @@ required-features = ["db-integration-tests"]
 name = "control_service"
 path = "tests/control_service.rs"
 required-features = ["db-integration-tests"]
-
-[[test]]
-name = "control_component"
-path = "tests/control_component.rs"
-required-features = ["db-integration-tests", "component-integration-tests"]
-
-[[test]]
-name = "wait_for_instances"
-path = "tests/wait_for_instances.rs"
-required-features = ["db-integration-tests", "component-integration-tests"]
 
 [[test]]
 name = "current_version_rule"
@@ -206,10 +211,10 @@ runtara-database-contract = { path = "../runtara-database-contract" }
 runtara-agent-trusted = { path = "../runtara-agent-trusted" }
 # Runtara crates
 runtara-workflows = { path = "../runtara-workflows" }
-# Reference-path tokenizer, so the MCP debugging tools read paths exactly as
-# the workflow runtime resolves them.
-runtara-workflow-stdlib = { path = "../runtara-workflow-stdlib", default-features = false }
 runtara-dsl = { path = "../runtara-dsl", features = ["utoipa"] }
+# The Runtara Lisp language, whose tree the compiler takes.
+runtara-lisp = { workspace = true }
+runtara-lisp-analysis = { workspace = true }
 runtara-agents = { path = "../runtara-agents" }
 runtara-core = { path = "../runtara-core" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
@@ -303,6 +308,8 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 hex = "0.4"
 rand = "0.8"
+# Invitation email over any SMTP relay (RUNTARA_SMTP_URL).
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "hostname", "pool", "tokio1-rustls-tls"] }
 # Unified diffs of workflow sources (MIT/Apache-2.0).
 similar = "2"
 url = "2"

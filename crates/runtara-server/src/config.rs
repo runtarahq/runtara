@@ -52,11 +52,6 @@ pub struct Config {
     /// The most database pools one tenant's connections may hold open at once
     /// (`OBJECT_MODEL_TENANT_POOL_MAX`).
     pub object_model_tenant_pool_max: usize,
-    /// Whether the contract version 1 `member:{uid}` record still answers for
-    /// the primary tenant (`RUNTARA_AUTH_LEGACY_MEMBER_KEYS`, default true).
-    /// A Valkey shared by several processes must turn it off: that record
-    /// names no tenant, so it would answer for every process's primary.
-    pub legacy_member_keys: bool,
     /// Whether this process shares its Valkey with other tenants' processes,
     /// each confined by Valkey access rules to its own tenants' keys
     /// (`RUNTARA_VALKEY_TENANT_SCOPED`, default false). It then keeps every
@@ -198,7 +193,6 @@ impl Config {
         };
         let object_model_tenant_pool_max: usize =
             parse_usize_or("OBJECT_MODEL_TENANT_POOL_MAX", 16)?;
-        let legacy_member_keys = parse_bool_or("RUNTARA_AUTH_LEGACY_MEMBER_KEYS", true)?;
         let valkey_tenant_scoped = parse_bool_or("RUNTARA_VALKEY_TENANT_SCOPED", false)?;
         let oauth_tenantless_callback = parse_bool_or("RUNTARA_OAUTH_TENANTLESS_CALLBACK", true)?;
         let oauth_browser_binding = parse_bool_or("RUNTARA_OAUTH_BROWSER_BINDING", true)?;
@@ -351,7 +345,6 @@ impl Config {
             max_retry_delay_ms,
             database_connection_guard,
             object_model_tenant_pool_max,
-            legacy_member_keys,
             valkey_tenant_scoped,
             oauth_tenantless_callback,
             oauth_browser_binding,
@@ -654,15 +647,16 @@ pub fn get() -> &'static Config {
     CONFIG.get().expect("Config must be initialized before use")
 }
 
-/// New compilation always uses standard component composition.
-/// The tag is the one this process's compiles get: in its runner's stdlib
-/// mode, so an artifact built in another mode reads as stale and rebuilds.
+/// The tag this process's compiles get: an image made under another reads as
+/// stale and rebuilds.
 pub fn workflow_lowering_tag() -> String {
-    lowering_tag(crate::compile_executor::workflow_stdlib())
+    runtara_workflows::direct_lowering_tag()
 }
 
-fn lowering_tag(stdlib: runtara_workflows::direct_wasm::DirectStdlibMode) -> String {
-    stdlib.scope(runtara_workflows::direct_lowering_tag)
+/// The ids a dry run's effects are keyed by: the step ids the Runtara Lisp
+/// compiler gives a workflow's steps (`docs/lisp-module.md`).
+pub fn dry_run_step_naming() -> runtara_dsl::lisp_steps::flow_projection::StepNaming {
+    runtara_dsl::lisp_steps::flow_projection::StepNaming::Module
 }
 
 /// Initialize the global configuration for a unit test, if nothing has yet.
@@ -819,12 +813,6 @@ pub fn max_retry_delay_ms() -> u64 {
 /// metadata addresses.
 pub fn database_connection_guard() -> bool {
     get().database_connection_guard
-}
-
-/// Whether the version 1 `member:{uid}` record answers for the primary tenant.
-/// True before config is initialised (unit tests).
-pub fn legacy_member_keys() -> bool {
-    try_get().is_none_or(|config| config.legacy_member_keys && !config.valkey_tenant_scoped)
 }
 
 /// Whether every Valkey key this process uses stays under a served tenant
@@ -1068,22 +1056,6 @@ pub fn valkey_admission_enabled() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn production_lowering_identity_uses_standard_composition() {
-        let actual = workflow_lowering_tag();
-        assert_eq!(actual, runtara_workflows::direct_lowering_tag());
-        assert!(actual.contains("agent-composition=standard-v1"));
-    }
-
-    #[test]
-    fn the_lowering_tag_names_the_stdlib_mode_of_the_runner() {
-        use runtara_workflows::direct_wasm::DirectStdlibMode;
-        // An artifact built linked reads as stale to a server whose runner
-        // links no stdlib, and rebuilds.
-        assert!(lowering_tag(DirectStdlibMode::Fused).contains(",stdlib=fused,"));
-        assert!(lowering_tag(DirectStdlibMode::Linked).contains(",stdlib=linked,"));
-    }
 
     /// The admission ceiling exists to bound work the runner will execute, so
     /// it must stay anchored to the runner's own bound. These drifted apart

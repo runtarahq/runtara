@@ -1405,6 +1405,148 @@ impl WorkflowExecutor {
     }
 }
 
+impl WorkflowExecutor {
+    /// Compile a workflow the Runtara Lisp compiler made (a core module that
+    /// carries its description) for this machine.
+    pub fn prepare_lisp_module(
+        &self,
+        bytes: &[u8],
+    ) -> anyhow::Result<crate::lisp_module::PreparedLispModule> {
+        crate::lisp_module::LispModuleExecutor::new(Arc::clone(&self.engine)).prepare(bytes)
+    }
+
+    /// Run a workflow the Runtara Lisp compiler made, as a run of
+    /// `spec.runtime`: it is served the workflow API as that run, and its
+    /// agents are called by `agents`. A run without a runtime host cannot be
+    /// one: there would be nowhere to keep what it records.
+    pub async fn execute_lisp_module(
+        &self,
+        prepared: &crate::lisp_module::PreparedLispModule,
+        agents: Arc<dyn crate::lisp_effects::AgentCalls>,
+        spec: WorkflowRunSpec,
+        input: Vec<u8>,
+    ) -> InvokeRunResult {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let started = Instant::now();
+        let trapped = |reason: String| InvokeRunResult {
+            exit: InvokeExit::Trapped { reason },
+            memory_peak_bytes: 0,
+            duration: started.elapsed(),
+            instance_waits: Vec::new(),
+        };
+        let Some(runtime) = spec.runtime.clone() else {
+            return trapped("a compiled Lisp workflow needs a run to record into".into());
+        };
+        let binding =
+            runtime
+                .workflow_api_binding()
+                .unwrap_or_else(|| runtara_workflow_api::Binding {
+                    tenant_id: spec.trusted_tenant.clone().unwrap_or_default(),
+                    instance_id: spec.trusted_instance.clone().unwrap_or_default(),
+                    launch_id: format!(
+                        "local-module-{}-{}",
+                        std::process::id(),
+                        NEXT.fetch_add(1, Ordering::Relaxed)
+                    ),
+                    root_lease_epoch: 0,
+                });
+        let launches = Arc::clone(self.workflow_api());
+        let begun = match runtime.standalone_control() {
+            Some(control) => launches.begin_test(
+                binding.clone(),
+                input.clone(),
+                control,
+                Arc::downgrade(&runtime),
+            ),
+            None => {
+                use crate::trusted::TrustedLaunch;
+                let info = runtara_workflow_api::RunInfo {
+                    instance_id: binding.instance_id.clone(),
+                    tenant_id: binding.tenant_id.clone(),
+                    workflow_id: None,
+                    version: None,
+                    attempt: None,
+                    launch_kind: match runtime.trusted_launch() {
+                        TrustedLaunch::Start => "start",
+                        TrustedLaunch::Wake => "wake",
+                        TrustedLaunch::Resume => "resume",
+                    }
+                    .into(),
+                    debug: false,
+                    deadline_ms: None,
+                    api_version: runtara_workflow_api::api_version(),
+                    capability_id: None,
+                };
+                // The module has no alarm of its own and no trusted pins:
+                // its time limit is this call's.
+                let controls = crate::runtime_host::WorkflowApiControls {
+                    shorten_deadline: Arc::new(|_| {}),
+                    trusted_pins: Default::default(),
+                    cleanup_alarm: None,
+                    alarm_shortens_deadline: false,
+                };
+                launches.begin(
+                    binding.clone(),
+                    info,
+                    input.clone(),
+                    Arc::downgrade(&runtime),
+                    controls,
+                )
+            }
+        };
+        if let Err(error) = begun {
+            return trapped(format!("the run is not served the workflow API: {error}"));
+        }
+        let launch = ApiLaunch {
+            launches: Arc::clone(&launches),
+            launch_id: binding.launch_id.clone(),
+            standalone: false,
+        };
+        let host = Arc::new(crate::lisp_effects::RuntaraModuleHost::new(
+            crate::dispatcher::RunLaunch { launches, binding },
+            agents,
+            runtime.debug_mode_enabled().unwrap_or(false),
+        ));
+        let executor = crate::lisp_module::LispModuleExecutor::new(Arc::clone(&self.engine));
+        let run = executor.execute(
+            prepared,
+            crate::lisp_module::LispModuleRun {
+                host,
+                input,
+                timeout: spec.timeout,
+                memory_max_bytes: spec.limits.max_memory_bytes,
+            },
+        );
+        // The cancel flag is watched beside the run: a module that is
+        // waiting on a call is cancelled where it waits.
+        let cancelled = async {
+            match &spec.cancel {
+                Some(cancel) => {
+                    while !cancel.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let mut result = tokio::select! {
+            result = run => result,
+            () = cancelled => InvokeRunResult {
+                exit: InvokeExit::Cancelled,
+                memory_peak_bytes: 0,
+                duration: started.elapsed(),
+                instance_waits: Vec::new(),
+            },
+        };
+        if let Some(reason) = launch.fault() {
+            result.exit = InvokeExit::Trapped { reason };
+        }
+        drop(launch);
+        result.instance_waits = split_instance_waits(&mut result.exit);
+        result
+    }
+}
+
 /// Why a workflow run ended. Terminal output/error/suspension arrive in-band
 /// as the lifted return value — no out-of-band status read is needed.
 #[derive(Debug)]

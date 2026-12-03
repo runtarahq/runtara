@@ -1223,6 +1223,7 @@ impl ExecutionEngine {
         };
 
         event.run_label = run_label;
+        event.started_by_user = crate::engine::approvals::asker();
 
         // 7. Atomically reserve admission + record the source request + write
         // its relay outbox row. A Valkey outage now leaves a durable pending
@@ -1897,6 +1898,8 @@ impl ExecutionEngine {
                     &req.trigger_event,
                     req.parent_instance_id.as_deref(),
                 ));
+                instance.started_by_user =
+                    super::runtara_dto::started_by_user_from_trigger_event(&req.trigger_event);
             } else {
                 instance.started_by = Some("manual".to_string());
             }
@@ -1964,7 +1967,7 @@ impl ExecutionEngine {
                 let is_lisp = lisp
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .is_some_and(|s| runtara_dsl::lisp::parse_workflow(s).is_ok());
+                    .is_some_and(|s| runtara_dsl::lisp_steps::parse_workflow(s).is_ok());
                 let steps = crate::api::services::spaces::ordered_workflow_steps(
                     Some(&def),
                     lisp.as_deref(),
@@ -2148,6 +2151,28 @@ impl ExecutionEngine {
         Ok(all)
     }
 
+    /// The steps of the module `image_id` was compiled to, when the module
+    /// lowering compiled it (`api::services::lisp_module_steps`). `None` for
+    /// an image of the way in use, and for one that cannot be read.
+    async fn lisp_module_steps_of_image(
+        client: &RuntimeClient,
+        tenant_id: &str,
+        image_id: &str,
+    ) -> Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>> {
+        let image = client.get_image(image_id, tenant_id).await.ok()??;
+        crate::api::services::lisp_module_steps::steps_of_image(&image)
+    }
+
+    /// [`Self::lisp_module_steps_of_image`] for the image a run ran.
+    async fn lisp_module_steps_of_run(
+        client: &RuntimeClient,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>> {
+        let info = client.get_instance_info(instance_id).await.ok()?;
+        Self::lisp_module_steps_of_image(client, tenant_id, &info.image_id).await
+    }
+
     async fn resolve_failed_step_number(
         &self,
         client: &RuntimeClient,
@@ -2156,9 +2181,14 @@ impl ExecutionEngine {
         workflow_id: &str,
         version: i32,
     ) -> Option<i32> {
-        let ordered = self
-            .resolve_ordered_steps(tenant_id, workflow_id, version)
-            .await;
+        // A run compiled to a module names its steps as the module does.
+        let ordered = match Self::lisp_module_steps_of_run(client, tenant_id, instance_id).await {
+            Some(steps) => crate::api::services::lisp_module_steps::ordered_module_steps(&steps),
+            None => {
+                self.resolve_ordered_steps(tenant_id, workflow_id, version)
+                    .await
+            }
+        };
         if ordered.is_empty() {
             return None;
         }
@@ -2675,6 +2705,8 @@ impl ExecutionEngine {
         let order = match (filters.sort_by.as_str(), filters.sort_order.as_str()) {
             ("created_at", "ASC") => ListInstancesOrder::CreatedAtAsc,
             ("created_at", "DESC") => ListInstancesOrder::CreatedAtDesc,
+            ("started_at", "ASC") => ListInstancesOrder::StartedAtAsc,
+            ("started_at", "DESC") => ListInstancesOrder::StartedAtDesc,
             ("completed_at", "ASC") => ListInstancesOrder::FinishedAtAsc,
             ("completed_at", "DESC") => ListInstancesOrder::FinishedAtDesc,
             (_, "ASC") => ListInstancesOrder::FinishedAtAsc,
@@ -2955,15 +2987,15 @@ impl ExecutionEngine {
                     instance.decision_id = decisions.remove(&instance.id);
                 }
                 if instance.started_by.is_none() {
+                    let (started_by, user) = sources
+                        .remove(&instance.id)
+                        .unwrap_or_else(|| ("manual".to_string(), None));
                     instance.started_by = if instance.parent_instance_id.is_some() {
                         Some("child_run".to_string())
                     } else {
-                        Some(
-                            sources
-                                .remove(&instance.id)
-                                .unwrap_or_else(|| "manual".to_string()),
-                        )
+                        Some(started_by)
                     };
+                    instance.started_by_user = user;
                 }
                 if instance.status_text.is_none() {
                     let disp = super::runtara_dto::workflow_instance_display_status(instance);
@@ -3162,6 +3194,22 @@ impl ExecutionEngine {
             return Err(ExecutionError::NotFailed(info.status.as_str().to_string()));
         }
 
+        // What a retry clears is named by the keys the run recorded under. A
+        // run compiled to a module records under its plug's own, which its
+        // image names; one whose image does not is refused here, before
+        // anything of the run is changed. An image that cannot be read is
+        // refused too: its lowering is not known.
+        let image = client
+            .get_image(&info.image_id, tenant_id)
+            .await
+            .map_err(|e| {
+                ExecutionError::RuntimeError(format!(
+                    "Failed to read image '{}' of the run to retry: {e}",
+                    info.image_id
+                ))
+            })?;
+        let module = retried_module_of(image.as_ref())?;
+
         let (parsed_wf_id, parsed_ver) =
             workflow_info_from_image_name(&info.image_name).unwrap_or_else(|| (String::new(), 0));
         let workflow_id = if parsed_wf_id.is_empty() {
@@ -3171,9 +3219,17 @@ impl ExecutionEngine {
             parsed_wf_id
         };
 
-        let (graph_def, ordered_steps) = self
-            .resolve_definition_and_ordered_steps(tenant_id, &workflow_id, parsed_ver)
-            .await;
+        // A run compiled to a module names its steps as the module does.
+        let (graph_def, ordered_steps) = match &module {
+            Some(module) => (
+                None,
+                crate::api::services::lisp_module_steps::ordered_module_steps(&module.steps),
+            ),
+            None => {
+                self.resolve_definition_and_ordered_steps(tenant_id, &workflow_id, parsed_ver)
+                    .await
+            }
+        };
         let summaries = Self::list_all_step_summaries(client, instance_id)
             .await
             .unwrap_or_default();
@@ -3196,16 +3252,35 @@ impl ExecutionEngine {
             from_step,
         )?;
 
+        // For a run compiled to a module, what is run again is the outermost
+        // step around the one asked for and every step after it, and what is
+        // cleared is what its plug recorded of them.
+        let module_retry = match &module {
+            Some(module) => Some(module.retry(from_step, instance_id).ok_or_else(|| {
+                ExecutionError::InvalidStep(format!(
+                    "Step {from_step} does not exist in the workflow's module"
+                ))
+            })?),
+            None => None,
+        };
         let (target_steps, target_step_ids) = crate::api::services::spaces::reachable_retry_steps(
             graph_def.as_ref(),
             &ordered_steps,
-            from_step,
+            module_retry
+                .as_ref()
+                .map_or(from_step, |retry| retry.first_step),
         );
+        let record_targets = module_retry
+            .map(|retry| retry.record_targets)
+            .unwrap_or_default();
         let target_step_scopes = crate::api::services::spaces::retry_step_targets(&target_steps);
 
-        let needs_loop_events = target_steps
-            .iter()
-            .any(|s| s.step_type == "SetState" && !s.loop_path.is_empty());
+        // A module's state writes are found from the records cleared, by the
+        // store: none is named here.
+        let needs_loop_events = module.is_none()
+            && target_steps
+                .iter()
+                .any(|s| s.step_type == "SetState" && !s.loop_path.is_empty());
         let ancestry = if needs_loop_events && ancestry.is_none() {
             Some(Self::fetch_scope_ancestry(client, instance_id).await)
         } else {
@@ -3240,7 +3315,7 @@ impl ExecutionEngine {
         };
 
         let mut state_ops_set: HashSet<String> = HashSet::new();
-        for s in &target_steps {
+        for s in target_steps.iter().filter(|_| module.is_none()) {
             if s.step_type == "SetState" {
                 if s.loop_path.is_empty() {
                     for op in crate::api::services::spaces::set_state_operation_ids(
@@ -3304,6 +3379,7 @@ impl ExecutionEngine {
                 target_step_ids,
                 target_step_scopes,
                 state_operation_ids,
+                record_targets,
             })
             .await
             .map_err(|e| ExecutionError::DatabaseError(format!("Failed to retry instance: {e}")))?
@@ -4097,6 +4173,29 @@ fn admission_outcome(result: &Result<EnqueuedExecution, ExecutionError>) -> &'st
     }
 }
 
+/// What the image of a run to retry keeps of its module: `None` for a run
+/// compiled the way in use, which is retried by the keys of that way. A run
+/// compiled to a module whose image does not record what a retry clears is
+/// refused (`lisp_module_steps::RETRY_REFUSED`).
+fn retried_module_of(
+    image: Option<&crate::runtime_types::ImageSummary>,
+) -> Result<Option<crate::api::services::lisp_module_steps::ModuleRecord>, ExecutionError> {
+    match image.and_then(crate::api::services::lisp_module_steps::record_of_image) {
+        Some(module) if module.sites.is_none() => Err(ExecutionError::InvalidStep(
+            crate::api::services::lisp_module_steps::RETRY_REFUSED.to_string(),
+        )),
+        module => Ok(module),
+    }
+}
+
+/// Whether a run of `image` can be retried from a step.
+#[cfg(test)]
+fn retry_is_possible_for(
+    image: Option<&crate::runtime_types::ImageSummary>,
+) -> Result<(), ExecutionError> {
+    retried_module_of(image).map(|_| ())
+}
+
 fn validate_retry_from_step(
     ordered_steps: &[crate::api::services::spaces::OrderedWorkflowStep],
     executed_step_numbers: &HashSet<i32>,
@@ -4839,6 +4938,125 @@ mod tests {
         ));
     }
 
+    /// A run compiled to a module reports its steps under the compiler's
+    /// ids and in the scope of each pass (`sc_<step>_<index>`): the failed
+    /// step is found over the module's steps, as it is over the mirror of
+    /// the way in use. The run is the one `runtara-workflows`' end-to-end
+    /// test of the component route makes.
+    #[test]
+    fn failed_step_of_a_run_compiled_to_a_module_is_found_among_the_module_s_steps() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, viewed_steps};
+        use crate::runtime_types::{StepStatus, StepSummary};
+
+        let ordered = ordered_module_steps(&viewed_steps());
+        let number = |id: &str| ordered.iter().find(|s| s.step_id == id).unwrap().number;
+        let now = chrono::Utc::now();
+        let summary = |id: &str, scope: Option<&str>, status: StepStatus| StepSummary {
+            step_id: id.to_string(),
+            step_name: None,
+            step_type: "Step".to_string(),
+            scope_id: scope.map(str::to_string),
+            parent_scope_id: None,
+            status,
+            started_at: now,
+            completed_at: Some(now),
+            duration_ms: Some(1),
+            inputs: None,
+            outputs: (status == StepStatus::Failed)
+                .then(|| json!({"_error": true, "error": {"code": "BOOM"}})),
+            error: None,
+            launched_at_ms: None,
+            settled_at_ms: None,
+        };
+        use StepStatus::{Completed, Failed};
+
+        // The last step failed, at the root.
+        let at_the_root = vec![
+            summary("Call:3", None, Completed),
+            summary("rows", None, Completed),
+            summary("Call:6", None, Completed),
+            summary("last", None, Failed),
+        ];
+        let (failed, executed) =
+            ExecutionEngine::failed_step_from_summaries(&ordered, &at_the_root);
+        assert_eq!(failed, Some(number("last")));
+        assert_eq!(
+            executed,
+            ["Call:3", "rows", "Call:6", "last"].map(number).into()
+        );
+        // A step failed in the second pass of the mapping form, in the first
+        // of its loop: the loop and the mapping form failed with it, and the
+        // failed step is the innermost.
+        let in_a_pass = vec![
+            summary("Call:2", None, Completed),
+            summary("rows", None, Failed),
+            summary("While:4", Some("sc_rows_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_1"), Completed),
+            summary("While:4", Some("sc_rows_1"), Failed),
+            summary("note", Some("sc_rows_1_While:4_0"), Failed),
+        ];
+        let (failed, executed) = ExecutionEngine::failed_step_from_summaries(&ordered, &in_a_pass);
+        assert_eq!(failed, Some(number("note")));
+        assert_eq!(
+            executed,
+            ["Call:2", "rows", "While:4", "note"].map(number).into()
+        );
+
+        // Under the ids of the way in use the same run names none of these.
+        let (failed, executed) = ExecutionEngine::failed_step_from_summaries(
+            &ordered,
+            &[
+                summary("log_3", None, Completed),
+                summary("journal_9", None, Failed),
+            ],
+        );
+        assert_eq!((failed, executed.len()), (None, 0));
+    }
+
+    /// A run compiled to a module whose image does not record what a retry
+    /// clears is not retried from a step: it is refused before anything of it
+    /// is changed, and says why. One whose image does is retried.
+    #[test]
+    fn a_retry_of_a_run_compiled_to_a_module_is_refused_and_says_why() {
+        use crate::api::services::lisp_module_steps::{IMAGE_RECORD, viewed_steps};
+        let image = |workflow: Value| crate::runtime_types::ImageSummary {
+            image_id: "image".into(),
+            tenant_id: "tenant".into(),
+            name: "workflow:1".into(),
+            description: None,
+            created_at: chrono::Utc::now(),
+            metadata: Some(json!({ "workflow": workflow })),
+        };
+        let the_way_in_use = |image: &dyn Fn(Value) -> crate::runtime_types::ImageSummary| {
+            image(json!({"loweringMode": "x,lisp-lowering=module-v1"}))
+        };
+        let compiled_to_a_module = image(json!({ IMAGE_RECORD: {"steps": viewed_steps()} }));
+        let refused = retry_is_possible_for(Some(&compiled_to_a_module)).unwrap_err();
+        assert_eq!(refused.http_status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(refused.code(), "invalid_step");
+        let said = refused.to_string();
+        assert!(said.contains("do not record what a retry"), "{said}");
+        assert!(said.contains("cannot be retried from a step"), "{said}");
+
+        // An image that records the module's effect sites says what a retry
+        // clears, and its run is retried by the module's steps.
+        let recorded = image(json!({ IMAGE_RECORD: {"steps": viewed_steps(), "sites": []} }));
+        let module = retried_module_of(Some(&recorded)).unwrap().unwrap();
+        assert_eq!(module.steps.len(), viewed_steps().len());
+        assert!(
+            retried_module_of(Some(&the_way_in_use(&image)))
+                .unwrap()
+                .is_none()
+        );
+
+        // An image of the way in use is retried as it was, whatever the
+        // switch says now, and so is a run whose image is gone.
+        let the_way_in_use = the_way_in_use(&image);
+        assert!(retry_is_possible_for(Some(&the_way_in_use)).is_ok());
+        assert!(retry_is_possible_for(None).is_ok());
+    }
+
     #[test]
     fn failed_step_from_summaries_resolves_lisp_split_and_while_scoped_child() {
         use crate::api::services::spaces::ordered_workflow_steps;
@@ -5051,56 +5269,9 @@ mod tests {
     }
 
     #[test]
-    fn failed_step_and_retry_align_with_compiled_manifests_across_seven_lisp_patterns() {
+    fn failed_step_and_retry_across_seven_lisp_patterns() {
         use crate::api::services::spaces::{ordered_workflow_steps, reachable_retry_steps};
         use crate::runtime_types::{StepStatus, StepSummary};
-
-        let compile_steps = |src: &str, id: &str| -> std::collections::HashSet<String> {
-            let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-                runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                    workflow_id: id.to_string(),
-                    version: 1,
-                    source_checksum: Some("test".to_string()),
-                    workflow: parsed,
-                    child_workflows: vec![],
-                    agent_id_map: std::collections::HashMap::new(),
-                    output_dir: tmp.path().to_path_buf(),
-                    track_events: true,
-                    agent_catalog: None,
-                    agent_slug: None,
-                },
-                runtara_workflows::direct_wasm::WorkflowRole::Root,
-                true,
-            )
-            .expect("compile");
-            let manifest: serde_json::Value = serde_json::from_str(
-                &std::fs::read_to_string(&compiled.manifest_path).expect("manifest"),
-            )
-            .expect("json");
-            let mut ids = std::collections::HashSet::new();
-            for s in manifest
-                .pointer("/graph/steps")
-                .and_then(|v| v.as_array())
-                .unwrap()
-            {
-                if let Some(id_str) = s.get("id").and_then(|v| v.as_str()) {
-                    ids.insert(id_str.to_string());
-                }
-                if let Some(sub) = s
-                    .pointer("/nestedGraphs/0/graph/steps")
-                    .and_then(|v| v.as_array())
-                {
-                    for ns in sub {
-                        if let Some(id_str) = ns.get("id").and_then(|v| v.as_str()) {
-                            ids.insert(id_str.to_string());
-                        }
-                    }
-                }
-            }
-            ids
-        };
 
         let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| StepSummary {
             step_id: step_id.to_string(),
@@ -5126,9 +5297,7 @@ mod tests {
   (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
       (wf/set-state {:x 1})))
 "#;
-        let m = compile_steps(do_if, "do_if");
         let ord = ordered_workflow_steps(None, Some(do_if));
-        assert!(m.contains("cond_2") && m.contains("log_3") && m.contains("set_state_5"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5148,9 +5317,7 @@ mod tests {
 (ns wf.tail-if-pure (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(tail_if_pure, "tail_if_pure");
         let ord = ordered_workflow_steps(None, Some(tail_if_pure));
-        assert!(m.contains("set_state_3"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5166,9 +5333,7 @@ mod tests {
 (ns wf.tail-if-both (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(tail_if_both, "tail_if_both");
         let ord = ordered_workflow_steps(None, Some(tail_if_both));
-        assert!(m.contains("set_state_4"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5187,9 +5352,7 @@ mod tests {
         (= (:x data) 2) (wf/log :info "2")
         :else (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(cond_multi, "cond_multi");
         let ord = ordered_workflow_steps(None, Some(cond_multi));
-        assert!(m.contains("cond_1") && m.contains("cond_4") && m.contains("set_state_7"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5210,9 +5373,7 @@ mod tests {
     "b" (wf/log :info "b")
     (wf/set-state {:branch "else"})))
 "#;
-        let m = compile_steps(case_multi, "case_multi");
         let ord = ordered_workflow_steps(None, Some(case_multi));
-        assert!(m.contains("cond_1") && m.contains("cond_4") && m.contains("set_state_7"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5228,11 +5389,9 @@ mod tests {
         let try_fail = r#"
 (ns wf.try-fail (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
+  (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
 "#;
-        let m = compile_steps(try_fail, "try_fail");
         let ord = ordered_workflow_steps(None, Some(try_fail));
-        assert!(m.contains("log_4") && m.contains("log_2"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5249,9 +5408,7 @@ mod tests {
 (defn run [data]
   ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
 "#;
-        let m = compile_steps(split_tail_if, "split_tail_if");
         let ord = ordered_workflow_steps(None, Some(split_tail_if));
-        assert!(m.contains("sp") && m.contains("cond_1") && m.contains("set_state_4"));
         let (f, ex) = ExecutionEngine::failed_step_from_summaries(
             &ord,
             &[
@@ -5274,7 +5431,7 @@ mod tests {
   (:require [runtara.core :as wf]))
 (defn run [data]
   (do
-    (wf/try
+    (try
       (fn [] (wf/log :info "try"))
       (fn [err] (wf/log :error "catch")))
     (wf/set-state {:after true})))

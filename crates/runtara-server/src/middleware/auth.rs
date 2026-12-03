@@ -9,10 +9,10 @@ use tracing::Instrument;
 
 use crate::api::handlers::api_keys::ApiKey;
 use crate::auth::presented::Presented;
-use crate::auth::{AuthContext, AuthMethod, AuthProviderKind, AuthState, MembershipPolicy};
+use crate::auth::{AuthContext, AuthMethod, AuthProviderKind, AuthState};
 use crate::authz::{ApiKeyScope, Role};
 use crate::tenant_quota;
-use crate::valkey::auth::{AuthzValkeyError, get_member_role, tenant_is_ready, token_is_revoked};
+use crate::valkey::auth::tenant_is_ready;
 
 /// Authentication middleware. Defers to the configured `AuthProvider` for everything
 /// except the in-process bypass and the RUNTARA-issued API-key fast path.
@@ -193,11 +193,15 @@ pub(crate) async fn verify(
         .await
         .map_err(|e| e.into_http_response())?;
 
-    if enforce_membership_here {
+    // A request that names its tenant is served only while that tenant is
+    // ready, a caller who is not a member yet (accepting an invitation)
+    // included: a tenant that is not served gains nobody.
+    if enforce_membership_here || presented.requested_tenant.is_some() {
         enforce_tenant_status(auth_state, &auth_context.org_id).await?;
-        // Resolve per-tenant membership + token revocation from Valkey,
-        // attaching the caller's role. Governed by `membership_policy`; fails
-        // the request closed under `Required`.
+    }
+    if enforce_membership_here {
+        // Attach the caller's role from the tenant's members. Fails the
+        // request closed.
         enforce_membership(auth_state, &mut auth_context).await?;
     }
     Ok(auth_context)
@@ -382,98 +386,63 @@ fn api_key_context(key: &ApiKey) -> AuthContext {
     ctx
 }
 
-/// Apply membership + revocation to an API-key request, attaching the inherited role.
+/// Attach an API key's role: its issuing user's current role in the key's
+/// tenant, so a key follows its owner when they are demoted or removed.
 ///
-/// Mirrors [`enforce_membership`] for JWTs but sources `jti`/`issuing_user_id` from the key
-/// row. Every key has an owner (`issuing_user_id` is NOT NULL), so the key always resolves a
-/// live role from the tenant Valkey — there is no owner-less bypass.
+/// Without an identity provider (`local`, `trust_proxy`) there are no members
+/// to inherit from: a key acts as the tenant operator, as its caller does.
 async fn enforce_api_key_membership(
     auth_state: &AuthState,
     api_key: &ApiKey,
     ctx: &mut AuthContext,
 ) -> Result<(), Response> {
-    // Self-hosted modes (`local` / `trust_proxy`) run without the control plane that
-    // writes the Valkey membership contract, so there is no `member:{sub}` entry to
-    // inherit a role from. Keys act as the tenant operator — mirroring the provider
-    // path for these modes — and the lookup is skipped regardless of the membership
-    // policy, so `required` stays safe to enable everywhere. DB-side validation
-    // (hash, expiry, `is_revoked`) has already run.
     if auth_state.provider.kind() != AuthProviderKind::Oidc {
         ctx.role = Some(Role::Owner);
         return Ok(());
     }
+    let membership = member_record(auth_state, ctx, &api_key.issuing_user_id).await?;
+    take_membership(ctx, membership);
+    Ok(())
+}
 
-    if auth_state.membership_policy == MembershipPolicy::Disabled {
-        return Ok(());
+/// The caller's role from their member record, and the name and email they
+/// accepted their invitation with: a token rarely carries those, and the record
+/// holds the ones the identity provider verified. What the record lacks, the
+/// token's claims still say.
+fn take_membership(ctx: &mut AuthContext, membership: crate::members::Membership) {
+    ctx.role = Some(membership.role);
+    if membership.name.is_some() {
+        ctx.name = membership.name;
     }
-
-    let started = std::time::Instant::now();
-    let outcome = resolve_api_key_membership(
-        auth_state,
-        api_key.jti.as_deref(),
-        &api_key.org_id,
-        &api_key.issuing_user_id,
-    )
-    .await;
-    record_lookup_duration(started, ctx.auth_method.as_str(), outcome.is_ok());
-    match outcome {
-        Ok(role) => {
-            ctx.role = role;
-            Ok(())
-        }
-        Err(denial) => {
-            let enforced = auth_state.membership_policy == MembershipPolicy::Required;
-            denial.log(ctx, enforced);
-            if enforced {
-                Err(denial.into_response())
-            } else {
-                Ok(())
-            }
-        }
+    if membership.email.is_some() {
+        ctx.email = membership.email;
     }
 }
 
-/// Record the Valkey membership-lookup latency. `ok` selects the `outcome` attribute
-/// so dashboards can split allow vs. deny latency. Centralized so both the JWT and API-key
-/// paths report identically.
-fn record_lookup_duration(started: std::time::Instant, auth_method: &'static str, ok: bool) {
-    let outcome = if ok { "allow" } else { "deny" };
+/// `user_id`'s member record in the caller's tenant, or the response refusing them.
+async fn member_record(
+    auth_state: &AuthState,
+    ctx: &AuthContext,
+    user_id: &str,
+) -> Result<crate::members::Membership, Response> {
+    let started = std::time::Instant::now();
+    let found = crate::members::member_of(&auth_state.pool, &ctx.org_id, user_id).await;
     crate::observability::record_membership_lookup(
         started.elapsed().as_secs_f64(),
-        auth_method,
-        outcome,
+        ctx.auth_method.as_str(),
+        if matches!(found, Ok(Some(_))) {
+            "allow"
+        } else {
+            "deny"
+        },
     );
-}
-
-/// Check the revocation denylist (when the key carries a `jti`) then read the issuing user's
-/// role. Unlike the JWT path, a missing `jti` is not itself a denial — legacy keys may lack
-/// one — but a present-and-revoked `jti` is.
-async fn resolve_api_key_membership(
-    auth_state: &AuthState,
-    jti: Option<&str>,
-    tenant: &str,
-    issuing_user_id: &str,
-) -> Result<Option<Role>, MembershipDenial> {
-    let Some(manager) = auth_state.valkey.as_ref() else {
-        return Err(MembershipDenial::ValkeyUnavailable(
-            "Valkey not configured".to_string(),
-        ));
+    let denial = match found {
+        Ok(Some(membership)) => return Ok(membership),
+        Ok(None) => MembershipDenial::NotAMember,
+        Err(error) => MembershipDenial::Unavailable(error.to_string()),
     };
-
-    if let Some(jti) = jti {
-        match token_is_revoked(manager, tenant, jti).await {
-            Ok(true) => return Err(MembershipDenial::TokenRevoked),
-            Ok(false) => {}
-            Err(e) => return Err(MembershipDenial::ValkeyUnavailable(e.to_string())),
-        }
-    }
-
-    match get_member_role(manager, tenant, issuing_user_id).await {
-        Ok(Some(role)) => Ok(Some(role)),
-        Ok(None) => Err(MembershipDenial::NotAMember),
-        Err(AuthzValkeyError::Parse(detail)) => Err(MembershipDenial::MalformedRecord(detail)),
-        Err(AuthzValkeyError::Redis(e)) => Err(MembershipDenial::ValkeyUnavailable(e.to_string())),
-    }
+    denial.log(ctx);
+    Err(denial.into_response())
 }
 
 fn unauthorized(message: &str) -> Response {
@@ -487,117 +456,64 @@ fn unauthorized(message: &str) -> Response {
         .into_response()
 }
 
-/// Why a membership/revocation check rejected (or would reject) a request. Maps to the
-/// failure-stance table in `docs/security/user-management-contracts.md` §7.
+/// Why a caller is not let into a tenant.
 #[derive(Debug)]
 enum MembershipDenial {
-    /// JWT carried no `sub` — there is no subject to look up.
+    /// The token names no subject: there is nobody to look up.
     MissingSubject,
-    /// JWT carried no `jti` — the token cannot be checked against the revocation denylist.
-    MissingJti,
-    /// `token:revoked:{jti}` is present.
-    TokenRevoked,
-    /// No `member:{sub}` entry — the user is not a member of this tenant.
+    /// The caller is not a member of the tenant, or no longer one.
     NotAMember,
-    /// `member:{sub}` existed but did not match the contract (bad JSON / unknown role).
-    MalformedRecord(String),
-    /// Valkey was unreachable or not configured — fail closed, loud alert.
-    ValkeyUnavailable(String),
+    /// The members could not be read: fail closed.
+    Unavailable(String),
 }
 
 impl MembershipDenial {
-    /// Stable error code surfaced to the client and logs.
     fn code(&self) -> &'static str {
         match self {
             MembershipDenial::MissingSubject => "MISSING_SUBJECT",
-            MembershipDenial::MissingJti => "MISSING_JTI",
-            MembershipDenial::TokenRevoked => "TOKEN_REVOKED",
             MembershipDenial::NotAMember => "NOT_A_MEMBER",
-            MembershipDenial::MalformedRecord(_) => "MALFORMED_MEMBER_RECORD",
-            MembershipDenial::ValkeyUnavailable(_) => "AUTH_MEMBERSHIP_UNAVAILABLE",
-        }
-    }
-
-    fn status(&self) -> StatusCode {
-        match self {
-            // Token-shape / revocation problems are a 401 (re-authenticate).
-            MembershipDenial::MissingSubject
-            | MembershipDenial::MissingJti
-            | MembershipDenial::TokenRevoked => StatusCode::UNAUTHORIZED,
-            // Authenticated but not authorized for this tenant.
-            MembershipDenial::NotAMember | MembershipDenial::MalformedRecord(_) => {
-                StatusCode::FORBIDDEN
-            }
-            // Infrastructure failure — distinct from bad credentials.
-            MembershipDenial::ValkeyUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-        }
-    }
-
-    fn message(&self) -> &'static str {
-        match self {
-            MembershipDenial::MissingSubject => "Token has no subject claim",
-            MembershipDenial::MissingJti => "Token has no jti claim",
-            MembershipDenial::TokenRevoked => "Token has been revoked",
-            MembershipDenial::NotAMember => "Not a member of this tenant",
-            MembershipDenial::MalformedRecord(_) => "Membership record is malformed",
-            MembershipDenial::ValkeyUnavailable(_) => "Membership store unavailable",
+            MembershipDenial::Unavailable(_) => "AUTH_MEMBERSHIP_UNAVAILABLE",
         }
     }
 
     fn into_response(self) -> Response {
-        let status = self.status();
-        let code = self.code();
-        let message = self.message();
-        (status, Json(json!({ "error": code, "message": message }))).into_response()
+        let (status, message) = match self {
+            MembershipDenial::MissingSubject => {
+                (StatusCode::UNAUTHORIZED, "Token has no subject claim")
+            }
+            MembershipDenial::NotAMember => (StatusCode::FORBIDDEN, "Not a member of this tenant"),
+            MembershipDenial::Unavailable(_) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Membership store unavailable",
+            ),
+        };
+        (
+            status,
+            Json(json!({ "error": self.code(), "message": message })),
+        )
+            .into_response()
     }
 
-    /// Emit a structured log and bump the denial metric. Valkey-unavailability is a loud
-    /// `error!` (operator alert); the rest are `warn!`. `enforced` distinguishes a real block
-    /// from a `Logging`-mode shadow.
-    ///
-    /// Every line carries the full identity set — `tenant_id`,
-    /// `user_id`, `auth_method`, `role`, `jti`, denial `code` — so denial logs are
-    /// self-contained rather than relying on parent-span field flattening (this runs before
-    /// [`auth_span`] wraps the request).
-    fn log(&self, ctx: &AuthContext, enforced: bool) {
+    fn log(&self, ctx: &AuthContext) {
         let auth_method = ctx.auth_method.as_str();
-        let role = ctx.role.map(|r| r.as_str());
-        let jti = ctx.jti.as_deref();
         match self {
-            MembershipDenial::ValkeyUnavailable(detail) => tracing::error!(
+            MembershipDenial::Unavailable(detail) => tracing::error!(
                 tenant_id = %ctx.org_id,
                 user_id = %ctx.user_id,
                 auth_method,
-                role,
-                jti,
                 code = self.code(),
                 detail = %detail,
-                enforced,
-                "membership lookup failed: Valkey unavailable"
-            ),
-            MembershipDenial::MalformedRecord(detail) => tracing::warn!(
-                tenant_id = %ctx.org_id,
-                user_id = %ctx.user_id,
-                auth_method,
-                role,
-                jti,
-                code = self.code(),
-                detail = %detail,
-                enforced,
-                "membership check denied"
+                "membership lookup failed"
             ),
             _ => tracing::warn!(
                 tenant_id = %ctx.org_id,
                 user_id = %ctx.user_id,
                 auth_method,
-                role,
-                jti,
                 code = self.code(),
-                enforced,
                 "membership check denied"
             ),
         }
-        crate::observability::record_membership_denial(self.code(), auth_method, enforced);
+        crate::observability::record_membership_denial(self.code(), auth_method, true);
     }
 }
 
@@ -639,85 +555,31 @@ async fn enforce_tenant_status(auth_state: &AuthState, tenant: &str) -> Result<(
     }
 }
 
-/// Apply the per-tenant membership/revocation policy to a freshly authenticated request.
-///
-/// - `Disabled`: no Valkey lookup; role stays unset.
-/// - non-JWT auth (local / trust_proxy / api-key): skipped here. API-key role inheritance is
-///   handled separately in [`enforce_api_key_membership`].
-/// - `Required`: any failure rejects the request closed.
-/// - `Logging`: failures are logged (what `Required` *would* do) but never block; a
-///   successfully resolved role is still attached.
+/// Attach the caller's role in their tenant. A caller signed in through the
+/// identity provider must be a member; the other modes set the role
+/// themselves.
 async fn enforce_membership(auth_state: &AuthState, ctx: &mut AuthContext) -> Result<(), Response> {
-    if auth_state.membership_policy == MembershipPolicy::Disabled {
-        return Ok(());
-    }
     if ctx.auth_method != AuthMethod::Jwt {
         return Ok(());
     }
-
-    let started = std::time::Instant::now();
-    let outcome = resolve_membership(auth_state, ctx).await;
-    record_lookup_duration(started, ctx.auth_method.as_str(), outcome.is_ok());
-    match outcome {
-        Ok(role) => {
-            ctx.role = role;
-            Ok(())
-        }
-        Err(denial) => {
-            let enforced = auth_state.membership_policy == MembershipPolicy::Required;
-            denial.log(ctx, enforced);
-            if enforced {
-                Err(denial.into_response())
-            } else {
-                Ok(())
-            }
-        }
-    }
-}
-
-/// Run the contract sequence: validate token shape, check the revocation denylist, then read
-/// the membership role. Token-shape checks come first so a misconfigured Valkey doesn't mask
-/// a plainly invalid token.
-async fn resolve_membership(
-    auth_state: &AuthState,
-    ctx: &AuthContext,
-) -> Result<Option<Role>, MembershipDenial> {
     if ctx.user_id.is_empty() {
-        return Err(MembershipDenial::MissingSubject);
+        let denial = MembershipDenial::MissingSubject;
+        denial.log(ctx);
+        return Err(denial.into_response());
     }
-    let Some(jti) = ctx.jti.as_deref() else {
-        return Err(MembershipDenial::MissingJti);
-    };
-    let Some(manager) = auth_state.valkey.as_ref() else {
-        return Err(MembershipDenial::ValkeyUnavailable(
-            "Valkey not configured".to_string(),
-        ));
-    };
-
-    match token_is_revoked(manager, &ctx.org_id, jti).await {
-        Ok(true) => return Err(MembershipDenial::TokenRevoked),
-        Ok(false) => {}
-        Err(e) => return Err(MembershipDenial::ValkeyUnavailable(e.to_string())),
-    }
-
-    match get_member_role(manager, &ctx.org_id, &ctx.user_id).await {
-        Ok(Some(role)) => Ok(Some(role)),
-        Ok(None) => Err(MembershipDenial::NotAMember),
-        Err(AuthzValkeyError::Parse(detail)) => Err(MembershipDenial::MalformedRecord(detail)),
-        Err(AuthzValkeyError::Redis(e)) => Err(MembershipDenial::ValkeyUnavailable(e.to_string())),
-    }
+    let user_id = ctx.user_id.clone();
+    let membership = member_record(auth_state, ctx, &user_id).await?;
+    take_membership(ctx, membership);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    #[cfg(feature = "valkey-integration-tests")]
-    use redis::AsyncCommands;
-
     use super::*;
     use crate::auth::providers::LocalProvider;
-    use crate::auth::{AuthError, AuthProvider, MembershipPolicy};
+    use crate::auth::{AuthError, AuthProvider};
 
     /// An `AuthProviderKind::Oidc` stub: membership enforcement keys the self-hosted
     /// bypass off the provider kind, so tests exercising the Valkey contract need an
@@ -741,23 +603,22 @@ mod tests {
 
     fn state_with_provider(
         provider: Arc<dyn AuthProvider>,
-        policy: MembershipPolicy,
         valkey: Option<redis::aio::ConnectionManager>,
     ) -> AuthState {
         let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/runtara_test_unused")
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect_lazy("postgres://127.0.0.1:1/runtara_test_unused")
             .expect("lazy pool never connects in these tests");
         AuthState {
             door: crate::auth::presented::Door::Api,
             provider,
             pool,
             valkey,
-            membership_policy: policy,
         }
     }
 
-    fn state(policy: MembershipPolicy, valkey: Option<redis::aio::ConnectionManager>) -> AuthState {
-        state_with_provider(Arc::new(OidcKindStub), policy, valkey)
+    fn state(valkey: Option<redis::aio::ConnectionManager>) -> AuthState {
+        state_with_provider(Arc::new(OidcKindStub), valkey)
     }
 
     fn jwt_ctx(user_id: &str, jti: Option<&str>) -> AuthContext {
@@ -800,91 +661,73 @@ mod tests {
                 "MISSING_SUBJECT",
             ),
             (
-                MembershipDenial::MissingJti,
-                StatusCode::UNAUTHORIZED,
-                "MISSING_JTI",
-            ),
-            (
-                MembershipDenial::TokenRevoked,
-                StatusCode::UNAUTHORIZED,
-                "TOKEN_REVOKED",
-            ),
-            (
                 MembershipDenial::NotAMember,
                 StatusCode::FORBIDDEN,
                 "NOT_A_MEMBER",
             ),
             (
-                MembershipDenial::MalformedRecord("x".into()),
-                StatusCode::FORBIDDEN,
-                "MALFORMED_MEMBER_RECORD",
-            ),
-            (
-                MembershipDenial::ValkeyUnavailable("x".into()),
+                MembershipDenial::Unavailable("x".into()),
                 StatusCode::SERVICE_UNAVAILABLE,
                 "AUTH_MEMBERSHIP_UNAVAILABLE",
             ),
         ];
         for (denial, status, code) in cases {
-            assert_eq!(denial.status(), *status, "status for {code}");
             assert_eq!(denial.code(), *code);
+            let denial = match denial {
+                MembershipDenial::MissingSubject => MembershipDenial::MissingSubject,
+                MembershipDenial::NotAMember => MembershipDenial::NotAMember,
+                MembershipDenial::Unavailable(d) => MembershipDenial::Unavailable(d.clone()),
+            };
+            assert_eq!(
+                denial.into_response().status(),
+                *status,
+                "status for {code}"
+            );
         }
-    }
-
-    #[tokio::test]
-    async fn disabled_policy_skips_lookup() {
-        let mut ctx = jwt_ctx("auth0|u", None);
-        let st = state(MembershipPolicy::Disabled, None);
-        assert!(enforce_membership(&st, &mut ctx).await.is_ok());
-        assert_eq!(ctx.role, None);
     }
 
     #[tokio::test]
     async fn non_jwt_requests_are_skipped() {
         let mut ctx = AuthContext::new("org".into(), "local".into(), AuthMethod::Unauthenticated);
-        let st = state(MembershipPolicy::Required, None);
+        let st = state(None);
         assert!(enforce_membership(&st, &mut ctx).await.is_ok());
     }
 
     #[tokio::test]
-    async fn logging_policy_never_blocks() {
-        // Valkey is None -> would be ValkeyUnavailable under Required, but Logging allows it.
-        let mut ctx = jwt_ctx("auth0|u", Some("jti-1"));
-        let st = state(MembershipPolicy::Logging, None);
-        assert!(enforce_membership(&st, &mut ctx).await.is_ok());
-        assert_eq!(ctx.role, None);
-    }
-
-    #[tokio::test]
-    async fn required_without_valkey_fails_closed_503() {
-        let mut ctx = jwt_ctx("auth0|u", Some("jti-1"));
-        let st = state(MembershipPolicy::Required, None);
+    async fn a_member_store_that_cannot_be_read_fails_closed_503() {
+        let mut ctx = jwt_ctx("auth0|u", None);
+        let st = state(None);
         let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
-    async fn required_missing_jti_is_401() {
-        let mut ctx = jwt_ctx("auth0|u", None);
-        let st = state(MembershipPolicy::Required, None);
+    async fn a_token_without_a_subject_is_401() {
+        let mut ctx = jwt_ctx("", None);
+        let st = state(None);
         let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
-    // --- API-key enforcement (no I/O) ---
-
-    #[tokio::test]
-    async fn api_key_disabled_policy_skips() {
-        let key = api_key_row("auth0|u", Some("jti-1"));
-        let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Disabled, None);
-        assert!(
-            enforce_api_key_membership(&st, &key, &mut ctx)
-                .await
-                .is_ok()
+    #[test]
+    fn the_member_record_names_the_caller_where_it_can() {
+        let mut ctx = jwt_ctx("mock|25292b", None);
+        ctx.email = Some("token@acme.test".into());
+        take_membership(
+            &mut ctx,
+            crate::members::Membership {
+                role: Role::Viewer,
+                email: None,
+                name: Some("Lena Fischer".into()),
+            },
         );
-        assert_eq!(ctx.role, None);
+        assert_eq!(ctx.role, Some(Role::Viewer));
+        assert_eq!(ctx.name.as_deref(), Some("Lena Fischer"));
+        // What the record lacks, the token still says.
+        assert_eq!(ctx.email.as_deref(), Some("token@acme.test"));
     }
+
+    // --- API-key enforcement (no I/O) ---
 
     #[tokio::test]
     async fn api_key_context_inherits_issuing_user() {
@@ -921,7 +764,7 @@ mod tests {
         let key = api_key_row_scoped("operator", Some("read_only"));
         let mut ctx = api_key_context(&key);
         let local = Arc::new(LocalProvider::new("tenant".to_string())) as Arc<dyn AuthProvider>;
-        let st = state_with_provider(local, MembershipPolicy::Required, None);
+        let st = state_with_provider(local, None);
         enforce_api_key_membership(&st, &key, &mut ctx)
             .await
             .expect("self-hosted keys authenticate");
@@ -930,22 +773,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_key_logging_never_blocks() {
+    async fn api_key_member_store_that_cannot_be_read_fails_closed_503() {
         let key = api_key_row("auth0|u", Some("jti-1"));
         let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Logging, None);
-        assert!(
-            enforce_api_key_membership(&st, &key, &mut ctx)
-                .await
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn api_key_required_without_valkey_fails_closed_503() {
-        let key = api_key_row("auth0|u", Some("jti-1"));
-        let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Required, None);
+        let st = state(None);
         let resp = enforce_api_key_membership(&st, &key, &mut ctx)
             .await
             .unwrap_err();
@@ -960,209 +791,12 @@ mod tests {
         let key = api_key_row("operator", Some("jti-1"));
         let mut ctx = api_key_context(&key);
         let local = Arc::new(LocalProvider::new("tenant".to_string())) as Arc<dyn AuthProvider>;
-        let st = state_with_provider(local, MembershipPolicy::Required, None);
+        let st = state_with_provider(local, None);
         assert!(
             enforce_api_key_membership(&st, &key, &mut ctx)
                 .await
                 .is_ok()
         );
         assert_eq!(ctx.role, Some(Role::Owner));
-    }
-
-    // --- Live Valkey round-trips (explicit, fail-closed feature) ---
-
-    #[cfg(feature = "valkey-integration-tests")]
-    macro_rules! manager_required {
-        () => {
-            match crate::valkey::ValkeyConfig::from_env() {
-                // Build a FRESH ConnectionManager bound to THIS test's runtime rather than the
-                // process-wide `get_or_create_manager` cache. That cache is a
-                // `OnceCell<ConnectionManager>`, and a `ConnectionManager`'s background driver
-                // lives on the tokio runtime that first created it. Every `#[tokio::test]` runs
-                // on its own throwaway runtime, so a manager cached by an earlier test is driven
-                // by a now-dropped runtime — later ops fail with "broken pipe" (the GET then maps
-                // to AUTH_MEMBERSHIP_UNAVAILABLE/503 instead of the expected status). A per-test
-                // manager is bound to the current runtime and behaves correctly.
-                Some(cfg) => {
-                    let client = crate::valkey::open_client(&cfg.connection_url())
-                        .expect("open valkey client");
-                    redis::aio::ConnectionManager::new(client)
-                        .await
-                        .expect("connect valkey")
-                }
-                None => panic!("valkey-integration-tests requires VALKEY_HOST"),
-            }
-        };
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    fn unique(prefix: &str) -> String {
-        format!("{}-{}", prefix, uuid::Uuid::new_v4())
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn required_attaches_role_for_member() {
-        let manager = manager_required!();
-        let uid = unique("auth0|member");
-        let mut conn = manager.clone();
-        let _: () = conn
-            .set(
-                format!("org:member:{uid}"),
-                r#"{"role":"admin","updated_at":"2026-05-28T12:00:00Z"}"#,
-            )
-            .await
-            .expect("seed member");
-
-        let mut ctx = jwt_ctx(&uid, Some(&unique("jti")));
-        let st = state(MembershipPolicy::Required, Some(manager));
-        assert!(enforce_membership(&st, &mut ctx).await.is_ok());
-        assert_eq!(ctx.role, Some(Role::Admin));
-
-        let _: () = conn
-            .del(format!("org:member:{uid}"))
-            .await
-            .expect("cleanup");
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn another_tenants_member_record_does_not_answer_403() {
-        let manager = manager_required!();
-        let uid = unique("auth0|member");
-        let mut conn = manager.clone();
-        let _: () = conn
-            .set(format!("other:member:{uid}"), r#"{"role":"owner"}"#)
-            .await
-            .expect("seed member");
-
-        let mut ctx = jwt_ctx(&uid, Some(&unique("jti")));
-        let st = state(MembershipPolicy::Required, Some(manager));
-        let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-
-        let _: () = conn
-            .del(format!("other:member:{uid}"))
-            .await
-            .expect("cleanup");
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn required_denies_non_member_403() {
-        let manager = manager_required!();
-        let mut ctx = jwt_ctx(&unique("auth0|ghost"), Some(&unique("jti")));
-        let st = state(MembershipPolicy::Required, Some(manager));
-        let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        assert_eq!(ctx.role, None);
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn required_denies_revoked_token_401() {
-        let manager = manager_required!();
-        let uid = unique("auth0|member");
-        let jti = unique("jti");
-        let mut conn = manager.clone();
-        let _: () = conn
-            .set(format!("org:member:{uid}"), r#"{"role":"member"}"#)
-            .await
-            .expect("seed member");
-        let _: () = conn
-            .set(
-                format!("token:revoked:{jti}"),
-                r#"{"revoked_at":"2026-05-28T12:00:00Z"}"#,
-            )
-            .await
-            .expect("seed revocation");
-
-        let mut ctx = jwt_ctx(&uid, Some(&jti));
-        let st = state(MembershipPolicy::Required, Some(manager));
-        let resp = enforce_membership(&st, &mut ctx).await.unwrap_err();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-
-        let _: () = conn
-            .del(format!("org:member:{uid}"))
-            .await
-            .expect("cleanup");
-        let _: () = conn
-            .del(format!("token:revoked:{jti}"))
-            .await
-            .expect("cleanup");
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn api_key_required_inherits_role_for_member() {
-        let manager = manager_required!();
-        let uid = unique("auth0|keyuser");
-        let mut conn = manager.clone();
-        let _: () = conn
-            .set(format!("org:member:{uid}"), r#"{"role":"viewer"}"#)
-            .await
-            .expect("seed member");
-
-        let key = api_key_row(&uid, Some(&unique("jti")));
-        let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Required, Some(manager));
-        assert!(
-            enforce_api_key_membership(&st, &key, &mut ctx)
-                .await
-                .is_ok()
-        );
-        assert_eq!(ctx.role, Some(Role::Viewer));
-
-        let _: () = conn
-            .del(format!("org:member:{uid}"))
-            .await
-            .expect("cleanup");
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn api_key_required_denies_when_issuer_not_member_403() {
-        let manager = manager_required!();
-        let key = api_key_row(&unique("auth0|removed"), Some(&unique("jti")));
-        let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Required, Some(manager));
-        let resp = enforce_api_key_membership(&st, &key, &mut ctx)
-            .await
-            .unwrap_err();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-    }
-
-    #[cfg(feature = "valkey-integration-tests")]
-    #[tokio::test]
-    async fn api_key_required_denies_revoked_jti_401() {
-        let manager = manager_required!();
-        let uid = unique("auth0|keyuser");
-        let jti = unique("jti");
-        let mut conn = manager.clone();
-        let _: () = conn
-            .set(format!("org:member:{uid}"), r#"{"role":"member"}"#)
-            .await
-            .expect("seed member");
-        let _: () = conn
-            .set(format!("org:token:revoked:{jti}"), r#"{"revoked_at":"x"}"#)
-            .await
-            .expect("seed revocation");
-
-        let key = api_key_row(&uid, Some(&jti));
-        let mut ctx = api_key_context(&key);
-        let st = state(MembershipPolicy::Required, Some(manager));
-        let resp = enforce_api_key_membership(&st, &key, &mut ctx)
-            .await
-            .unwrap_err();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-
-        let _: () = conn
-            .del(format!("org:member:{uid}"))
-            .await
-            .expect("cleanup");
-        let _: () = conn
-            .del(format!("org:token:revoked:{jti}"))
-            .await
-            .expect("cleanup");
     }
 }

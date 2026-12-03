@@ -1663,7 +1663,11 @@ impl Persistence for PostgresPersistence {
                 }),
             }
         };
+        let record_targets = &plan.record_targets;
         let is_checkpoint_target = |cid: &str| -> bool {
+            if runtara_core::persistence::RetryRecordsCleared::is_target(record_targets, cid) {
+                return true;
+            }
             if use_scopes {
                 checkpoint_scope::checkpoint_matches_targets(cid, target_scopes)
             } else {
@@ -1671,6 +1675,9 @@ impl Persistence for PostgresPersistence {
                     .is_some_and(|sid| target_steps.contains(sid.as_str()))
             }
         };
+        // What the passes of the cleared checkpoints recorded elsewhere, for
+        // a run that records under keys of its own.
+        let mut cleared = runtara_core::persistence::RetryRecordsCleared::default();
 
         // 1. Snapshot paired step summaries for target steps into instance_step_attempts.
         let paired_sql = PostgresDialect::sql_list_paired_records(&sql_vocabulary, "ASC");
@@ -1773,6 +1780,7 @@ impl Persistence for PostgresPersistence {
                     .await
                     .db()?;
             for cid in &ckpt_ids {
+                cleared.note(record_targets, cid);
                 if checkpoint_scope::is_state_checkpoint_kind(cid) {
                     let op_id = checkpoint_scope::state_operation_id_hash(cid);
                     if op_id != BASELINE_STATE_OPERATION_ID {
@@ -1797,6 +1805,7 @@ impl Persistence for PostgresPersistence {
                 .filter(|cid| is_checkpoint_target(cid))
                 .collect();
             for cid in &doomed_ckpts {
+                cleared.note(record_targets, cid);
                 if checkpoint_scope::is_state_checkpoint_kind(cid) {
                     let op_id = checkpoint_scope::state_operation_id_hash(cid);
                     if op_id != BASELINE_STATE_OPERATION_ID {
@@ -1815,6 +1824,13 @@ impl Persistence for PostgresPersistence {
                 .db()?;
             }
         }
+        doomed_state_ops.extend(
+            cleared
+                .state_operation_ids
+                .iter()
+                .filter(|op| op.as_str() != BASELINE_STATE_OPERATION_ID)
+                .cloned(),
+        );
         let remaining_checkpoint_id: Option<String> = sqlx::query_scalar(
             "SELECT checkpoint_id FROM checkpoints \
              WHERE instance_id = $1 \
@@ -1982,7 +1998,7 @@ impl Persistence for PostgresPersistence {
             .db()?;
             let doomed_sigs: Vec<String> = ckpt_sig_ids
                 .into_iter()
-                .filter(|cid| is_checkpoint_target(cid))
+                .filter(|cid| is_checkpoint_target(cid) || cleared.signal_ids.contains(cid))
                 .collect();
             if !doomed_sigs.is_empty() {
                 sqlx::query(
@@ -2004,7 +2020,7 @@ impl Persistence for PostgresPersistence {
             .db()?;
             let doomed_reqs: Vec<String> = reqs
                 .into_iter()
-                .filter(|(_, sig)| is_checkpoint_target(sig))
+                .filter(|(_, sig)| is_checkpoint_target(sig) || cleared.signal_ids.contains(sig))
                 .map(|(rid, _)| rid)
                 .collect();
             if !doomed_reqs.is_empty() {
@@ -2027,7 +2043,7 @@ impl Persistence for PostgresPersistence {
             .db()?;
             let doomed_waits: Vec<String> = wait_ids
                 .into_iter()
-                .filter(|wid| is_checkpoint_target(wid))
+                .filter(|wid| is_checkpoint_target(wid) || cleared.wait_ids.contains(wid))
                 .collect();
             if !doomed_waits.is_empty() {
                 sqlx::query(

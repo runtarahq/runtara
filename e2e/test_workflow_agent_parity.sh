@@ -20,8 +20,8 @@
 #      its caller rather than holding a runner: a sleep
 #      completes through the wake scheduler, and a wait is discoverable
 #      through pending-input and resumes on its signal.
-#   5. CONTROL AS THE CALLER — a workflow-agent's control start admits a child
-#      of its caller, which the caller may cancel.
+#   5. A WORKFLOW-AGENT'S OWN CHILDREN — a workflow-agent runs as a child run
+#      of its caller, so a run its control start admits is that run's child.
 #
 # Prerequisites: Postgres + docker (isolated Valkey) and the agent / shared
 # workflow components in target/wasm32-wasip2/release
@@ -134,7 +134,7 @@ execute_and_assert() {
     for _ in {1..90}; do
         resp=$(curl -sS "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // .status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
     if [ "${status}" != "completed" ]; then
@@ -163,7 +163,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_workflow_stdlib.wasm; do
+for f in runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -403,7 +403,7 @@ PARKED=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${WAIT_INSTANCE}")
     PARKED=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${PARKED}" in waiting|suspended|paused) break ;; finished|failed|crashed|stopped) break ;; esac
+    case "${PARKED}" in waiting|suspended|paused) break ;; completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "suspended" ] || [ "${PARKED}" = "paused" ] \
@@ -444,7 +444,7 @@ STATUS=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${WAIT_INSTANCE}")
     STATUS=$(echo "${RESP}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 1
 done
 [ "${STATUS}" = "completed" ] \
@@ -503,15 +503,19 @@ signal_body() {
 }
 
 # Discover a site's open signal id via pending-input. Signal ids are
-# runtara:v2 routes; the embed site appears as its own ["<embed>"] frame and
-# the waiting step id closes the route.
+# runtara:v2 routes; the embed site closes a frame of the route, and the
+# waiting step id is named after it.
+# The wait of embed site $2 whose step is `approve`. The way in use names the
+# site in the id's scope (`[["embedWorkflow","embed1"]],"approve",..`); a run
+# compiled to a module names the step under the call that runs the child
+# (`"embed1/approve"`). Either tells `embed1` from `embed2`.
 discover_signal() {
     local instance="$1" marker="$2" found=""
     for _ in {1..45}; do
         local resp
         resp=$(curl -sS "${API}/workflows/${EMB_PARENT_ID}/instances/${instance}/pending-input")
         found=$(echo "${resp}" | jq -r --arg m "${marker}" \
-            '.data.pendingInputs[]? | select(.signalId | contains("[\"" + $m + "\"]") and endswith("\"approve\"]]")) | .requestId' | head -1)
+            '.data.pendingInputs[]? | select(.signalId | (contains("\"" + $m + "\"]") and contains("\"approve\"")) or contains("\"" + $m + "/approve\"")) | .requestId' | head -1)
         [ -n "${found}" ] && { echo "${found}"; return 0; }
         sleep 2
     done
@@ -539,7 +543,7 @@ EMB_STATUS=""
 for _ in {1..45}; do
     RESP=$(curl -sS "${API}/workflows/instances/${EMB_INSTANCE}")
     EMB_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${EMB_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${EMB_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 [ "${EMB_STATUS}" = "completed" ] \
@@ -573,7 +577,7 @@ for _ in {1..45}; do
     PAUSE_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
     case "${PAUSE_STATUS}" in
         paused|waiting|suspended) break ;;
-        failed|crashed|stopped|finished)
+        failed|crashed|stopped|completed|finished)
             print_error "pause mid-embedded-wait must suspend, instance ended '${PAUSE_STATUS}': $(echo "${RESP}" | jq -c '.data.error // empty')"
             tail -40 "${TEST_LOG}"
             exit 1 ;;
@@ -609,7 +613,7 @@ PAUSE_STATUS=""
 for _ in {1..60}; do
     RESP=$(curl -sS "${API}/workflows/instances/${PAUSE_INSTANCE}")
     PAUSE_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${PAUSE_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${PAUSE_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 [ "${PAUSE_STATUS}" = "completed" ] || {
@@ -625,10 +629,10 @@ OUT=$(echo "${RESP}" | jq -cS '.data.outputs')
 echo "  resumed, signaled twice, and completed with both embedded outputs ✓"
 
 #-------------------------------------------------------------------------
-print_step "8. A workflow-agent starts a run as its caller; the caller cancels it..."
-# A workflow-agent runs inside its caller's instance, so the run its control
-# start admits is the caller's child: the caller may cancel it, and control
-# reports the caller as its parent.
+print_step "8. A run a workflow-agent starts is the workflow-agent's own child..."
+# A workflow-agent runs as a child run of its caller, so the run its control
+# start admits is that child run's child, not the caller's: the caller's
+# children are the workflow-agent's runs, and theirs are what they started.
 SLEEPER_SOURCE=$(cat <<'LISP'
 (ns workflow.long-sleeper
   (:require [runtara.core :as wf]))
@@ -676,7 +680,6 @@ echo "  control-calling workflow published ✓"
 OWNER_SOURCE=$(cat <<'LISP'
 (ns workflow.owner-of-started-run
   (:require [runtara.core :as wf]
-            [control :as control]
             [run-starter :as starter]))
 
 (def config
@@ -685,13 +688,8 @@ OWNER_SOURCE=$(cat <<'LISP'
    :inputs {:child {:type :string :required true}}})
 
 (defn run [data]
-  (let [call (starter/run {:child (:child data)})
-        stop (control/cancel {:instanceId (:instanceId call) :graceMs 0} {:max-retries 0})
-        look (control/get {:instanceId (:instanceId call)} {:max-retries 0})]
-    {:started (:instanceId call)
-     :outcome (:outcome stop)
-     :parent (get-in look [:instance :parentInstanceId])
-     :status (get-in look [:instance :status])}))
+  (let [call (starter/run {:child (:child data)})]
+    {:started (:instanceId call)}))
 LISP
 )
 OWNER_ID=$(create_and_compile "Owner Of Started Run" "${OWNER_SOURCE}")
@@ -702,7 +700,7 @@ OWNER_STATUS=""
 for _ in {1..90}; do
     RESP=$(curl -sS "${API}/workflows/instances/${OWNER_INSTANCE}")
     OWNER_STATUS=$(echo "${RESP}" | jq -r '.data.status // .status // empty')
-    case "${OWNER_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${OWNER_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 2
 done
 [ "${OWNER_STATUS}" = "completed" ] || {
@@ -710,30 +708,21 @@ done
     tail -40 "${TEST_LOG}"
     exit 1
 }
-OUT=$(echo "${RESP}" | jq -c '.data.outputs')
-STARTED=$(echo "${OUT}" | jq -r '.started // empty')
-[ -n "${STARTED}" ] || { print_error "no started run: ${OUT}"; exit 1; }
-[ "$(echo "${OUT}" | jq -r '.parent')" = "${OWNER_INSTANCE}" ] \
-    || { print_error "the started run's parent must be the caller ${OWNER_INSTANCE}: ${OUT}"; exit 1; }
-case "$(echo "${OUT}" | jq -r '.outcome')" in
-    applied|requested) ;;
-    *) print_error "the caller must be able to cancel its workflow-agent's run: ${OUT}"; exit 1 ;;
-esac
-# A cancel that meets the run while its launch is being claimed is stored as
-# an intent (`requested`) and lands when that launch publishes, so the caller
-# may still read it `pending`; it must end `cancelled` all the same.
-STARTED_STATUS=$(echo "${OUT}" | jq -r '.status')
-if [ "${STARTED_STATUS}" != "cancelled" ] && [ "$(echo "${OUT}" | jq -r '.outcome')" = "requested" ]; then
-    for _ in {1..60}; do
-        STARTED_STATUS=$(curl -sS "${API}/workflows/instances/${STARTED}" | jq -r '.data.status // empty')
-        case "${STARTED_STATUS}" in cancelled|finished|failed|crashed|stopped) break ;; esac
-        sleep 0.5
-    done
-fi
-case "${STARTED_STATUS}" in
-    cancelled|stopped) ;;
-    *) print_error "the started run must be cancelled by its caller: ${OUT} (now ${STARTED_STATUS})"; exit 1 ;;
-esac
-echo "  run started by the workflow-agent belongs to the caller and was cancelled by it ✓"
+STARTED=$(echo "${RESP}" | jq -r '.data.outputs.started // empty')
+[ -n "${STARTED}" ] || { print_error "no started run: $(echo "${RESP}" | jq -c '.data.outputs')"; exit 1; }
+runs_of() {
+    curl -sS "${API}/executions?parentInstanceId=$1&size=100" \
+        | jq -r '.data.content[]? | (.instanceId // .id)'
+}
+# The caller's one child is the workflow-agent's run, and the started run is
+# that run's child.
+AGENT_RUNS=$(runs_of "${OWNER_INSTANCE}")
+[ "$(echo "${AGENT_RUNS}" | grep -c .)" = "1" ] \
+    || { print_error "the caller must have one child, the workflow-agent's run: ${AGENT_RUNS}"; exit 1; }
+echo "${AGENT_RUNS}" | grep -qx "${STARTED}" \
+    && { print_error "the started run ${STARTED} must not be the caller's own child"; exit 1; }
+runs_of "${AGENT_RUNS}" | grep -qx "${STARTED}" \
+    || { print_error "the started run ${STARTED} must be a child of the workflow-agent's run ${AGENT_RUNS}"; exit 1; }
+echo "  run started by the workflow-agent is the child of the workflow-agent's own run ✓"
 
-print_success "workflow<>agent parity: slug + synchronous publish + parent invoke + parking agents (sleep + wait) + embedded signal discovery + pause/resume + control as the caller, all green"
+print_success "workflow<>agent parity: slug + synchronous publish + parent invoke + parking agents (sleep + wait) + embedded signal discovery + pause/resume + a workflow-agent's own children, all green"

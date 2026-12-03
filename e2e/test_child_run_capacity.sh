@@ -121,7 +121,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_workflow_stdlib.wasm; do
+for f in runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -214,7 +214,7 @@ wait_for_end() {
     local instance="$1" status=""
     for _ in {1..180}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${status}"
@@ -238,7 +238,7 @@ SPLIT_SOURCE=$(cat <<'LISP'
    :inputs {:items {:type :array :required true}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 4 :max-retries 0} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0})]
+  (let [split ^{:parallelism 4} (map-indexed (fn [idx item] (let [call (nap/run {:ms (:ms item)} {:max-retries 0})]
                     {:slept (:slept call)})) (:items data))]
     {:results split}))
 LISP

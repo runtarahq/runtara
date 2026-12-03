@@ -829,7 +829,7 @@ impl ValidationErrorDto {
 
     /// A Lisp diagnostic found directly against `source` (a parse error, or a
     /// check the server runs itself), with its position and excerpt.
-    pub fn from_lisp_diagnostic(source: &str, diag: &runtara_dsl::lisp::Diagnostic) -> Self {
+    pub fn from_lisp_diagnostic(source: &str, diag: &runtara_lisp::Diagnostic) -> Self {
         Self::from_lisp_issue(&runtara_workflows::LispIssue::from_diagnostic(
             source,
             diag,
@@ -1283,6 +1283,13 @@ pub struct WorkflowInstanceDto {
     /// Trigger / initiator kind (`manual`, `schedule`, `webhook`, `child_run`, `sample`, `unknown`).
     #[serde(default, rename = "startedBy")]
     pub started_by: Option<String>,
+    /// The person who asked for the run (their subject), when one did.
+    #[serde(
+        default,
+        rename = "startedByUser",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub started_by_user: Option<String>,
     /// UTC timestamp when execution actually started running (falls back to creation time when queued).
     #[serde(default, rename = "startedAt")]
     pub started_at: Option<String>,
@@ -1936,6 +1943,17 @@ pub struct MoveWorkflowRequest {
     /// Target folder path (e.g., "/Sales/Shopify/")
     /// Must start and end with "/"
     pub path: String,
+}
+
+/// Request to change where a workflow sits: its space, and its tags (spaces of the other
+/// dimensions). An absent field is left as it is; `tags` replaces the whole set.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateWorkflowPlacementRequest {
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
 }
 
 /// Request to rename a folder (updates all workflows in that folder and subfolders)

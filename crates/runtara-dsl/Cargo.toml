@@ -15,8 +15,12 @@ default = ["json-schema"]
 # `crates/runtara-server/build.rs`. Default-on so all current consumers
 # keep working; optional so WASM builds can drop the `spec` +
 # `step_registration` schema-generation surface from their tree.
-json-schema = ["dep:schemars"]
-utoipa = ["dep:utoipa"]
+json-schema = [
+    "dep:schemars",
+    "runtara-lisp/json-schema",
+    "runtara-lisp-analysis/json-schema",
+]
+utoipa = ["dep:utoipa", "runtara-lisp/utoipa", "runtara-lisp-analysis/utoipa"]
 # Server-side AgentCatalog loader (walks $RUNTARA_AGENT_COMPONENTS_DIR for
 # meta.json sidecars). Off in the WASM validator, which loads agents
 # from a JSON payload instead.
@@ -26,6 +30,10 @@ lisp-poc = []
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
+# The Runtara Lisp language. Runtara's own copy of it (`src/lisp`) is being
+# replaced by this one, reader by reader.
+runtara-lisp = { workspace = true }
+runtara-lisp-analysis = { workspace = true }
 serde_json = { workspace = true }
 regex = "1"
 # Values for the pure evaluator: insertion-ordered maps and sets, and
@@ -43,5 +51,3 @@ utoipa = { version = "5.3", optional = true }
 [dev-dependencies]
 tempfile = "3"
 
-[[example]]
-name = "lisp_check"

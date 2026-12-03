@@ -122,7 +122,7 @@ echo "==============================================================="
     || { print_error "set POSTGRES_PASSWORD (or PGPASSWORD) for ${POSTGRES_USER}@${POSTGRES_HOST}"; exit 1; }
 print_step "Building runtara-server-delegating..."
 SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-runner-delegate --bin runtara-server-delegating >&2
-for f in runtara_workflow_stdlib.wasm; do
+for f in runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -208,7 +208,7 @@ STARTED=$(date +%s)
 STATUS=""
 for _ in {1..120}; do
     STATUS=$(curl -sS "${API}/workflows/instances/${INSTANCE}" | jq -r '.data.status // empty')
-    case "${STATUS}" in finished|failed|crashed|stopped) break ;; esac
+    case "${STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
     sleep 0.5
 done
 ELAPSED=$(( $(date +%s) - STARTED ))

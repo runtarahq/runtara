@@ -814,7 +814,7 @@ def test_t3_16_app_trigger_sample_workflow_and_connection_sse(ctx: TestContext) 
     id="T3-17",
     tier=3,
     feature="T3",
-    description="Request pending start captures real HTTP event -> workflow -> sample run visible in executions & summary [F16, F17, F18, F25]",
+    description="Request pending start captures real HTTP event -> workflow; its sample is no run, neither listed nor counted [F16, F17, F18, F25]",
 )
 def test_t3_17_request_trigger_real_event_to_sample_run_summary(ctx: TestContext) -> None:
     setup = ensure_org_dimensions_and_spaces(ctx)
@@ -857,13 +857,13 @@ def test_t3_17_request_trigger_real_event_to_sample_run_summary(ctx: TestContext
         ctx.client.runtime_path("/executions"),
         query={"view": "summary", "workflowId": wf_id, "size": 20},
     ).assert_page_shape()
-    assert any(r["id"] == run_id and r["status"] == "sample" for r in ex_page["content"])
+    assert not any(r["id"] == run_id for r in ex_page["content"]), ex_page["content"]
 
     sum_data = ctx.client.post(
         ctx.client.runtime_path("/executions/summary"),
         json_body={"workflowId": wf_id, "range": "today"},
     ).assert_envelope_ok(200)
-    assert sum_data["byDisplayStatus"]["sample"] >= 1
+    assert sum_data["byDisplayStatus"].get("sample", 0) == 0, sum_data
 
 
 @test(

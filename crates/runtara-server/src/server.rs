@@ -94,6 +94,7 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::get_version_schemas_handler,
         // Folder management endpoints
         api::handlers::workflows::move_workflow_handler,
+        api::handlers::workflows::update_workflow_placement_handler,
         api::handlers::workflows::list_folders_handler,
         api::handlers::workflows::rename_folder_handler,
         api::handlers::step_events::get_step_events,
@@ -112,6 +113,7 @@ use runtime_client::RuntimeClient;
         api::handlers::agent_testing::test_agent_handler,
         // Ephemeral WASM Lisp REPL endpoint
         api::handlers::repl::eval_repl_handler,
+        api::handlers::repl::evaluate_expression_handler,
         // Metadata endpoints
         api::metadata::get_workflow_step_types_handler,
         // Object Model Schema endpoints
@@ -183,6 +185,7 @@ use runtime_client::RuntimeClient;
         api::handlers::triggers::update_invocation_trigger,
         api::handlers::triggers::delete_invocation_trigger,
         api::handlers::triggers::sample_invocation_trigger,
+        api::handlers::triggers::replace_trigger_address,
         api::handlers::triggers::create_workflow_from_trigger,
         // Conversations with a workflow
         api::handlers::conversations::open_conversation,
@@ -225,6 +228,12 @@ use runtime_client::RuntimeClient;
         api::handlers::spaces::apply_grouping,
         api::handlers::spaces::dismiss_grouping,
         api::handlers::people::get_people,
+        api::handlers::people::create_invitations,
+        api::handlers::people::delete_invitation,
+        api::handlers::people::set_member_role,
+        api::handlers::people::remove_member,
+        api::handlers::people::leave_workspace,
+        api::handlers::people::accept_invitation,
         api::handlers::onboarding::get_setup,
         api::handlers::onboarding::patch_setup,
         api::handlers::onboarding::finish_setup,
@@ -597,6 +606,14 @@ use runtime_client::RuntimeClient;
             api::dto::people::MemberRole,
             api::dto::people::Member,
             api::dto::people::People,
+            api::dto::people::Invitation,
+            api::dto::people::InviteRequest,
+            api::dto::people::InviteResponse,
+            api::dto::people::SkippedInvite,
+            api::dto::people::SkippedReason,
+            api::dto::people::SetRoleRequest,
+            api::dto::people::AcceptInvitationRequest,
+            api::dto::people::AcceptedInvitation,
             api::dto::people::PlainErrorResponse,
             api::dto::onboarding::HelpArea,
             api::dto::onboarding::Structure,
@@ -642,7 +659,7 @@ use runtime_client::RuntimeClient;
         (name = "Event Capture", description = "Fast HTTP event capture API endpoints"),
         (name = "workspace-controller", description = "Workspace settings and identity API endpoints"),
         (name = "spaces-controller", description = "Spaces, dimensions, cuts, rollups, and table auto-grouping API endpoints"),
-        (name = "people-controller", description = "Workspace members API endpoints"),
+        (name = "people-controller", description = "Workspace members, roles and invitations API endpoints"),
         (name = "onboarding-controller", description = "Workspace onboarding and AI tool setup API endpoints"),
         (name = "live-controller", description = "Live SSE stream and client topic subscriptions API endpoints")
     ),
@@ -950,25 +967,24 @@ async fn readiness_handler(providers: auth::AuthProviders) -> impl axum::respons
 }
 
 /// The static role → permission map runtara enforces, as JSON. Unauthenticated and
-/// tenant-independent — the distribution mechanism for smo-management and the admin UI so they
-/// render exactly what runtara enforces (see `docs/security/user-management-contracts.md`).
+/// tenant-independent, so a console renders exactly what runtara enforces (see `docs/users.md`).
 async fn permissions_handler() -> Json<serde_json::Value> {
     Json(crate::authz::permission_map_json())
 }
 
 /// The authenticated caller's identity + effective permissions for this tenant.
 ///
-/// The role is read from the per-tenant Valkey `member:{sub}` entry (attached to
-/// [`AuthContext`] by the auth middleware) — **never** from the JWT, which doesn't carry it.
+/// The role is read from the tenant's members (attached to [`AuthContext`] by the auth
+/// middleware) — **never** from the token, which doesn't carry it.
 /// `permissions` lists only what the caller may do (its role's non-`Deny` grants), with the
 /// access level (`allow`/`own`) so the SPA can show/hide controls. In `local`/`trust_proxy`
-/// modes the caller acts as Owner, minus `user_management:access`: that UI-only capability
-/// links to the managed control plane, which self-hosted deployments don't have.
+/// modes the caller acts as Owner, minus `user_management:access`: without an identity
+/// provider there are no people to manage.
 ///
 /// A scoped API key reports the *intersection* of its role's grants and its scope, so what
 /// `/me` advertises is what the credential can actually do rather than what its issuing user
 /// could. `scope` is echoed alongside so a client can tell a narrowed key from a demoted user.
-/// See `docs/security/user-management-contracts.md`.
+/// See `docs/users.md`.
 async fn me_handler(
     axum::Extension(auth): axum::Extension<crate::auth::AuthContext>,
 ) -> Json<serde_json::Value> {
@@ -1006,7 +1022,6 @@ async fn me_handler(
 
     Json(serde_json::json!({
         "org_id": auth.org_id,
-        "tenant_slug": auth.tenant_slug,
         "user_id": auth.user_id,
         "email": auth.email,
         "name": auth.name,
@@ -1016,58 +1031,55 @@ async fn me_handler(
     }))
 }
 
-/// The tenants this process serves that the caller may act in, with their role in each.
-///
-/// A JWT under membership enforcement is listed in every served tenant whose
-/// `{tenant}:member:{sub}` names it and whose denylist does not revoke the token; the SPA
-/// uses this to pick and switch tenants. Every other credential (an API key, the
-/// self-hosted modes, membership off) is bound to the one tenant it authenticated for.
+/// The tenants the caller may act in, with their name and role in each: their memberships,
+/// read by the engine. The console picks and switches tenants by this. Without an identity
+/// provider a caller has one tenant, the one it authenticated for.
 async fn my_tenants_handler(
     auth_state: crate::auth::AuthState,
+    engine: Arc<dyn crate::engine::Engine>,
     auth: crate::auth::AuthContext,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
     let by_membership = auth.auth_method == crate::auth::AuthMethod::Jwt
-        && auth_state.membership_policy != crate::auth::MembershipPolicy::Disabled;
+        && auth_state.provider.kind() == crate::auth::AuthProviderKind::Oidc;
     if !by_membership {
         return Json(serde_json::json!({
-            "tenants": [{ "id": auth.org_id, "role": auth.role.map(|r| r.as_str()) }],
+            "tenants": [{ "id": auth.org_id, "name": null, "role": auth.role.map(|r| r.as_str()) }],
         }))
         .into_response();
     }
-    let Some(manager) = auth_state.valkey.as_ref() else {
-        return (
+    let unavailable = || {
+        (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": "Membership unavailable" })),
         )
-            .into_response();
+            .into_response()
     };
-
-    let mut tenants = Vec::new();
-    for tenant in config::served_tenants() {
-        let lookup = async {
-            if let Some(jti) = auth.jti.as_deref()
-                && crate::valkey::auth::token_is_revoked(manager, tenant, jti).await?
-            {
-                return Ok(None);
-            }
-            crate::valkey::auth::get_member_role(manager, tenant, &auth.user_id).await
+    let mut tenants = match engine.my_tenants(auth).await {
+        Ok(tenants) => tenants,
+        Err(error) => {
+            tracing::warn!(%error, "listing the caller's tenants failed");
+            return unavailable();
+        }
+    };
+    // Where a provisioning plane says which tenants are ready, only those are offered.
+    if config::tenant_status_required() {
+        let Some(manager) = auth_state.valkey.as_ref() else {
+            return unavailable();
         };
-        match lookup.await {
-            Ok(Some(role)) => {
-                tenants.push(serde_json::json!({ "id": tenant, "role": role.as_str() }));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(tenant_id = %tenant, %error, "membership lookup failed");
-                return (
-                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({ "error": "Membership unavailable" })),
-                )
-                    .into_response();
+        let mut ready = Vec::with_capacity(tenants.len());
+        for tenant in tenants {
+            match crate::valkey::auth::tenant_is_ready(manager, &tenant.id).await {
+                Ok(true) => ready.push(tenant),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(tenant_id = %tenant.id, %error, "tenant status lookup failed");
+                    return unavailable();
+                }
             }
         }
+        tenants = ready;
     }
     Json(serde_json::json!({ "tenants": tenants })).into_response()
 }
@@ -1102,7 +1114,6 @@ struct ApiParts {
     auth_providers: auth::AuthProviders,
     oidc_cache: Arc<api::handlers::oidc_discovery::OidcDiscoveryCache>,
     mcp_session_store: Option<Arc<dyn SessionStore>>,
-    membership_policy: auth::MembershipPolicy,
     tenant_id: String,
     live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
 }
@@ -1123,7 +1134,6 @@ fn api_app(parts: ApiParts) -> Router {
         auth_providers,
         oidc_cache,
         mcp_session_store,
-        membership_policy,
         tenant_id,
         live_bus,
     } = parts;
@@ -1441,6 +1451,10 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/workflows/{id}/move",
             put(api::handlers::workflows::move_workflow_handler),
         )
+        .route(
+            "/api/runtime/workflows/{id}/placement",
+            patch(api::handlers::workflows::update_workflow_placement_handler),
+        )
         // NOTE: Connection CRUD, OAuth authorize, and type discovery routes are now
         // served by runtara-connections crate — see connections_tenant_routes below.
         // Metrics endpoints
@@ -1499,6 +1513,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/repl/eval",
             post(api::handlers::repl::eval_repl_handler),
+        )
+        .route(
+            "/api/runtime/expressions/evaluate",
+            post(api::handlers::repl::evaluate_expression_handler),
         )
         // Step type endpoints
         .route(
@@ -1589,6 +1607,23 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/people",
             get(api::handlers::people::get_people),
         )
+        .route(
+            "/api/runtime/people/invitations",
+            post(api::handlers::people::create_invitations),
+        )
+        .route(
+            "/api/runtime/people/invitations/{id}",
+            delete(api::handlers::people::delete_invitation),
+        )
+        .route(
+            "/api/runtime/people/leave",
+            post(api::handlers::people::leave_workspace),
+        )
+        .route(
+            "/api/runtime/people/{userId}",
+            patch(api::handlers::people::set_member_role)
+                .delete(api::handlers::people::remove_member),
+        )
         // Entitlement-gated sub-router: carries its own ENTITLEMENT_REQUIRED
         // layer (see `api_keys_router` above) so disabling `api`
         // short-circuits before the inner handlers run.
@@ -1616,9 +1651,7 @@ fn api_app(parts: ApiParts) -> Router {
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         // Enforce the per-route role permission map (no-op unless membership is Required).
         // Inside auth so AuthContext (role) and the matched route are populated when it runs.
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         // Apply JWT authentication middleware to all tenant-scoped routes
         .route_layer(from_fn_with_state(
             auth_state.clone(),
@@ -1675,9 +1708,7 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -1706,9 +1737,7 @@ fn api_app(parts: ApiParts) -> Router {
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -1836,9 +1865,7 @@ fn api_app(parts: ApiParts) -> Router {
             live_bus: live_bus.clone(),
         })
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
             crate::middleware::auth::authenticate,
@@ -1934,12 +1961,24 @@ fn api_app(parts: ApiParts) -> Router {
     // `/me/tenants` — where the caller may act. Authenticated without the membership
     // check of the tenant the request resolves to: it checks every served tenant itself.
     let my_tenants_routes = Router::new()
+        // Accepting an invitation: the caller is not a member of the tenant yet.
+        .route(
+            "/api/runtime/invitations/accept",
+            post({
+                let engine = engine_api.clone();
+                move |auth: axum::Extension<crate::auth::AuthContext>,
+                      body: Json<crate::api::dto::people::AcceptInvitationRequest>| {
+                    api::handlers::people::accept_invitation(engine.clone(), auth, body)
+                }
+            }),
+        )
         .route(
             "/api/runtime/me/tenants",
             get({
                 let auth_state = auth_state.clone();
+                let engine = engine_api.clone();
                 move |axum::Extension(auth): axum::Extension<crate::auth::AuthContext>| {
-                    my_tenants_handler(auth_state.clone(), auth)
+                    my_tenants_handler(auth_state.clone(), engine.clone(), auth)
                 }
             }),
         )
@@ -2098,7 +2137,6 @@ struct Common {
     auth_kind: auth::provider::AuthProviderKind,
     oidc_cache: Arc<api::handlers::oidc_discovery::OidcDiscoveryCache>,
     redis_manager: Option<redis::aio::ConnectionManager>,
-    membership_policy: auth::MembershipPolicy,
     auth_state: auth::AuthState,
     mcp_auth_state: auth::AuthState,
     mcp_session_store: Option<Arc<dyn SessionStore>>,
@@ -2233,25 +2271,20 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     // Per-tenant Valkey membership enforcement policy. Built here, after the
     // shared manager, so the policy default can see whether Valkey is actually configured.
     // The auth middleware consumes both; they ride on AuthState.
-    let membership_policy = auth::MembershipPolicy::from_env(auth_kind, redis_manager.is_some());
     // Publish to the process-wide accessor so handler-level ownership checks see the same
     // policy the route gate enforces.
-    auth::set_membership_policy(membership_policy);
-    println!("✓ Auth membership policy: {}", membership_policy.as_str());
 
     let auth_state = auth::AuthState {
         door: auth::presented::Door::Api,
         provider: auth_providers.api.clone(),
         pool: pool.clone(),
         valkey: redis_manager.clone(),
-        membership_policy,
     };
     let mcp_auth_state = auth::AuthState {
         door: auth::presented::Door::Mcp,
         provider: auth_providers.mcp.clone(),
         pool: pool.clone(),
         valkey: redis_manager.clone(),
-        membership_policy,
     };
 
     let mcp_session_store: Option<Arc<dyn SessionStore>> = match config::mcp_session_store() {
@@ -2288,7 +2321,6 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
         auth_kind,
         oidc_cache,
         redis_manager,
-        membership_policy,
         auth_state,
         mcp_auth_state,
         mcp_session_store,
@@ -2370,48 +2402,6 @@ fn start_own_work(
             tracing::info!(heartbeat = true, "ping");
         }
     });
-}
-
-/// Starts the API's consumer of member control events, if there is a Valkey
-/// to read them from.
-fn start_member_control_events(
-    workers: &crate::roles::Workers,
-    shutdown_coordinator: &Arc<crate::shutdown::ShutdownCoordinator>,
-    pool: &PgPool,
-    auth_kind: auth::provider::AuthProviderKind,
-    membership_policy: auth::MembershipPolicy,
-) {
-    let Some(valkey) = valkey::ValkeyConfig::from_env() else {
-        return;
-    };
-    // Control-event consumer, one per served tenant (SYN-939): revokes a removed/disabled
-    // member's API keys when `runtara-cloud` appends a `member_removed` event to the tenant's
-    // `{tenant}:control` stream. Scoped to the tenant (row-level security) like the trigger
-    // worker, and joined on shutdown via the same intake coordinator.
-    for control_tenant in config::served_tenants() {
-        let control_pool = pool.clone();
-        let control_config = valkey.clone();
-        let control_shutdown = shutdown_coordinator.signal();
-        let control_tenant = control_tenant.clone();
-        let control_sweep =
-            crate::valkey::control_events::ReconcileSweep::for_auth(auth_kind, membership_policy);
-        let scope = control_tenant.clone();
-        workers.intake(
-            crate::roles::Role::Api,
-            "member control events",
-            shutdown_coordinator,
-            scoped(scope, async move {
-                crate::valkey::control_events::run(
-                    control_pool,
-                    control_config,
-                    control_tenant,
-                    control_sweep,
-                    control_shutdown,
-                )
-                .await;
-            }),
-        );
-    }
 }
 
 /// Binds the public listener and serves `public_app` on it until the
@@ -2953,7 +2943,6 @@ async fn start_as_api(
         auth_kind,
         oidc_cache,
         redis_manager,
-        membership_policy,
         auth_state,
         mcp_auth_state,
         mcp_session_store,
@@ -3017,13 +3006,6 @@ async fn start_as_api(
         product_event_rx,
         product_events_config,
     );
-    start_member_control_events(
-        &workers,
-        &shutdown_coordinator,
-        &pool,
-        auth_kind,
-        membership_policy,
-    );
 
     // What anyone may send goes to intake, where it is a process of its own
     // (`RUNTARA_INTAKE_URL`), with the certificate the engine is called with.
@@ -3061,7 +3043,6 @@ async fn start_as_api(
         auth_providers,
         oidc_cache,
         mcp_session_store,
-        membership_policy,
         tenant_id,
         live_bus,
     });
@@ -3321,12 +3302,18 @@ async fn start_as_platform(
         auth_kind,
         oidc_cache,
         redis_manager,
-        membership_policy,
         auth_state,
         mcp_auth_state,
         mcp_session_store,
     } = common_start(&pool).await?;
     let _guard = root_span.enter();
+
+    // An expression the engine evaluates is compiled with the plain runtime
+    // module from where workflows are compiled from: the installed release,
+    // unless a directory overrides it. Before anything is evaluated.
+    if let Some(dir) = config::direct_wasm_components_dir() {
+        runtara_component_host::expression::install_components_dir(dir);
+    }
 
     // Admission admits work the runner must then execute, and an admitted
     // request holds its reservation until it terminates or parks. A ceiling
@@ -4217,13 +4204,6 @@ async fn start_as_platform(
         product_event_rx,
         product_events_config,
     );
-    start_member_control_events(
-        &workers,
-        &shutdown_coordinator,
-        &pool,
-        auth_kind,
-        membership_policy,
-    );
 
     // Initialize Valkey-based workers (optional but recommended)
     let valkey_config = valkey::ValkeyConfig::from_env();
@@ -4677,6 +4657,10 @@ async fn start_as_platform(
                 post(api::handlers::triggers::sample_invocation_trigger),
             )
             .route(
+                "/api/runtime/triggers/{id}/address",
+                post(api::handlers::triggers::replace_trigger_address),
+            )
+            .route(
                 "/api/runtime/triggers/{id}/workflow",
                 post(api::handlers::triggers::create_workflow_from_trigger),
             )
@@ -4692,9 +4676,7 @@ async fn start_as_platform(
                 live_bus: live_bus.clone(),
             })
             .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
-            .route_layer(from_fn(crate::middleware::authorization::authorize(
-                membership_policy,
-            )))
+            .route_layer(from_fn(crate::middleware::authorization::authorize()))
             .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES)),
     );
 
@@ -4722,9 +4704,7 @@ async fn start_as_platform(
                 ))
                 .layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
                 // Enforce the per-route role permission map (no-op unless membership is Required).
-                .layer(from_fn(crate::middleware::authorization::authorize(
-                    membership_policy,
-                ))),
+                .layer(from_fn(crate::middleware::authorization::authorize())),
         ),
     );
 
@@ -4851,9 +4831,7 @@ async fn start_as_platform(
         // between the `database` gate (inner) and auth (outer).
         .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         // Enforce the per-route role permission map (no-op unless membership is Required).
-        .route_layer(from_fn(crate::middleware::authorization::authorize(
-            membership_policy,
-        )))
+        .route_layer(from_fn(crate::middleware::authorization::authorize()))
         // CSV import accepts multipart / base64-JSON bodies up to ~50 MB; the
         // handler already reads up to 50 MB via to_bytes, but Axum's 2 MB
         // default body limit rejected them first with 413 (SYN-457).
@@ -5014,7 +4992,6 @@ async fn start_as_platform(
             auth_providers: auth_providers.clone(),
             oidc_cache,
             mcp_session_store,
-            membership_policy,
             tenant_id: tenant_id.clone(),
             live_bus,
         })
@@ -5711,9 +5688,7 @@ mod openapi_doc_tests {
                 .route_layer(from_fn(
                     crate::middleware::live_cursor::live_cursor_middleware,
                 ))
-                .route_layer(from_fn(crate::middleware::authorization::authorize(
-                    crate::auth::MembershipPolicy::Required,
-                )))
+                .route_layer(from_fn(crate::middleware::authorization::authorize()))
                 .route_layer(from_fn(inject_auth(role)))
         };
 
@@ -5832,9 +5807,7 @@ mod openapi_doc_tests {
                     "/api/onboarding/setup/finish",
                     post(|| async { StatusCode::OK }),
                 )
-                .route_layer(from_fn(crate::middleware::authorization::authorize(
-                    crate::auth::MembershipPolicy::Required,
-                )))
+                .route_layer(from_fn(crate::middleware::authorization::authorize()))
                 .route_layer(from_fn(
                     move |mut req: axum::extract::Request, next: axum::middleware::Next| {
                         let mut auth_ctx = crate::auth::AuthContext::new(

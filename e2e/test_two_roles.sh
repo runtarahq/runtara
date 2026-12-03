@@ -394,8 +394,8 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ] || [ ! -x "${EXECUTOR_BIN}" ] || [ ! -x "${T
     (cd "${PROJECT_ROOT}" && SQLX_OFFLINE="${SQLX_OFFLINE}" \
         cargo build -p runtara-server -p runtara-executor -p runtara-run >&2)
 fi
-[ -f "${COMPONENTS_DIR}/runtara_workflow_stdlib.wasm" ] \
-    || { print_error "missing runtara_workflow_stdlib.wasm: run scripts/build-agent-components.sh"; exit 1; }
+[ -f "${COMPONENTS_DIR}/runtara_lisp_component.wasm" ] \
+    || { print_error "missing runtara_lisp_component.wasm: run scripts/build-agent-components.sh"; exit 1; }
 SEAL_REV=$(sed -n 's/^seal-client = .*rev = "\([0-9a-f]*\)".*/\1/p' "${PROJECT_ROOT}/crates/runtara-connections/Cargo.toml")
 if [ -z "${SEAL_BIN:-}" ]; then
     SEAL_ROOT="${PROJECT_ROOT}/target/seal/${SEAL_REV}"
@@ -501,7 +501,7 @@ grep "Background work started" "${ENGINE_LOG}" | tail -1 | grep -q "trigger work
     || { print_error "the engine did not start its own work"; exit 1; }
 grep "Background work started" "${API_LOG}" | tail -1 | grep -Eq 'engine=( |$)' \
     || { print_error "the API started work that is the engine's"; exit 1; }
-grep "Background work started" "${API_LOG}" | tail -1 | grep -q "member control events" \
+grep "Background work started" "${API_LOG}" | tail -1 | grep -q "watch on the engine" \
     || { print_error "the API did not start its own work"; exit 1; }
 if healthy "${ENGINE_PUBLIC_PORT}"; then
     print_error "the engine serves the public API"; exit 1

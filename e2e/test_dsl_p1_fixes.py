@@ -3,7 +3,7 @@
 workflows written as Lisp source (DSL 4.0).
 
 Covers B5/N3 (parent variables in bodies), N2 (rate-limited retry default),
-A12 (the error context in a `wf/try` handler), D-typos (an unknown schema
+A12 (the error context in a `try` handler), D-typos (an unknown schema
 option is refused), A9 (input defaults and nullable), A11 (AI-agent
 tool-loop retries), N4 (provider 429s are rate-limited) and B1 (one
 condition semantics; `:required-when` enforced on an answer), as recorded in
@@ -243,11 +243,11 @@ def check_parent_variables():
           v["valid"] and out.get("split") == [{"v": "red"}, {"v": "red"}] and out.get("loop") == {"v": "red"},
           {"validate": v, "outputs": out})
 
-    waiting = workflow_source("p1-n3-onwait-parent-var", """(wf/try
+    waiting = workflow_source("p1-n3-onwait-parent-var", """(try
     (fn []
       (let [answer (wf/wait-for-signal
-                     {:timeout-ms 1000
-                      :on-wait (fn [signal] (wf/log :info (str "waiting, color " (:color variables))))})]
+                     {:timeout-ms 1000}
+                     {:on-wait (fn [signal] (wf/log :info (str "waiting, color " (:color variables))))})]
         {:ok true}))
     (fn [err] {:timedOut (:code err)}))""", COLOR + " :durable true",
                               run_params="[data {:keys [variables]}]")
@@ -263,12 +263,12 @@ def check_parent_variables():
 
 
 def check_error_context():
-    source = workflow_source("p1-a12-error-context", """(wf/try
+    source = workflow_source("p1-a12-error-context", """(try
     (fn [] (transform/from-json-string {:value "{not json"} {:max-retries 0 :id "parse"}))
     (fn [err] {:code (:code err) :message (:message err) :step (:stepId err) :typo (:mesage err)}))""",
                              requires=["transform :as transform"])
     out = run("p1-a12-error-context", source).get("outputs") or {}
-    check("A12 a wf/try handler reads the failed step's error; a misspelt field is nil",
+    check("A12 a try handler reads the failed step's error; a misspelt field is nil",
           out.get("code") and out.get("message") and out.get("step") == "parse" and out.get("typo") is None,
           {"outputs": out})
 
@@ -366,7 +366,7 @@ def check_rate_limited_default(refusing_port):
         attempts = {}
         # Spaced past the connection's own proxy limiter (burst 4).
         for label, extra in [("default", ""), ("maxRetries 3", " :max-retries 3")]:
-            source = workflow_source("p1-n2", f"""(wf/try
+            source = workflow_source("p1-n2", f"""(try
     (fn [] (shopify/list-products {{}} {{:connection "{connection}" :retry-delay-ms 700 :id "call"{extra}}}))
     (fn [err] {{:code (:code err)}}))""", ":durable false", requires=["shopify :as shopify"])
             before = COUNTS.get("refused", 0)
@@ -388,7 +388,7 @@ def check_tool_loop_retries(converse_port):
 
     def tool_loop(model, retries, durable):
         retry = f" :max-retries {retries} :retry-delay-ms 10" if retries is not None else ""
-        return workflow_source("p1-a11-tool-loop", f"""(wf/try
+        return workflow_source("p1-a11-tool-loop", f"""(try
     (fn []
       (let [ai (wf/ai-agent {{:connection "{connection}"
                              :system "You call tools"

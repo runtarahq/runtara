@@ -163,7 +163,7 @@ echo "E2E: negative-duration-on-resume  (delay=${DELAY_MS}ms grace=${GRACE_MS}ms
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
-for f in runtara_agent_testkit.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_testkit.wasm runtara_lisp_component.wasm; do
     [ -f "${COMPONENTS_DIR}/${f}" ] || { print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"; exit 1; }
 done
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres"; exit 1; }
@@ -216,7 +216,7 @@ print_step "Waiting until running & mid-delay..."
 for i in {1..40}; do
     S=$(instance_status "${INSTANCE_ID}")
     [ "${S}" = "running" ] && break
-    case "${S}" in finished|failed) print_error "Instance reached '${S}' before kill window; increase DELAY_MS"; exit 1 ;; esac
+    case "${S}" in completed|finished|failed) print_error "Instance reached '${S}' before kill window; increase DELAY_MS"; exit 1 ;; esac
     sleep 0.3
 done
 sleep 3

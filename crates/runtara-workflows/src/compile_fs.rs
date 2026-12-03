@@ -170,43 +170,9 @@ pub(crate) fn exists(path: impl AsRef<Path>) -> bool {
     }
 }
 
-/// The size of the file at `path`.
-pub(crate) fn file_len(path: impl AsRef<Path>) -> io::Result<u64> {
-    let path = path.as_ref();
-    match current() {
-        Some(fs) => fs.read(path).map(|bytes| bytes.len() as u64),
-        None => std::fs::metadata(path).map(|metadata| metadata.len()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_compile_in_memory_reads_and_writes_only_memory() {
-        let dir = tempfile::tempdir().unwrap();
-        let on_disk = dir.path().join("on-disk");
-        std::fs::write(&on_disk, b"disk").unwrap();
-        let fs = MemoryFs::new();
-        fs.insert("/components/a.wasm", b"component".to_vec());
-        in_memory(fs.clone(), || {
-            assert_eq!(read("/components/a.wasm").unwrap(), b"component");
-            assert!(exists("/components"), "a directory is implied by its files");
-            assert!(!exists(&on_disk), "the real filesystem is out of reach");
-            assert!(read(&on_disk).is_err());
-            write("/build/workflow.wasm", b"output").unwrap();
-            assert_eq!(file_len("/build/workflow.wasm").unwrap(), 6);
-        });
-        assert_eq!(
-            fs.under("/build"),
-            BTreeMap::from([(PathBuf::from("workflow.wasm"), b"output".to_vec())])
-        );
-        assert!(!dir.path().join("build").exists());
-        // Outside it, the real filesystem again.
-        assert_eq!(read(&on_disk).unwrap(), b"disk");
-        assert!(current().is_none());
-    }
 
     #[test]
     fn a_known_file_is_loaded_once_when_first_read() {

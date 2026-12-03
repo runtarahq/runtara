@@ -465,35 +465,102 @@ pub(crate) fn build_scope_ancestry_from_events<'a>(
     ancestry
 }
 
+/// Every event of `subtype` an instance recorded, oldest first.
+async fn fetch_events_of(
+    client: &dyn Engine,
+    tenant_id: &str,
+    instance_id: &str,
+    subtype: &str,
+) -> Vec<crate::runtime_types::EventSummary> {
+    const PAGE_SIZE: u32 = 1000;
+    const MAX_PAGES: usize = 20;
+    let mut events = Vec::new();
+    let mut offset = 0u32;
+    for _ in 0..MAX_PAGES {
+        let opts = crate::runtime_types::ListEventsOptions {
+            subtype: Some(subtype.to_string()),
+            limit: Some(PAGE_SIZE),
+            offset: Some(offset),
+            sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
+            ..Default::default()
+        };
+        let Ok(page) = client.list_events(tenant_id, instance_id, Some(opts)).await else {
+            break;
+        };
+        let count = page.events.len();
+        let total = page.total_count as usize;
+        events.extend(page.events);
+        if count == 0 || count < PAGE_SIZE as usize || total <= offset as usize + count {
+            break;
+        }
+        offset = offset.saturating_add(PAGE_SIZE);
+    }
+    events
+}
+
+/// Add a completed step for each Log a run recorded (`workflow_log` events), in the scope it
+/// ran in, unless the run already has that step there.
+pub(crate) fn merge_log_steps(
+    summaries: &mut Vec<crate::runtime_types::StepSummary>,
+    log_events: &[crate::runtime_types::EventSummary],
+) {
+    let mut seen: std::collections::HashSet<(String, Option<String>)> = summaries
+        .iter()
+        .map(|s| (s.step_id.clone(), s.scope_id.clone()))
+        .collect();
+    for event in log_events {
+        let Some(payload) = event.payload.as_ref() else {
+            continue;
+        };
+        let Some(step_id) = payload.get("step_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let text = |key: &str| {
+            payload
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let scope_id = text("scope_id");
+        if !seen.insert((step_id.to_owned(), scope_id.clone())) {
+            continue;
+        }
+        let at = payload
+            .get("timestamp_ms")
+            .and_then(Value::as_i64)
+            .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            .unwrap_or(event.created_at);
+        summaries.push(crate::runtime_types::StepSummary {
+            step_id: step_id.to_owned(),
+            step_name: text("step_name"),
+            step_type: "Log".to_owned(),
+            status: crate::runtime_types::StepStatus::Completed,
+            started_at: at,
+            completed_at: Some(at),
+            duration_ms: Some(0),
+            launched_at_ms: None,
+            settled_at_ms: None,
+            inputs: None,
+            outputs: Some(json!({
+                "level": payload.get("level").cloned().unwrap_or(Value::Null),
+                "message": payload.get("message").cloned().unwrap_or(Value::Null),
+            })),
+            error: None,
+            scope_id,
+            parent_scope_id: text("parent_scope_id"),
+        });
+    }
+}
+
 async fn fetch_scope_ancestry_via_engine(
     client: &dyn Engine,
     tenant_id: &str,
     instance_id: &str,
 ) -> ScopeAncestry {
-    const PAGE_SIZE: u32 = 1000;
-    const MAX_PAGES: usize = 20;
     let mut events = Vec::new();
     for subtype in ["scope_enter", "scope_exit"] {
-        let mut offset = 0u32;
-        for _ in 0..MAX_PAGES {
-            let opts = crate::runtime_types::ListEventsOptions {
-                subtype: Some(subtype.to_string()),
-                limit: Some(PAGE_SIZE),
-                offset: Some(offset),
-                sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
-                ..Default::default()
-            };
-            let Ok(page) = client.list_events(tenant_id, instance_id, Some(opts)).await else {
-                break;
-            };
-            let count = page.events.len();
-            let total = page.total_count as usize;
-            events.extend(page.events);
-            if count == 0 || count < PAGE_SIZE as usize || total <= offset as usize + count {
-                break;
-            }
-            offset = offset.saturating_add(PAGE_SIZE);
-        }
+        events.extend(fetch_events_of(client, tenant_id, instance_id, subtype).await);
     }
     build_scope_ancestry_from_events(&events)
 }
@@ -862,6 +929,13 @@ pub async fn get_step_summaries(
             }
         };
 
+    // A Log step leaves no start/end pair, only its `workflow_log` event: it is a
+    // step that ran all the same.
+    let mut runtime_summaries = runtime_summaries;
+    let log_events =
+        fetch_events_of(client.as_ref(), &tenant_id, &instance_id, "workflow_log").await;
+    merge_log_steps(&mut runtime_summaries, &log_events);
+
     let archived_attempts = client
         .list_step_attempts(&tenant_id, &instance_id)
         .await
@@ -881,17 +955,37 @@ pub async fn get_step_summaries(
         .map(|c| (c.id, c.title))
         .collect();
 
-    let mut all_steps = assemble_run_steps_from_parts_with_ancestry(
-        instance_info.status,
-        instance_info.retried_at,
-        instance_info.retried_from_step,
-        definition.as_ref(),
-        lisp_source.as_deref(),
-        runtime_summaries,
-        archived_attempts,
-        &conn_titles,
-        ancestry.as_ref(),
-    );
+    // A run whose image the module lowering compiled names its steps as that
+    // module does: its image has them. Any other is named by the mirror of
+    // the way in use.
+    let module_steps = client
+        .lisp_module_steps(&tenant_id, &instance_id)
+        .await
+        .ok()
+        .flatten();
+    let mut all_steps = match module_steps {
+        Some(steps) => assemble_run_steps_over(
+            instance_info.status,
+            instance_info.retried_at,
+            instance_info.retried_from_step,
+            crate::api::services::lisp_module_steps::ordered_module_steps(&steps),
+            runtime_summaries,
+            archived_attempts,
+            &conn_titles,
+            ancestry.as_ref(),
+        ),
+        None => assemble_run_steps_from_parts_with_ancestry(
+            instance_info.status,
+            instance_info.retried_at,
+            instance_info.retried_from_step,
+            definition.as_ref(),
+            lisp_source.as_deref(),
+            runtime_summaries,
+            archived_attempts,
+            &conn_titles,
+            ancestry.as_ref(),
+        ),
+    };
 
     if query
         .sort_order
@@ -971,7 +1065,33 @@ pub(crate) fn assemble_run_steps_from_parts_with_ancestry(
     } else {
         Vec::new()
     };
+    assemble_run_steps_over(
+        instance_status,
+        retried_at,
+        retried_from_step,
+        ordered,
+        runtime_summaries,
+        archived_attempts,
+        conn_titles,
+        ancestry,
+    )
+}
 
+/// Assemble `RunStep` JSON objects over `ordered`, the steps of the run's
+/// workflow as the run names them: the mirror of the way in use
+/// (`ordered_workflow_steps`), or the steps of the module the run's image was
+/// compiled to (`lisp_module_steps::ordered_module_steps`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn assemble_run_steps_over(
+    instance_status: crate::runtime_types::InstanceStatus,
+    retried_at: Option<chrono::DateTime<chrono::Utc>>,
+    retried_from_step: Option<i32>,
+    ordered: Vec<crate::api::services::spaces::OrderedWorkflowStep>,
+    runtime_summaries: Vec<crate::runtime_types::StepSummary>,
+    archived_attempts: Vec<runtara_core::persistence::StepAttemptRecord>,
+    conn_titles: &HashMap<String, String>,
+    ancestry: Option<&ScopeAncestry>,
+) -> Vec<Value> {
     let mut archived_by_step: HashMap<String, Vec<runtara_core::persistence::StepAttemptRecord>> =
         HashMap::new();
     let mut archived_scoped_by_step: HashMap<
@@ -1192,6 +1312,95 @@ pub(crate) fn assemble_run_steps_from_parts_with_ancestry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Log leaves only its `workflow_log` event; a finished run shows it as run, at the
+    /// root and in each iteration of the loop it ran in.
+    #[test]
+    fn a_log_that_ran_is_completed_not_not_run() {
+        let src = r#"
+(ns wf.probe (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [_ (wf/log :info "start")
+        rows (mapv (fn [item] (do (wf/log :info "row") (wf/set-state {:last item}) item)) (:items data))]
+    {:rows rows}))
+"#;
+        let now = Utc::now();
+        let summary = |step_id: &str, step_type: &str, scope: Option<&str>| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.into(),
+                step_name: None,
+                step_type: step_type.into(),
+                status: StepStatus::Completed,
+                started_at: now,
+                completed_at: Some(now),
+                duration_ms: Some(1),
+                launched_at_ms: None,
+                settled_at_ms: None,
+                inputs: None,
+                outputs: None,
+                error: None,
+                scope_id: scope.map(str::to_owned),
+                parent_scope_id: None,
+            }
+        };
+        let log = |id: i64, scope: Value| crate::runtime_types::EventSummary {
+            id,
+            instance_id: "i".into(),
+            event_type: "custom".into(),
+            checkpoint_id: None,
+            payload: Some(json!({
+                "step_id": "log_1",
+                "step_name": "Unnamed",
+                "step_type": "Log",
+                "level": "info",
+                "message": "row",
+                "scope_id": scope,
+                "timestamp_ms": now.timestamp_millis(),
+            })),
+            created_at: now,
+            subtype: Some("workflow_log".into()),
+        };
+        let mut summaries = vec![
+            summary("rows", "Split", None),
+            summary("set_state_2", "SetState", Some("sc_rows_0")),
+            summary("set_state_2", "SetState", Some("sc_rows_1")),
+        ];
+        merge_log_steps(
+            &mut summaries,
+            &[
+                log(1, Value::Null),
+                log(2, json!("sc_rows_0")),
+                log(3, json!("sc_rows_1")),
+                // A duplicate of one already merged changes nothing.
+                log(4, json!("sc_rows_1")),
+            ],
+        );
+        assert_eq!(summaries.len(), 6);
+        let steps = assemble_run_steps_from_parts(
+            InstanceStatus::Completed,
+            None,
+            None,
+            None,
+            Some(src),
+            summaries,
+            vec![],
+            &HashMap::new(),
+        );
+        let got: Vec<(&str, &str)> = steps
+            .iter()
+            .map(|s| (s["stepId"].as_str().unwrap(), s["status"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("log_1", "completed"),
+                ("rows", "completed"),
+                ("log_1", "completed"),
+                ("set_state_2", "completed"),
+            ]
+        );
+        assert_eq!(steps[2]["iterationStats"]["total"], 2);
+    }
 
     #[test]
     fn completed_step_with_output_error_is_reported_failed() {
@@ -1928,8 +2137,123 @@ mod tests {
         assert_eq!(steps[4]["status"], "failed");
     }
 
+    /// A run compiled to a module is listed over the steps of its module:
+    /// every step the artifact names, in order, with what the run reported
+    /// for it under the compiler's ids, and each pass of a loop in its
+    /// scope. The run is the one `runtara-workflows`' end-to-end test of the
+    /// component route makes.
     #[test]
-    fn assemble_run_steps_aligns_with_compiled_manifests_across_seven_lisp_patterns() {
+    fn assemble_run_steps_lists_a_module_s_steps_as_the_run_reports_them() {
+        use crate::api::services::lisp_module_steps::{ordered_module_steps, viewed_steps};
+        let summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| {
+            crate::runtime_types::StepSummary {
+                step_id: step_id.to_string(),
+                step_name: None,
+                step_type: "Step".to_string(),
+                scope_id: scope_id.map(str::to_string),
+                parent_scope_id: None,
+                status,
+                started_at: Utc::now(),
+                completed_at: Some(Utc::now()),
+                duration_ms: Some(1),
+                inputs: None,
+                outputs: (status == StepStatus::Failed)
+                    .then(|| json!({"_error": true, "error": {"code": "BOOM"}})),
+                error: None,
+                launched_at_ms: None,
+                settled_at_ms: None,
+            }
+        };
+        use StepStatus::{Completed, Failed};
+        let reported = vec![
+            summary("Call:2", None, Completed),
+            summary("rows", None, Completed),
+            summary("While:4", Some("sc_rows_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_0"), Completed),
+            summary("note", Some("sc_rows_0_While:4_1"), Completed),
+            summary("While:4", Some("sc_rows_1"), Completed),
+            summary("note", Some("sc_rows_1_While:4_0"), Completed),
+            summary("Call:6", None, Completed),
+            summary("last", None, Failed),
+        ];
+        let steps = assemble_run_steps_over(
+            InstanceStatus::Failed,
+            None,
+            None,
+            ordered_module_steps(&viewed_steps()),
+            reported.clone(),
+            Vec::new(),
+            &HashMap::new(),
+            None,
+        );
+        let listed: Vec<(i64, &str, &str, &str, &str, Value)> = steps
+            .iter()
+            .map(|step| {
+                (
+                    step["number"].as_i64().unwrap(),
+                    step["stepId"].as_str().unwrap(),
+                    step["stepName"].as_str().unwrap(),
+                    step["stepType"].as_str().unwrap(),
+                    step["status"].as_str().unwrap(),
+                    step.get("iterationStats").cloned().unwrap_or(Value::Null),
+                )
+            })
+            .collect();
+        let passes = |total: u32| json!({"total": total, "completed": total, "failed": 0});
+        assert_eq!(
+            listed,
+            [
+                (1, "Call:2", "Call:2", "Log", "completed", Value::Null),
+                // The branch not taken.
+                (2, "Call:3", "Call:3", "Log", "not_run", Value::Null),
+                (3, "rows", "Every row", "Split", "completed", Value::Null),
+                (4, "While:4", "While:4", "While", "completed", passes(2)),
+                (5, "note", "note", "SetState", "completed", passes(3)),
+                (6, "Call:6", "Call:6", "Log", "completed", Value::Null),
+                (7, "last", "last", "Journal", "failed", Value::Null),
+            ]
+        );
+        assert_eq!(steps[6]["error"]["code"], "BOOM", "{}", steps[6]);
+
+        // The mirror of the way in use knows this workflow's steps by other
+        // names, and would show the same run as not run.
+        let source = r#"(ns demo.views (:require [runtara.core :as wf]))
+(defn run [data]
+  (do
+    (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
+    (let [last (wf/rand-int (:bound data) {:id "last"})] {:last last})))"#;
+        let mirrored = assemble_run_steps_from_parts(
+            InstanceStatus::Failed,
+            None,
+            None,
+            None,
+            Some(source),
+            reported,
+            Vec::new(),
+            &HashMap::new(),
+        );
+        let seen: Vec<(&str, &str)> = mirrored
+            .iter()
+            .map(|step| {
+                (
+                    step["stepId"].as_str().unwrap(),
+                    step["status"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("cond_2", "not_run"),
+                ("log_3", "not_run"),
+                ("log_4", "not_run"),
+                ("last", "failed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn assemble_run_steps_across_seven_lisp_patterns() {
         let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| {
             crate::runtime_types::StepSummary {
                 step_id: step_id.to_string(),
@@ -1948,32 +2272,6 @@ mod tests {
                 settled_at_ms: None,
             }
         };
-        let assert_manifest_has = |src: &str, id: &str, expected: &[&str]| {
-            let parsed = runtara_dsl::lisp::parse_workflow(src).expect("valid lisp");
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let compiled = runtara_workflows::direct_wasm::compile_direct_lisp_workflow(
-                runtara_workflows::direct_wasm::DirectLispCompilationInput {
-                    workflow_id: id.to_string(),
-                    version: 1,
-                    source_checksum: Some("test".to_string()),
-                    workflow: parsed,
-                    child_workflows: vec![],
-                    agent_id_map: HashMap::new(),
-                    output_dir: tmp.path().to_path_buf(),
-                    track_events: true,
-                    agent_catalog: None,
-                    agent_slug: None,
-                },
-                runtara_workflows::direct_wasm::WorkflowRole::Root,
-                true,
-            )
-            .expect("compile");
-            let text = std::fs::read_to_string(&compiled.manifest_path).expect("manifest");
-            for step_id in expected {
-                assert!(text.contains(step_id), "{id} manifest missing {step_id}");
-            }
-        };
-
         // 1. do_if
         let do_if = r#"
 (ns wf.do-if (:require [runtara.core :as wf]))
@@ -1981,7 +2279,6 @@ mod tests {
   (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
       (wf/set-state {:x 1})))
 "#;
-        assert_manifest_has(do_if, "do_if", &["cond_2", "log_3", "log_4", "set_state_5"]);
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2015,7 +2312,6 @@ mod tests {
 (ns wf.tail-if-pure (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(tail_if_pure, "tail_if_pure", &["cond_1", "set_state_3"]);
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2038,11 +2334,6 @@ mod tests {
 (ns wf.tail-if-both (:require [runtara.core :as wf]))
 (defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(
-            tail_if_both,
-            "tail_if_both",
-            &["cond_1", "log_2", "set_state_4"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2067,11 +2358,6 @@ mod tests {
         (= (:x data) 2) (wf/log :info "2")
         :else (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(
-            cond_multi,
-            "cond_multi",
-            &["cond_1", "cond_4", "set_state_7"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2098,11 +2384,6 @@ mod tests {
     "b" (wf/log :info "b")
     (wf/set-state {:branch "else"})))
 "#;
-        assert_manifest_has(
-            case_multi,
-            "case_multi",
-            &["cond_1", "cond_4", "set_state_7"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2124,9 +2405,8 @@ mod tests {
         let try_fail = r#"
 (ns wf.try-fail (:require [runtara.core :as wf]))
 (defn run [data]
-  (wf/try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
+  (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
 "#;
-        assert_manifest_has(try_fail, "try_fail", &["log_4", "log_2"]);
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2151,11 +2431,6 @@ mod tests {
 (defn run [data]
   ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
 "#;
-        assert_manifest_has(
-            split_tail_if,
-            "split_tail_if",
-            &["sp", "cond_1", "set_state_4"],
-        );
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
@@ -2183,7 +2458,7 @@ mod tests {
   (:require [runtara.core :as wf]))
 (defn run [data]
   (do
-    (wf/try
+    (try
       (fn [] (wf/log :info "try"))
       (fn [err] (wf/log :error "catch")))
     (wf/set-state {:after true})))

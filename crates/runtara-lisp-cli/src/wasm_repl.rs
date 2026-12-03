@@ -1,10 +1,10 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Warm `DirectStdlibMode::Linked` WASM executor for the local `runtara-lisp` CLI
+//! Warm WASM executor for the local `runtara-lisp` CLI
 //! and interactive REPL.
 //!
 //! Every expression, `(def ...)`, inline `(ns ...)` workflow, and `runtara-lisp run`
-//! invocation compiles through the exact same `compile_lisp_workflow(..., DirectStdlibMode::Linked)`
+//! invocation compiles through the exact same `compile_lisp_workflow`
 //! pipeline and runs inside a warm `wasmtime::Engine` (`WorkflowExecutor` + `WorkflowLimits` +
 //! epoch ticker + `CallWithNoRun::for_ephemeral`), giving 100% parity and identical
 //! WASM isolation with compiled production workflows.
@@ -23,8 +23,8 @@ use runtara_component_host::{
     spawn_epoch_ticker,
 };
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_dsl::lisp::{find_ephemeral_disallowed_primitive, parse_workflow};
-use runtara_workflows::direct_wasm::DirectStdlibMode;
+use runtara_dsl::lisp_steps::parse_workflow;
+use runtara_dsl::lisp_steps::repl_wrap::find_ephemeral_disallowed_primitive;
 use runtara_workflows::lisp_compile::{
     LispCompileOptions, compile_lisp_workflow, discover_lisp_agents,
 };
@@ -59,7 +59,7 @@ impl Drop for TempBuildDir {
     }
 }
 
-/// Structured output of one ephemeral Linked-WASM REPL evaluation.
+/// Structured output of one ephemeral WASM REPL evaluation.
 #[derive(Debug, Clone)]
 pub struct WasmReplEvalOutput {
     pub value: Value,
@@ -84,7 +84,7 @@ pub struct WasmReplExecutor {
 
 impl WasmReplExecutor {
     /// Create a warm WASM REPL executor backed by a persistent `wasmtime::Engine`
-    /// with epoch interruption and `runtara_workflow_stdlib.wasm` linked once in memory.
+    /// with epoch interruption.
     pub fn new(
         rt_handle: tokio::runtime::Handle,
         agents_dirs: Vec<PathBuf>,
@@ -96,9 +96,6 @@ impl WasmReplExecutor {
         let engine = build_engine(&EngineConfig::default())?;
         spawn_epoch_ticker(Arc::clone(&engine));
         let executor = WorkflowExecutor::new(engine)?;
-        executor.set_workflow_stdlib_source(runtara_component_host::stdlib_link::from_dir(
-            runtime_dir.clone(),
-        ));
 
         let catalog = load_catalog(&agents_dirs)?;
         let child_sources = match workflows_dir.as_deref() {
@@ -139,7 +136,7 @@ impl WasmReplExecutor {
         Arc::clone(&self.catalog)
     }
 
-    /// Return the resolved directory containing `runtara_workflow_stdlib.wasm`.
+    /// Return the resolved directory containing `runtara_lisp_component.wasm`.
     pub fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
     }
@@ -149,7 +146,7 @@ impl WasmReplExecutor {
         self.child_sources.insert(id.into(), source.into());
     }
 
-    /// Compile `lisp_source` in `DirectStdlibMode::Linked` and execute it inside the
+    /// Compile `lisp_source` and execute it inside the
     /// warm Wasmtime sandbox under `self.limits` and `self.timeout`.
     pub fn eval_workflow_source(
         &self,
@@ -179,7 +176,6 @@ impl WasmReplExecutor {
                 tenant_id: "local".to_string(),
                 version: 1,
                 track_events,
-                stdlib: Some(DirectStdlibMode::Linked),
             },
         )?;
         let wasm_bytes = std::fs::read(&compiled.binary_path)
@@ -290,13 +286,13 @@ fn resolve_runtime_dir(explicit: Option<PathBuf>, agents_dirs: &[PathBuf]) -> Re
             && !val.trim().is_empty()
         {
             let p = PathBuf::from(val);
-            if p.join("runtara_workflow_stdlib.wasm").exists() {
+            if p.join("runtara_lisp_component.wasm").exists() {
                 return Ok(p);
             }
         }
     }
     for dir in agents_dirs {
-        if dir.join("runtara_workflow_stdlib.wasm").exists() {
+        if dir.join("runtara_lisp_component.wasm").exists() {
             return Ok(dir.clone());
         }
     }
@@ -306,12 +302,12 @@ fn resolve_runtime_dir(explicit: Option<PathBuf>, agents_dirs: &[PathBuf]) -> Re
         .and_then(|p| p.parent())
         .map(|root| root.join("target/wasm32-wasip2/release"));
     if let Some(dir) = workspace_release
-        && dir.join("runtara_workflow_stdlib.wasm").exists()
+        && dir.join("runtara_lisp_component.wasm").exists()
     {
         return Ok(dir);
     }
     anyhow::bail!(
-        "runtara_workflow_stdlib.wasm not found; pass --runtime-dir <dir> or set \
+        "runtara_lisp_component.wasm not found; pass --runtime-dir <dir> or set \
          RUNTARA_AGENT_COMPONENTS_DIR (run `RUNTARA_ONLY_WORKFLOW_COMPONENTS=1 ./scripts/build-agent-components.sh`)"
     )
 }

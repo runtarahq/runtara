@@ -154,7 +154,6 @@ pub async fn save_workflow_source_handler(
         .ok()
         .flatten();
     if let Err(denial) = crate::middleware::authorization::require_ownership(
-        crate::auth::membership_policy(),
         &tenant_id,
         role,
         crate::authz::Permission::WorkflowUpdate,

@@ -25,7 +25,7 @@ use crate::api::dto::live::{LiveStreamQuery, SetTopicsRequest, TopicsResponse};
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::repositories::triggers::TriggerRepository;
 use crate::api::services::spaces::SpaceService;
-use crate::auth::{AuthContext, AuthMethod, MembershipPolicy};
+use crate::auth::{AuthContext, AuthMethod};
 use crate::authz::{self, Access, Permission};
 use crate::engine::Engine;
 use crate::middleware::live_cursor::{format_cursor, set_live_cursor};
@@ -181,19 +181,12 @@ fn canonical_topic(parsed: &ParsedTopic) -> String {
     }
 }
 
-fn caller_has_permission(auth: &AuthContext, policy: MembershipPolicy, perm: Permission) -> bool {
-    if !auth
-        .api_key_scope
+fn caller_has_permission(auth: &AuthContext, perm: Permission) -> bool {
+    auth.api_key_scope
         .permits(Some(perm), &axum::http::Method::GET)
-    {
-        return false;
-    }
-    if policy == MembershipPolicy::Required {
-        auth.role
-            .is_some_and(|role| authz::access_for(role, perm) == Access::Allow)
-    } else {
-        true
-    }
+        && auth
+            .role
+            .is_none_or(|role| authz::access_for(role, perm) == Access::Allow)
 }
 
 async fn load_member_team_ids(pool: &PgPool, tenant_id: &str, user_id: &str) -> Vec<String> {
@@ -454,17 +447,12 @@ pub async fn get_live_stream(
 pub async fn put_client_topics(
     OrgId(tenant_id): OrgId,
     Extension(auth): Extension<AuthContext>,
-    policy: Option<Extension<MembershipPolicy>>,
     State(pool): State<PgPool>,
     State(engine): State<Arc<dyn Engine>>,
     State(bus): State<Arc<LiveEventBus>>,
     Path(client_id): Path<String>,
     Json(req): Json<SetTopicsRequest>,
 ) -> Response {
-    let policy = policy
-        .map(|Extension(p)| p)
-        .unwrap_or_else(crate::auth::membership_policy);
-
     let mut parsed_topics = Vec::new();
     let mut needs_space_tree = false;
     for raw in &req.topics {
@@ -495,31 +483,29 @@ pub async fn put_client_topics(
             ParsedTopic::Rollup(scope)
             | ParsedTopic::Contents(scope)
             | ParsedTopic::ContentsDeep(scope) => {
-                caller_has_permission(&auth, policy, Permission::WorkflowRead)
+                caller_has_permission(&auth, Permission::WorkflowRead)
                     && space_tree.as_ref().is_some_and(|tree| {
                         tree.get(&scope.space_id).is_some()
                             && scope.cut.as_deref().is_none_or(|c| tree.get(c).is_some())
                     })
             }
             ParsedTopic::Activity(scope) => {
-                caller_has_permission(&auth, policy, Permission::InvocationHistoryRead)
+                caller_has_permission(&auth, Permission::InvocationHistoryRead)
                     && space_tree.as_ref().is_some_and(|tree| {
                         tree.get(&scope.space_id).is_some()
                             && scope.cut.as_deref().is_none_or(|c| tree.get(c).is_some())
                     })
             }
             ParsedTopic::Run(run_id) => {
-                caller_has_permission(&auth, policy, Permission::InvocationHistoryRead)
+                caller_has_permission(&auth, Permission::InvocationHistoryRead)
                     && run_exists_in_tenant(&pool, engine.as_ref(), &tenant_id, run_id).await
             }
             ParsedTopic::DecisionsMe | ParsedTopic::DecisionsTeam | ParsedTopic::WaitingCount => {
-                caller_has_permission(&auth, policy, Permission::InvocationHistoryRead)
+                caller_has_permission(&auth, Permission::InvocationHistoryRead)
             }
-            ParsedTopic::OnboardingAiTool => {
-                caller_has_permission(&auth, policy, Permission::WorkflowRead)
-            }
+            ParsedTopic::OnboardingAiTool => caller_has_permission(&auth, Permission::WorkflowRead),
             ParsedTopic::Start(start_id) => {
-                caller_has_permission(&auth, policy, Permission::TriggerRead)
+                caller_has_permission(&auth, Permission::TriggerRead)
                     && TriggerRepository::new(pool.clone())
                         .get_by_id(start_id, Some(&tenant_id))
                         .await
@@ -603,11 +589,7 @@ mod tests {
         }
     }
 
-    fn test_router_with_auth(
-        bus: Arc<LiveEventBus>,
-        auth: AuthContext,
-        policy: MembershipPolicy,
-    ) -> Router {
+    fn test_router_with_auth(bus: Arc<LiveEventBus>, auth: AuthContext) -> Router {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused/unused")
             .expect("lazy pool");
@@ -621,7 +603,6 @@ mod tests {
             let ctx = auth.clone();
             let tenant_for_scope = tenant.clone();
             req.extensions_mut().insert(ctx);
-            req.extensions_mut().insert(policy);
             async move {
                 runtara_store_postgres::tenant_scope::scoped(&tenant_for_scope, next.run(req)).await
             }
@@ -644,7 +625,7 @@ mod tests {
             AuthMethod::Jwt,
         );
         ctx.role = Some(role);
-        test_router_with_auth(bus, ctx, MembershipPolicy::Required)
+        test_router_with_auth(bus, ctx)
     }
 
     async fn read_sse_prefix(body: Body, min_bytes: usize) -> String {
@@ -1078,8 +1059,8 @@ mod tests {
         ro_ctx.jti = Some("k-ro".to_string());
         ro_ctx.api_key_scope = ApiKeyScope::ReadOnly;
 
-        let owner_app = test_router_with_auth(bus.clone(), owner_ctx, MembershipPolicy::Disabled);
-        let ro_app = test_router_with_auth(bus.clone(), ro_ctx, MembershipPolicy::Disabled);
+        let owner_app = test_router_with_auth(bus.clone(), owner_ctx);
+        let ro_app = test_router_with_auth(bus.clone(), ro_ctx);
 
         let owner_res = owner_app
             .clone()
@@ -1216,9 +1197,9 @@ mod tests {
         u2_ctx.role = Some(Role::Owner);
         u2_ctx.jti = Some("j3".to_string());
 
-        let app_u1_j1 = test_router_with_auth(bus.clone(), u1_j1, MembershipPolicy::Required);
-        let app_u1_j2 = test_router_with_auth(bus.clone(), u1_j2, MembershipPolicy::Required);
-        let app_u2 = test_router_with_auth(bus.clone(), u2_ctx, MembershipPolicy::Required);
+        let app_u1_j1 = test_router_with_auth(bus.clone(), u1_j1);
+        let app_u1_j2 = test_router_with_auth(bus.clone(), u1_j2);
+        let app_u2 = test_router_with_auth(bus.clone(), u2_ctx);
 
         let res1 = app_u1_j1
             .clone()
@@ -1299,7 +1280,7 @@ mod tests {
         ctx.api_key_scope =
             ApiKeyScope::Restricted(PermissionSet::from_permissions([Permission::WorkflowRead]));
 
-        let app = test_router_with_auth(bus, ctx, MembershipPolicy::Required);
+        let app = test_router_with_auth(bus, ctx);
 
         let stream_res = app
             .clone()
@@ -1360,6 +1341,7 @@ mod tests {
             sample_status: Some("received".into()),
             sample_payload: None,
             received_via: Some("real".into()),
+            address: None,
         };
 
         let snake_case_trigger = make_trigger(Some(json!({ "sample_run_id": sample_run_id })));
@@ -1389,7 +1371,6 @@ mod tests {
         allowed_ctx.api_key_scope = ApiKeyScope::Full;
         assert!(caller_has_permission(
             &allowed_ctx,
-            MembershipPolicy::Required,
             Permission::InvocationHistoryRead
         ));
 
@@ -1398,7 +1379,6 @@ mod tests {
             ApiKeyScope::Restricted(PermissionSet::from_permissions([Permission::WorkflowRead]));
         assert!(!caller_has_permission(
             &denied_ctx,
-            MembershipPolicy::Required,
             Permission::InvocationHistoryRead
         ));
     }

@@ -59,9 +59,8 @@ fn extract_from_graph(graph: &runtara_dsl::ExecutionGraph, connection_ids: &mut 
 }
 
 /// Extract all statically bound connection IDs referenced in a Lisp DSL 4.0 workflow.
-pub fn extract_lisp_connection_ids(workflow: &runtara_dsl::lisp::LispWorkflow) -> HashSet<String> {
-    workflow
-        .collect_static_connections()
+pub fn extract_lisp_connection_ids(workflow: &runtara_lisp::ast::LispWorkflow) -> HashSet<String> {
+    runtara_dsl::lisp_steps::summary::collect_static_connections(workflow)
         .into_iter()
         .filter_map(|u| u.connection_id)
         .collect()
@@ -70,13 +69,13 @@ pub fn extract_lisp_connection_ids(workflow: &runtara_dsl::lisp::LispWorkflow) -
 /// Validate statically bound connection IDs in a Lisp DSL 4.0 workflow against
 /// the tenant's existing connections, appending candidate suggestions on mismatch.
 pub fn validate_lisp_connections_with_candidates(
-    workflow: &runtara_dsl::lisp::LispWorkflow,
+    workflow: &runtara_lisp::ast::LispWorkflow,
     tenant_connections: &[ConnectionRef],
     catalog: &AgentCatalog,
 ) -> Vec<ValidationIssue> {
     let existing: HashSet<&str> = tenant_connections.iter().map(|c| c.id.as_str()).collect();
     let mut issues = Vec::new();
-    for u in workflow.collect_static_connections() {
+    for u in runtara_dsl::lisp_steps::summary::collect_static_connections(workflow) {
         if let Some(conn_id) = u.connection_id.as_deref() {
             if !existing.contains(conn_id) {
                 let integration_ids = catalog.integration_ids_for(&u.agent_id);
@@ -990,7 +989,7 @@ mod tests {
         b (stripe/charge {:amount 20} {:id "dynamic-ok" :connection (:dynConn data)})]
     {:a a :b b}))"#;
 
-        let wf = runtara_dsl::lisp::parse_workflow(src).unwrap();
+        let wf = runtara_dsl::lisp_steps::parse_workflow(src).unwrap();
         let tenant = vec![ConnectionRef {
             id: "conn-stripe-1".to_string(),
             integration_id: Some("stripe".to_string()),
@@ -1003,7 +1002,7 @@ mod tests {
         assert!(issues[0].message.contains("conn-stripe-1"));
 
         // Verify workflow_source_checksum distinguishes Lisp source edits & JSON vs Lisp
-        let meta = wf.metadata_summary_json();
+        let meta = runtara_dsl::lisp_steps::summary::metadata_summary_json(&wf);
         let c_json = crate::api::repositories::workflows::workflow_source_checksum(&meta, None);
         let c_lisp1 =
             crate::api::repositories::workflows::workflow_source_checksum(&meta, Some(src));

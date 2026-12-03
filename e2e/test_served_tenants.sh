@@ -224,7 +224,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_workflow_stdlib.wasm; do
+for f in runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -516,7 +516,7 @@ run_echo() {
     status=""
     for _ in {1..120}; do
         status=$(curl -sS "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
     resp=$(curl -sS "${API}/workflows/instances/${instance}")
@@ -854,10 +854,10 @@ timed_run() {
     [ -n "${instance}" ] || { print_error "execute failed: ${resp}"; exit 1; }
     for _ in {1..240}; do
         status=$(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
-        case "${status}" in finished|failed|crashed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 0.5
     done
-    [ "${status}" = finished ] || { print_error "the run ended '${status}': $(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/instances/${instance}" | jq -c '.data.error // .data')"; exit 1; }
+    [ "${status}" = completed ] || { print_error "the run ended '${status}': $(curl -sS ${AUTH[@]+"${AUTH[@]}"} "${API}/workflows/instances/${instance}" | jq -c '.data.error // .data')"; exit 1; }
     echo $(( $(date +%s) - started ))
 }
 AUTH=()
@@ -1105,8 +1105,6 @@ for command in "XADD runtara:triggers:${SECOND_TENANT} * event x" \
     OUT=$(as_api_valkey ${command})
     echo "${OUT}" | grep -q "NOPERM" || { print_error "the API's Valkey user ran '${command}': ${OUT}"; exit 1; }
 done
-[ "$(as_api_valkey SET "${TENANT}:token:revoked:e2e-probe" 1 EX 5)" = "OK" ] \
-    || { print_error "the API's Valkey user cannot record a revoked token"; exit 1; }
 python3 - "127.0.0.1" "${TEST_VALKEY_PORT}" "${API_VALKEY_USER}" "${API_VALKEY_PASSWORD}" "${SECOND_TENANT}" <<'PY' \
     || { print_error "the API's Valkey user failed PSUBSCRIBE ACL checks"; exit 1; }
 import socket, sys
@@ -1334,7 +1332,7 @@ try:
             break
         if ev == "run.changed" and isinstance(data, dict):
             run_obj = data.get("data", {}).get("run", {})
-            if run_obj.get("id") == instance_id and run_obj.get("status") == "finished":
+            if run_obj.get("id") == instance_id and run_obj.get("status") == "completed":
                 assert re.fullmatch(r"[0-9]{12}", ev_id or ""), f"bad event id {ev_id!r}"
                 assert data.get("cursor") == ev_id, f"cursor mismatch {data.get('cursor')} != {ev_id}"
                 finished_seen = True
@@ -1364,7 +1362,7 @@ wait_run() {  # wait_run INSTANCE [curl args: who asks]: the run's final JSON
     for _ in {1..240}; do
         resp=$(curl -sS "$@" "${API}/workflows/instances/${instance}")
         status=$(echo "${resp}" | jq -r '.data.status // empty')
-        case "${status}" in finished|failed|stopped) break ;; esac
+        case "${status}" in completed|cancelled|finished|failed|stopped) break ;; esac
         sleep 0.5
     done
     echo "${resp}"
@@ -1506,7 +1504,7 @@ LISP
 LOOKUP_WF=$(create_and_compile "Lookup" "$(lookup_source records)")
 RUN=$(api_post "/workflows/${LOOKUP_WF}/execute" '{"inputs": {"data": {}, "variables": {}}}' | jq -r '.data.instanceId // empty')
 RESP=$(wait_run "${RUN}")
-echo "${RESP}" | jq -e '.data.status == "finished" and .data.outputs.found == true and .data.outputs.last == "two" and .data.outputs.records == 1' >/dev/null \
+echo "${RESP}" | jq -e '.data.status == "completed" and .data.outputs.found == true and .data.outputs.last == "two" and .data.outputs.records == 1' >/dev/null \
     || { print_error "the workflow did not read the store: $(echo "${RESP}" | jq -c '.data | {status, error, outputs}')"; tail -30 "${TEST_LOG}"; exit 1; }
 AUTH=(-H "Authorization: Bearer ${SECOND_KEY}")
 RESP=$(api_post "/workflows/${B_WF}/update" "$(update_body "$(lookup_source "${RECORDS_WF}")")")

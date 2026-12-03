@@ -47,10 +47,8 @@ impl AuthProvider for TrustProxyProvider {
 
         let mut ctx =
             AuthContext::new(self.tenant_id.clone(), user_id, AuthMethod::Unauthenticated);
-        // Self-hosted deployments have no control plane writing per-tenant membership,
-        // so there is no role to look up: everyone the proxy lets through is the tenant
-        // operator. Owner keeps the authorization gates permissive even under
-        // `RUNTARA_AUTH_MEMBERSHIP_POLICY=required`.
+        // Without an identity provider there are no members to look up: everyone the
+        // proxy lets through is the tenant operator.
         ctx.role = Some(Role::Owner);
         Ok(ctx)
     }

@@ -99,6 +99,12 @@ pub struct InvocationTrigger {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub received_via: Option<String>,
+    /// Where a request start is sent (HTTP triggers only): an absolute URL on
+    /// the API's public origin. Derived when the trigger is answered, never
+    /// stored.
+    #[sqlx(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 // ============================================================================
@@ -133,6 +139,11 @@ pub struct CreateInvocationTriggerRequest {
     #[schema(example = false)]
     #[serde(default = "default_single_instance")]
     pub single_instance: bool,
+
+    /// What people call the start (shown on the runs it starts)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = "Orders from the shop")]
+    pub name: Option<String>,
 }
 
 /// Request payload for updating an invocation trigger

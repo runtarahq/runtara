@@ -174,7 +174,7 @@ echo "E2E: Environment-restart recovery  (MODE=${MODE}, N=${N_ITEMS})"
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
-for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_lisp_component.wasm; do
     [ -f "${COMPONENTS_DIR}/${f}" ] || { print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"; exit 1; }
 done
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres"; exit 1; }
@@ -262,7 +262,7 @@ for i in {1..120}; do
     C=$(row_count); C=${C:-0}
     S=$(instance_status "${INSTANCE_ID}")
     if [ "${C}" -ge "${KILL_AFTER_ROWS}" ]; then ROWS_AT_KILL=${C}; break; fi
-    case "${S}" in finished|failed) print_error "Instance reached '${S}' before kill window (rows=${C}); increase N_ITEMS/DELAY_MS"; exit 1 ;; esac
+    case "${S}" in completed|finished|failed) print_error "Instance reached '${S}' before kill window (rows=${C}); increase N_ITEMS/DELAY_MS"; exit 1 ;; esac
     sleep 0.5
 done
 [ "${ROWS_AT_KILL}" -ge "${KILL_AFTER_ROWS}" ] || { print_error "Never reached ${KILL_AFTER_ROWS} rows"; exit 1; }
@@ -323,7 +323,7 @@ print_step "Waiting for the instance to be recovered and complete (up to ~150s).
 FINAL=""
 for i in {1..150}; do
     S=$(instance_status "${INSTANCE_ID}")
-    case "${S}" in finished) FINAL="completed"; break ;; failed) FINAL="failed"; break ;; esac
+    case "${S}" in completed|finished) FINAL="completed"; break ;; failed) FINAL="failed"; break ;; esac
     sleep 1
 done
 
@@ -378,8 +378,11 @@ fi
 
 # The relaunch resumed from the per-item checkpoints (no duplicates above);
 # recording the Split's result then deleted them in the same transaction.
+# The row is the Split's result under either lowering: a canonical `split`
+# key the way in use, and compiled to a module the outcome of the mapping
+# form's step, `g/<step>@m:<step>=` (docs/lisp-module.md).
 CHECKPOINTS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}'" | tr -d '[:space:]')
-SPLIT_ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND checkpoint_id LIKE 'runtara:v2:[\"split\"%'" | tr -d '[:space:]')
+SPLIT_ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND (checkpoint_id LIKE 'runtara:v2:[\"split\"%' OR checkpoint_id LIKE 'g/%@m:%=')" | tr -d '[:space:]')
 if [ "${CHECKPOINTS}" != "1" ] || [ "${SPLIT_ROWS}" != "1" ]; then
     print_error "Expected only the Split's result row after completion, found ${CHECKPOINTS} checkpoint row(s), ${SPLIT_ROWS} of them the Split's"
     psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT left(checkpoint_id, 160) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' ORDER BY id"

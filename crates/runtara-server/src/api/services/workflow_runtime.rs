@@ -237,6 +237,9 @@ pub struct DecisionDto {
     pub asked_at: DateTime<Utc>,
     pub status: String,
     pub answered: Option<DecisionAnsweredDto>,
+    /// The run's label, which with the correlation facts says which record this is about.
+    #[serde(default)]
+    pub run_label: Option<String>,
 }
 
 /// Public acknowledgement deliberately omits the top-level accepted response payload.
@@ -281,7 +284,7 @@ pub async fn list_instance_actions(
 pub fn action_from_request(workflow_id: &str, request: &InputRequest) -> WorkflowRuntimeAction {
     let payload = &request.spec.metadata;
     let step_id = payload.get("step_id").and_then(Value::as_str);
-    let step_name = payload.get("step_name").and_then(Value::as_str);
+    let step_name = runtara_core::persistence::inputs::named_step(payload);
     let tool_name = payload.get("tool_name").and_then(Value::as_str);
     let input_schema = request.spec.response_schema.clone();
     WorkflowRuntimeAction {
@@ -301,15 +304,21 @@ pub fn action_from_request(workflow_id: &str, request: &InputRequest) -> Workflo
             .map(str::to_owned),
         label: tool_name
             .or(step_name)
-            .or_else(|| payload.get("message").and_then(Value::as_str))
-            .unwrap_or("Workflow action")
-            .into(),
+            .map(str::to_owned)
+            .or_else(|| runtara_core::persistence::inputs::action_title(payload))
+            .or_else(|| {
+                payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "Workflow action".to_owned()),
         message: payload
             .get("message")
-            .or_else(|| payload.get("step_name"))
             .and_then(Value::as_str)
-            .unwrap_or("External input requested")
-            .into(),
+            .map(str::to_owned)
+            .or_else(|| runtara_core::persistence::inputs::action_title(payload))
+            .unwrap_or_else(|| "External input requested".to_owned()),
         schema_format: schema_format(input_schema.as_ref()).into(),
         input_schema,
         status: "open".into(),
@@ -601,10 +610,10 @@ impl DecisionProjectionContext {
 
         let raw_members = space_repo.list_members(tenant_id).await.unwrap_or_default();
         let mut members = HashMap::new();
-        let mut caller_team_ids = HashSet::new();
+        let mut works_in = HashSet::new();
         for member in raw_members {
             if member.user_id == caller_user_id {
-                caller_team_ids.extend(member.space_ids.iter().cloned());
+                works_in.extend(member.space_ids.iter().cloned());
             }
             let display = member
                 .name
@@ -613,6 +622,12 @@ impl DecisionProjectionContext {
             members.insert(member.user_id, display);
         }
 
+        let parents: HashMap<String, Option<String>> = space_parents
+            .iter()
+            .map(|(id, (_, parent))| (id.clone(), parent.clone()))
+            .collect();
+        let caller_team_ids = with_sub_spaces(&works_in, &parents);
+
         Self {
             workflows,
             members,
@@ -620,6 +635,29 @@ impl DecisionProjectionContext {
             caller_team_ids,
         }
     }
+}
+
+/// The spaces a member works in, and every space below them.
+pub(crate) fn with_sub_spaces(
+    works_in: &HashSet<String>,
+    parents: &HashMap<String, Option<String>>,
+) -> HashSet<String> {
+    let mut out = works_in.clone();
+    for id in parents.keys() {
+        let mut cur = Some(id.clone());
+        let mut seen = HashSet::new();
+        while let Some(space) = cur {
+            if !seen.insert(space.clone()) {
+                break;
+            }
+            if works_in.contains(&space) {
+                out.insert(id.clone());
+                break;
+            }
+            cur = parents.get(&space).cloned().flatten();
+        }
+    }
+    out
 }
 
 pub(crate) fn build_decision_from_source(
@@ -660,7 +698,7 @@ pub(crate) fn build_decision_from_source(
     } else {
         "open"
     };
-    project_decision_dto(
+    let mut decision = project_decision_dto(
         ctx,
         &workflow_id,
         &row.instance_id,
@@ -675,7 +713,9 @@ pub(crate) fn build_decision_from_source(
         row.note.clone(),
         answered_by,
         row.accepted_at,
-    )
+    );
+    decision.run_label = row.run_label.clone();
+    decision
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -694,13 +734,16 @@ async fn build_answered_decision_fallback(
         .get_input_request(&auth.org_id, instance_id, request_id)
         .await
         .ok();
+    let instance = client
+        .control_instance(&auth.org_id, instance_id, 0, 0)
+        .await
+        .ok()
+        .flatten();
+    let run_label = instance.as_ref().and_then(|ci| ci.run_label.clone());
     let workflow_id = match workflow_id_hint {
         Some(id) if !id.is_empty() => id.to_owned(),
-        _ => client
-            .control_instance(&auth.org_id, instance_id, 0, 0)
-            .await
-            .ok()
-            .flatten()
+        _ => instance
+            .as_ref()
             .and_then(|ci| {
                 ci.image_name
                     .as_deref()
@@ -728,7 +771,7 @@ async fn build_answered_decision_fallback(
         runtara_dsl::ActionTimeoutBehavior::Remind => "remind",
         runtara_dsl::ActionTimeoutBehavior::Fail => "fail",
     };
-    project_decision_dto(
+    let mut decision = project_decision_dto(
         ctx,
         &workflow_id,
         instance_id,
@@ -745,7 +788,9 @@ async fn build_answered_decision_fallback(
             .map(str::to_owned)
             .or_else(|| Some(auth.user_id.clone())),
         Some(receipt.accepted_at),
-    )
+    );
+    decision.run_label = run_label;
+    decision
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -774,16 +819,17 @@ fn project_decision_dto(
     let space_path = wf.map(|w| w.space_path.clone()).unwrap_or_default();
 
     let metadata = spec.metadata.as_object();
-    let question = metadata
-        .and_then(|m| {
-            m.get("step_name")
-                .or_else(|| m.get("tool_name"))
-                .or_else(|| m.get("message"))
-                .and_then(Value::as_str)
+    // Titled by its step, tool or action key, then its message, then its
+    // workflow: never by the placeholder an unnamed step carries.
+    let question = runtara_core::persistence::inputs::action_title(&spec.metadata)
+        .or_else(|| {
+            metadata
+                .and_then(|m| m.get("message").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
         })
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Workflow action")
-        .to_owned();
+        .unwrap_or_else(|| workflow_name.clone());
     let why = metadata
         .and_then(|m| m.get("message").and_then(Value::as_str))
         .map(str::trim)
@@ -792,6 +838,26 @@ fn project_decision_dto(
 
     let mut facts = Vec::new();
     let mut fact_values = BTreeMap::new();
+    // The correlation says which record a decision is about: its values come first, unless
+    // the context has a fact of the same key.
+    let context_keys = metadata
+        .and_then(|m| m.get("context").and_then(Value::as_object))
+        .map(|c| c.keys().cloned().collect::<HashSet<_>>())
+        .unwrap_or_default();
+    if let Some(correlation) =
+        metadata.and_then(|m| m.get("correlation").and_then(Value::as_object))
+    {
+        for (key, val) in correlation {
+            if context_keys.contains(key) || val.is_null() {
+                continue;
+            }
+            facts.push(DecisionFactDto {
+                label: fact_label_for_key(key),
+                value: format_fact_value(val),
+            });
+            fact_values.insert(key.clone(), infer_fact_value(val));
+        }
+    }
     if let Some(context_obj) = metadata.and_then(|m| m.get("context").and_then(Value::as_object)) {
         let mut ordered_keys: Vec<String> = Vec::new();
         let mut seen_keys = HashSet::new();
@@ -881,6 +947,9 @@ fn project_decision_dto(
             DecisionAnswerDto::Form { .. } => submitted_payload,
         };
         let answered_label = answer_label(&answer, &answered_value);
+        let note = note
+            .filter(|note| !note.trim().is_empty())
+            .or_else(|| answer_reason(&answered_value));
         Some(DecisionAnsweredDto {
             value: answered_value,
             label: answered_label,
@@ -913,6 +982,7 @@ fn project_decision_dto(
         asked_at,
         status: status.to_owned(),
         answered,
+        run_label: None,
     }
 }
 
@@ -1165,25 +1235,32 @@ pub(crate) fn mask_question_template(raw: &str) -> String {
     out
 }
 
+/// Whether a decision is in the caller's queue: `me`, assigned to them;
+/// `team`, assigned to one of their teams, or to no one in a workflow of a
+/// space they work in (or one below it); `all`, every decision.
 pub(crate) fn waits_on(
     assignee: Option<&DecisionAssigneeDto>,
+    workflow_space_id: &str,
     caller_user_id: &str,
     caller_team_ids: &HashSet<String>,
     for_whom: &str,
 ) -> bool {
-    if for_whom == "me" {
-        matches!(
+    match for_whom {
+        "me" => matches!(
             assignee,
             Some(DecisionAssigneeDto::Person { person_id, .. }) if person_id == caller_user_id
-        )
-    } else {
-        assignee.is_none()
-            || matches!(
-                assignee,
-                Some(DecisionAssigneeDto::Team { team_id, .. }) if caller_team_ids.contains(team_id)
-            )
+        ),
+        "all" => true,
+        _ => match assignee {
+            None => caller_team_ids.contains(workflow_space_id),
+            Some(DecisionAssigneeDto::Team { team_id, .. }) => caller_team_ids.contains(team_id),
+            Some(DecisionAssigneeDto::Person { .. }) => false,
+        },
     }
 }
+
+/// The queues a caller may ask for.
+pub(crate) const QUEUES: [&str; 3] = ["me", "team", "all"];
 
 pub(crate) fn humanise_identifier(raw: &str) -> String {
     let replaced = raw.replace(['_', '-'], " ");
@@ -1288,8 +1365,62 @@ pub(crate) fn answer_label(answer: &DecisionAnswerDto, value: &Value) -> String 
             .find(|opt| &opt.value == value)
             .map(|opt| opt.label.clone())
             .unwrap_or_else(|| humanise_value(value)),
-        DecisionAnswerDto::Form { .. } => "Answered".to_owned(),
+        DecisionAnswerDto::Form { schema } => {
+            form_answer_label(schema, value).unwrap_or_else(|| "Answered".to_owned())
+        }
     }
+}
+
+/// What a form's answer chose, by its choice field: `decision` first, then any
+/// field with a set of values or a yes/no, read as its option's label.
+fn form_answer_label(schema: &BTreeMap<String, Value>, value: &Value) -> Option<String> {
+    let fields = match schema.get("properties").and_then(Value::as_object) {
+        Some(properties) => properties
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        None => schema.clone(),
+    };
+    let is_choice = |field: &Value| {
+        field.get("enum").and_then(Value::as_array).is_some()
+            || field.get("type").and_then(Value::as_str) == Some("boolean")
+    };
+    let chosen = fields
+        .get("decision")
+        .map(|field| ("decision", field))
+        .into_iter()
+        .chain(
+            fields
+                .iter()
+                .filter(|(_, field)| is_choice(field))
+                .map(|(name, field)| (name.as_str(), field)),
+        )
+        .find_map(|(name, field)| {
+            let answered = value.get(name).filter(|v| !v.is_null())?;
+            Some((field, answered))
+        })?;
+    let (field, answered) = chosen;
+    let named = field
+        .get("enumOptions")
+        .and_then(Value::as_array)
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|option| option.get("value") == Some(answered))
+        })
+        .and_then(|option| option.get("label").and_then(Value::as_str))
+        .map(str::to_owned);
+    Some(named.unwrap_or_else(|| humanise_value(answered)))
+}
+
+/// The reason given with a form's answer, where it has a field for one.
+fn answer_reason(value: &Value) -> Option<String> {
+    ["reason", "note", "comment", "comments"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
 }
 
 fn validate_instance_id(instance_id: &str) -> Result<(), WorkflowRuntimeError> {
@@ -1380,6 +1511,34 @@ mod tests {
         assert_eq!(answer_label(&bool_choice, &json!(true)), "Yes");
         assert_eq!(answer_label(&bool_choice, &json!(false)), "No");
 
+        // A form is labelled by what its choice field chose, not "Answered".
+        let form = answer_from_schema(Some(&json!({
+            "decision": { "type": "string", "enum": ["approved", "rejected"] },
+            "reason": { "type": "string" }
+        })));
+        let answer = json!({ "decision": "rejected", "reason": "Over budget" });
+        assert_eq!(answer_label(&form, &answer), "Rejected");
+        assert_eq!(answer_reason(&answer).as_deref(), Some("Over budget"));
+        let json_schema_form = answer_from_schema(Some(&json!({
+            "type": "object",
+            "properties": {
+                "approved": { "type": "boolean" },
+                "comment": { "type": "string" }
+            }
+        })));
+        assert_eq!(
+            answer_label(&json_schema_form, &json!({ "approved": true })),
+            "Yes"
+        );
+        let free_text = answer_from_schema(Some(&json!({
+            "summary": { "type": "string" },
+            "reason": { "type": "string" }
+        })));
+        assert_eq!(
+            answer_label(&free_text, &json!({ "summary": "ok" })),
+            "Answered"
+        );
+
         let form_schema = json!({
             "a": { "type": "string" },
             "b": { "type": "number" }
@@ -1428,6 +1587,7 @@ mod tests {
                     by: "user_1".into(),
                     at: now,
                 }),
+                run_label: None,
             }),
         };
         let value = serde_json::to_value(&receipt).unwrap();
@@ -1527,6 +1687,7 @@ mod tests {
             answered_by: Some("usr_alice".into()),
             closure_reason: None,
             closed_at: None,
+            run_label: Some("Order 1042".into()),
         };
 
         let d = build_decision_from_source(&ctx, &row, None);
@@ -1561,11 +1722,112 @@ mod tests {
             })
         );
         assert_eq!(d.status, "answered");
-        let answered = d.answered.unwrap();
+        let answered = d.answered.clone().unwrap();
         assert_eq!(answered.value, json!("approve"));
         assert_eq!(answered.label, "Approve order");
         assert_eq!(answered.note.as_deref(), Some("Verified with VP"));
         assert_eq!(answered.by, "usr_alice");
+        assert_eq!(d.run_label.as_deref(), Some("Order 1042"));
+        assert_eq!(
+            serde_json::to_value(&d).unwrap()["runLabel"],
+            json!("Order 1042")
+        );
+    }
+
+    #[test]
+    fn a_decision_says_which_record_it_is_about() {
+        let spec = InputRequestSpec {
+            signal_id: "inst-1/root/wait".into(),
+            response_schema: None,
+            metadata: json!({
+                "action_key": "credit_limit",
+                "correlation": {"customer": "Kestrel Electrical", "requestedLimit": 1},
+                "context": {"currentLimit": 5000, "requestedLimit": 9000},
+            }),
+            deadline: None,
+            on_timeout: Default::default(),
+        };
+        let d = project_decision_dto(
+            &DecisionProjectionContext::default(),
+            "wf",
+            "inst-1",
+            "req_1",
+            None,
+            &spec,
+            Utc::now(),
+            None,
+            "fail",
+            "open",
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            d.facts
+                .iter()
+                .map(|f| (f.label.as_str(), f.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("Customer", "Kestrel Electrical"),
+                ("currentLimit", "5000"),
+                ("requestedLimit", "9000"),
+            ]
+        );
+        assert_eq!(d.fact_values["customer"], json!("Kestrel Electrical"));
+        assert_eq!(d.fact_values["requestedLimit"], json!(9000));
+    }
+
+    #[test]
+    fn an_unnamed_wait_is_titled_by_its_action_key_or_its_workflow() {
+        let now = Utc::now();
+        let mut workflows = HashMap::new();
+        workflows.insert(
+            "wf_orders".to_owned(),
+            WorkflowEnrichment {
+                workflow_name: "Order intake".into(),
+                space_id: String::new(),
+                space_path: String::new(),
+                definition: None,
+            },
+        );
+        let ctx = DecisionProjectionContext {
+            workflows,
+            members: HashMap::new(),
+            spaces_by_id: HashMap::new(),
+            caller_team_ids: HashSet::new(),
+        };
+        let question = |metadata: Value| {
+            let spec = InputRequestSpec {
+                signal_id: "inst-1/root/wait".into(),
+                response_schema: None,
+                metadata,
+                deadline: None,
+                on_timeout: Default::default(),
+            };
+            project_decision_dto(
+                &ctx,
+                "wf_orders",
+                "inst-1",
+                "req_1",
+                None,
+                &spec,
+                now,
+                None,
+                "fail",
+                "open",
+                None,
+                None,
+                None,
+                None,
+            )
+            .question
+        };
+        assert_eq!(
+            question(json!({"step_name": "Unnamed", "action_key": "large_order_approval"})),
+            "Large order approval"
+        );
+        assert_eq!(question(json!({"step_name": "Unnamed"})), "Order intake");
     }
 
     #[test]
@@ -1590,15 +1852,39 @@ mod tests {
             team_name: "Ops".into(),
         };
 
-        assert!(waits_on(Some(&mine), "u1", &my_teams, "me"));
-        assert!(!waits_on(Some(&other_person), "u1", &my_teams, "me"));
-        assert!(!waits_on(None, "u1", &my_teams, "me"));
-        assert!(!waits_on(Some(&my_team), "u1", &my_teams, "me"));
+        let w = |assignee: Option<&DecisionAssigneeDto>, space: &str, queue: &str| {
+            waits_on(assignee, space, "u1", &my_teams, queue)
+        };
+        assert!(w(Some(&mine), "sp_x", "me"));
+        assert!(!w(Some(&other_person), "sp_x", "me"));
+        assert!(!w(None, "sp_x", "me"));
+        assert!(!w(Some(&my_team), "sp_x", "me"));
 
-        assert!(waits_on(None, "u1", &my_teams, "team"));
-        assert!(waits_on(Some(&my_team), "u1", &my_teams, "team"));
-        assert!(!waits_on(Some(&other_team), "u1", &my_teams, "team"));
-        assert!(!waits_on(Some(&mine), "u1", &my_teams, "team"));
+        // `team`: unassigned decisions only of the spaces the caller works in.
+        assert!(w(None, "team_fin", "team"));
+        assert!(!w(None, "team_ops", "team"));
+        assert!(w(Some(&my_team), "team_ops", "team"));
+        assert!(!w(Some(&other_team), "team_fin", "team"));
+        assert!(!w(Some(&mine), "team_fin", "team"));
+        assert!(!waits_on(None, "team_fin", "u1", &HashSet::new(), "team"));
+
+        // `all`: everyone's.
+        assert!(w(Some(&other_person), "team_ops", "all"));
+        assert!(w(None, "team_ops", "all"));
+
+        let parents: HashMap<String, Option<String>> = [
+            ("top", None),
+            ("team_fin", Some("top")),
+            ("fin_ap", Some("team_fin")),
+            ("fin_ap_eu", Some("fin_ap")),
+            ("team_ops", Some("top")),
+        ]
+        .into_iter()
+        .map(|(id, parent)| (id.to_owned(), parent.map(str::to_owned)))
+        .collect();
+        let mut expanded: Vec<_> = with_sub_spaces(&my_teams, &parents).into_iter().collect();
+        expanded.sort();
+        assert_eq!(expanded, ["fin_ap", "fin_ap_eu", "team_fin"]);
 
         assert_eq!(
             mask_question_template("Approve [amount] for [vendor name]"),

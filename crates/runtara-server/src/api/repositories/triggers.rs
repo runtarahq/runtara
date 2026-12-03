@@ -40,8 +40,8 @@ impl TriggerRepository {
         let query = format!(
             r#"
             INSERT INTO public.invocation_trigger
-                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                (tenant_id, workflow_id, trigger_type, active, configuration, remote_tenant_id, single_instance, created_by, name)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             RETURNING {TRIGGER_SELECT}
             "#,
         );
@@ -54,6 +54,7 @@ impl TriggerRepository {
             .bind(&request.remote_tenant_id)
             .bind(request.single_instance)
             .bind(created_by)
+            .bind(&request.name)
             .fetch_one(&self.pool)
             .await?;
 
@@ -288,6 +289,31 @@ impl TriggerRepository {
             .bind(request.single_instance)
             .bind(tenant_id)
             .bind(&request.name)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    /// Gives a request start a new id, and with it a new address: the old
+    /// address stops working as this commits. Only an HTTP trigger has an
+    /// address; any other kind, or one of another tenant, is `None`. What is
+    /// kept with the trigger (its webhook check included) moves with the row.
+    pub async fn replace_id(
+        &self,
+        id: &str,
+        tenant_id: &str,
+    ) -> Result<Option<InvocationTrigger>, sqlx::Error> {
+        let query = format!(
+            r#"
+            UPDATE public.invocation_trigger
+            SET id = gen_random_uuid()::TEXT,
+                updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2 AND trigger_type = 'HTTP'
+            RETURNING {TRIGGER_SELECT}
+            "#,
+        );
+        sqlx::query_as::<_, InvocationTrigger>(&query)
+            .bind(id)
+            .bind(tenant_id)
             .fetch_optional(&self.pool)
             .await
     }

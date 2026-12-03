@@ -1364,6 +1364,9 @@ pub struct RetryInstanceRequest {
     pub target_step_scopes: Vec<runtara_core::persistence::RetryStepTarget>,
     /// Precomputed `SetState` `operation_id`s at or after `from_step`.
     pub state_operation_ids: Vec<String>,
+    /// Records the run keeps under keys of its own, to clear beside those:
+    /// empty unless its workflow was compiled to a module.
+    pub record_targets: Vec<runtara_core::persistence::RetryRecordTarget>,
 }
 
 /// Outcome of [`handle_retry_instance`].
@@ -1426,6 +1429,7 @@ pub async fn handle_retry_instance(
         target_step_ids: request.target_step_ids,
         target_step_scopes: request.target_step_scopes,
         state_operation_ids: request.state_operation_ids,
+        record_targets: request.record_targets,
         retried_at: Utc::now(),
     };
     let vocabulary = crate::step_vocabulary::workflow_steps();

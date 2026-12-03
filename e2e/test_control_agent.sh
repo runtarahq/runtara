@@ -56,7 +56,7 @@
 #              resumes; an empty target list settles `empty`, an unknown
 #              target is INSTANCE_WAIT_NOT_FOUND and a run that is not a
 #              child INSTANCE_WAIT_NOT_CHILD; a non-durable workflow, a
-#              wf/try handler or :on-wait placement and a non-positive
+#              try handler or :on-wait placement and a non-positive
 #              literal :deadline-ms are E028, E131 and E147.
 #
 #   6  UPGRADE while a parent is parked on wf/wait-for-instances, its compiled
@@ -244,7 +244,7 @@ wait_status() {
     deadline=$(( $(date +%s) + limit ))
     while [ "$(date +%s)" -lt "${deadline}" ]; do
         st=$(instance_status "${id}")
-        case "${st}" in "${want}") echo "${st}"; return 0 ;; finished|failed|stopped) echo "${st}"; return 0 ;; esac
+        case "${st}" in "${want}") echo "${st}"; return 0 ;; completed|cancelled|finished|failed|stopped) echo "${st}"; return 0 ;; esac
         sleep 1
     done
     echo "timeout"
@@ -697,7 +697,7 @@ LISP
         while [ "$(date +%s)" -lt "${deadline}" ]; do
             st=$(instance_status "${id}")
             [ "${st}" = "cancelled" ] && return 0
-            case "${st}" in finished|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
+            case "${st}" in completed|finished|failed) print_error "Child ${id} ended ${st}, not cancelled"; exit 1 ;; esac
             no_running_not_started "${id}"
             sleep 2
         done
@@ -1067,12 +1067,12 @@ if stage_enabled 5; then
         wait ${WAIT_X}" "" false)"
     # The wait is reached only when control:get fails (the old onError edge).
     expect_code E131 "$(lisp_workflow control-bad "" '
-        outcome (wf/try (fn [] (control/get {:instanceId "no-such-run"} {:id "boom" :max-retries 0}))
+        outcome (try (fn [] (control/get {:instanceId "no-such-run"} {:id "boom" :max-retries 0}))
                         (fn [err] (wf/wait-for-instances ["x"] {:id "wait"})))')"
     expect_code E131 "$(lisp_workflow control-bad "" '
         signal (wf/wait-for-signal {:name "Signal"
-                                    :response-schema {:ok {:type :boolean :required true}}
-                                    :on-wait (fn [sig] (wf/wait-for-instances ["x"] {:id "inner"}))})')"
+                                    :response-schema {:ok {:type :boolean :required true}}}
+                                   {:on-wait (fn [sig] (wf/wait-for-instances ["x"] {:id "inner"}))})')"
     # A literal deadline must be positive.
     expect_code E147 "$(lisp_workflow control-bad "" '
         wait (wf/wait-for-instances ["x"] {:deadline-ms 0})')"

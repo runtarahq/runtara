@@ -38,7 +38,10 @@ use crate::api::dto::operations::{
     AnswerManyResultDto, DecisionDto, DecisionQuestionsResponseDto, DecisionsResponseDto,
     OperationQueue, QueryOperationRequests, SubmitBatchRequestDto,
 };
-use crate::api::dto::repl::{ReplEvalError, ReplEvalRequest, ReplEvalResponse};
+use crate::api::dto::repl::{
+    EvaluateExpressionRequest, EvaluateExpressionResponse, ReplEvalError, ReplEvalRequest,
+    ReplEvalResponse,
+};
 use crate::api::dto::trigger_event::TriggerEvent;
 use crate::api::dto::workflows::{PageWorkflowInstanceHistoryDto, WorkflowInstanceDto};
 use crate::api::services::agent_testing::{
@@ -270,6 +273,14 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
         scope_id: &str,
     ) -> Result<Vec<ScopeInfo>, RuntimeError>;
+    /// The steps of the module a run's image was compiled to, when the
+    /// module lowering compiled it (`docs/lisp-module.md`); `None` for an
+    /// image of the way in use. A view of the run names its steps by these.
+    async fn lisp_module_steps(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>;
 
     async fn list_checkpoints(
         &self,
@@ -543,6 +554,56 @@ pub trait Engine: Send + Sync {
         key_hash: &str,
     ) -> Result<crate::api::handlers::api_keys::ApiKey, String>;
 
+    /// Invite people to the caller's tenant, as the caller.
+    async fn invite_people(
+        &self,
+        auth: crate::auth::AuthContext,
+        request: crate::api::dto::people::InviteRequest,
+    ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError>;
+
+    /// Withdraw an open invitation to the caller's tenant.
+    async fn revoke_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// Give a member of the caller's tenant another role.
+    async fn set_member_role(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+        role: &str,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// Remove a member of the caller's tenant.
+    async fn remove_member(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// The caller leaves their tenant, whatever their role, unless they are its last owner.
+    async fn leave_workspace(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<(), crate::members::MembersError>;
+
+    /// Accept an invitation to the tenant the caller's request names. The caller need not be a
+    /// member yet: what their identity provider vouches for decides.
+    async fn accept_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        token: &str,
+    ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError>;
+
+    /// The tenants `auth`, the caller, is a member of: the one read of the
+    /// members across tenants, for the caller's own subject.
+    async fn my_tenants(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<Vec<crate::members::MyTenant>, String>;
+
     /// What the conversation token whose hash is `token_hash` grants,
     /// whichever tenant's it is, if it has not expired. Looked for across
     /// tenants, as an API key is.
@@ -697,6 +758,15 @@ pub trait Engine: Send + Sync {
         tenant_id: &str,
         request: ReplEvalRequest,
     ) -> Result<ReplEvalResponse, ReplEvalError>;
+
+    /// Evaluates one pure expression: compiled with no effects and run in a
+    /// sandbox with limits on its fuel and memory
+    /// (`crate::expression_eval`). It reaches nothing of the tenant's.
+    async fn evaluate_expression(
+        &self,
+        tenant_id: &str,
+        request: EvaluateExpressionRequest,
+    ) -> Result<EvaluateExpressionResponse, ReplEvalError>;
 
     /// Dry-runs a workflow source: compiled as deploy would, every agent call
     /// answered by `request.mocks`, no durable state, nothing leaving the
@@ -1260,6 +1330,23 @@ impl Engine for LocalEngine {
             tenant_id,
             runtime.get_scope_ancestors(instance_id, scope_id),
         )
+        .await
+    }
+
+    async fn lisp_module_steps(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+    ) -> Result<Option<Vec<crate::api::services::lisp_module_steps::LispModuleStep>>, RuntimeError>
+    {
+        let runtime = self.runtime()?;
+        scoped(tenant_id, async {
+            let info = runtime.get_instance_info(instance_id).await?;
+            let image = runtime.get_image(&info.image_id, tenant_id).await?;
+            Ok(image
+                .as_ref()
+                .and_then(crate::api::services::lisp_module_steps::steps_of_image))
+        })
         .await
     }
 
@@ -1853,6 +1940,76 @@ impl Engine for LocalEngine {
             crate::api::handlers::api_keys::validate_api_key_by_hash(&self.pool, key_hash),
         )
         .await
+    }
+
+    async fn invite_people(
+        &self,
+        auth: crate::auth::AuthContext,
+        request: crate::api::dto::people::InviteRequest,
+    ) -> Result<crate::api::dto::people::InviteResponse, crate::members::MembersError> {
+        let tenant = auth.org_id.clone();
+        let (mut response, made) =
+            crate::members::invite(&self.pool, &tenant, Some(&auth), request).await?;
+        let emailed = crate::members::email_invitations(&self.pool, &tenant, &made).await;
+        for (invitation, emailed) in response.invitations.iter_mut().zip(emailed) {
+            invitation.emailed = Some(emailed);
+        }
+        Ok(response)
+    }
+
+    async fn revoke_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::revoke_invitation(&self.pool, &auth.org_id.clone(), &auth, id).await
+    }
+
+    async fn set_member_role(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+        role: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::set_role(&self.pool, &auth.org_id.clone(), &auth, user_id, role).await
+    }
+
+    async fn remove_member(
+        &self,
+        auth: crate::auth::AuthContext,
+        user_id: &str,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::remove(&self.pool, &auth.org_id.clone(), &auth, user_id).await
+    }
+
+    async fn leave_workspace(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<(), crate::members::MembersError> {
+        crate::members::leave(&self.pool, &auth.org_id.clone(), &auth).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        token: &str,
+    ) -> Result<crate::api::dto::people::AcceptedInvitation, crate::members::MembersError> {
+        let vouched = crate::members::vouched().await?;
+        let tenant = auth.org_id.clone();
+        runtara_store_postgres::tenant_scope::scoped(
+            tenant.clone(),
+            crate::members::accept(&self.pool, &tenant, &auth, &vouched, token),
+        )
+        .await
+    }
+
+    async fn my_tenants(
+        &self,
+        auth: crate::auth::AuthContext,
+    ) -> Result<Vec<crate::members::MyTenant>, String> {
+        crate::members::tenants_of(&self.pool, &auth.user_id)
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn conversation_token_by_hash(
@@ -2486,6 +2643,14 @@ impl Engine for LocalEngine {
             &tenant_connections,
         )
         .await
+    }
+
+    async fn evaluate_expression(
+        &self,
+        _tenant_id: &str,
+        request: EvaluateExpressionRequest,
+    ) -> Result<EvaluateExpressionResponse, ReplEvalError> {
+        crate::expression_eval::evaluate(request).await
     }
 
     async fn dry_run(

@@ -506,48 +506,6 @@ fn components_dir() -> PathBuf {
         })
 }
 
-/// The compiler that asks its host for what it reads, over the workflow API.
-fn compiler() -> Vec<u8> {
-    let path = components_dir().join("runtara-compile-guest.wasm");
-    std::fs::read(&path).unwrap_or_else(|_| {
-        panic!(
-            "missing {}: scripts/build-agent-components.sh builds it",
-            path.display()
-        )
-    })
-}
-
-fn compile_input(graph: Value) -> runtara_workflows::CompilationInput {
-    let catalog =
-        runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components_dir()).expect("catalog");
-    runtara_workflows::CompilationInput {
-        tenant_id: "tenant-x".into(),
-        workflow_id: "placed".into(),
-        version: 3,
-        execution_graph: serde_json::from_value(graph).expect("graph"),
-        track_events: false,
-        child_workflows: vec![],
-        agent_catalog: Some(Arc::new(catalog)),
-        progress_callback: None,
-        agent_slug: None,
-    }
-}
-
-fn compile_options(
-    output_dir: PathBuf,
-    extra: PathBuf,
-) -> runtara_workflows::DirectWorkflowCompileOptions {
-    runtara_workflows::DirectWorkflowCompileOptions {
-        output_dir,
-        components_dir: components_dir(),
-        extra_component_dirs: vec![extra],
-        source_checksum: Some("source".into()),
-        // As an engine with executors compiles: a run there is given WASI
-        // and nothing else to link.
-        stdlib: Some(runtara_workflows::direct_wasm::DirectStdlibMode::Fused),
-    }
-}
-
 fn an_agent_graph() -> Value {
     json!({
         "name": "Placed",
@@ -563,143 +521,7 @@ fn an_agent_graph() -> Value {
     })
 }
 
-impl Deployment {
-    /// Places a compile of `graph` with an executor and answers what its
-    /// compiler said.
-    async fn compile_elsewhere(
-        &self,
-        graph: Value,
-        options: &runtara_workflows::DirectWorkflowCompileOptions,
-        timeout: Duration,
-    ) -> Result<runtara_environment::runner::CompiledElsewhere, String> {
-        let compiler = self.artifacts.put(&compiler()).await.unwrap();
-        let (request, components) =
-            runtara_workflows::compile_request::request(&compile_input(graph), options).unwrap();
-        self.runner
-            .compile_elsewhere(runtara_environment::runner::CompileElsewhere {
-                tenant_id: "tenant-x".into(),
-                compiler,
-                request: serde_json::to_vec(&request).unwrap(),
-                components,
-                memory_bytes: 3 * 1024 * 1024 * 1024,
-                timeout,
-            })
-            .await
-            .expect("a runner over executors places compiles")
-    }
-}
-
-/// The compiler runs as a guest of `runtara-run` on an executor, asks the
-/// run channel for its request and for each component it reads, hands back
-/// what it composed, and that is the build a compile in this process makes.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_compile_placed_on_an_executor_makes_what_one_in_process_does() {
-    use runtara_workflows::compile_request::{GuestOutcome, apply};
-    use sha2::Digest as _;
-
-    let deployment = deployment().await;
-    let temp = tempfile::tempdir().unwrap();
-    let extra = temp.path().join("staged");
-    let local = runtara_workflows::compile_workflow_direct(
-        compile_input(an_agent_graph()),
-        compile_options(temp.path().join("local"), extra.clone()),
-    )
-    .expect("in process");
-
-    let options = compile_options(temp.path().join("placed"), extra);
-    let compiled = deployment
-        .compile_elsewhere(an_agent_graph(), &options, Duration::from_secs(300))
-        .await
-        .expect("compiled on an executor");
-    let made = compiled
-        .made
-        .expect("the composed component was handed back");
-    let GuestOutcome::Compiled {
-        outcome,
-        workflow_wasm,
-    } = serde_json::from_slice(&compiled.outcome).expect("an outcome")
-    else {
-        panic!(
-            "the compile failed: {}",
-            String::from_utf8_lossy(&compiled.outcome)
-        );
-    };
-    let digest: String = sha2::Sha256::digest(&made)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(
-        digest, workflow_wasm,
-        "what it handed back is what it named"
-    );
-
-    let placed = apply(*outcome, &made, "placed", 3, &options).expect("applied");
-    assert_eq!(
-        std::fs::read(&placed.binary_path).unwrap(),
-        std::fs::read(&local.binary_path).unwrap(),
-        "the same bytes as a compile in this process"
-    );
-    assert_eq!(placed.binary_checksum, local.binary_checksum);
-    assert_eq!(placed.trusted_pins, local.trusted_pins);
-
-    // The compiler's machine code is kept once for the executor, under the
-    // platform's name and not the tenant's.
-    let kept: Vec<String> = std::fs::read_dir(deployment.executors[0].state.join("compiled"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(
-        kept,
-        [runtara_environment::runner::provider::COMPILER_TENANT]
-    );
-
-    // A second compile, of another tenant's, starts from that.
-    let again = deployment
-        .compile_elsewhere(an_agent_graph(), &options, Duration::from_secs(300))
-        .await
-        .expect("compiled again");
-    assert_eq!(again.made.as_deref(), Some(made.as_slice()));
-}
-
-/// A graph that does not compile is the compiler's answer, not a failure to
-/// place it: the same failure a compile in this process gives.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_graph_that_does_not_compile_is_answered_by_the_compiler() {
-    use runtara_workflows::compile_request::GuestOutcome;
-
-    let deployment = deployment().await;
-    let temp = tempfile::tempdir().unwrap();
-    let mut graph = an_agent_graph();
-    graph["entryPoint"] = json!("a-step-that-is-not-there");
-    let options = compile_options(temp.path().join("placed"), temp.path().join("staged"));
-    let compiled = deployment
-        .compile_elsewhere(graph, &options, Duration::from_secs(300))
-        .await
-        .expect("the compiler answered");
-    assert!(compiled.made.is_none(), "nothing was composed");
-    assert!(matches!(
-        serde_json::from_slice(&compiled.outcome).expect("an outcome"),
-        GuestOutcome::Failed(_)
-    ));
-}
-
-/// With no executor here, the compile fails: nothing is compiled anywhere
-/// else instead.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_compile_with_no_executor_to_take_it_fails() {
-    let mut deployment = deployment().await;
-    for executor in deployment.executors.drain(..) {
-        executor.serving.abort();
-        executor.registrar.leave().await;
-    }
-    let temp = tempfile::tempdir().unwrap();
-    let options = compile_options(temp.path().join("placed"), temp.path().join("staged"));
-    let refused = deployment
-        .compile_elsewhere(an_agent_graph(), &options, Duration::from_secs(30))
-        .await
-        .expect_err("no executor is here");
-    assert!(refused.contains("did not take the compile"), "{refused}");
-}
+impl Deployment {}
 
 // ---- Save-time validation placed on an executor ----
 
@@ -784,154 +606,18 @@ async fn a_validation_placed_on_an_executor_reports_what_one_in_process_does() {
 
 // ---- A test of an agent's capability, placed on an executor ----
 
-/// A workflow of one step: a call of `agent`'s `capability`, given the run's
-/// input and answering the call's output.
-fn a_call_of(agent: &str, capability: &str, inputs: &[&str]) -> Value {
-    let mapping: serde_json::Map<String, Value> = inputs
-        .iter()
-        .map(|name| {
-            (
-                (*name).to_owned(),
-                json!({"valueType": "reference", "value": format!("data.{name}")}),
-            )
-        })
-        .collect();
-    json!({
-        "name": "A test call",
-        "entryPoint": "call",
-        "steps": {
-            "call": {"id": "call", "stepType": "Agent", "agentId": agent,
-                     "capabilityId": capability, "maxRetries": 0, "inputMapping": mapping},
-            "finish": {"id": "finish", "stepType": "Finish",
-                       "inputMapping": {"output": {"valueType": "reference", "value": "steps.call.outputs"}}}
-        },
-        "executionPlan": [{"fromStep": "call", "toStep": "finish"}],
-        "variables": {}, "inputSchema": {}, "outputSchema": {}
-    })
-}
-
-/// One call of a capability runs as a guest on an executor with no run
-/// behind it: no instance, no lease, nothing recorded. It is given its input
-/// and answers the call's output.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_capability_is_called_on_an_executor_with_no_run_behind_it() {
-    use runtara_environment::runner::{TestElsewhere, TestedElsewhere};
-
-    let deployment = deployment().await;
-    let temp = tempfile::tempdir().unwrap();
-    let built = runtara_workflows::compile_workflow_direct(
-        compile_input(a_call_of("testkit", "return-input", &["value"])),
-        compile_options(temp.path().join("call"), temp.path().join("staged")),
-    )
-    .expect("the call compiles");
-    let artifact = deployment
-        .artifacts
-        .put(&std::fs::read(&built.binary_path).unwrap())
-        .await
-        .unwrap();
-    let test = |input: Value| TestElsewhere {
-        tenant_id: "tenant-x".into(),
-        artifact: artifact.clone(),
-        input: serde_json::to_vec(&input).unwrap(),
-        acts_for_tenant: false,
-        memory_bytes: 256 * 1024 * 1024,
-        timeout: Duration::from_secs(60),
-        initial_state: None,
-        track_events: false,
-        dry_run: None,
-    };
-    let tested = deployment
-        .runner
-        .test_elsewhere(test(
-            json!({"data": {"value": {"seven": 7}}, "variables": {}}),
-        ))
-        .await
-        .expect("a runner over executors places tests")
-        .expect("the test was run");
-    let TestedElsewhere::Completed { output, .. } = tested else {
-        panic!("the call failed: {tested:?}");
-    };
-    let output: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(output["output"], json!({"seven": 7}), "{output}");
-    // Nothing of it is a run: no instance was registered for it.
-    assert!(
-        deployment
-            .persistence
-            .list_instances(Some("tenant-x"), None, 10, 0)
-            .await
-            .map(|instances| instances.is_empty())
-            .unwrap_or(true)
-    );
-}
-
-/// An ephemeral `DirectStdlibMode::Linked` Lisp REPL workflow compiles with
-/// only the small workflow-logic component, is placed on a real executor via
-/// `test_elsewhere`, fetches `runtara_workflow_stdlib.wasm` over `STDLIB_PATH`,
-/// links it on descriptor 5 inside `runtara-run`, and returns output + state
-/// + trace events with zero persisted instance.
+/// An ephemeral Lisp REPL workflow is compiled, placed on a real executor via
+/// `test_elsewhere`, and returns output + state + trace events with zero
+/// persisted instance. Its artifact has no stdlib to link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
-    use runtara_dsl::lisp::{ReplSessionContext, unwrap_repl_output, wrap_repl_input};
+async fn a_lisp_repl_workflow_runs_on_the_executor() {
+    use runtara_dsl::lisp_steps::repl_wrap::{
+        ReplSessionContext, unwrap_repl_output, wrap_repl_input,
+    };
     use runtara_environment::runner::{TestElsewhere, TestedElsewhere};
     use runtara_workflows::compile_request::{LispCompilationInput, compile_lisp_workflow_direct};
-    use runtara_workflows::direct_wasm::DirectStdlibMode;
 
-    let stdlib_path = components_dir().join("runtara_workflow_stdlib.wasm");
-    let stdlib_bytes = std::fs::read(&stdlib_path).unwrap_or_else(|_| {
-        panic!(
-            "missing {}: scripts/build-agent-components.sh builds it",
-            stdlib_path.display()
-        )
-    });
-
-    let dir = tempfile::tempdir().unwrap();
-    let server_tls = dir.path().join("server-tls");
-    let executor_tls = dir.path().join("executor-tls");
-    runtara_executor::pki::init(&server_tls, &executor_tls, None, false).unwrap();
-
-    let run_channel = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let prepared = runtara_runner_executor::prepare_with_stdlib(
-        runtara_runner_executor::Config {
-            tls_dir: server_tls,
-            run_channel_listen: run_channel,
-            run_channel_endpoint: format!("https://{run_channel}"),
-            runner_limit: 4,
-        },
-        Some(stdlib_bytes),
-    )
-    .await
-    .unwrap();
-
-    let persistence: Arc<dyn Persistence> = Arc::new(InMemoryPersistence::new());
-    let artifacts = Arc::new(FilesystemArtifactStore::new(dir.path().join("artifacts")));
-    let workflow = artifacts.put(&probe()).await.unwrap();
-    let runner = (prepared.factory)(RunnerParts {
-        persistence: persistence.clone(),
-        event_observer: None,
-        services: HostServices::default(),
-        artifacts: artifacts.clone(),
-    })
-    .unwrap();
-
-    let mut deployment = Deployment {
-        runner,
-        persistence,
-        workflow,
-        artifacts,
-        registry: prepared.executors,
-        executors: Vec::new(),
-        executor_tls,
-        run_channel,
-        dir,
-    };
-    deployment.add_executor(4).await;
-    assert!(
-        deployment.runner.links_workflow_stdlib(),
-        "executor deployment with stdlib loaded should advertise linked stdlib"
-    );
+    let deployment = deployment().await;
 
     let ctx = ReplSessionContext {
         data: json!({"x": 1}),
@@ -959,21 +645,22 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
             dry_run: None,
         },
         runtara_workflows::DirectWorkflowCompileOptions {
-            output_dir: temp.path().join("linked-repl"),
+            output_dir: temp.path().join("repl"),
             components_dir: components_dir(),
             extra_component_dirs: vec![],
             source_checksum: None,
-            stdlib: Some(DirectStdlibMode::Linked),
         },
     )
-    .expect("compile linked REPL workflow");
+    .expect("compile REPL workflow");
 
     let artifact_bytes = std::fs::read(&built.binary_path).unwrap();
+    // The artifact has no stdlib to link (`docs/lisp-module.md`):
+    // `runtara-run` runs it as it is.
     assert!(
         runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&artifact_bytes)
             .expect("inspect pinned stdlib")
-            .is_some(),
-        "compiled REPL artifact should pin a linked stdlib digest"
+            .is_none(),
+        "a compiled artifact pins no stdlib"
     );
     let artifact = deployment.artifacts.put(&artifact_bytes).await.unwrap();
 
@@ -996,7 +683,7 @@ async fn a_linked_stdlib_lisp_repl_workflow_runs_on_the_executor_via_fd5() {
         })
         .await
         .expect("runner supports test_elsewhere")
-        .expect("linked REPL eval succeeded on executor");
+        .expect("REPL eval succeeded on executor");
 
     let TestedElsewhere::Completed {
         output,
@@ -1038,7 +725,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
     use runtara_workflows::compile_request::{
         DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
     };
-    use runtara_workflows::direct_wasm::DirectStdlibMode;
 
     let deployment = deployment().await;
     let catalog =
@@ -1072,7 +758,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             components_dir: components_dir(),
             extra_component_dirs: vec![],
             source_checksum: None,
-            stdlib: Some(DirectStdlibMode::Fused),
         },
     )
     .expect("the dry-run build compiles");

@@ -1,0 +1,17 @@
+[package]
+name = "runtara-lisp-module"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Runtara's runtime module for compiled Runtara Lisp: the language runtime, the durable plug, and step events"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+runtara-lisp-rt = { workspace = true }
+runtara-plug-durable = { workspace = true }
+serde_json = { workspace = true }

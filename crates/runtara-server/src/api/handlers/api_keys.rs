@@ -95,6 +95,19 @@ fn org_id_embeddable(org_id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// What a key's list shows of it: its real leading characters. A structured key
+/// (`rt_<org_id>_<random>`) shows its tenant and the start of its random part, which is what
+/// tells a tenant's keys apart; a legacy key its first twelve characters.
+fn display_prefix(key: &str) -> String {
+    match parse_org_segment(key) {
+        Some(org) => {
+            let lead = "rt_".len() + org.len() + 1 + 9;
+            key[..lead.min(key.len())].to_string()
+        }
+        None => key[..12.min(key.len())].to_string(),
+    }
+}
+
 /// Recover the embedded org id from a structured API key (SYN-524).
 ///
 /// New-format keys are `rt_<org_id>_<random>` where `<random>` is strictly
@@ -236,6 +249,44 @@ pub async fn create_api_key(
         }
     }
 
+    // A caller tells their keys apart by name: one of their live keys has it already.
+    let name = request.name.trim();
+    if name.is_empty() {
+        return api_key_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_name",
+            "Give the key a name.",
+        );
+    }
+    match sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM public.api_keys \
+         WHERE org_id = $1 AND issuing_user_id = $2 AND is_revoked = false \
+           AND (expires_at IS NULL OR expires_at > now()) \
+           AND lower(btrim(name)) = lower($3))",
+    )
+    .bind(&tenant_id)
+    .bind(&user_id)
+    .bind(name)
+    .fetch_one(&pool)
+    .await
+    {
+        Ok(false) => {}
+        Ok(true) => {
+            return api_key_error(
+                StatusCode::CONFLICT,
+                "name_taken",
+                format!("You already have an active key named \"{name}\". Pick another name."),
+            );
+        }
+        Err(e) => {
+            return api_key_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                format!("Failed to check API key names: {e}"),
+            );
+        }
+    }
+
     // The key inherits the creating user's identity: `issuing_user_id` drives the Valkey
     // role lookup at validation time, and `jti` is its revocation-denylist key. `created_by`
     // moves off the legacy hard-coded "jwt-user" to the real caller.
@@ -258,15 +309,7 @@ pub async fn create_api_key(
         // keep the legacy opaque shape.
         format!("rt_{random_hex}")
     };
-    // Display prefix (VARCHAR(12) column). For structured keys the first 12
-    // chars would be `rt_` + org id — identical for every key of the tenant —
-    // so show the start of the random segment instead, which is what actually
-    // disambiguates keys in a list. Legacy-format keys keep the old behavior.
-    let key_prefix = if parse_org_segment(&plaintext_key).is_some() {
-        format!("rt_{}", &random_hex[..9])
-    } else {
-        plaintext_key[..12].to_string()
-    };
+    let key_prefix = display_prefix(&plaintext_key);
     let key_hash = sha256_hex(&plaintext_key);
 
     match sqlx::query_as::<_, ApiKey>(
@@ -277,7 +320,7 @@ pub async fn create_api_key(
         "#,
     )
     .bind(&tenant_id)
-    .bind(&request.name)
+    .bind(name)
     .bind(key_prefix)
     .bind(&key_hash)
     .bind(&created_by)
@@ -379,7 +422,6 @@ pub async fn revoke_api_key(
     OrgId(tenant_id): OrgId,
     CallerId(user_id): CallerId,
     State(pool): State<PgPool>,
-    State(valkey): State<Option<redis::aio::ConnectionManager>>,
     State(events): State<ProductEventSink>,
     Extension(ctx): Extension<AuthContext>,
     Source(source): Source,
@@ -404,18 +446,7 @@ pub async fn revoke_api_key(
 
     match revoked {
         Ok(None) => revoke_api_key_not_found(),
-        Ok(Some((jti, expires_at))) => {
-            // Propagate the revocation to the tenant's Valkey denylist so it takes effect
-            // immediately across the contract. The DB `is_revoked` flag is the authoritative
-            // block for `rt_*` keys, so a Valkey failure here is logged, not fatal.
-            if let (Some(jti), Some(manager)) = (jti.as_deref(), valkey.as_ref()) {
-                let ttl = expires_at.map(|exp| (exp - Utc::now()).num_seconds().max(0) as u64);
-                if let Err(e) =
-                    crate::valkey::auth::revoke_token(manager, &tenant_id, jti, ttl).await
-                {
-                    tracing::warn!(error = %e, "failed to write token revocation to Valkey");
-                }
-            }
+        Ok(Some(_)) => {
             crate::audit::emit(
                 &pool,
                 &tenant_id,
@@ -470,7 +501,6 @@ pub async fn revoke_user_keys(
     OrgId(tenant_id): OrgId,
     CallerId(caller_id): CallerId,
     State(pool): State<PgPool>,
-    State(valkey): State<Option<redis::aio::ConnectionManager>>,
     Extension(ctx): Extension<AuthContext>,
     Path(user_id): Path<String>,
 ) -> (StatusCode, Json<Value>) {
@@ -485,7 +515,7 @@ pub async fn revoke_user_keys(
         );
     }
 
-    match revoke_user_keys_before(&pool, valkey.as_ref(), &tenant_id, &user_id, None).await {
+    match revoke_keys_of(&pool, &tenant_id, &user_id).await {
         Ok(count) => {
             crate::audit::emit(
                 &pool,
@@ -504,52 +534,25 @@ pub async fn revoke_user_keys(
     }
 }
 
-/// Terminally revoke every not-yet-revoked API key a user issued in `tenant_id` — flipping
-/// `is_revoked` and writing each key's `jti` to the Valkey denylist.
-///
-/// `before` optionally bounds the set to keys created at or before that instant: the
-/// member-removed stream consumer passes the removal timestamp (so a fast remove → re-add → new
-/// key does NOT catch the new key — only keys that existed at removal are revoked), while the
-/// admin endpoint passes `None` (every current key). Idempotent and terminal: reprocessing
-/// revokes the same closed set — a no-op the second time — and nothing is ever un-revoked. A
-/// Valkey denylist failure is logged, not fatal: the DB `is_revoked` flag is the authoritative
-/// block (mirrors `revoke_api_key`). Shared by [`revoke_user_keys`] and the control-event consumer.
-pub(crate) async fn revoke_user_keys_before(
+/// Terminally revoke every not-yet-revoked API key a user issued in `tenant_id`. Idempotent:
+/// nothing is ever un-revoked. Shared by [`revoke_user_keys`] and the removal of a member.
+pub(crate) async fn revoke_keys_of(
     pool: &PgPool,
-    valkey: Option<&redis::aio::ConnectionManager>,
     tenant_id: &str,
     user_id: &str,
-    before: Option<DateTime<Utc>>,
 ) -> Result<usize, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (Option<String>, Option<DateTime<Utc>>)>(
+    let revoked = sqlx::query(
         r#"
         UPDATE public.api_keys
         SET is_revoked = TRUE
-        WHERE org_id = $1 AND issuing_user_id = $2
-          AND ($3::timestamptz IS NULL OR created_at <= $3)
-          AND is_revoked = FALSE
-        RETURNING jti, expires_at
+        WHERE org_id = $1 AND issuing_user_id = $2 AND is_revoked = FALSE
         "#,
     )
     .bind(tenant_id)
     .bind(user_id)
-    .bind(before)
-    .fetch_all(pool)
+    .execute(pool)
     .await?;
-    let count = rows.len();
-    if let Some(manager) = valkey {
-        for (jti, expires_at) in rows {
-            if let Some(jti) = jti.as_deref() {
-                let ttl = expires_at.map(|exp| (exp - Utc::now()).num_seconds().max(0) as u64);
-                if let Err(e) =
-                    crate::valkey::auth::revoke_token(manager, tenant_id, jti, ttl).await
-                {
-                    tracing::warn!(error = %e, "failed to write token revocation to Valkey");
-                }
-            }
-        }
-    }
-    Ok(count)
+    Ok(revoked.rows_affected() as usize)
 }
 
 /// Validate an API key by hash. Returns the ApiKey if valid.
@@ -682,6 +685,15 @@ mod tests {
     }
 
     #[test]
+    fn a_keys_listed_prefix_is_its_real_leading_characters() {
+        let key = format!("rt_acme_{}", "b66d4a4be".repeat(5));
+        assert_eq!(display_prefix(&key), "rt_acme_b66d4a4be");
+        assert!(key.starts_with(&display_prefix(&key)));
+        let legacy = format!("rt_{}", "0123456789abcdef".repeat(3));
+        assert_eq!(display_prefix(&legacy), "rt_012345678");
+    }
+
+    #[test]
     fn typical_org_ids_are_embedded() {
         assert!(org_id_embeddable("org_pDq7kM2xL9aBcDeF"));
         assert!(org_id_embeddable("local"));
@@ -698,7 +710,6 @@ mod tests {
             jti: None,
             email: None,
             name: None,
-            tenant_slug: None,
             issuer: None,
             conversation: None,
         }
@@ -799,7 +810,6 @@ mod tests {
             OrgId("org-1".to_string()),
             CallerId("user-1".to_string()),
             State(pool.clone()),
-            State(None),
             State(events),
             Extension(test_auth_ctx(Some(Role::Owner))),
             Source(crate::product_events::EventSource::Api),
@@ -816,7 +826,6 @@ mod tests {
             OrgId("org-1".to_string()),
             CallerId("user-1".to_string()),
             State(pool),
-            State(None),
             Extension(test_auth_ctx(Some(Role::Viewer))),
             Path("user-2".to_string()),
         )

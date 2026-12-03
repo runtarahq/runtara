@@ -227,10 +227,12 @@ fn mock_error(error: &Map<String, Value>) -> ErrorInfo {
     }
 }
 
-/// Evaluate the function mock `source`, `(fn [input] body)`, on `input` with
-/// the DSL's pure evaluator.
+/// Evaluate the function mock `source`, `(fn [input] body)`, on `input`: the
+/// body is compiled with `input` read from outside, and run with the plain
+/// runtime module ([`crate::expression`]). A mock called again is not
+/// compiled again.
 pub fn eval_fn_mock(source: &str, input: &Value) -> Result<Value, String> {
-    use runtara_dsl::lisp::sexpr::{SExpr, parse_single_sexpr};
+    use runtara_lisp::sexpr::{SExpr, parse_single_sexpr};
     let shape = "a function mock is `(fn [input] body)`";
     let form = parse_single_sexpr(source).map_err(|diagnostic| diagnostic.to_string())?;
     let SExpr::List(items) = &form.node else {
@@ -258,16 +260,23 @@ pub fn eval_fn_mock(source: &str, input: &Value) -> Result<Value, String> {
     let body_source = source
         .get(body.span.start..body.span.end)
         .ok_or_else(|| shape.to_owned())?;
-    let expr =
-        runtara_dsl::lisp::parse_expr(body_source).map_err(|diagnostic| diagnostic.to_string())?;
-    let mut context = runtara_dsl::lisp::EvalContext::workflow(input.clone(), json!({}), json!({}));
-    if !param.is_empty() {
-        context = context.with_local(param, input.clone());
+    let mut bound = crate::expression::ExpressionInput {
+        data: input.clone(),
+        variables: json!({}),
+        run: json!({}),
+        ..Default::default()
+    };
+    if !param.is_empty() && param != "data" {
+        bound.bindings.insert(param, input.clone());
     }
-    runtara_dsl::lisp::eval_pure_expr(&expr.node, &context).map_err(|error| error.to_string())
+    crate::expression::Evaluator::shared()
+        .and_then(|evaluator| {
+            evaluator.evaluate(body_source, &bound, crate::expression::Limits::default())
+        })
+        .map_err(|error| error.to_string())
 }
 
-use runtara_dsl::lisp::Spanned;
+use runtara_lisp::Spanned;
 
 /// The fields of an agent's input that are the platform's, not the
 /// capability's: left out of the checks, the trace and a function mock's
@@ -1224,6 +1233,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_function_mock_answers_each_item() {
+        if crate::expression::test_evaluator().is_none() {
+            return;
+        }
         let host = host(
             json!({"fetch": {"fn": "(fn [input] {:total (count (:id input))})"}}),
             UnmockedMode::Error,
@@ -1324,6 +1336,9 @@ mod tests {
 
     #[test]
     fn a_function_mock_must_be_a_function() {
+        if crate::expression::test_evaluator().is_none() {
+            return;
+        }
         assert_eq!(
             eval_fn_mock("(fn [x] (+ (:a x) 1))", &json!({"a": 2})).unwrap(),
             json!(3)

@@ -148,7 +148,7 @@ if [ ! -x "${RUNTARA_SERVER_BIN}" ]; then
     print_step "Building runtara-server (debug)..."
     SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -p runtara-server --bin runtara-server >&2
 fi
-for f in runtara_agent_teams.wasm runtara_workflow_stdlib.wasm; do
+for f in runtara_agent_teams.wasm runtara_lisp_component.wasm; do
     if [ ! -f "${COMPONENTS_DIR}/${f}" ]; then
         print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"
         exit 1
@@ -336,7 +336,7 @@ PY
     for _ in {1..90}; do
         RUN_RESP=$(curl -sS "${API}/workflows/instances/${instance}")
         RUN_STATUS=$(echo "${RUN_RESP}" | jq -r '.data.status // .status // empty')
-        case "${RUN_STATUS}" in finished|failed|crashed|stopped) break ;; esac
+        case "${RUN_STATUS}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
         sleep 2
     done
 }

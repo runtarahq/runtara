@@ -83,6 +83,7 @@ async fn seed_trigger(pool: &PgPool, tenant: Option<&str>, workflow_id: &str) ->
         configuration: Some(json!({ "expression": "* * * * *" })),
         remote_tenant_id: None,
         single_instance: false,
+        name: None,
     };
     TriggerRepository::new(pool.clone())
         .create(&request, tenant, None)
