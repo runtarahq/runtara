@@ -2,7 +2,7 @@ use runtara_agents::extractors::connection_types::{
     GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZENDESK_DEFAULT_SCOPE,
     bigcommerce_base_url, braintree_base_url, connection_environment, freshbooks_account_id,
     jira_base_url, magento_base_url, paypal_base_url, sendgrid_base_url, sendgrid_region,
-    shopware_base_url, ups_base_url, woocommerce_base_url, zendesk_base_url,
+    shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url, zendesk_base_url,
 };
 use runtara_agents::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -358,6 +358,16 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        // Twilio: HTTP Basic with Account SID (or API Key SID) and Auth Token /
+        // API Key Secret, attached by seal, scoped to the account's path on
+        // api.twilio.com (with Lookup v2 and Verify v2 as named endpoints). An
+        // invalid Account SID leaves no base URL.
+        "twilio_credentials" => ConnectionAuthDescriptor {
+            base_url: twilio_account_url(params),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: None,
+        },
         "slack_bot" => ConnectionAuthDescriptor {
             base_url: Some("https://slack.com".into()),
             aws_signing: None,
@@ -541,6 +551,10 @@ pub(crate) fn woocommerce_store_url(params: &Value) -> Option<String> {
 
 pub(crate) fn shopware_store_url(params: &Value) -> Option<String> {
     shopware_base_url(params["store_url"].as_str()?).ok()
+}
+
+pub(crate) fn twilio_account_url(params: &Value) -> Option<String> {
+    twilio_base_url(params["account_sid"].as_str()?).ok()
 }
 
 /// Shopware mints client-credentials tokens on the store's own host
@@ -1477,6 +1491,29 @@ mod tests {
             );
             assert!(!headers.contains_key("Authorization"));
             assert_eq!(descriptor.base_url.as_deref(), expected, "{region}");
+            assert!(descriptor.deferred_auth.is_none());
+        }
+    }
+
+    #[test]
+    fn twilio_auth_pins_account_base_url_and_leaves_credentials_to_seal() {
+        let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let expected_url = format!("https://api.twilio.com/2010-04-01/Accounts/{account_sid}");
+        for (sid, expected) in [
+            (json!(account_sid), Some(expected_url.as_str())),
+            (json!("ACbad"), None),
+            (json!("../other"), None),
+            (Value::Null, None),
+        ] {
+            let mut headers = HashMap::new();
+            let descriptor = describe_connection_auth(
+                "conn-1",
+                "twilio_credentials",
+                &json!({"account_sid": sid, "auth_token": "secret"}),
+                &mut headers,
+            );
+            assert!(!headers.contains_key("Authorization"));
+            assert_eq!(descriptor.base_url.as_deref(), expected, "{sid}");
             assert!(descriptor.deferred_auth.is_none());
         }
     }

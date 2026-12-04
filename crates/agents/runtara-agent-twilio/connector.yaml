@@ -1,0 +1,126 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: twilio
+  name: Twilio
+  description: >-
+    Twilio communications — SMS, MMS, WhatsApp, voice calls, incoming phone
+    numbers, Lookup v2 phone validation, and Verify v2 OTP verification.
+  integration_id: twilio_credentials
+  error_prefix: TWILIO
+  rate_limited: true
+specs:
+  - name: Api
+    url: https://raw.githubusercontent.com/twilio/twilio-oai/090e1654f5ca1f6a01b6a117fbec5f75c44f44d7/spec/json/twilio_api_v2010.json
+    sha256: f5efc0ed7078b035f675e04aa2774eaea43a0606c1d699b1fd35759258e5ddc6
+    connection_path_prefix: /2010-04-01/Accounts/{AccountSid}
+    operations:
+      - CreateMessage
+      - FetchMessage
+      - ListMessage
+      - UpdateMessage
+      - DeleteMessage
+      - CreateCall
+      - FetchCall
+      - ListCall
+      - UpdateCall
+      - DeleteCall
+      - ListIncomingPhoneNumber
+      - FetchIncomingPhoneNumber
+  - name: Lookups
+    url: https://raw.githubusercontent.com/twilio/twilio-oai/090e1654f5ca1f6a01b6a117fbec5f75c44f44d7/spec/json/twilio_lookups_v2.json
+    sha256: 94eecebb7c302115f35ce5842c9a82762495943071051f605c8482ab8c735e6b
+    endpoint: lookups
+    operations:
+      - FetchPhoneNumber
+  - name: Verify
+    url: https://raw.githubusercontent.com/twilio/twilio-oai/090e1654f5ca1f6a01b6a117fbec5f75c44f44d7/spec/json/twilio_verify_v2.json
+    sha256: bee888a5f4c53e422604cafbd610ffe23b46db5789dab9ef516980a188e480bb
+    endpoint: verify
+    operations:
+      - ListService
+      - CreateService
+      - FetchService
+      - DeleteService
+      - CreateVerification
+      - FetchVerification
+      - UpdateVerification
+      - CreateVerificationCheck
+operation_names:
+  CreateMessage:
+    name: sendMessage
+    label: Send Message
+  FetchMessage:
+    name: getMessage
+    label: Get Message
+  ListMessage:
+    name: listMessages
+    label: List Messages
+  UpdateMessage:
+    name: updateMessage
+    label: Update Message
+  DeleteMessage:
+    name: deleteMessage
+    label: Delete Message
+  CreateCall:
+    name: createCall
+    label: Create Call
+  FetchCall:
+    name: getCall
+    label: Get Call
+  ListCall:
+    name: listCalls
+    label: List Calls
+  UpdateCall:
+    name: updateCall
+    label: Update Call
+  DeleteCall:
+    name: deleteCall
+    label: Delete Call
+  ListIncomingPhoneNumber:
+    name: listIncomingPhoneNumbers
+    label: List Incoming Phone Numbers
+  FetchIncomingPhoneNumber:
+    name: getIncomingPhoneNumber
+    label: Get Incoming Phone Number
+  FetchPhoneNumber:
+    name: lookupPhoneNumber
+    label: Lookup Phone Number
+  ListService:
+    name: listVerifyServices
+    label: List Verify Services
+  CreateService:
+    name: createVerifyService
+    label: Create Verify Service
+  FetchService:
+    name: getVerifyService
+    label: Get Verify Service
+  DeleteService:
+    name: deleteVerifyService
+    label: Delete Verify Service
+  CreateVerification:
+    name: createVerification
+    label: Create Verification
+  FetchVerification:
+    name: getVerification
+    label: Get Verification
+  UpdateVerification:
+    name: updateVerification
+    label: Update Verification
+  CreateVerificationCheck:
+    name: checkVerification
+    label: Check Verification
+labels:
+  "DateSent<": Date Sent Before
+  "DateSent>": Date Sent After
+  "StartTime<": Start Time Before
+  "StartTime>": Start Time After
+  "EndTime<": End Time Before
+  "EndTime>": End Time After
+  Sid: SID
+  ServiceSid: Service SID
+  VerificationSid: Verification SID
+  MessagingServiceSid: Messaging Service SID
+  ContentSid: Content SID
+  ApplicationSid: Application SID
+  ParentCallSid: Parent Call SID
+  Twiml: TwiML

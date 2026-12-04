@@ -216,6 +216,12 @@
     "fnv1a64": "e60fab3b5c825cbb"
   },
   {
+    "integrationId": "twilio_credentials",
+    "fieldCount": 3,
+    "serializedBytes": 1434,
+    "fnv1a64": "a0bb14037d703570"
+  },
+  {
     "integrationId": "ups_client_credentials",
     "fieldCount": 3,
     "serializedBytes": 1250,

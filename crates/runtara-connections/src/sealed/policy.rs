@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use runtara_agents::extractors::connection_types::{GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL};
+use runtara_agents::extractors::connection_types::{
+    GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, twilio_basic_username,
+};
 use runtara_agents::registry::find_connection_type;
 use seal_format::Policy;
 use seal_format::policy::{
@@ -21,7 +23,7 @@ use serde_json::{Value, json};
 use crate::auth::provider_auth::{
     bigcommerce_store_url, braintree_environment_url, first_string_param, jira_account_url,
     magento_store_url, normalize_endpoint, openai_proxy_base_url, resolve_azure_blob_base_url,
-    resolve_named_endpoint, sendgrid_region_url, woocommerce_store_url,
+    resolve_named_endpoint, sendgrid_region_url, twilio_account_url, woocommerce_store_url,
 };
 
 /// Destinations a deployment lets credentials go to that seal refuses by
@@ -1271,8 +1273,11 @@ const SENDGRID_ALLOWED_PATHS: &[&str] = &[
     "/v3/marketing/lists",
 ];
 
-fn sendgrid_secrets(params: &Value) -> Option<Vec<Secret>> {
-    let base_url = sendgrid_region_url(params)?;
+fn sendgrid_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
+    let default_base = sendgrid_region_url(params)?;
+    let base_url = api_base
+        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
+        .unwrap_or(default_base);
     let targets = SENDGRID_ALLOWED_PATHS
         .iter()
         .map(|path| Target {
@@ -1286,19 +1291,6 @@ fn sendgrid_secrets(params: &Value) -> Option<Vec<Secret>> {
         field: "api_key",
         usage: Usage::Targets(targets),
     }])
-}
-
-/// Replaces `target_url`'s scheme and host with `stand_in` while preserving
-/// `target_url`'s path prefix so test stand-ins still enforce path scoping.
-fn stand_in_url(stand_in: &str, target_url: &str) -> Option<String> {
-    let parsed = url::Url::parse(target_url).ok()?;
-    let path = parsed.path().trim_end_matches('/');
-    let base = stand_in.trim_end_matches('/');
-    Some(if path.is_empty() {
-        base.to_owned()
-    } else {
-        format!("{base}{path}")
-    })
 }
 
 /// An MCP server's secrets. The one its `auth_mode` names is sent; the other,
@@ -1353,16 +1345,80 @@ fn mcp_secrets(params: &Value) -> Option<Vec<Secret>> {
     )
 }
 
+/// Twilio credentials: HTTP Basic with Account SID (or optional API Key SID)
+/// as username and Auth Token / API Key Secret as password.
+///
+/// On `api.twilio.com`, seal rules are scoped to explicit messaging, voice,
+/// and phone-number sub-paths under `/2010-04-01/Accounts/{account_sid}`
+/// rather than the account root itself, because `GET /2010-04-01/Accounts/{sid}`
+/// (XML) returns `<AuthToken>` for primary credentials and `/Keys.json` can
+/// mint new API key secrets. The descriptor's named endpoints (`lookups`,
+/// `verify`) are included alongside.
+fn twilio_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
+    let account_sid = filled(params, "account_sid")?;
+    let api_key_sid = match params.get("api_key_sid") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return None,
+    };
+    let username = twilio_basic_username(account_sid, api_key_sid).ok()?;
+    let default_base = twilio_account_url(params)?;
+    let base_url = api_base
+        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
+        .unwrap_or(default_base);
+    let inject = basic(username);
+    let mut targets: Vec<Target> = [
+        "/Messages.json",
+        "/Messages",
+        "/Calls.json",
+        "/Calls",
+        "/IncomingPhoneNumbers.json",
+        "/IncomingPhoneNumbers",
+    ]
+    .into_iter()
+    .map(|suffix| Target {
+        base_url: format!("{base_url}{suffix}"),
+        inject: inject.clone(),
+        methods: None,
+        plain: Vec::new(),
+    })
+    .collect();
+    if let Some(meta) = find_connection_type("twilio_credentials") {
+        for endpoint in meta.named_endpoints {
+            if let Ok(resolved) = resolve_named_endpoint(meta, endpoint.name, params) {
+                targets.push(Target {
+                    base_url: resolved.base_url,
+                    inject: inject.clone(),
+                    methods: None,
+                    plain: Vec::new(),
+                });
+            }
+        }
+    }
+    Some(vec![Secret {
+        field: "auth_token",
+        usage: Usage::Targets(targets),
+    }])
+}
+
 /// The connection types whose secrets are sealed, and what each secret is
 /// for. This mirrors what `describe_connection_auth` does for the same types.
 fn secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
+    secrets_for(integration_id, params, None)
+}
+
+fn secrets_for(
+    integration_id: &str,
+    params: &Value,
+    api_base: Option<&str>,
+) -> Option<Vec<Secret>> {
     // A connection type an agent declared is its base type with a base URL
     // rendered from the declaration: its secrets are the base's, under the
     // same names, sealed for the rendered URL. Parameters that do not render
     // name no destination, and are not sealed.
     if let Some(translated) = runtara_agents::derived::to_base(integration_id, params) {
         let (base, base_params) = translated.ok()?;
-        return secrets(base, &base_params);
+        return secrets_for(base, &base_params, None);
     }
     let one = |field, base_url: &str, inject| Some(vec![sent(field, base_url, inject)]);
     match integration_id {
@@ -1425,6 +1481,12 @@ fn secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
                 basic(public_key),
             )
         }
+        // HTTP Basic with Account SID (or optional API Key SID) as username
+        // and Auth Token / API Key Secret as password. Scoped to explicit
+        // messaging, voice, and phone-number sub-paths on api.twilio.com (never
+        // the bare Account path, where XML GET echoes `<AuthToken>`, nor
+        // `/Keys.json`) plus the descriptor's named endpoints (`lookups`, `verify`).
+        "twilio_credentials" => twilio_secrets(params, api_base),
         "jira_api_token" => one(
             "api_token",
             &jira_account_url(params)?,
@@ -1461,7 +1523,7 @@ fn secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
                 verifies("webhook_signing_key"),
             ])
         }
-        "sendgrid_api_key" => sendgrid_secrets(params),
+        "sendgrid_api_key" => sendgrid_secrets(params, api_base),
         "mcp" => mcp_secrets(params),
         // The private key of a client certificate. The certificate, and any
         // CA the server is checked with, are public: they are part of the
@@ -1838,6 +1900,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "magento_access_token",
     "woocommerce_api_key",
     "braintree_api_keys",
+    "twilio_credentials",
     "jira_api_token",
     "telegram_bot",
     "slack_bot",
@@ -1943,7 +2006,8 @@ pub fn policies(
     allowances: &Allowances,
 ) -> Option<BTreeMap<String, Policy>> {
     let mut policies = BTreeMap::new();
-    for secret in secrets(integration_id, params)? {
+    let api_base = allowances.api_bases.get(integration_id).map(String::as_str);
+    for secret in secrets_for(integration_id, params, api_base)? {
         let policy = match &secret.usage {
             Usage::Verify(hash) => Policy {
                 rules: Vec::new(),
@@ -2044,11 +2108,7 @@ pub fn policies(
             Usage::Targets(targets) => {
                 let mut rules = Vec::new();
                 for target in targets {
-                    let target_url = match allowances.api_bases.get(integration_id) {
-                        Some(stand_in) => stand_in_url(stand_in, &target.base_url)?,
-                        None => target.base_url.clone(),
-                    };
-                    let mut rule = rule_for(&target_url, &target.inject, false, allowances)?;
+                    let mut rule = rule_for(&target.base_url, &target.inject, false, allowances)?;
                     rule.methods = target.methods.clone();
                     for field in &target.plain {
                         rule.plain.push(FieldName::new(*field).ok()?);
@@ -2380,6 +2440,101 @@ mod tests {
     }
 
     #[test]
+    fn a_twilio_credential_is_sealed_for_account_and_named_endpoints() {
+        let account_sid = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let api_key_sid = "SKaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+        let with_account_sid = policies(
+            "twilio_credentials",
+            &json!({"account_sid": format!(" {account_sid}\n"), "auth_token": "s"}),
+            &Allowances::default(),
+        )
+        .expect("sealed");
+        let expected_rules = |username: &str| {
+            let inject = json!({"basic": {"username": {"literal": username}}});
+            let mut rules: Vec<Value> = [
+                "/Messages.json",
+                "/Messages",
+                "/Calls.json",
+                "/Calls",
+                "/IncomingPhoneNumbers.json",
+                "/IncomingPhoneNumbers",
+            ]
+            .into_iter()
+            .map(|suffix| {
+                json!({
+                    "destination": {
+                        "scheme": "https",
+                        "host": "api.twilio.com",
+                        "path_prefix": format!("/2010-04-01/Accounts/{account_sid}{suffix}"),
+                    },
+                    "inject": inject,
+                })
+            })
+            .collect();
+            rules.push(json!({
+                "destination": {"scheme": "https", "host": "lookups.twilio.com"},
+                "inject": inject,
+            }));
+            rules.push(json!({
+                "destination": {"scheme": "https", "host": "verify.twilio.com"},
+                "inject": inject,
+            }));
+            json!({"rules": rules})
+        };
+        assert_eq!(
+            canonical(&with_account_sid["auth_token"]),
+            expected_rules(account_sid)
+        );
+
+        // Blank, whitespace-only, or null `api_key_sid` falls back to `account_sid`.
+        for blank in [json!(""), json!("  \n"), Value::Null] {
+            let fallback = policies(
+                "twilio_credentials",
+                &json!({"account_sid": account_sid, "api_key_sid": blank, "auth_token": "s"}),
+                &Allowances::default(),
+            )
+            .expect("sealed");
+            assert_eq!(
+                canonical(&fallback["auth_token"]),
+                expected_rules(account_sid)
+            );
+        }
+
+        let with_api_key = policies(
+            "twilio_credentials",
+            &json!({
+                "account_sid": account_sid,
+                "api_key_sid": format!(" {api_key_sid}\n"),
+                "auth_token": "s",
+            }),
+            &Allowances::default(),
+        )
+        .expect("sealed");
+        assert_eq!(
+            canonical(&with_api_key["auth_token"]),
+            expected_rules(api_key_sid)
+        );
+
+        for bad in [
+            json!({"account_sid": "not-an-account-sid", "auth_token": "s"}),
+            json!({"account_sid": "acaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s"}),
+            json!({"account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s"}),
+            json!({"account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag", "auth_token": "s"}),
+            json!({"account_sid": format!("{account_sid}/../other"), "auth_token": "s"}),
+            json!({"account_sid": account_sid, "api_key_sid": "bad:key", "auth_token": "s"}),
+            json!({"account_sid": account_sid, "api_key_sid": "skaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s"}),
+            json!({"account_sid": account_sid, "api_key_sid": 123, "auth_token": "s"}),
+        ] {
+            assert_eq!(
+                policies("twilio_credentials", &bad, &Allowances::default()),
+                None,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn a_woocommerce_key_without_a_valid_store_or_key_is_not_sealed() {
         for (store_url, consumer_key) in [
             (json!("https://user@shop.example.com"), json!("ck_abc")),
@@ -2581,6 +2736,7 @@ mod tests {
             "store_url": "https://shop.example.com",
             "consumer_key": "ck_abc", "consumer_secret": "s",
             "public_key": "pubkey", "private_key": "s",
+            "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "auth_token": "s",
             "token_url": "https://auth.example.com/token",
             "database_target": "postgres://app@db.example.com:5432/orders",
         });

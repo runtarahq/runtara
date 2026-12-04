@@ -306,8 +306,6 @@ pub enum UiEdit {
         #[serde(default, deserialize_with = "deserialize_patch")]
         parallelism: Option<Option<String>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
-        batch_size: Option<Option<u32>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
         dont_stop_on_failed: Option<Option<bool>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         max_iterations: Option<Option<u32>>,
@@ -435,8 +433,6 @@ pub enum UiEdit {
         collection_expr: Option<String>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         parallelism: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        batch_size: Option<Option<u32>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         dont_stop_on_failed: Option<Option<bool>>,
         // While
@@ -900,7 +896,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 action_context: None,
                 on_wait_signal_var: None,
                 parallelism: None,
-                batch_size: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
             },
@@ -936,7 +931,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 action_context: None,
                 on_wait_signal_var: None,
                 parallelism: None,
-                batch_size: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
             },
@@ -972,7 +966,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 action_context: None,
                 on_wait_signal_var: None,
                 parallelism: None,
-                batch_size: None,
                 dont_stop_on_failed: None,
                 max_iterations: None,
             },
@@ -1033,7 +1026,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             action_context,
             on_wait_signal_var,
             parallelism,
-            batch_size,
             dont_stop_on_failed,
             max_iterations,
         } => handle_update_step_config(
@@ -1064,7 +1056,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 action_context,
                 on_wait_signal_var,
                 parallelism,
-                batch_size,
                 dont_stop_on_failed,
                 max_iterations,
             },
@@ -1182,7 +1173,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             index_var,
             collection_expr,
             parallelism,
-            batch_size,
             dont_stop_on_failed,
             prev_var,
             condition_expr,
@@ -1211,7 +1201,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
                 index_var,
                 collection_expr,
                 parallelism,
-                batch_size,
                 dont_stop_on_failed,
                 prev_var,
                 condition_expr,
@@ -3335,7 +3324,6 @@ struct StepConfigPatch {
     action_context: Option<BTreeMap<String, String>>,
     on_wait_signal_var: Option<Option<String>>,
     parallelism: Option<Option<String>>,
-    batch_size: Option<Option<u32>>,
     dont_stop_on_failed: Option<Option<bool>>,
     max_iterations: Option<Option<u32>>,
 }
@@ -3625,13 +3613,6 @@ fn handle_update_step_config(
         Some(None) => Some(None),
         Some(Some(p)) => Some(Some(parse_parallelism_str(&p)?)),
     };
-    if let Some(Some(0)) = patch.batch_size {
-        return Err(Diagnostic::error(
-            "L023",
-            "`:batch-size` must be positive",
-            Span::default(),
-        ));
-    }
     if let Some(Some(0)) = patch.max_iterations {
         return Err(Diagnostic::error(
             "L023",
@@ -3904,14 +3885,6 @@ fn handle_update_step_config(
                 return Err(not_a_split());
             };
             s.parallelism = par_opt;
-        }
-        if let Some(bs_opt) = patch.batch_size {
-            let M::Split(_) = step_mut(&mut step, &mut target.node) else {
-                return Err(not_a_split());
-            };
-            if bs_opt.is_some() {
-                return Err(option_refused("batchSize", MAPPING_FORM_TAKES));
-            }
         }
         if let Some(Some(true)) = patch.dont_stop_on_failed {
             return Err(dont_stop_on_failed_refused());
@@ -4435,7 +4408,6 @@ struct ControlExprPatch {
     index_var: Option<Option<String>>,
     collection_expr: Option<String>,
     parallelism: Option<Option<String>>,
-    batch_size: Option<Option<u32>>,
     dont_stop_on_failed: Option<Option<bool>>,
     prev_var: Option<String>,
     condition_expr: Option<String>,
@@ -4561,13 +4533,6 @@ fn handle_update_control_expr(
         None => None,
         Some(None) => Some(None),
         Some(Some(s)) => Some(Some(parse_parallelism_str(&s)?)),
-    };
-    let batch_size_patch = match patch.batch_size {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(n)) => Some(Some(NonZeroU32::new(n).ok_or_else(|| {
-            Diagnostic::error("L023", "`:batch-size` must be positive", Span::default())
-        })?)),
     };
     let prev_var_parsed = patch
         .prev_var
@@ -4824,9 +4789,6 @@ fn handle_update_control_expr(
                 }
                 // What the language's mapping form does not take is refused when it is asked
                 // for; clearing one is nothing to do.
-                if let Some(Some(_)) = batch_size_patch {
-                    return Err(option_refused("batchSize", MAPPING_FORM_TAKES));
-                }
                 if let Some(Some(true)) = patch.dont_stop_on_failed {
                     return Err(dont_stop_on_failed_refused());
                 }

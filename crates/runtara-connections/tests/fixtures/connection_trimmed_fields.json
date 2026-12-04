@@ -289,6 +289,16 @@
     ]
   },
   {
+    "integrationId": "twilio_credentials",
+    "trimmedByTheServer": [
+      "account_sid",
+      "api_key_sid"
+    ],
+    "trimmedFields": [
+      "auth_token"
+    ]
+  },
+  {
     "integrationId": "ups_client_credentials",
     "trimmedByTheServer": [
       "client_id"

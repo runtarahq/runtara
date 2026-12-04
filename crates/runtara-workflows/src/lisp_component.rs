@@ -424,7 +424,7 @@ mod tests {
 
     use runtara_dsl::agent_meta::AgentCatalog;
     use runtara_dsl::lisp_steps::flow_projection::{
-        FlowProjectionOptions, StepNaming, project_flow_graph_with_options,
+        FlowProjectionOptions, project_flow_graph_with_options,
     };
     use runtara_lisp::{EffectDeclaration, EffectImports, EffectSignature, ImportName};
     use runtara_lisp_forms::{LowerError, lower_workflow_with};
@@ -490,10 +490,7 @@ mod tests {
     /// reports for it.
     fn canvas_step_ids(source: &str) -> BTreeSet<String> {
         let workflow = runtara_lisp::parse_workflow(source).expect("parses");
-        let options = FlowProjectionOptions {
-            step_naming: StepNaming::Module,
-            ..FlowProjectionOptions::default()
-        };
+        let options = FlowProjectionOptions::default();
         let view = project_flow_graph_with_options(&workflow, Some(source), None, &options);
         let mut ids = BTreeSet::new();
         for node in view.nodes {
@@ -614,6 +611,15 @@ mod tests {
     (fn [err]
       (wf/log :error "caught"))))"#,
                 &["Call:2", "Call:3"],
+            ),
+            (
+                "try_handler_is_one_named_step",
+                r#"(ns wf.try-handler (:require [runtara.core :as wf]))
+(defn run [data]
+  (try
+    (fn [] (wf/delay 10 {:id "work"}))
+    (fn [err] (wf/log :error "caught" {:id "report"}))))"#,
+                &["work", "report"],
             ),
             (
                 "split_tail_if",

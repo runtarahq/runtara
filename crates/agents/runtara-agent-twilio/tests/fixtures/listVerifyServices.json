@@ -1,0 +1,65 @@
+{
+  "meta": {
+    "first_page_url": "https://verify.twilio.com/v2/Services?PageSize=50&Page=0",
+    "key": "services",
+    "next_page_url": null,
+    "page": 0,
+    "page_size": 50,
+    "previous_page_url": null,
+    "url": "https://verify.twilio.com/v2/Services?PageSize=50&Page=0"
+  },
+  "services": [
+    {
+      "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "code_length": 4,
+      "custom_code_enabled": true,
+      "date_created": "2015-07-30T20:00:00Z",
+      "date_updated": "2015-07-30T20:00:00Z",
+      "default_template_sid": "HJaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "do_not_share_warning_enabled": false,
+      "dtmf_input_required": false,
+      "friendly_name": "name",
+      "links": {
+        "access_tokens": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/AccessTokens",
+        "entities": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Entities",
+        "messaging_configurations": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/MessagingConfigurations",
+        "rate_limits": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/RateLimits",
+        "verification_checks": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/VerificationCheck",
+        "verifications": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Verifications",
+        "webhooks": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Webhooks"
+      },
+      "lookup_enabled": false,
+      "passkeys": {
+        "authenticator_attachment": null,
+        "discoverable_credentials": null,
+        "relying_party": {
+          "id": null,
+          "name": null,
+          "origins": null
+        },
+        "user_verification": null
+      },
+      "psd2_enabled": false,
+      "push": {
+        "apn_credential_sid": null,
+        "fcm_credential_sid": null,
+        "include_date": false
+      },
+      "sid": "VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "skip_sms_to_landlines": false,
+      "totp": {
+        "code_length": null,
+        "issuer": null,
+        "skew": null,
+        "time_step": null
+      },
+      "tts_name": "name",
+      "url": "https://verify.twilio.com/v2/Services/VAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "verify_event_subscription_enabled": false,
+      "whatsapp": {
+        "from": null,
+        "msg_service_sid": null
+      }
+    }
+  ]
+}

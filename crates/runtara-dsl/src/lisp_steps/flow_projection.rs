@@ -4,7 +4,7 @@
 //! `runtime_step_id` parity with `direct_wasm/lisp_lower.rs`, span-to-node lookup,
 //! and typed UI edits that round-trip cleanly back to canonical Runtara Lisp source.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +13,6 @@ use crate::{ErrorCategory, ErrorSeverity, LabelConcurrency};
 
 use runtara_lisp::ast::*;
 
-use super::kernel::{Await, Control, Effect, KExpr, expand};
 use super::model::*;
 use super::read::{on_wait_of, step_of_expr};
 use super::settings::read_settings;
@@ -21,8 +20,8 @@ use super::{CORE_NAMESPACE, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
 use runtara_lisp::node_ids::NodeIdMap;
 use runtara_lisp::span::{Diagnostic, LineIndex, SourceSpanView, Span, Spanned};
 use runtara_lisp_analysis::dataflow::{
-    DataFlowAnalysis, DataFlowEdge, DataFlowRead, analyze_dataflow_with_ids,
-    collect_helper_calls_in_expr, project_dataflow_edges,
+    DataFlowAnalysis, DataFlowEdge, DataFlowRead, StateAccess, StateEffects,
+    analyze_dataflow_with_state, collect_helper_calls_in_expr, project_dataflow_edges,
 };
 use runtara_lisp_analysis::format::format_expr_in_workflow;
 
@@ -30,20 +29,29 @@ fn default_true() -> bool {
     true
 }
 
-/// Which ids a run reports its steps under: those of the lowering that
-/// compiled it (`docs/lisp-module.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub enum StepNaming {
-    /// The way in use: the ids of the manifest lowering (`log_3`, `cond_2`).
-    #[default]
-    Manifest,
-    /// Compiled to a module: the Runtara Lisp compiler's ids
-    /// (`runtara_lisp::node_ids`), which are the nodes' own. A conditional,
-    /// a `try`, a `fail` and the output are no steps there.
-    Module,
+/// The state a run keeps across its steps: `wf/set-state` writes the keys of the map it
+/// is given, and `wf/get-state` reads it all.
+struct RunState;
+
+impl StateEffects for RunState {
+    fn state_access(&self, call: &EffectCallExpr) -> Option<StateAccess> {
+        if call.namespace != "runtara.core" {
+            return None;
+        }
+        match call.member.as_str() {
+            "set-state" => Some(StateAccess::Writes(
+                match call.args.first().map(|a| &a.node) {
+                    Some(Expr::Map(entries)) => entries
+                        .iter()
+                        .map(|(key, _)| key.node.as_str().to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+            )),
+            "get-state" => Some(StateAccess::Reads),
+            _ => None,
+        }
+    }
 }
 
 /// Options controlling enriched `FlowGraphView` projection.
@@ -59,10 +67,6 @@ pub struct FlowProjectionOptions {
     /// Project top-level `defn-` helpers metadata (default: true).
     #[serde(default = "default_true")]
     pub include_helpers: bool,
-    /// How `runtimeStepId` names the step a run reports for a node (default:
-    /// as the way in use names it).
-    #[serde(default)]
-    pub step_naming: StepNaming,
 }
 
 impl Default for FlowProjectionOptions {
@@ -70,7 +74,6 @@ impl Default for FlowProjectionOptions {
         Self {
             include_pure_bindings: true,
             include_helpers: true,
-            step_naming: StepNaming::default(),
         }
     }
 }
@@ -414,8 +417,6 @@ pub enum FlowNodeDetail {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parallelism: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        batch_size: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         max_retries: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_delay_ms: Option<u64>,
@@ -636,19 +637,7 @@ fn project(
     options: &FlowProjectionOptions,
 ) -> (FlowGraphView, HashMap<String, usize>) {
     let id_map = NodeIdMap::build(wf);
-    let df = analyze_dataflow_with_ids(wf, &id_map);
-    let runtime_ids = match options.step_naming {
-        StepNaming::Manifest => assign_runtime_step_ids(wf),
-        // The compiler names a step as the canvas names its node, so there is
-        // nothing to mirror: see `RuntimeStepIds::of_step`.
-        StepNaming::Module => RuntimeStepIds {
-            by_node: true,
-            span_step_ids: HashMap::new(),
-            span_alt_step_ids: HashMap::new(),
-            finish_step_id: None,
-            finish_alt_step_ids: Vec::new(),
-        },
-    };
+    let df = analyze_dataflow_with_state(wf, &id_map, &RunState);
     let line_index = source.map(LineIndex::new);
 
     let mut builder = FlowBuilder {
@@ -659,7 +648,6 @@ fn project(
         options,
         id_map: &id_map,
         df: &df,
-        runtime_ids: &runtime_ids,
         nodes: Vec::new(),
         edges: Vec::new(),
         known_ids: BTreeSet::new(),
@@ -702,8 +690,8 @@ fn project(
         .unwrap_or_else(|| "nil".to_string());
     builder.add_node(
         finish_id.clone(),
-        runtime_ids.finish_step_id.clone(),
-        runtime_ids.finish_alt_step_ids.clone(),
+        None,
+        Vec::new(),
         FlowNodeKind::Finish,
         "Output",
         None,
@@ -833,7 +821,6 @@ struct FlowBuilder<'a> {
     options: &'a FlowProjectionOptions,
     id_map: &'a NodeIdMap,
     df: &'a DataFlowAnalysis,
-    runtime_ids: &'a RuntimeStepIds,
     nodes: Vec<FlowNode>,
     edges: Vec<FlowEdge>,
     known_ids: BTreeSet<String>,
@@ -1187,7 +1174,8 @@ impl<'a> FlowBuilder<'a> {
                     .get(&(expr as *const Expr))
                     .cloned()
                     .unwrap_or_else(|| "if".to_string());
-                let (rt_id, alt_rt_ids) = self.runtime_ids.get(spanned.span);
+                // A conditional is no step of the run.
+                let (rt_id, alt_rt_ids) = (None, Vec::new());
                 let cond_str = format_expr_in_workflow(self.wf, &cond.node);
                 let label = binding_name
                     .map(str::to_string)
@@ -1261,7 +1249,8 @@ impl<'a> FlowBuilder<'a> {
                     .get(&(expr as *const Expr))
                     .cloned()
                     .unwrap_or_else(|| "case".to_string());
-                let (rt_id, alt_rt_ids) = self.runtime_ids.get(spanned.span);
+                // A conditional is no step of the run.
+                let (rt_id, alt_rt_ids) = (None, Vec::new());
                 let scrut_str = format_expr_in_workflow(self.wf, &scrutinee.node);
                 let label = binding_name
                     .map(str::to_string)
@@ -1345,7 +1334,8 @@ impl<'a> FlowBuilder<'a> {
                     .get(&(expr as *const Expr))
                     .cloned()
                     .unwrap_or_else(|| "cond".to_string());
-                let (rt_id, alt_rt_ids) = self.runtime_ids.get(spanned.span);
+                // A conditional is no step of the run.
+                let (rt_id, alt_rt_ids) = (None, Vec::new());
                 let label = binding_name
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("Cond ({} arms)", arms.len()));
@@ -1599,12 +1589,17 @@ impl<'a> FlowBuilder<'a> {
                 ) =>
             {
                 let node_id = self.id_map.expr_node_ids.get(&(expr as *const Expr));
-                // A `fail` is drawn as a step, and is a function: nothing reports it.
-                let (rt_id, alt_rt_ids) = self
-                    .runtime_ids
-                    .of_step(spanned.span, node_id.filter(|_| step.is_effect_step()));
+                // The compiler names a step as the canvas names its node
+                // (`runtara_lisp_forms::lower` takes a step's id from the same
+                // `runtara_lisp::node_ids`). A `fail` is drawn as a step, and is a
+                // function: nothing reports it.
+                let rt_id = node_id.filter(|_| step.is_effect_step()).cloned();
+                let alt_rt_ids = Vec::new();
                 let id = node_id.cloned().unwrap_or_else(|| "step".to_string());
-                let label = step.step_name().unwrap_or(&id).to_string();
+                let label = match step.step_name() {
+                    Some(name) => name.to_string(),
+                    None => fail_label(spanned).unwrap_or_else(|| id.clone()),
+                };
                 let (kind, subtitle, is_container, detail) =
                     build_effect_step_meta(self.wf, spanned, &id);
                 let before_idx = self.nodes.len();
@@ -1848,464 +1843,16 @@ impl<'a> FlowBuilder<'a> {
     }
 }
 
-// ============================================================================
-// runtime_step_id Parity Pre-Pass (mirrors direct_wasm/lisp_lower.rs 1:1)
-// ============================================================================
-
-struct RuntimeStepIds {
-    /// A step is named as its node is: the module lowering's naming.
-    by_node: bool,
-    span_step_ids: HashMap<(usize, usize), String>,
-    span_alt_step_ids: HashMap<(usize, usize), Vec<String>>,
-    finish_step_id: Option<String>,
-    finish_alt_step_ids: Vec<String>,
-}
-
-impl RuntimeStepIds {
-    /// The runtime step ids of the surface form at `span`: the kernel nodes it expanded to
-    /// carry its span (a `cond` is several `if`s; the first is the entry).
-    fn get(&self, span: Span) -> (Option<String>, Vec<String>) {
-        let key = (span.start, span.end);
-        (
-            self.span_step_ids.get(&key).cloned(),
-            self.span_alt_step_ids
-                .get(&key)
-                .cloned()
-                .unwrap_or_default(),
-        )
-    }
-
-    /// The runtime step ids of a call, a mapping form or a loop at `span`,
-    /// whose node the construct ids named `node_id`. Compiled to a module it
-    /// is that id (`runtara_lisp_forms::lower` takes a step's id from the
-    /// same `runtara_lisp::node_ids`), and the step runs under no other.
-    fn of_step(&self, span: Span, node_id: Option<&String>) -> (Option<String>, Vec<String>) {
-        if self.by_node {
-            (node_id.cloned(), Vec::new())
-        } else {
-            self.get(span)
-        }
-    }
-}
-
-struct RtIdMap<'a> {
-    primary: &'a mut HashMap<(usize, usize), String>,
-    alt: &'a mut HashMap<(usize, usize), Vec<String>>,
-}
-
-impl RtIdMap<'_> {
-    fn record(&mut self, expr: &Spanned<KExpr>, step_id: String) {
-        let key = (expr.span.start, expr.span.end);
-        if let Some(existing) = self.primary.get(&key) {
-            if existing != &step_id {
-                let alts = self.alt.entry(key).or_default();
-                if !alts.contains(&step_id) {
-                    alts.push(step_id);
-                }
-            }
-        } else {
-            self.primary.insert(key, step_id);
-        }
-    }
-}
-
-struct StepIdAlloc {
-    counter: usize,
-    steps: HashSet<String>,
-    root_finishes: Vec<String>,
-    normal_finishes: Vec<String>,
-    error_path_depth: usize,
-}
-
-impl StepIdAlloc {
-    fn new() -> Self {
-        Self {
-            counter: 0,
-            steps: HashSet::new(),
-            root_finishes: Vec::new(),
-            normal_finishes: Vec::new(),
-            error_path_depth: 0,
-        }
-    }
-
-    fn fresh_id(&mut self, prefix: &str) -> String {
-        loop {
-            self.counter += 1;
-            let candidate = format!("{prefix}_{}", self.counter);
-            if !self.steps.contains(&candidate) {
-                return candidate;
-            }
-        }
-    }
-
-    fn unique_step_id(&mut self, preferred: Option<&str>, fallback_prefix: &str) -> String {
-        if let Some(name) = preferred {
-            if !self.steps.contains(name) {
-                return name.to_string();
-            }
-            let mut n = 2usize;
-            loop {
-                let candidate = format!("{name}__{n}");
-                if !self.steps.contains(&candidate) {
-                    return candidate;
-                }
-                n += 1;
-            }
-        }
-        self.fresh_id(fallback_prefix)
-    }
-
-    fn emit_finish(&mut self) {
-        let id = self.fresh_id("finish");
-        self.steps.insert(id.clone());
-        if self.error_path_depth == 0 {
-            self.normal_finishes.push(id.clone());
-        }
-        self.root_finishes.push(id);
-    }
-
-    fn reserve_bind_step(&mut self, bind_step_id: &str) {
-        self.steps.insert(bind_step_id.to_string());
-    }
-}
-
-#[derive(Clone, Copy)]
-enum TargetKind {
-    Finish,
-    BindAndJoin,
-    Join,
-}
-
-#[derive(Clone, Copy)]
-struct BindingRef<'a> {
-    pattern: &'a LetPattern<KExpr>,
-    value: &'a Spanned<KExpr>,
-}
-
-fn assign_runtime_step_ids(wf: &LispWorkflow) -> RuntimeStepIds {
-    let mut alloc = StepIdAlloc::new();
-    let mut span_step_ids = HashMap::new();
-    let mut span_alt_step_ids = HashMap::new();
-    let body = expand(&wf.body);
-    {
-        let mut out = RtIdMap {
-            primary: &mut span_step_ids,
-            alt: &mut span_alt_step_ids,
-        };
-        lower_rt_expr(&mut alloc, &body, None, TargetKind::Finish, &mut out);
-    }
-    let finish_step_id = alloc
-        .normal_finishes
-        .last()
-        .cloned()
-        .or_else(|| alloc.root_finishes.last().cloned());
-    let mut finish_alt_step_ids = Vec::new();
-    for id in alloc.root_finishes {
-        if finish_step_id.as_deref() != Some(id.as_str()) && !finish_alt_step_ids.contains(&id) {
-            finish_alt_step_ids.push(id);
-        }
-    }
-    RuntimeStepIds {
-        by_node: false,
-        span_step_ids,
-        span_alt_step_ids,
-        finish_step_id,
-        finish_alt_step_ids,
-    }
-}
-
-fn lower_rt_expr(
-    alloc: &mut StepIdAlloc,
-    expr: &Spanned<KExpr>,
-    binding_name: Option<&str>,
-    target: TargetKind,
-    out: &mut RtIdMap<'_>,
-) {
-    if !expr.node.is_effectful() {
-        if matches!(target, TargetKind::Finish) {
-            alloc.emit_finish();
-        }
-        return;
-    }
-
-    match &expr.node {
-        KExpr::Let { bindings, body } => {
-            let refs: Vec<BindingRef<'_>> = bindings
-                .iter()
-                .map(|b| BindingRef {
-                    pattern: &b.pattern,
-                    value: &b.value,
-                })
-                .collect();
-            lower_rt_let_chain(alloc, &refs, body, target, out);
-        }
-        KExpr::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            let cond_id = alloc.unique_step_id(binding_name, "cond");
-            alloc.steps.insert(cond_id.clone());
-            out.record(expr, cond_id);
-            lower_rt_expr(alloc, then_branch, None, target, out);
-            match else_branch {
-                Some(el) => lower_rt_expr(alloc, el, None, target, out),
-                None => {
-                    if matches!(target, TargetKind::Finish) {
-                        alloc.emit_finish();
-                    }
-                }
-            }
-        }
-        KExpr::Control(Control::Parallel(branches)) => {
-            lower_rt_parallel_block(alloc, branches, out);
-            if matches!(target, TargetKind::Finish) {
-                alloc.emit_finish();
-            }
-        }
-        KExpr::Control(Control::Try { body, handler, .. }) => {
-            lower_rt_catch_route(alloc, handler, target, out);
-            lower_rt_expr(alloc, body, binding_name, target, out);
-        }
-        KExpr::Effect(Effect::Fail(e)) => {
-            lower_rt_error_step(alloc, expr, e, binding_name, out);
-        }
-        step if step.is_effect_step() => {
-            lower_rt_direct_step(alloc, expr, binding_name, out);
-            if matches!(target, TargetKind::Finish) {
-                alloc.emit_finish();
-            }
-        }
-        _ => {}
-    }
-}
-
-fn lower_rt_let_chain(
-    alloc: &mut StepIdAlloc,
-    bindings: &[BindingRef<'_>],
-    body: &Spanned<KExpr>,
-    target: TargetKind,
-    out: &mut RtIdMap<'_>,
-) {
-    let Some((first, rest)) = bindings.split_first() else {
-        lower_rt_expr(alloc, body, None, target, out);
-        return;
+/// What a `fail`'s card is called: the `:name` of the error it raises. A
+/// `fail` is no step of the run, so this names the card only; the run
+/// reports the name in the error. Without one the card keeps its id, which
+/// views word by the error's code.
+fn fail_label(spanned: &Spanned<Expr>) -> Option<String> {
+    let Some(StepNode::Effect(Effect::Fail(error))) = step_of_expr(spanned) else {
+        return None;
     };
-    let rhs = first.value;
-
-    if !rhs.node.is_effectful() {
-        lower_rt_let_chain(alloc, rest, body, target, out);
-        return;
-    }
-
-    if let KExpr::Control(Control::Parallel(branches)) = &rhs.node {
-        lower_rt_parallel_block(alloc, branches, out);
-        lower_rt_let_chain(alloc, rest, body, target, out);
-        return;
-    }
-
-    if rhs.node.is_effect_step() {
-        if matches!(rhs.node, KExpr::Effect(Effect::Fail(_))) {
-            lower_rt_expr(alloc, rhs, first.pattern.step_name(), target, out);
-            return;
-        }
-        lower_rt_direct_step(alloc, rhs, first.pattern.step_name(), out);
-        lower_rt_let_chain(alloc, rest, body, target, out);
-        return;
-    }
-
-    if let KExpr::Control(Control::Try {
-        body: try_body,
-        handler,
-        error_var,
-    }) = &rhs.node
-    {
-        let bind_step_id = alloc.unique_step_id(
-            super::kernel::try_value_name(first.pattern, &error_var.node),
-            "try_val",
-        );
-        alloc.reserve_bind_step(&bind_step_id);
-        lower_rt_let_chain(alloc, rest, body, target, out);
-        lower_rt_catch_route_with_cont(alloc, handler, first.pattern, rest, body, target, out);
-        lower_rt_expr(alloc, try_body, None, TargetKind::BindAndJoin, out);
-        return;
-    }
-
-    let bind_step_id = alloc.unique_step_id(first.pattern.step_name(), "bind");
-    let arm_target = if matches!(first.pattern, LetPattern::Wildcard) {
-        TargetKind::Join
-    } else {
-        alloc.reserve_bind_step(&bind_step_id);
-        TargetKind::BindAndJoin
-    };
-    lower_rt_expr(alloc, rhs, None, arm_target, out);
-    lower_rt_let_chain(alloc, rest, body, target, out);
+    error.name.filter(|name| !name.trim().is_empty())
 }
-
-fn lower_rt_parallel_block(
-    alloc: &mut StepIdAlloc,
-    branches: &[ParallelBinding<KExpr>],
-    out: &mut RtIdMap<'_>,
-) {
-    for br in branches {
-        let name = br.name.node.as_str();
-        if !br.value.node.is_effectful() {
-            continue;
-        } else if let Some(step) = super::kernel::single_step_future(br) {
-            let failed = alloc.unique_step_id(None, "future_error");
-            alloc.reserve_bind_step(&failed);
-            lower_rt_direct_step(alloc, step, Some(name), out);
-        } else if br.value.node.is_effect_step()
-            && !matches!(br.value.node, KExpr::Effect(Effect::Fail(_)))
-        {
-            lower_rt_direct_step(alloc, &br.value, Some(name), out);
-        } else {
-            let bind_id = alloc.unique_step_id(super::kernel::branch_value_name(br), "par");
-            alloc.reserve_bind_step(&bind_id);
-            lower_rt_expr(alloc, &br.value, None, TargetKind::BindAndJoin, out);
-        }
-    }
-}
-
-fn lower_rt_catch_route(
-    alloc: &mut StepIdAlloc,
-    handler: &Spanned<KExpr>,
-    target: TargetKind,
-    out: &mut RtIdMap<'_>,
-) {
-    alloc.error_path_depth += 1;
-    caught_error_snapshot(alloc);
-    lower_rt_expr(alloc, handler, None, target, out);
-    alloc.error_path_depth -= 1;
-}
-
-/// The step a catch handler keeps the error it caught in (`lower_handler` in the compiler).
-fn caught_error_snapshot(alloc: &mut StepIdAlloc) {
-    let id = alloc.unique_step_id(None, "caught_error");
-    alloc.reserve_bind_step(&id);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn lower_rt_catch_route_with_cont(
-    alloc: &mut StepIdAlloc,
-    handler: &Spanned<KExpr>,
-    pattern: &LetPattern<KExpr>,
-    rest_bindings: &[BindingRef<'_>],
-    body: &Spanned<KExpr>,
-    target: TargetKind,
-    out: &mut RtIdMap<'_>,
-) {
-    alloc.error_path_depth += 1;
-    caught_error_snapshot(alloc);
-    let mut all = Vec::with_capacity(1 + rest_bindings.len());
-    all.push(BindingRef {
-        pattern,
-        value: handler,
-    });
-    all.extend(rest_bindings.iter().copied());
-    lower_rt_let_chain(alloc, &all, body, target, out);
-    alloc.error_path_depth -= 1;
-}
-
-fn lower_rt_error_step(
-    alloc: &mut StepIdAlloc,
-    expr: &Spanned<KExpr>,
-    e: &ErrorExpr<KExpr>,
-    binding_name: Option<&str>,
-    out: &mut RtIdMap<'_>,
-) {
-    let step_id = alloc.unique_step_id(e.id.as_deref().or(binding_name), "error");
-    alloc.steps.insert(step_id.clone());
-    out.record(expr, step_id);
-}
-
-fn lower_rt_direct_step(
-    alloc: &mut StepIdAlloc,
-    expr: &Spanned<KExpr>,
-    binding_name: Option<&str>,
-    out: &mut RtIdMap<'_>,
-) {
-    let step_id = match &expr.node {
-        KExpr::Effect(Effect::Agent(a)) => {
-            alloc.unique_step_id(a.id.as_deref().or(binding_name), "agent")
-        }
-        KExpr::Effect(Effect::AiAgent(a)) => {
-            let sid = alloc.unique_step_id(a.id.as_deref().or(binding_name), "ai_agent");
-            alloc.steps.insert(sid.clone());
-            let is_loop = !a.tools.is_empty() || a.memory.is_some() || !a.mcp.is_empty();
-            if is_loop {
-                for tool_name in a.tools.keys() {
-                    let tid = alloc.fresh_id(&format!("{sid}_tool_{tool_name}"));
-                    alloc.steps.insert(tid);
-                }
-            }
-            out.record(expr, sid);
-            return;
-        }
-        KExpr::Effect(Effect::EmbedWorkflow(e)) => {
-            alloc.unique_step_id(e.id.as_deref().or(binding_name), "embed")
-        }
-        KExpr::Control(Control::Split(s)) => {
-            let sid = alloc.unique_step_id(s.id.as_deref().or(binding_name), "split");
-            alloc.steps.insert(sid.clone());
-            let mut sub_alloc = StepIdAlloc::new();
-            lower_rt_expr(&mut sub_alloc, &s.body, None, TargetKind::Finish, out);
-            out.record(expr, sid);
-            return;
-        }
-        KExpr::Control(Control::While(w)) => {
-            let sid = alloc.unique_step_id(w.id.as_deref().or(binding_name), "while");
-            alloc.steps.insert(sid.clone());
-            let mut sub_alloc = StepIdAlloc::new();
-            lower_rt_expr(&mut sub_alloc, &w.body, None, TargetKind::Finish, out);
-            out.record(expr, sid);
-            return;
-        }
-        KExpr::Await(Await::Delay(d)) => {
-            alloc.unique_step_id(d.id.as_deref().or(binding_name), "delay")
-        }
-        KExpr::Effect(Effect::Journal(j)) => alloc.unique_step_id(
-            j.id.as_deref().or(binding_name),
-            match j.kind {
-                JournalKind::Now => "now",
-                _ => "rand",
-            },
-        ),
-        KExpr::Await(Await::WaitForSignal(w)) => {
-            let sid = alloc.unique_step_id(w.id.as_deref().or(binding_name), "wait_signal");
-            alloc.steps.insert(sid.clone());
-            if let Some(ow) = &w.on_wait {
-                let mut sub_alloc = StepIdAlloc::new();
-                lower_rt_expr(&mut sub_alloc, &ow.body, None, TargetKind::Finish, out);
-            }
-            out.record(expr, sid);
-            return;
-        }
-        KExpr::Await(Await::WaitForInstances(w)) => {
-            alloc.unique_step_id(w.id.as_deref().or(binding_name), "wait_instances")
-        }
-        KExpr::Effect(Effect::SetState(s)) => {
-            alloc.unique_step_id(s.id.as_deref().or(binding_name), "set_state")
-        }
-        KExpr::Effect(Effect::GetState(g)) => {
-            alloc.unique_step_id(g.id.as_deref().or(binding_name), "get_state")
-        }
-        KExpr::Effect(Effect::Log(l)) => {
-            alloc.unique_step_id(l.id.as_deref().or(binding_name), "log")
-        }
-        KExpr::Effect(Effect::Fail(e)) => {
-            lower_rt_error_step(alloc, expr, e, binding_name, out);
-            return;
-        }
-        _ => return,
-    };
-    alloc.steps.insert(step_id.clone());
-    out.record(expr, step_id);
-}
-
-// ============================================================================
-// Metadata & Detail Builders
-// ============================================================================
 
 pub(crate) fn tail_pure_expr(expr: &Expr) -> Option<&Expr> {
     match expr {
@@ -2533,7 +2080,6 @@ fn build_effect_step_meta(
                 collection_expr: coll,
                 parallelism,
                 // The language's mapping form has none of these.
-                batch_size: None,
                 max_retries: None,
                 retry_delay_ms: None,
                 timeout_ms: s
@@ -2861,4 +2407,109 @@ pub(crate) fn resolve_merge_owner(wf: &LispWorkflow, merge_id: &str) -> Option<S
             None
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use runtara_lisp_analysis::dataflow::DataFlowKind;
+    use runtara_lisp_analysis::parse_workflow;
+
+    fn project(src: &str) -> FlowGraphView {
+        let wf = parse_workflow(src).expect("parses");
+        project_flow_graph_with_options(&wf, Some(src), None, &FlowProjectionOptions::default())
+    }
+
+    /// A node's `runtimeStepId` is the compiler's id of its step, wherever the
+    /// step stands: the whole of a handler too.
+    #[test]
+    fn a_node_s_runtime_step_id_is_the_compiler_s() {
+        let view = project(
+            "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] (wf/delay 10))\n    (fn [e] (wf/log :error \"failed\" {:id \"report\"}))))\n",
+        );
+        let ids: Vec<(String, Option<String>)> = view
+            .nodes
+            .iter()
+            .map(|n| (n.id.clone(), n.runtime_step_id.clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                ("start".to_string(), None),
+                ("try:1".to_string(), None),
+                ("Call:2".to_string(), Some("Call:2".to_string())),
+                ("report".to_string(), Some("report".to_string())),
+                ("finish".to_string(), None),
+            ]
+        );
+        assert!(view.nodes.iter().all(|n| n.alt_runtime_step_ids.is_empty()));
+        // `fail` is a function of the language: no run reports it.
+        let view = project(
+            "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (try\n    (fn [] (wf/delay 10))\n    (fn [e] (fail {:code \"X\" :message \"boom\"}))))\n",
+        );
+        let fail = view
+            .nodes
+            .iter()
+            .find(|n| n.id.starts_with("fail:"))
+            .unwrap();
+        assert_eq!(fail.runtime_step_id, None);
+        // Without a `:name` the card keeps its id.
+        assert_eq!(fail.label, fail.id);
+    }
+
+    /// A `fail`'s card is called by the `:name` of the error it raises; the
+    /// card is still no step of the run.
+    #[test]
+    fn a_fail_s_card_is_called_by_its_error_s_name() {
+        let view = project(
+            "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (if (:ok data)\n    {:ok true}\n    (fail {:id \"step_err_reject\" :name \"Reject unapproved bill\" :code \"REJECTED\" :message \"Not approved\"})))\n",
+        );
+        let fail = view
+            .nodes
+            .iter()
+            .find(|n| n.id.starts_with("fail:"))
+            .unwrap();
+        assert_eq!(fail.label, "Reject unapproved bill");
+        assert_eq!(fail.runtime_step_id, None);
+    }
+
+    /// A read of the run's state is drawn from each write that may be the last
+    /// before it.
+    #[test]
+    fn a_state_read_is_drawn_from_its_writes() {
+        let view = project(
+            r#"(ns demo.state
+  (:require [runtara.core :as wf]))
+
+(defn run [data]
+  (do
+    (wf/set-state {:stage "a" :count 1} {:id "first"})
+    (if (:again data)
+      (wf/set-state {:stage "b"} {:id "again"}))
+    (let [s (wf/get-state {} {:id "read"})]
+      s)))
+"#,
+        );
+        let mut state: Vec<(&str, &str, &str)> = view
+            .data_flow_edges
+            .iter()
+            .filter(|e| e.kind == DataFlowKind::State)
+            .map(|e| {
+                (
+                    e.from_node_id.as_str(),
+                    e.to_node_id.as_str(),
+                    e.binding.as_str(),
+                )
+            })
+            .collect();
+        state.sort();
+        assert_eq!(
+            state,
+            [
+                ("again", "read", "stage"),
+                ("first", "read", "count"),
+                ("first", "read", "stage"),
+            ]
+        );
+    }
 }

@@ -1302,10 +1302,22 @@ class Swagger2Test(unittest.TestCase):
         self.assertEqual(sorted(sliced["components"]["schemas"]), ["Error", "Posted"])
         self.assertEqual(cg.response_examples(sliced), {"post": {"ok": True, "ts": "1712345678.000100"}})
 
-    def test_form_only_operations_are_refused(self):
+    def test_form_only_operations_become_form_bodies(self):
+        sliced = cg.slice_spec(self.spec(), ["formOnly"])
+        body = operation(sliced, "formOnly")["requestBody"]
+        self.assertEqual(list(body["content"]), ["application/x-www-form-urlencoded"])
+        self.assertTrue(body["x-runtara-form-body"])
+
+    def test_multipart_file_upload_operations_are_refused(self):
+        spec = self.spec()
+        spec["paths"]["/files.upload"] = {"post": {
+            "operationId": "upload",
+            "parameters": [{"in": "formData", "name": "file", "type": "file", "required": True}],
+            "responses": {"200": {"description": "ok"}},
+        }}
         with self.assertRaises(SystemExit) as raised:
-            cg.slice_spec(self.spec(), ["formOnly"])
-        self.assertIn("only JSON bodies", str(raised.exception))
+            cg.slice_spec(spec, ["upload"])
+        self.assertIn("only JSON and application/x-www-form-urlencoded bodies", str(raised.exception))
 
     def test_collection_formats_without_an_openapi_3_form(self):
         spec = self.spec()
@@ -1453,10 +1465,23 @@ class RefusalTest(unittest.TestCase):
             cg.slice_spec(spec, list(operations), **kwargs)
         self.assertIn(fragment, str(raised.exception))
 
-    def test_form_and_multipart_bodies(self):
-        for media in ("application/x-www-form-urlencoded", "multipart/form-data"):
+    def test_multipart_and_binary_bodies_are_refused(self):
+        for media in ("multipart/form-data", "application/octet-stream"):
             spec = self.spec_with({"requestBody": {"content": {media: {"schema": {"type": "object"}}}}})
-            self.assert_refused(spec, "only JSON bodies")
+            self.assert_refused(spec, "only JSON and application/x-www-form-urlencoded bodies")
+
+    def test_form_urlencoded_body_is_kept_and_marked(self):
+        spec = self.spec_with({"requestBody": {"content": {
+            "application/x-www-form-urlencoded": {"schema": {
+                "type": "object",
+                "required": ["To"],
+                "properties": {"To": {"type": "string"}, "Body": {"type": "string"}},
+            }},
+        }}})
+        sliced = cg.slice_spec(spec, ["op"])
+        body = operation(sliced, "op")["requestBody"]
+        self.assertEqual(list(body["content"]), ["application/x-www-form-urlencoded"])
+        self.assertTrue(body["x-runtara-form-body"])
 
     def test_json_alternative_is_kept_when_present(self):
         spec = self.spec_with({"requestBody": {"content": {
@@ -1464,7 +1489,9 @@ class RefusalTest(unittest.TestCase):
             "application/json": {"schema": {"type": "object"}},
         }}})
         sliced = cg.slice_spec(spec, ["op"])
-        self.assertEqual(list(operation(sliced, "op")["requestBody"]["content"]), ["application/json"])
+        body = operation(sliced, "op")["requestBody"]
+        self.assertEqual(list(body["content"]), ["application/json"])
+        self.assertNotIn("x-runtara-form-body", body)
 
     def test_array_query_parameter_of_objects(self):
         for items in ({"type": "object", "properties": {"id": {"type": "string"}}},
@@ -3368,6 +3395,340 @@ class GraphqlRenderTest(unittest.TestCase):
     def test_nothing_of_the_rest_api_template(self):
         self.assertNotIn("query_opt", self.text)
         self.assertNotIn("json_body", self.text)
+
+
+@unittest.skipUnless(generator_available(), "openapi-generator-cli is not installed")
+class FormBodyAndNamedEndpointTest(unittest.TestCase):
+    def test_form_body_and_named_endpoints_slice_and_render(self):
+        api_spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "Core", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {
+                "/2010-04-01/Accounts/{AccountSid}/Messages.json": {
+                    "parameters": [{"name": "AccountSid", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "post": {
+                        "operationId": "createMessage",
+                        "requestBody": {
+                            "content": {
+                                "application/x-www-form-urlencoded": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["To"],
+                                        "properties": {
+                                            "To": {"type": "string"},
+                                            "Body": {"type": "string"},
+                                            "MediaUrl": {"type": "array", "items": {"type": "string"}},
+                                        },
+                                    }
+                                }
+                            }
+                        },
+                        "responses": {"201": {"description": "ok", "content": {"application/json": {
+                            "schema": {"type": "object", "properties": {"sid": {"type": "string"}}},
+                        }}}},
+                    },
+                },
+            },
+        }
+        lookup_spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "Lookups", "version": "2"},
+            "servers": [{"url": "https://lookups.example.com"}],
+            "paths": {
+                "/v2/PhoneNumbers/{PhoneNumber}": {
+                    "get": {
+                        "operationId": "fetchPhoneNumber",
+                        "parameters": [{"name": "PhoneNumber", "in": "path", "required": True, "schema": {"type": "string"}}],
+                        "responses": {"200": {"description": "ok", "content": {"application/json": {
+                            "schema": {"type": "object", "properties": {"valid": {"type": "boolean"}}},
+                        }}}},
+                    },
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            api_raw = json.dumps(api_spec).encode()
+            lookup_raw = json.dumps(lookup_spec).encode()
+            (crate / "api.json").write_bytes(api_raw)
+            (crate / "lookups.json").write_bytes(lookup_raw)
+            import hashlib
+            config = {
+                "agent": {
+                    "id": "sample",
+                    "name": "Sample",
+                    "description": "Sample multi-endpoint form API.",
+                    "integration_id": "sample_creds",
+                    "error_prefix": "SAMPLE",
+                },
+                "specs": [
+                    {
+                        "name": "Api",
+                        "path": "api.json",
+                        "sha256": hashlib.sha256(api_raw).hexdigest(),
+                        "connection_path_prefix": "/2010-04-01/Accounts/{AccountSid}",
+                        "operations": ["createMessage"],
+                    },
+                    {
+                        "name": "Lookups",
+                        "path": "lookups.json",
+                        "sha256": hashlib.sha256(lookup_raw).hexdigest(),
+                        "endpoint": "lookups",
+                        "operations": ["fetchPhoneNumber"],
+                    },
+                ],
+            }
+            (crate / "connector.yaml").write_text(yaml.safe_dump(config))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            sliced = json.loads((crate / "spec.slice.json").read_text())
+            # spec.slice.json keeps the real media type and per-spec prefix / endpoint.
+            msg_op = operation(sliced, "createMessage")
+            self.assertEqual(list(msg_op["requestBody"]["content"]), ["application/x-www-form-urlencoded"])
+            self.assertTrue(msg_op["requestBody"]["x-runtara-form-body"])
+            self.assertNotIn("x-runtara-endpoint", msg_op)
+            self.assertIn("/Messages.json", sliced["paths"])
+            lookup_op = operation(sliced, "fetchPhoneNumber")
+            self.assertEqual(lookup_op["x-runtara-endpoint"], "lookups")
+            self.assertEqual(cg.drift(crate), [])
+
+            text = cg.render(crate)
+            flat = re.sub(r"\s+", " ", text)
+            self.assertIn('request.form_body( kit::Body::new()', flat)
+            self.assertIn('.field("To", &self.to)', flat)
+            self.assertIn('.field_opt("MediaUrl", &self.media_url)', flat)
+            self.assertIn('kit::Request::new("GET", path).endpoint("lookups")', flat)
+            self.assertNotIn("json_body", text)
+
+            # Changing a spec's endpoint without re-running `fetch` is caught by `drift`.
+            config["specs"][1]["endpoint"] = "verify"
+            (crate / "connector.yaml").write_text(yaml.safe_dump(config))
+            self.assertTrue(any("endpoint" in p for p in cg.drift(crate)))
+
+    def test_unescaped_query_names_and_unflattened_form_bodies(self):
+        spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "Sample", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {
+                "/Messages.json": {
+                    "get": {
+                        "operationId": "listMessages",
+                        "parameters": [
+                            {"name": "DateSent<", "in": "query", "schema": {"type": "string"}},
+                            {"name": "DateSent>", "in": "query", "schema": {"type": "string"}},
+                        ],
+                        "responses": {"200": {"description": "ok"}},
+                    },
+                    "post": {
+                        "operationId": "postRawForm",
+                        "requestBody": {
+                            "required": True,
+                            "content": {
+                                "application/x-www-form-urlencoded": {
+                                    "schema": {"type": "object"}
+                                }
+                            },
+                        },
+                        "responses": {"200": {"description": "ok"}},
+                    },
+                    "put": {
+                        "operationId": "putOptionalRawForm",
+                        "requestBody": {
+                            "required": False,
+                            "content": {
+                                "application/x-www-form-urlencoded": {
+                                    "schema": {"type": "object"}
+                                }
+                            },
+                        },
+                        "responses": {"200": {"description": "ok"}},
+                    },
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            raw = json.dumps(spec).encode()
+            (crate / "spec.json").write_bytes(raw)
+            import hashlib
+            (crate / "connector.yaml").write_text(yaml.safe_dump({
+                "agent": {
+                    "id": "sample",
+                    "name": "Sample",
+                    "description": "Sample.",
+                    "integration_id": "sample_creds",
+                    "error_prefix": "SAMPLE",
+                },
+                "spec": {"path": "spec.json", "sha256": hashlib.sha256(raw).hexdigest()},
+                "operations": ["listMessages", "postRawForm", "putOptionalRawForm"],
+            }))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            text = cg.render(crate)
+            self.assertIn('rename = "DateSent<"', text)
+            self.assertIn('rename = "DateSent>"', text)
+            self.assertIn('.query_opt("DateSent<",', text)
+            self.assertIn('.query_opt("DateSent>",', text)
+            self.assertNotIn("&lt;", text)
+            self.assertNotIn("&gt;", text)
+            self.assertIn('request.form(&self.body, "SAMPLE")', text)
+            self.assertIn('request.form_opt(&self.body, "SAMPLE")', text)
+
+
+class FormBodyAndEndpointUnitTest(unittest.TestCase):
+    def test_load_spec_decodes_json_utf16_surrogate_pairs(self):
+        surrogate_json = b'{"openapi": "3.0.1", "info": {"title": "Hi \\uD83D\\uDE00", "version": "1"}, "paths": {}}'
+        loaded = cg.load_spec(surrogate_json)
+        self.assertEqual(loaded["info"]["title"], "Hi \U0001f600")
+
+    def test_same_named_endpoint_cannot_span_different_hosts(self):
+        one = {"openapi": "3.0.1", "info": {"title": "A", "version": "1"},
+               "servers": [{"url": "https://a.example.com"}],
+               "paths": {"/a": {"get": {"operationId": "getA", "responses": {"200": {"description": "ok"}}}}}}
+        two = {"openapi": "3.0.1", "info": {"title": "B", "version": "1"},
+               "servers": [{"url": "https://b.example.com"}],
+               "paths": {"/b": {"get": {"operationId": "getB", "responses": {"200": {"description": "ok"}}}}}}
+        with self.assertRaises(SystemExit) as raised:
+            cg.slice_specs(
+                [
+                    ({"name": "One", "endpoint": "shared", "operations": ["getA"]}, one),
+                    ({"name": "Two", "endpoint": "shared", "operations": ["getB"]}, two),
+                ],
+                {"agent": {"id": "s", "name": "S", "description": "S", "integration_id": "s", "error_prefix": "S"}},
+            )
+        self.assertIn("different hosts for endpoint `shared`", str(raised.exception))
+
+    def test_check_endpoint_rejects_invalid_identifiers(self):
+        for bad in ("", "bad/name", "has space", "bad.dot", 123):
+            with self.assertRaises(SystemExit):
+                cg.check_endpoint(bad)
+
+    def test_shared_form_request_body_does_not_alias_across_operations(self):
+        shared_body = {
+            "content": {
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {"To": {"type": "string"}},
+                    }
+                }
+            }
+        }
+        spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "Shared", "version": "1"},
+            "paths": {
+                "/a": {"post": {"operationId": "opA", "requestBody": {"$ref": "#/components/requestBodies/Shared"}, "responses": {"200": {"description": "ok"}}}},
+                "/b": {"post": {"operationId": "opB", "requestBody": {"$ref": "#/components/requestBodies/Shared"}, "responses": {"200": {"description": "ok"}}}},
+            },
+            "components": {"requestBodies": {"Shared": shared_body}},
+        }
+        sliced = cg.slice_spec(spec, ["opA", "opB"])
+        media_a = operation(sliced, "opA")["requestBody"]["content"]["application/x-www-form-urlencoded"]
+        media_b = operation(sliced, "opB")["requestBody"]["content"]["application/x-www-form-urlencoded"]
+        self.assertIsNot(media_a, media_b)
+        self.assertIsNot(media_a["schema"], shared_body["content"]["application/x-www-form-urlencoded"]["schema"])
+
+    def test_drift_detects_connection_path_prefix_changes(self):
+        import hashlib
+
+        spec_a = {
+            "openapi": "3.0.1",
+            "info": {"title": "Core", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {
+                "/v1/Accounts/{AccountSid}/Messages.json": {
+                    "get": {
+                        "operationId": "listMessages",
+                        "parameters": [
+                            {"name": "AccountSid", "in": "path", "required": True, "schema": {"type": "string"}},
+                        ],
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        spec_b = {
+            "openapi": "3.0.1",
+            "info": {"title": "Aux", "version": "1"},
+            "servers": [{"url": "https://aux.example.com"}],
+            "paths": {
+                "/v2/Items/{ItemId}": {
+                    "get": {
+                        "operationId": "getItem",
+                        "parameters": [
+                            {"name": "ItemId", "in": "path", "required": True, "schema": {"type": "string"}},
+                        ],
+                        "responses": {"200": {"description": "ok"}},
+                    }
+                }
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            raw_a = json.dumps(spec_a).encode()
+            raw_b = json.dumps(spec_b).encode()
+            (crate / "a.json").write_bytes(raw_a)
+            (crate / "b.json").write_bytes(raw_b)
+            base_config = {
+                "agent": {
+                    "id": "sample",
+                    "name": "Sample",
+                    "description": "Sample.",
+                    "integration_id": "sample_creds",
+                    "error_prefix": "SAMPLE",
+                },
+                "specs": [
+                    {
+                        "name": "Core",
+                        "path": "a.json",
+                        "sha256": hashlib.sha256(raw_a).hexdigest(),
+                        "connection_path_prefix": "/v1/Accounts/{AccountSid}",
+                        "operations": ["listMessages"],
+                    },
+                    {
+                        "name": "Aux",
+                        "path": "b.json",
+                        "sha256": hashlib.sha256(raw_b).hexdigest(),
+                        "endpoint": "aux",
+                        "operations": ["getItem"],
+                    },
+                ],
+            }
+            (crate / "connector.yaml").write_text(yaml.safe_dump(base_config))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            self.assertEqual(cg.drift(crate), [])
+
+            # Editing a spec's connection_path_prefix without `fetch` is caught.
+            edited = copy.deepcopy(base_config)
+            edited["specs"][0]["connection_path_prefix"] = "/v2/Accounts/{AccountSid}"
+            (crate / "connector.yaml").write_text(yaml.safe_dump(edited))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
+            # Removing a spec's connection_path_prefix without `fetch` is caught.
+            removed = copy.deepcopy(base_config)
+            del removed["specs"][0]["connection_path_prefix"]
+            (crate / "connector.yaml").write_text(yaml.safe_dump(removed))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
+            # Adding a connection_path_prefix to another spec without `fetch` is caught.
+            added = copy.deepcopy(base_config)
+            added["specs"][1]["connection_path_prefix"] = "/v2/Items/{ItemId}"
+            (crate / "connector.yaml").write_text(yaml.safe_dump(added))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
+
+            # Adding a prefix to an older slice that lacks the extension key is also caught.
+            no_prefix_cfg = copy.deepcopy(base_config)
+            del no_prefix_cfg["specs"][0]["connection_path_prefix"]
+            (crate / "connector.yaml").write_text(yaml.safe_dump(no_prefix_cfg))
+            with contextlib.redirect_stdout(io.StringIO()):
+                cg.fetch(crate)
+            self.assertEqual(cg.drift(crate), [])
+            (crate / "connector.yaml").write_text(yaml.safe_dump(base_config))
+            self.assertTrue(any("connection_path_prefix" in p for p in cg.drift(crate)))
 
 
 if __name__ == "__main__":

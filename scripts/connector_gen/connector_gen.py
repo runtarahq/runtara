@@ -148,6 +148,14 @@ TRAILING_TABS = re.compile(r"[ \t]*\t[ \t]*(?=\r?$)", re.MULTILINE)
 def load_spec(raw) -> dict:
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8-sig")
+    # Parse JSON specs with `json.loads`: it is faster and decodes UTF-16
+    # surrogate pairs (`\uD83D\uDE00`) properly, whereas PyYAML leaves them as
+    # lone surrogates that fail UTF-8 encoding on write.
+    if raw.lstrip().startswith("{"):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            pass
     return stringify_keys(yaml.load(TRAILING_TABS.sub("", raw), Loader=SpecLoader))
 
 
@@ -184,8 +192,9 @@ def convert_swagger2(spec: dict) -> dict:
     """The OpenAPI 3.0 form of a Swagger 2.0 spec (Slack publishes only one).
 
     `formData` parameters become a request body offered in every media type
-    the operation `consumes`, so an API that also takes JSON keeps it (and
-    `check_operation` refuses an operation that takes form bodies only)."""
+    the operation `consumes`, so an API that also takes JSON keeps it (while
+    `check_operation` accepts `application/x-www-form-urlencoded` and refuses
+    multipart file uploads)."""
     spec = copy.deepcopy(spec)
     rewrite_swagger_refs(spec)
     converted = {"openapi": "3.0.3", "info": spec.get("info") or {}}
@@ -416,6 +425,10 @@ def deref(spec, node):
 
 def is_json(media_type: str) -> bool:
     return media_type.split(";")[0].strip().endswith("json")
+
+
+def is_form(media_type: str) -> bool:
+    return media_type.split(";")[0].strip().lower() == "application/x-www-form-urlencoded"
 
 
 def model_name(name: str) -> str:
@@ -818,13 +831,23 @@ def check_operation(spec: dict, path: str, method: str, op: dict, item: dict, en
     body = deref(spec, op.get("requestBody"))
     if isinstance(body, dict) and body.get("content"):
         json_types = {k: v for k, v in body["content"].items() if is_json(k)}
-        if not json_types:
+        form_types = {} if json_types else {k: v for k, v in body["content"].items() if is_form(k)}
+        if not json_types and not form_types:
             sys.exit(
                 f"{name}: request body {sorted(body['content'])} is not supported yet; "
-                "only JSON bodies are (form and multipart bodies need template support)"
+                "only JSON and application/x-www-form-urlencoded bodies are "
+                "(multipart bodies need template support)"
             )
-        body["content"] = json_types
-        flat = {key: schema for key, media in json_types.items() if (schema := flat_body(spec, name, media))}
+        chosen_keys = set(json_types or form_types)
+        if form_types or chosen_keys != set(body["content"]):
+            # The body may be a shared `#/components/requestBodies` entry; copy
+            # before narrowing `content` so media/schema dicts are never aliased.
+            body = copy.deepcopy(body)
+            op["requestBody"] = body
+        body["content"] = {k: v for k, v in body["content"].items() if k in chosen_keys}
+        if form_types:
+            body["x-runtara-form-body"] = True
+        flat = {key: schema for key, media in body["content"].items() if (schema := flat_body(spec, name, media))}
         if flat:
             body = copy.deepcopy(body)
             op["requestBody"] = body
@@ -981,11 +1004,21 @@ def strip_path_prefix(spec: dict, path: str, op: dict, item: dict, prefix) -> tu
     return rest or "/", names
 
 
+def _valid_path_prefix(prefix) -> bool:
+    return (
+        isinstance(prefix, str)
+        and prefix.startswith("/")
+        and not prefix.endswith("/")
+        and "?" not in prefix
+        and "#" not in prefix
+        and bool(re.search(r"\{[^{}]+\}", prefix))
+    )
+
+
 def check_path_prefix(prefix) -> None:
     if prefix is None:
         return
-    if (not isinstance(prefix, str) or not prefix.startswith("/") or prefix.endswith("/")
-            or "?" in prefix or "#" in prefix or not re.search(r"\{[^{}]+\}", prefix)):
+    if not _valid_path_prefix(prefix):
         sys.exit(f"connection_path_prefix `{prefix}` is no path starting with `/` that names a path "
                  "parameter (`/stores/{store_hash}`)")
 
@@ -1382,7 +1415,7 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                pinned_path_parameters: list = (), omit_parameters: list = (),
                read_operations: list = (), connection_path_prefix: str = None,
                query_objects: dict = (), opaque_records: bool = False,
-               path_parameters_win: bool = False) -> dict:
+               path_parameters_win: bool = False, endpoint: str = None) -> dict:
     """Keep the listed operations and every component they reference.
 
     openapi-generator's FILTER normalizer drops unlisted operations but still
@@ -1398,7 +1431,7 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                "opaque_records": opaque_records,
                "path_parameters_win": path_parameters_win}
     sliced, used = slice_one(spec, operation_ids, operation_ids[0], model_names or {},
-                             connection_path_prefix=connection_path_prefix, **options)
+                             connection_path_prefix=connection_path_prefix, endpoint=endpoint, **options)
     check_used(options, used)
     return sliced
 
@@ -1414,8 +1447,11 @@ def slice_specs(specs: list, config: dict, reads: list = ()) -> dict:
     first = specs[0][0]["operations"][0]
     slices, used = [], {}
     for source, spec in specs:
+        prefix = (source["connection_path_prefix"] if "connection_path_prefix" in source
+                  else config.get("connection_path_prefix"))
         sliced, found = slice_one(spec, source["operations"], first, model_names,
-                                  connection_path_prefix=config.get("connection_path_prefix"), **options)
+                                  connection_path_prefix=prefix,
+                                  endpoint=source.get("endpoint"), **options)
         for key, names in found.items():
             used.setdefault(key, set()).update(names)
         slices.append((source.get("name"), sliced))
@@ -1824,14 +1860,23 @@ def check_openapi_version(spec: dict, sliced: dict) -> None:
                  f"cannot read yet: {sorted(found)}")
 
 
+def check_endpoint(endpoint) -> None:
+    if endpoint is None:
+        return
+    if not isinstance(endpoint, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", endpoint):
+        sys.exit(f"endpoint `{endpoint}` is no named endpoint identifier (letters, digits, `-`, `_`)")
+
+
 def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, body_envelopes=(),
               connection_headers=(), connection_parameters=(), pinned_path_parameters=(),
               omit_parameters=(), read_operations=(), connection_path_prefix=None,
-              query_objects=(), opaque_records=False, path_parameters_win=False) -> tuple:
+              query_objects=(), opaque_records=False, path_parameters_win=False,
+              endpoint=None) -> tuple:
     """The slice of one spec, and the listed names (`NAME_LISTS`) it used, with
     what the `FLAGS` changed under theirs. `first` is the operation that
     carries the agent's module attributes."""
     check_path_prefix(connection_path_prefix)
+    check_endpoint(endpoint)
     if is_swagger2(spec):
         spec = convert_swagger2(spec)
     if "openapi" not in spec:
@@ -1878,6 +1923,10 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
                 used["path_parameters_win"].add(op["operationId"])
             if op["operationId"] == first:
                 op["x-runtara-first"] = True
+            if endpoint is not None:
+                op["x-runtara-endpoint"] = endpoint
+            if connection_path_prefix is not None:
+                op["x-runtara-connection-path-prefix"] = connection_path_prefix
             entry = sliced_paths.setdefault(target, {})
             if method in entry:
                 sys.exit(f"{op['operationId']}: pinned, it is `{method.upper()} {target}` like another operation")
@@ -1955,11 +2004,23 @@ def resolved_url(server: dict) -> str:
     return url
 
 
+def slice_endpoint(sliced: dict):
+    """The named endpoint (`x-runtara-endpoint`) of a slice's operations, or None."""
+    for item in sliced.get("paths", {}).values():
+        for method, op in item.items():
+            if method in HTTP_METHODS:
+                return op.get("x-runtara-endpoint")
+    return None
+
+
 def fold_base_paths(slices: list) -> None:
     """Specs of one API whose servers differ only in the path after one origin
     (eBay's `https://api.ebay.com{basePath}`, a base path per API) become one
-    server, the origin, each spec's path moving into its own paths. The
-    generated requests share the first server's base path, so a spec's other
+    server, the origin, each spec's path moving into its own paths. Specs that
+    route through different named endpoints (`endpoint:` on a `specs:` entry, as
+    Twilio splits `api.twilio.com`, `lookups.twilio.com` and `verify.twilio.com`)
+    may have distinct origins per endpoint; each still folds its own server path.
+    The generated requests share the first server's base path, so a spec's other
     servers are dropped. Specs whose servers already match are left alone."""
     if len({server_urls(sliced.get("servers")) for _, sliced in slices}) <= 1:
         return
@@ -1970,16 +2031,25 @@ def fold_base_paths(slices: list) -> None:
         if not url.scheme or not url.netloc or url.query or url.fragment or "{" in url.geturl():
             sys.exit(f"the specs list different `servers`, and `{name}`'s first one is no URL of a host "
                      "and a path; the generated requests share one base path")
-        split.append((f"{url.scheme}://{url.netloc}", url.path.rstrip("/")))
-    origins = sorted({origin for origin, _ in split})
-    if len(origins) > 1:
-        sys.exit(f"the specs list `servers` on different hosts ({', '.join(origins)}); "
-                 "the generated requests share one base path")
-    for (name, sliced), (origin, base) in zip(slices, split):
-        print(f"note: {name}: its paths go under {origin}{base or '/'}, as its `servers` say; "
-              "the specs share the host")
-        sliced["paths"] = {base + path: item for path, item in sliced["paths"].items()}
-        sliced["servers"] = [{"url": origin}]
+        split.append((f"{url.scheme}://{url.netloc}", url.path.rstrip("/"), slice_endpoint(sliced)))
+    by_endpoint = {}
+    for origin, _, endpoint in split:
+        by_endpoint.setdefault(endpoint, set()).add(origin)
+    for endpoint, origins in by_endpoint.items():
+        if len(origins) > 1:
+            which = f" for endpoint `{endpoint}`" if endpoint else ""
+            sys.exit(f"the specs list `servers` on different hosts{which} ({', '.join(sorted(origins))}); "
+                     "the generated requests share one base path")
+    shared_origin = next((origin for origin, _, ep in split if ep is None), split[0][0])
+    for (name, sliced), (origin, base, endpoint) in zip(slices, split):
+        if endpoint:
+            print(f"note: {name}: its paths go under endpoint `{endpoint}` ({origin}{base or '/'})")
+        else:
+            print(f"note: {name}: its paths go under {origin}{base or '/'}, as its `servers` say; "
+                  "the specs share the host")
+        if base:
+            sliced["paths"] = {base + path: item for path, item in sliced["paths"].items()}
+        sliced["servers"] = [{"url": shared_origin}]
 
 
 def rename_components(sliced: dict, kind: str, renames: dict) -> None:
@@ -2452,6 +2522,37 @@ def check_custom_type_names(text: str, capabilities: list) -> None:
                          "rename it in custom.rs")
 
 
+def form_bodies_as_json(sliced: dict) -> tuple:
+    """A copy of `sliced` with `x-runtara-form-body` request bodies labeled
+    `application/json` for openapi-generator's Rust parser, and whether any
+    changed. `spec.slice.json` keeps `application/x-www-form-urlencoded`, and
+    the template emits `form_body` / `form` from `x-runtara-form-body` so every
+    field-flattening and label feature works identically to JSON bodies."""
+    changed = False
+    copied = copy.deepcopy(sliced)
+
+    def rewrite_body(body):
+        nonlocal changed
+        if not isinstance(body, dict) or not body.get("x-runtara-form-body"):
+            return
+        content = body.get("content")
+        if not isinstance(content, dict):
+            return
+        form_entries = [(k, v) for k, v in content.items() if is_form(k)]
+        if not form_entries:
+            return
+        body["content"] = {"application/json": form_entries[0][1]}
+        changed = True
+
+    for item in copied.get("paths", {}).values():
+        for method, op in item.items():
+            if method in HTTP_METHODS:
+                rewrite_body(op.get("requestBody"))
+    for body in (copied.get("components") or {}).get("requestBodies", {}).values():
+        rewrite_body(body)
+    return copied, changed
+
+
 def render(crate: Path) -> str:
     """Render `generated.rs` for `crate` and return its rustfmt-ed text."""
     config = load_config(crate)
@@ -2465,13 +2566,19 @@ def render(crate: Path) -> str:
         # openapi-generator ignores in a 3.1 document: there it is handed the
         # 3.1 form, a type list with "null". It parses no 3.2 document, and a
         # 3.2 slice uses nothing 3.1 lacks (`check_openapi_version`), so one is
-        # handed over as 3.1.
+        # handed over as 3.1. Form-encoded bodies are handed over as JSON while
+        # keeping `x-runtara-form-body` so the template renders `form_body`.
         spec_path = crate / "spec.slice.json"
+        handed = None
         version = str(sliced.get("openapi", ""))
         if version.startswith(("3.1", "3.2")):
             handed = nullable_as_type_lists(sliced)
             if version.startswith("3.2"):
                 handed["openapi"] = "3.1.0"
+        candidate, has_form = form_bodies_as_json(handed or sliced)
+        if has_form:
+            handed = candidate
+        if handed is not None:
             spec_path = Path(tmp) / "spec.slice.json"
             spec_path.write_text(json.dumps(handed))
         # Only the single generated file is wanted from the run.
@@ -2543,6 +2650,74 @@ def drift(crate: Path) -> list:
             f"connector.yaml operations {sorted(listed - sliced_ops)} are not in spec.slice.json "
             f"and {sorted(sliced_ops - listed)} are not in connector.yaml"
         )
+
+    expected_endpoints = {
+        names.get(op, op): source.get("endpoint")
+        for source in spec_sources(config)
+        for op in source["operations"]
+    }
+    actual_endpoints = {
+        op["operationId"]: op.get("x-runtara-endpoint")
+        for item in sliced["paths"].values()
+        for method, op in item.items()
+        if method in HTTP_METHODS
+    }
+    for op_id, expected in expected_endpoints.items():
+        if op_id in actual_endpoints and actual_endpoints[op_id] != expected:
+            problems.append(
+                f"operation `{op_id}` endpoint is {actual_endpoints[op_id]!r} in spec.slice.json, "
+                f"connector.yaml sets {expected!r}"
+            )
+
+    expected_prefixes = {
+        names.get(op, op): (
+            source["connection_path_prefix"]
+            if "connection_path_prefix" in source
+            else config.get("connection_path_prefix")
+        )
+        for source in spec_sources(config)
+        for op in source["operations"]
+    }
+    has_prefix_metadata = any(
+        "x-runtara-connection-path-prefix" in op
+        for item in sliced["paths"].values()
+        for method, op in item.items()
+        if method in HTTP_METHODS
+    )
+    for path, item in sliced["paths"].items():
+        for method, op in item.items():
+            if method not in HTTP_METHODS:
+                continue
+            op_id = op["operationId"]
+            if op_id not in expected_prefixes:
+                continue
+            expected = expected_prefixes[op_id]
+            if has_prefix_metadata:
+                actual_prefix = op.get("x-runtara-connection-path-prefix")
+                if actual_prefix != expected:
+                    problems.append(
+                        f"operation `{op_id}` connection_path_prefix is {actual_prefix!r} in spec.slice.json, "
+                        f"connector.yaml sets {expected!r}"
+                    )
+            elif expected is not None:
+                if not _valid_path_prefix(expected):
+                    problems.append(
+                        f"operation `{op_id}` connection_path_prefix {expected!r} is invalid"
+                    )
+                    continue
+                rest = path[len(expected):]
+                param_names = set(re.findall(r"\{([^{}]+)\}", expected))
+                declared_path_params = {
+                    deref(sliced, parameter).get("name")
+                    for owner in (item, op)
+                    for parameter in owner.get("parameters") or []
+                    if deref(sliced, parameter).get("in") == "path"
+                }
+                if (path.startswith(expected) and rest[:1] in ("", "/")) or (param_names & declared_path_params):
+                    problems.append(
+                        f"operation `{op_id}` path `{path}` was not sliced with "
+                        f"connection_path_prefix {expected!r}"
+                    )
 
     applied = set()
     walk_schema(sliced, lambda node: applied.add(node.get("x-runtara-label")))

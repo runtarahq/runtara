@@ -593,7 +593,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             action_context: None,
             on_wait_signal_var: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             max_iterations: None,
         },
@@ -627,7 +626,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             action_context: None,
             on_wait_signal_var: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             max_iterations: None,
         },
@@ -661,7 +659,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             action_context: None,
             on_wait_signal_var: Some(Some("sig".into())),
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             max_iterations: None,
         },
@@ -695,7 +692,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             action_context: None,
             on_wait_signal_var: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             max_iterations: None,
         },
@@ -719,7 +715,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -751,7 +746,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -783,7 +777,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -815,7 +808,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -847,7 +839,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -879,7 +870,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: Some(Some("idx".into())),
             collection_expr: None,
             parallelism: Some(Some("4".into())),
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -896,44 +886,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
         },
     )
     .unwrap();
-    // The language's mapping form has no batch size: asking for one is refused.
-    let refused = apply_ui_edit(
-        &s,
-        UiEdit::UpdateControlExpr {
-            node_id: "sp".into(),
-            cond_expr: None,
-            scrutinee_expr: None,
-            case_match_values: None,
-            arm_tests: None,
-            error_var: None,
-            catch_conds: None,
-            branch_names: None,
-            item_var: None,
-            index_var: None,
-            collection_expr: None,
-            parallelism: None,
-            batch_size: Some(Some(2)),
-            dont_stop_on_failed: None,
-            prev_var: None,
-            condition_expr: None,
-            max_iterations: None,
-            id: None,
-            name: None,
-            max_retries: None,
-            retry_delay_ms: None,
-            timeout_ms: None,
-            durable: None,
-            breakpoint: None,
-            remove_arm_index: None,
-            remove_else: None,
-        },
-    )
-    .unwrap_err();
-    assert_eq!(refused.code, "L040");
-    assert!(
-        refused.message.contains("`batchSize` is not available"),
-        "{refused}"
-    );
     // A while's condition and variables are not a loop's: the edit is refused.
     let refused = apply_ui_edit(
         &s,
@@ -950,7 +902,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: Some("acc".into()),
             condition_expr: Some("(< (count acc) 5)".into()),
@@ -1038,7 +989,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
             action_context: None,
             on_wait_signal_var: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             max_iterations: None,
         },
@@ -1554,7 +1504,6 @@ fn node_layout_default_position_and_case_keyword_and_blank_name_validation() {
                 index_var: None,
                 collection_expr: None,
                 parallelism: None,
-                batch_size: None,
                 dont_stop_on_failed: None,
                 prev_var: None,
                 condition_expr: None,
@@ -2543,7 +2492,6 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
             index_var: None,
             collection_expr: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             prev_var: None,
             condition_expr: None,
@@ -2766,7 +2714,6 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
             action_context: None,
             on_wait_signal_var: None,
             parallelism: None,
-            batch_size: None,
             dont_stop_on_failed: None,
             max_iterations: None,
         },
@@ -3430,13 +3377,11 @@ fn options_the_language_no_longer_has_are_refused() {
     {:rows rows :pages pages}))"#;
 
     let refusals = [
-        json!({"op": "updateStepConfig", "nodeId": "rows", "batchSize": 10}),
         json!({"op": "updateStepConfig", "nodeId": "rows", "maxRetries": 2}),
         json!({"op": "updateStepConfig", "nodeId": "rows", "retryDelayMs": 100}),
         json!({"op": "updateStepConfig", "nodeId": "rows", "durable": false}),
         json!({"op": "updateStepConfig", "nodeId": "rows", "breakpoint": true}),
         json!({"op": "setBreakpoint", "stepId": "rows", "breakpoint": true}),
-        json!({"op": "updateControlExpr", "nodeId": "rows", "batchSize": 10}),
         json!({"op": "updateControlExpr", "nodeId": "rows", "maxRetries": 2}),
         json!({"op": "updateControlExpr", "nodeId": "rows", "retryDelayMs": 100}),
         json!({"op": "updateControlExpr", "nodeId": "rows", "durable": true}),
@@ -3465,32 +3410,20 @@ fn options_the_language_no_longer_has_are_refused() {
         let refused = edit(src, change.clone()).expect_err(&change.to_string());
         assert_eq!(refused.code, "L040", "{change}: {refused}");
     }
-    // A batch size is a split's alone, and is no number below one.
-    assert_eq!(
-        edit(
-            src,
-            json!({"op": "updateStepConfig", "nodeId": "tick", "batchSize": 2})
-        )
-        .unwrap_err()
-        .code,
-        "L040"
-    );
-    assert_eq!(
-        edit(
-            src,
-            json!({"op": "updateStepConfig", "nodeId": "rows", "batchSize": 0})
-        )
-        .unwrap_err()
-        .code,
-        "L023"
-    );
+    // There is no batch size to ask for: an old console's is not written.
+    for change in [
+        json!({"op": "updateStepConfig", "nodeId": "rows", "batchSize": 10}),
+        json!({"op": "updateControlExpr", "nodeId": "rows", "batchSize": 10}),
+    ] {
+        assert_eq!(edit(src, change.clone()).unwrap(), src, "{change}");
+    }
 
     // Clearing one, or turning a breakpoint off, asks for nothing the form lacks.
     for change in [
-        json!({"op": "updateStepConfig", "nodeId": "rows", "batchSize": null, "maxRetries": null,
+        json!({"op": "updateStepConfig", "nodeId": "rows", "maxRetries": null,
                "retryDelayMs": null, "durable": null, "breakpoint": false,
                "dontStopOnFailed": false, "maxIterations": null}),
-        json!({"op": "updateControlExpr", "nodeId": "rows", "batchSize": null,
+        json!({"op": "updateControlExpr", "nodeId": "rows",
                "maxRetries": null, "retryDelayMs": null, "durable": null, "breakpoint": false}),
         json!({"op": "updateControlExpr", "nodeId": "pages", "durable": null,
                "breakpoint": false, "maxIterations": null}),

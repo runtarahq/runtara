@@ -248,6 +248,17 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // Twilio enforces REST concurrency limits (100 concurrent requests per
+        // account) and per-sender messaging throughput, answering overload with
+        // HTTP 429 (code 20429) + Retry-After. 10 req/s with burst 20 stays
+        // well inside the concurrency ceiling while retrying any 429 cleanly.
+        "twilio_credentials" => Some(RateLimitConfigDto {
+            requests_per_second: 10,
+            burst_size: 20,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         // Shippo: limits are per minute and per endpoint. Live tokens get 500 writes
         // and 50 list reads, test tokens 50 and 10. 5 req/s with burst 10 stays under
         // the live write limit; heavy listing or a test token relies on the 429 retry.
@@ -559,6 +570,14 @@ mod tests {
         let cfg = get_default_rate_limit_config("sendgrid_api_key").unwrap();
         assert_eq!(cfg.requests_per_second, 5);
         assert_eq!(cfg.burst_size, 10);
+        assert!(cfg.retry_on_limit);
+    }
+
+    #[test]
+    fn test_twilio_defaults() {
+        let cfg = get_default_rate_limit_config("twilio_credentials").unwrap();
+        assert_eq!(cfg.requests_per_second, 10);
+        assert_eq!(cfg.burst_size, 20);
         assert!(cfg.retry_on_limit);
     }
 
