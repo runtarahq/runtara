@@ -1,0 +1,79 @@
+name: Self-hosted compose
+
+# Self-hosted runtara as its compose files bring it up, from an image built
+# from this commit: docker-compose.yml alone, and with
+# docker-compose.executor.yml. Each stack must come up healthy, take the
+# examples and run a workflow to its output (e2e/test_compose.sh). Nothing
+# else here pulls the stacks people run, so a change that breaks them is
+# caught here, before a release.
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE*'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE*'
+
+concurrency:
+  group: compose-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+
+jobs:
+  compose:
+    # The bundle is built where the release builds it: the image's glibc is
+    # ubuntu 22.04's.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-wasip1,wasm32-wasip2
+          cache: false
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: compose-bundle
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install lld
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lld
+
+      - name: Build the bundle
+        run: ./scripts/build-bundle.sh --output-dir target/bundle --version 0.0.0-compose
+
+      - name: Build the image from it
+        run: |
+          mkdir -p docker/runtara
+          tar -xzf target/bundle/runtara-0.0.0-compose-x86_64-linux.tar.gz --strip-components=1 -C docker/runtara
+          docker build -t ghcr.io/runtarahq/runtara:compose docker
+
+      - name: Run the compose stacks
+        run: RUNTARA_IMAGE_TAG=compose e2e/test_compose.sh
+
+      - name: Keep the stacks' logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compose-logs
+          path: target/compose-*.log
+          if-no-files-found: ignore
+          retention-days: 7

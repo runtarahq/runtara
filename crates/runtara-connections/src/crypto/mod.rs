@@ -50,5 +50,7 @@ pub use cipher::{
     BOUND_ENVELOPE_VERSION, CipherContext, CipherError, CredentialCipher, ENVELOPE_ALG,
     ENVELOPE_VERSION, is_envelope,
 };
-pub use factory::{ENCRYPTION_KEY_ENV, cipher_from_env};
+pub use factory::{
+    ENCRYPTION_KEY_ENV, TENANT_KEYS_FILE_ENV, cipher_from_env, tenant_keyed_from_file_contents,
+};
 pub use tenant_keyed::TenantKeyedCipher;

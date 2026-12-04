@@ -16,7 +16,9 @@ pub use embedded::{
     run_launch_lifecycle,
 };
 pub use mock::MockRunner;
-pub use provider::{LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel};
+pub use provider::{
+    LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, WarmCompilers, WarmSettings,
+};
 pub use traits::*;
 
 /// Build the workflow runner: the in-process embedded wasmtime engine,

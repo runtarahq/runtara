@@ -37,7 +37,7 @@ use http_body_util::{BodyExt, Full};
 use runtara_component_host::api_launches::ApiLaunches;
 use runtara_environment::runner::{
     LaunchOptions, LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, Runner,
-    RunnerFactory,
+    RunnerFactory, WarmCompilers, WarmSettings,
 };
 use runtara_executor::protocol::{
     ARTIFACTS_PATH, EXECUTOR_NAME, Placed, Refusal, RunState, SERVER_NAME, STDLIB_PATH,
@@ -82,6 +82,35 @@ pub struct Config {
     /// Runs being placed at once (`RUNTARA_EXECUTOR_RUNNER_LIMIT`). What runs
     /// at once is the executors' capacity and the tenants' limits.
     pub runner_limit: usize,
+    /// A second listener for runs that call the server themselves, with
+    /// their launch's credential and no client certificate
+    /// (`RUNTARA_RUN_CHANNEL_GUEST_LISTEN`): an executor that starts its
+    /// runs on other hosts, which reach the server directly rather than
+    /// through it. It serves the workflow API for runs and the fetch of a
+    /// launch's workflow, each answered only to that launch's credential, and
+    /// not executors' registration, which stays on the mutual TLS listener.
+    /// Unset, there is none, and runs are given the run channel's endpoint.
+    pub guest: Option<GuestChannel>,
+    /// Each tenant's compiles go first to a warm compiler of its own, which
+    /// takes them one after another (`RUNTARA_EXECUTOR_WARM_COMPILERS=true`;
+    /// `RUNTARA_EXECUTOR_COMPILE_DEFLATE=true` has it hand back deflated).
+    /// Unset, each compile places a compiler of its own.
+    pub warm_compilers: Option<WarmSettings>,
+    /// Each workflow registered here is offered to the executors ahead of
+    /// its first run, which fetch and compile it then
+    /// (`RUNTARA_EXECUTOR_PREWARM=true`). Unset, an executor does so when
+    /// the first run is placed with it.
+    pub prewarm: bool,
+}
+
+/// The run channel for runs that present no client certificate.
+#[derive(Clone, Debug)]
+pub struct GuestChannel {
+    /// Where it listens (`RUNTARA_RUN_CHANNEL_GUEST_LISTEN`).
+    pub listen: SocketAddr,
+    /// `https://host:port` at which runs reach it, given to each run in its
+    /// spec (`RUNTARA_RUN_CHANNEL_GUEST_ENDPOINT`).
+    pub endpoint: String,
 }
 
 impl Config {
@@ -121,6 +150,28 @@ impl Config {
                     .filter(|limit| (1..=1024).contains(limit))
                     .ok_or("RUNTARA_EXECUTOR_RUNNER_LIMIT must be 1 to 1024")?,
                 None => 16,
+            },
+            guest: match var("RUNTARA_RUN_CHANNEL_GUEST_LISTEN") {
+                None => None,
+                Some(listen) => Some(GuestChannel {
+                    listen: listen.parse().map_err(|_| {
+                        "RUNTARA_RUN_CHANNEL_GUEST_LISTEN is not an address".to_owned()
+                    })?,
+                    endpoint: https("RUNTARA_RUN_CHANNEL_GUEST_ENDPOINT")?,
+                }),
+            },
+            warm_compilers: match var("RUNTARA_EXECUTOR_WARM_COMPILERS").as_deref() {
+                None | Some("false") => None,
+                Some("true") => Some(WarmSettings {
+                    deflate: var("RUNTARA_EXECUTOR_COMPILE_DEFLATE").as_deref() == Some("true"),
+                    ..WarmSettings::default()
+                }),
+                Some(_) => return Err("RUNTARA_EXECUTOR_WARM_COMPILERS is true or false".into()),
+            },
+            prewarm: match var("RUNTARA_EXECUTOR_PREWARM").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => return Err("RUNTARA_EXECUTOR_PREWARM is true or false".into()),
             },
         }))
     }
@@ -198,6 +249,19 @@ fn refusal(status: http::StatusCode, body: &[u8]) -> String {
     }
 }
 
+/// How a run its executor reports has ended, if it has. A lost run is
+/// recovered, not failed: its executor did not run it to an end.
+fn end_of(state: RunState) -> Option<ProviderEnd> {
+    match state {
+        RunState::Running => None,
+        RunState::Exited { code } => Some(ProviderEnd::Exited(code)),
+        RunState::Failed { reason } => Some(ProviderEnd::Failed(reason)),
+        RunState::Lost { reason } => {
+            Some(ProviderEnd::Lost(format!("lost by its executor: {reason}")))
+        }
+    }
+}
+
 /// The registered executors as a capacity provider. A run it placed is named
 /// `<boot>:<run>`: the executor that holds it, and that executor's id for it.
 pub struct ExecutorProvider {
@@ -206,6 +270,8 @@ pub struct ExecutorProvider {
     unreachable: Mutex<HashMap<String, Instant>>,
     /// Whether executors link `runtara_workflow_stdlib.wasm` on descriptor 5.
     links_stdlib: bool,
+    /// Whether workflows are offered to executors ahead of their first run.
+    prewarm: bool,
 }
 
 impl ExecutorProvider {
@@ -215,7 +281,15 @@ impl ExecutorProvider {
             executors,
             unreachable: Mutex::default(),
             links_stdlib: false,
+            prewarm: false,
         }
+    }
+
+    /// Offer each workflow registered here to the executors ahead of its
+    /// first run ([`Provider::prewarm`]).
+    pub fn with_prewarm(mut self, enabled: bool) -> Self {
+        self.prewarm = enabled;
+        self
     }
 
     /// Enable host-linked workflow stdlib (`DirectStdlibMode::Linked`) when the
@@ -288,14 +362,141 @@ impl Provider for ExecutorProvider {
         artifact: &str,
         binding: &Binding,
     ) -> Result<String, String> {
+        self.place_with(spec, artifact, &binding.tenant_id, None)
+            .await
+    }
+
+    /// Placed under `kept_under`, naming the tenant it works for.
+    async fn place_kept(
+        &self,
+        spec: Value,
+        artifact: &str,
+        binding: &Binding,
+        kept_under: &str,
+    ) -> Result<String, String> {
+        self.place_with(spec, artifact, kept_under, Some(&binding.tenant_id))
+            .await
+    }
+
+    async fn stop(&self, run: &str) {
+        if let Some((executor, id)) = self.holder(run) {
+            let _ = call(
+                &executor,
+                http::Method::DELETE,
+                &format!("/v1/runs/{id}"),
+                Bytes::new(),
+                CALL_TIMEOUT,
+            )
+            .await;
+        }
+    }
+
+    /// Offered to every executor here, each answering at once; one that
+    /// does not prewarm answers 404, and is passed over.
+    async fn prewarm(&self, tenant: &str, artifact: &str, channel: Value) {
+        if !self.prewarm {
+            return;
+        }
+        let Ok(channel) = serde_json::from_value(channel) else {
+            return;
+        };
+        let body = match serde_json::to_vec(&runtara_executor::protocol::Prewarm {
+            tenant: tenant_segment(tenant),
+            artifact: artifact.to_owned(),
+            channel,
+        }) {
+            Ok(body) => Bytes::from(body),
+            Err(_) => return,
+        };
+        for executor in self.executors.candidates() {
+            let _ = call(
+                &executor,
+                http::Method::POST,
+                runtara_executor::protocol::PREWARM_PATH,
+                body.clone(),
+                PLACE_TIMEOUT,
+            )
+            .await;
+        }
+    }
+
+    async fn ended(&self, run: &str, timeout: Duration) -> Option<ProviderEnd> {
+        // An executor that left, or started again, holds none of its runs.
+        let Some((executor, id)) = self.holder(run) else {
+            self.reached(run);
+            return Some(ProviderEnd::Lost("its executor is gone".to_owned()));
+        };
+        let path = format!("/v1/runs/{id}?wait_ms={}", timeout.as_millis());
+        match call(
+            &executor,
+            http::Method::GET,
+            &path,
+            Bytes::new(),
+            CALL_TIMEOUT,
+        )
+        .await
+        {
+            Ok((status, body)) if status.is_success() => {
+                self.reached(run);
+                match serde_json::from_slice::<RunState>(&body) {
+                    Ok(state) => end_of(state),
+                    Err(_) => Some(ProviderEnd::Failed(
+                        "the executor's answer is not a run's state".to_owned(),
+                    )),
+                }
+            }
+            Ok((http::StatusCode::NOT_FOUND, _)) => {
+                self.reached(run);
+                Some(ProviderEnd::Lost(
+                    "its executor no longer holds it".to_owned(),
+                ))
+            }
+            unanswered => {
+                let since = *self
+                    .unreachable
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .entry(run.to_owned())
+                    .or_insert_with(Instant::now);
+                if since.elapsed() >= LOST_AFTER {
+                    self.reached(run);
+                    let why = match unanswered {
+                        Ok((status, _)) => format!("its executor answers {status}"),
+                        Err(unanswered) => unanswered.why,
+                    };
+                    return Some(ProviderEnd::Lost(format!("lost with its executor: {why}")));
+                }
+                // Not a tight loop against an executor that is away.
+                tokio::time::sleep(timeout).await;
+                None
+            }
+        }
+    }
+}
+
+impl ExecutorProvider {
+    /// Places a guest kept under `tenant` with the executor that has the
+    /// most room, and with the next if that one is full or was never
+    /// reached. An executor that may have taken the run is not followed by
+    /// another: a run must not start twice.
+    async fn place_with(
+        &self,
+        spec: Value,
+        artifact: &str,
+        tenant: &str,
+        for_tenant: Option<&str>,
+    ) -> Result<String, String> {
         let candidates = self.executors.candidates();
         let mut refused = "no executor is here to place a run with".to_owned();
         for (index, executor) in candidates.iter().enumerate() {
             let mut place = json!({
-                "tenant": tenant_segment(&binding.tenant_id),
+                "tenant": tenant_segment(tenant),
                 "artifact": artifact,
                 "spec": spec,
             });
+            if let Some(for_tenant) = for_tenant {
+                place["for_tenant"] = json!(tenant_segment(for_tenant));
+            }
             // With another to try, a full executor says so at once.
             if index + 1 < candidates.len() {
                 place["slot_wait_ms"] = json!(0);
@@ -331,74 +532,6 @@ impl Provider for ExecutorProvider {
             }
         }
         Err(refused)
-    }
-
-    async fn stop(&self, run: &str) {
-        if let Some((executor, id)) = self.holder(run) {
-            let _ = call(
-                &executor,
-                http::Method::DELETE,
-                &format!("/v1/runs/{id}"),
-                Bytes::new(),
-                CALL_TIMEOUT,
-            )
-            .await;
-        }
-    }
-
-    async fn ended(&self, run: &str, timeout: Duration) -> Option<ProviderEnd> {
-        // An executor that left, or started again, holds none of its runs.
-        let Some((executor, id)) = self.holder(run) else {
-            self.reached(run);
-            return Some(ProviderEnd::Lost("its executor is gone".to_owned()));
-        };
-        let path = format!("/v1/runs/{id}?wait_ms={}", timeout.as_millis());
-        match call(
-            &executor,
-            http::Method::GET,
-            &path,
-            Bytes::new(),
-            CALL_TIMEOUT,
-        )
-        .await
-        {
-            Ok((status, body)) if status.is_success() => {
-                self.reached(run);
-                match serde_json::from_slice::<RunState>(&body) {
-                    Ok(RunState::Running) => None,
-                    Ok(RunState::Exited { code }) => Some(ProviderEnd::Exited(code)),
-                    Ok(RunState::Failed { reason }) => Some(ProviderEnd::Failed(reason)),
-                    Err(_) => Some(ProviderEnd::Failed(
-                        "the executor's answer is not a run's state".to_owned(),
-                    )),
-                }
-            }
-            Ok((http::StatusCode::NOT_FOUND, _)) => {
-                self.reached(run);
-                Some(ProviderEnd::Lost(
-                    "its executor no longer holds it".to_owned(),
-                ))
-            }
-            unanswered => {
-                let since = *self
-                    .unreachable
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .entry(run.to_owned())
-                    .or_insert_with(Instant::now);
-                if since.elapsed() >= LOST_AFTER {
-                    self.reached(run);
-                    let why = match unanswered {
-                        Ok((status, _)) => format!("its executor answers {status}"),
-                        Err(unanswered) => unanswered.why,
-                    };
-                    return Some(ProviderEnd::Lost(format!("lost with its executor: {why}")));
-                }
-                // Not a tight loop against an executor that is away.
-                tokio::time::sleep(timeout).await;
-                None
-            }
-        }
     }
 }
 
@@ -450,6 +583,18 @@ pub fn workflow_router(launches: Arc<ApiLaunches>, workflows: Arc<LaunchWorkflow
         .route(&format!("{STDLIB_PATH}/{{digest}}"), get(fetch_stdlib))
 }
 
+/// `router`, each request in the platform's scope. A run's calls arrive on
+/// connections of their own, in no scope. What they do in the database is
+/// the platform's work for that run, as it is when the run is in this
+/// process.
+fn in_platform_scope(router: Router) -> Router {
+    router.layer(axum::middleware::from_fn(
+        |request: axum::extract::Request, next: axum::middleware::Next| {
+            runtara_tenant_scope::system(next.run(request))
+        },
+    ))
+}
+
 /// What [`prepare`] made: the runner's factory, and the executors that have
 /// said they are here.
 pub struct Prepared {
@@ -488,39 +633,58 @@ pub async fn prepare_with_stdlib(
         "workflows run on the executors that register here; run channel listening"
     );
     let server_config = identity.server_config()?;
+    // Runs reach the guest listener when there is one, else this one.
     let channel = RunChannel {
-        endpoint: config.run_channel_endpoint,
+        endpoint: config
+            .guest
+            .as_ref()
+            .map_or(config.run_channel_endpoint, |guest| guest.endpoint.clone()),
         ca_pem: identity.ca_pem.clone(),
         pin: None,
         server_name: Some(SERVER_NAME.to_owned()),
     };
+    // What a run may ask, each route answering only its launch's credential.
+    let runs_router = launches
+        .credentialed_router()
+        .merge(workflow_router(launches.clone(), workflows.clone()));
+    if let Some(guest) = &config.guest {
+        let guest_listener = tls::bind(guest.listen).await?;
+        tracing::info!(
+            listen = %guest.listen,
+            endpoint = %guest.endpoint,
+            "runs reach the run channel without a client certificate here"
+        );
+        tokio::spawn(tls::serve_anyone(
+            guest_listener,
+            identity.server_only_config()?,
+            in_platform_scope(runs_router.clone()),
+        ));
+    }
     let executors = Arc::new(Registry::new(identity));
     tokio::spawn(tls::serve(
         listener,
         server_config,
         EXECUTOR_NAME,
-        launches
-            .credentialed_router()
-            .merge(workflow_router(launches.clone(), workflows.clone()))
-            .merge(registry::router(executors.clone()))
-            // A run's calls arrive on connections of their own, in no scope.
-            // What they do in the database is the platform's work for that
-            // run, as it is when the run is in this process.
-            .layer(axum::middleware::from_fn(
-                |request: axum::extract::Request, next: axum::middleware::Next| {
-                    runtara_tenant_scope::system(next.run(request))
-                },
-            )),
+        in_platform_scope(runs_router.merge(registry::router(executors.clone()))),
     ));
-    let provider =
-        Arc::new(ExecutorProvider::new(executors.clone()).with_linked_stdlib(links_stdlib));
+    let provider = Arc::new(
+        ExecutorProvider::new(executors.clone())
+            .with_linked_stdlib(links_stdlib)
+            .with_prewarm(config.prewarm),
+    );
     let limit = config.runner_limit;
+    let warm = config
+        .warm_compilers
+        .map(|settings| Arc::new(WarmCompilers::new(settings)));
     let factory: RunnerFactory = Arc::new(move |parts| {
-        Ok(Arc::new(
-            ProviderRunner::new(provider.clone(), parts, launches.clone(), limit)
-                .with_run_channel(channel.clone())
-                .with_launch_workflows(workflows.clone()),
-        ) as Arc<dyn Runner>)
+        let runner = ProviderRunner::new(provider.clone(), parts, launches.clone(), limit)
+            .with_run_channel(channel.clone())
+            .with_launch_workflows(workflows.clone());
+        let runner = match &warm {
+            Some(warm) => runner.with_warm_compilers(warm.clone()),
+            None => runner,
+        };
+        Ok(Arc::new(runner) as Arc<dyn Runner>)
     });
     Ok(Prepared { factory, executors })
 }
@@ -551,6 +715,23 @@ fn load_workflow_stdlib_from_env() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_its_executor_reports_lost_is_recovered_not_failed() {
+        assert!(matches!(
+            end_of(RunState::Lost {
+                reason: "its node is gone".into()
+            }),
+            Some(ProviderEnd::Lost(why)) if why.contains("its node is gone")
+        ));
+        assert!(matches!(
+            end_of(RunState::Failed {
+                reason: "trap".into()
+            }),
+            Some(ProviderEnd::Failed(_))
+        ));
+        assert!(end_of(RunState::Running).is_none());
+    }
 
     #[test]
     fn a_tenant_that_is_not_a_path_segment_is_named_by_its_digest() {

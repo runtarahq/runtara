@@ -40,8 +40,6 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - uses: ./.github/actions/runtara-compiler
-
       - name: Setup Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v1
         with:

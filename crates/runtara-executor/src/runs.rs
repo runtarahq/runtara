@@ -79,7 +79,20 @@ struct Upstream {
 
 impl Upstream {
     fn new(identity: &Identity, spec: &RunSpec) -> Result<Self, String> {
-        let endpoint = spec.channel.endpoint.trim_end_matches('/').to_owned();
+        let trace_id = spec
+            .run
+            .trace_id
+            .as_deref()
+            .and_then(|trace| http::HeaderValue::from_str(trace).ok());
+        Self::of_channel(identity, &spec.channel, trace_id)
+    }
+
+    fn of_channel(
+        identity: &Identity,
+        channel: &crate::protocol::Channel,
+        trace_id: Option<http::HeaderValue>,
+    ) -> Result<Self, String> {
+        let endpoint = channel.endpoint.trim_end_matches('/').to_owned();
         let uri: http::Uri = endpoint
             .parse()
             .map_err(|_| "the run channel's endpoint is not a URL".to_owned())?;
@@ -87,17 +100,12 @@ impl Upstream {
         if uri.scheme_str() != Some("https") || host.is_empty() || uri.query().is_some() {
             return Err("the run channel's endpoint must be https://host[:port]".to_owned());
         }
-        let trust = &spec.channel.trust;
+        let trust = &channel.trust;
         let config = identity.client_config(&trust.ca_pem, trust.pin.as_deref())?;
-        let bearer = Zeroizing::new(format!("Bearer {}", spec.channel.credential));
+        let bearer = Zeroizing::new(format!("Bearer {}", channel.credential));
         let mut authorization = http::HeaderValue::from_str(&bearer)
             .map_err(|_| "the credential is not a header value".to_owned())?;
         authorization.set_sensitive(true);
-        let trace_id = spec
-            .run
-            .trace_id
-            .as_deref()
-            .and_then(|trace| http::HeaderValue::from_str(trace).ok());
         Ok(Self {
             client: crate::tls::client(config, trust.server_name.as_deref().unwrap_or(&host))?,
             endpoint,
@@ -388,12 +396,50 @@ impl Runs {
     /// Starts a run; its id. A run whose workflow is not held here is placed
     /// all the same: its workflow is fetched and compiled before its process
     /// starts, and a workflow that cannot be had ends the run as failed.
+    /// Holds `prewarm`'s workflow ahead of its first run: fetched over its
+    /// channel and compiled, in the background, as a placed run's would be.
+    /// Takes no run slot.
+    pub fn prewarm(self: &Arc<Self>, prewarm: crate::protocol::Prewarm) -> Result<(), PlaceError> {
+        let crate::protocol::Prewarm {
+            tenant,
+            artifact,
+            channel,
+        } = prewarm;
+        if !valid_tenant(&tenant) || !valid_digest(&artifact) {
+            return Err(PlaceError::Invalid(
+                "not a tenant and a workflow's SHA-256".to_owned(),
+            ));
+        }
+        if self.artifacts.has(&tenant, &artifact) {
+            return Ok(());
+        }
+        let upstream =
+            Upstream::of_channel(&self.identity, &channel, None).map_err(PlaceError::Invalid)?;
+        let runs = self.clone();
+        tokio::spawn(async move {
+            match runs
+                .artifacts
+                .ensure(&tenant, &artifact, || upstream.workflow(&artifact))
+                .await
+            {
+                Ok(()) => tracing::info!(%tenant, %artifact, "prewarmed a workflow"),
+                Err(error) => {
+                    tracing::warn!(%tenant, %artifact, ?error, "prewarming a workflow failed")
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub async fn place(self: &Arc<Self>, place: Place) -> Result<String, PlaceError> {
         let Place {
             tenant,
             artifact,
             spec,
             slot_wait_ms,
+            // This executor keeps every tenant's runs apart already: a guest
+            // kept under another tenant runs as that one, whose work it does.
+            for_tenant: _,
         } = place;
         if spec.protocol != RUN_PROTOCOL {
             return Err(PlaceError::Invalid(format!(
