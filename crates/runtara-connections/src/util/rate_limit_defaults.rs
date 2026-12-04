@@ -311,6 +311,17 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // SendGrid: Mail Send supports high throughput, while Templates and
+        // Marketing Contacts/Lists enforce tighter per-second caps (as low as
+        // 3–10 req/s on search/list endpoints). 5 req/s with burst 10 keeps
+        // mixed workflows under those caps and retries any 429 automatically.
+        "sendgrid_api_key" => Some(RateLimitConfigDto {
+            requests_per_second: 5,
+            burst_size: 10,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         _ => None,
     }
 }
@@ -541,6 +552,14 @@ mod tests {
     #[test]
     fn test_unknown_integration_returns_none() {
         assert!(get_default_rate_limit_config("nonexistent").is_none());
+    }
+
+    #[test]
+    fn test_sendgrid_defaults() {
+        let cfg = get_default_rate_limit_config("sendgrid_api_key").unwrap();
+        assert_eq!(cfg.requests_per_second, 5);
+        assert_eq!(cfg.burst_size, 10);
+        assert!(cfg.retry_on_limit);
     }
 
     /// Every default must be enforceable: a positive refill rate, and a burst

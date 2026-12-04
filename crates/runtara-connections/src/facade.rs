@@ -241,16 +241,25 @@ impl ConnectionsFacade {
             return Ok(None);
         };
         let integration_id = connection.integration_id.unwrap_or_default();
-        // MCP tool configuration shares the encrypted parameter blob. Project
-        // only the approved fields; endpoint URLs and headers remain native.
-        let metadata = if integration_id == "mcp" {
-            let full = self
-                .get_with_parameters_for_types(id, tenant_id, &["mcp".to_owned()])
-                .await?
-                .ok_or_else(|| ConnectionsError::NotFound("Connection not found".into()))?;
-            mcp_guest_metadata(full.connection_parameters.as_ref().unwrap_or(&Value::Null))
-        } else {
-            Value::Null
+        // Non-secret guest configuration shares the encrypted parameter blob.
+        // Project only the explicitly allowlisted fields; secrets and URLs
+        // remain native.
+        let metadata = match integration_id.as_str() {
+            "mcp" => {
+                let full = self
+                    .get_with_parameters_for_types(id, tenant_id, &["mcp".to_owned()])
+                    .await?
+                    .ok_or_else(|| ConnectionsError::NotFound("Connection not found".into()))?;
+                mcp_guest_metadata(full.connection_parameters.as_ref().unwrap_or(&Value::Null))
+            }
+            "sendgrid_api_key" => {
+                let full = self
+                    .get_with_parameters_for_types(id, tenant_id, &["sendgrid_api_key".to_owned()])
+                    .await?
+                    .ok_or_else(|| ConnectionsError::NotFound("Connection not found".into()))?;
+                sendgrid_guest_metadata(full.connection_parameters.as_ref().unwrap_or(&Value::Null))
+            }
+            _ => Value::Null,
         };
         Ok(Some(ConnectionDescriptor {
             connection_id: connection.id,
@@ -1082,6 +1091,22 @@ fn mcp_guest_metadata(parameters: &Value) -> Value {
     serde_json::json!({"tool_hints": hints, "tool_scope": scope})
 }
 
+/// Explicit allowlist: only non-secret default sender fields cross into WASM
+/// for SendGrid mail-sending capabilities; the API key never leaves the host.
+fn sendgrid_guest_metadata(parameters: &Value) -> Value {
+    let mut map = serde_json::Map::new();
+    for field in ["default_from", "default_from_name"] {
+        if let Some(value) = parameters[field]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            map.insert(field.to_string(), Value::String(value.to_string()));
+        }
+    }
+    Value::Object(map)
+}
+
 #[cfg(test)]
 mod guest_metadata_tests {
     use super::*;
@@ -1100,6 +1125,31 @@ mod guest_metadata_tests {
                 "tool_hints": {"search": "Find documents"}, "tool_scope": ["search"]
             })
         );
+    }
+
+    #[test]
+    fn sendgrid_metadata_only_contains_default_sender_fields() {
+        let parameters = serde_json::json!({
+            "api_key": {"$sealed": {"envelope": {}}},
+            "region": "eu",
+            "default_from": "  noreply@example.com  ",
+            "default_from_name": "Acme Support",
+            "future_field": "synthetic-secret"
+        });
+        assert_eq!(
+            sendgrid_guest_metadata(&parameters),
+            serde_json::json!({
+                "default_from": "noreply@example.com",
+                "default_from_name": "Acme Support"
+            })
+        );
+
+        let blank = serde_json::json!({
+            "api_key": "synthetic-secret",
+            "default_from": "   ",
+            "default_from_name": 42
+        });
+        assert_eq!(sendgrid_guest_metadata(&blank), serde_json::json!({}));
     }
 }
 

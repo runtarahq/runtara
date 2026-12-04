@@ -1,0 +1,224 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: sendgrid
+  name: SendGrid
+  description: >-
+    Twilio SendGrid — transactional and dynamic-template email sending,
+    templates and versions, verified senders, bounces and global suppressions,
+    and Marketing Campaigns contacts and lists.
+  integration_id: sendgrid_api_key
+  error_prefix: SENDGRID
+  rate_limited: true
+# `ListSuppressionBounces` declares an `Accept` header parameter; `kit.rs`
+# always sends `Accept: application/json`.
+omit_parameters:
+  - Accept
+# Marketing contact searches are POST requests that only read state.
+read_operations:
+  - SearchContact
+  - ListContactByEmail
+# SendGrid's specs type these pagination parameters as `number`, declare
+# `delete_all_contacts` as `string`, and put prose into `plain_content`'s
+# `default` keyword; override their input types here.
+input_types:
+  page_size: integer
+  limit: integer
+  lastSeenID:
+    type: integer
+    format: int64
+  delete_all_contacts: boolean
+  plain_content: string
+# SendGrid's `ContactRequest.custom_fields` spec illustrates a single sample
+# property `w1` instead of an open object map; keep it as a free-form object.
+field_types:
+  ContactRequest:
+    custom_fields:
+      type: object
+      additionalProperties: true
+      description: >-
+        Custom field IDs and values to associate with the contact, such as
+        `{"e2": "blue", "w1": "coffee"}`.
+# Hand-written capabilities in `src/custom.rs`:
+# - `send-email` and `send-template-email` accept flat recipient/content/template
+#   inputs, fall back to the connection's `default_from` / `default_from_name`
+#   guest metadata, and return `X-Message-Id` from the empty 202 response header.
+# - `get-list` lives here because SendGrid's OpenAPI spec types `contact_sample`
+#   as a single object whereas the live API returns a JSON array of contacts.
+custom_capabilities:
+  - function: send_email
+    input: SendEmailInput
+    outputs: [SendEmailOutput]
+  - function: send_template_email
+    input: SendTemplateEmailInput
+    outputs: []
+  - function: get_list
+    input: GetListInput
+    outputs: [GetListOutput]
+operation_names:
+  ListTemplate:
+    name: listTemplates
+    label: List Templates
+    description: >-
+      Lists transactional email templates (legacy and/or dynamic). Pass
+      `page_size` (1-200) and optionally `generations` (`legacy`, `dynamic`, or
+      `legacy,dynamic`) and `page_token`.
+  GetTemplate:
+    name: getTemplate
+    label: Get Template
+    description: Reads a single transactional template and its versions by `template_id`.
+  CreateTemplate:
+    name: createTemplate
+    label: Create Template
+    description: >-
+      Creates a new transactional template (`generation`: `dynamic` or `legacy`).
+  UpdateTemplate:
+    name: updateTemplate
+    label: Update Template
+    description: Renames an existing transactional template by `template_id`.
+  DeleteTemplate:
+    name: deleteTemplate
+    label: Delete Template
+    description: Permanently deletes a transactional template and all of its versions.
+  CreateTemplateVersion:
+    name: createTemplateVersion
+    label: Create Template Version
+    description: >-
+      Creates a new version of a transactional template with `name`, `subject`,
+      `html_content`, `plain_content`, and optional `active` (`1` active, `0`
+      inactive).
+  ActivateTemplateVersion:
+    name: activateTemplateVersion
+    label: Activate Template Version
+    description: Marks a specific template version as the active version for `template_id`.
+  ListVerifiedSender:
+    name: listVerifiedSenders
+    label: List Verified Senders
+    description: >-
+      Lists Single Sender Verification identities configured on the SendGrid
+      account.
+  ListSuppressionBounces:
+    name: listBounces
+    label: List Bounces
+    description: >-
+      Lists bounced email addresses with optional `start_time` / `end_time`
+      Unix timestamps, `email` filter, `limit`, and `offset`.
+  GetSuppressionBounces:
+    name: getBounce
+    label: Get Bounce
+    description: Reads bounce records for a single email address.
+  DeleteSuppressionBounce:
+    name: deleteBounce
+    label: Delete Bounce
+    description: Removes an email address from the bounce suppression list.
+  ListGlobalSuppression:
+    name: listGlobalSuppressions
+    label: List Global Suppressions
+    description: >-
+      Lists globally unsubscribed email addresses with optional `start_time` /
+      `end_time`, `email` filter, `limit`, and `offset`.
+  CreateGlobalSuppression:
+    name: addGlobalSuppressions
+    label: Add Global Suppressions
+    description: Adds one or more email addresses (`recipient_emails`) to the global suppression list.
+  GetGlobalSuppression:
+    name: getGlobalSuppression
+    label: Get Global Suppression
+    description: >-
+      Checks whether an email address is on the global suppression list; returns
+      an empty object when the address is not suppressed.
+  DeleteGlobalSuppression:
+    name: deleteGlobalSuppression
+    label: Delete Global Suppression
+    description: Removes an email address from the global suppression list.
+  UpdateContact:
+    name: upsertContacts
+    label: Upsert Contacts
+    description: >-
+      Asynchronously creates or updates Marketing Campaigns contacts and
+      optionally assigns them to `list_ids`. Returns a `job_id`.
+  SearchContact:
+    name: searchContacts
+    label: Search Contacts
+    description: >-
+      Searches Marketing Campaigns contacts using SendGrid's SGQL `query`
+      syntax (for example `email LIKE '%@example.com'`).
+  ListContactByEmail:
+    name: getContactsByEmail
+    label: Get Contacts by Email
+    description: Looks up up to 100 Marketing Campaigns contacts by exact email address.
+  GetContact:
+    name: getContact
+    label: Get Contact
+    description: Reads a single Marketing Campaigns contact by its `id`.
+  DeleteContact:
+    name: deleteContacts
+    label: Delete Contacts
+    description: >-
+      Asynchronously deletes Marketing Campaigns contacts by comma-separated
+      `ids` (or all contacts when `delete_all_contacts` is `true`). Returns a
+      `job_id`.
+  ListMarketingList:
+    name: listLists
+    label: List Marketing Lists
+    description: Lists Marketing Campaigns contact lists with optional `page_size` and `page_token`.
+  CreateMarketingList:
+    name: createList
+    label: Create Marketing List
+    description: Creates a new Marketing Campaigns contact list with the given `name`.
+  UpdateMarketingList:
+    name: updateList
+    label: Update Marketing List
+    description: Renames an existing Marketing Campaigns contact list by `id`.
+  DeleteMarketingList:
+    name: deleteList
+    label: Delete Marketing List
+    description: >-
+      Deletes a Marketing Campaigns contact list by `id`. Set `delete_contacts`
+      to `true` to also asynchronously delete the list's contacts.
+# Official Twilio SendGrid OpenAPI 3.1 specs pinned to commit 51a0dee5 in
+# twilio/sendgrid-oai (Apache-2.0).
+specs:
+  - name: templates
+    url: https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/json/tsg_templates_v3.json
+    sha256: d38d9f0cd014ea2d2ac12738f155e969a8f81ca03d85bbcaa959048c15b05a3c
+    operations:
+      - ListTemplate
+      - GetTemplate
+      - CreateTemplate
+      - UpdateTemplate
+      - DeleteTemplate
+      - CreateTemplateVersion
+      - ActivateTemplateVersion
+  - name: verified_senders
+    url: https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/json/tsg_verified_senders_v3.json
+    sha256: 9bcf9979b8a234ca4aa780ba85a79692dd0d0b1f5296cf42c97bd81bac8eae0a
+    operations:
+      - ListVerifiedSender
+  - name: suppressions
+    url: https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/json/tsg_suppressions_v3.json
+    sha256: 3d851d7bfbb9a6d446971ff114cf19e93caec246fed26532000915aae9cdf02f
+    operations:
+      - ListSuppressionBounces
+      - GetSuppressionBounces
+      - DeleteSuppressionBounce
+      - ListGlobalSuppression
+      - CreateGlobalSuppression
+      - GetGlobalSuppression
+      - DeleteGlobalSuppression
+  - name: mc_contacts
+    url: https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/json/tsg_mc_contacts_v3.json
+    sha256: ac1addaea901d16911297adc8f393862ad2d4feb413224535121426f1cd68191
+    operations:
+      - UpdateContact
+      - SearchContact
+      - ListContactByEmail
+      - GetContact
+      - DeleteContact
+  - name: mc_lists
+    url: https://raw.githubusercontent.com/twilio/sendgrid-oai/51a0dee5a218634f0775cdc589e3d728136674de/spec/json/tsg_mc_lists_v3.json
+    sha256: 386675def83d5cc6db62f817598c36331cdefb7646cb170b836b3895ed68a257
+    operations:
+      - ListMarketingList
+      - CreateMarketingList
+      - UpdateMarketingList
+      - DeleteMarketingList

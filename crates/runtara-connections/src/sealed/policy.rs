@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::auth::provider_auth::{
     bigcommerce_store_url, braintree_environment_url, first_string_param, jira_account_url,
     magento_store_url, normalize_endpoint, openai_proxy_base_url, resolve_azure_blob_base_url,
-    resolve_named_endpoint, woocommerce_store_url,
+    resolve_named_endpoint, sendgrid_region_url, woocommerce_store_url,
 };
 
 /// Destinations a deployment lets credentials go to that seal refuses by
@@ -1411,6 +1411,7 @@ fn secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
                 verifies("webhook_signing_key"),
             ])
         }
+        "sendgrid_api_key" => one("api_key", &sendgrid_region_url(params)?, bearer()),
         "mcp" => mcp_secrets(params),
         // The private key of a client certificate. The certificate, and any
         // CA the server is checked with, are public: they are part of the
@@ -1791,6 +1792,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "telegram_bot",
     "slack_bot",
     "mailgun",
+    "sendgrid_api_key",
     "mcp",
     "aws_credentials",
     "s3_compatible",
@@ -4115,6 +4117,56 @@ mod tests {
         assert_eq!(
             first,
             policies("http_bearer", &other, &Allowances::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_sendgrid_api_key_goes_only_to_its_regions_host() {
+        let of = |params: Value| {
+            canonical(
+                &policies("sendgrid_api_key", &params, &Allowances::default())
+                    .expect("sendgrid_api_key is sealed")["api_key"],
+            )
+        };
+        let global = of(json!({"api_key": "k", "region": "global"}));
+        assert_eq!(
+            global["rules"],
+            json!([{
+                "destination": {"scheme": "https", "host": "api.sendgrid.com"},
+                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+            }])
+        );
+        // Omitting or leaving `region` blank defaults to global.
+        assert_eq!(of(json!({"api_key": "k"})), global);
+        assert_eq!(of(json!({"api_key": "k", "region": ""})), global);
+        assert_eq!(of(json!({"api_key": "k", "region": null})), global);
+
+        let eu = of(json!({"api_key": "k", "region": "eu"}));
+        assert_eq!(
+            eu["rules"],
+            json!([{
+                "destination": {"scheme": "https", "host": "api.eu.sendgrid.com"},
+                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+            }])
+        );
+        assert_ne!(global, eu);
+        assert_eq!(
+            injected_headers("sendgrid_api_key", &json!({"region": "eu"})),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_fields("sendgrid_api_key", &json!({"region": "global"})),
+            ["api_key"]
+        );
+
+        // An unknown region names no destination.
+        assert!(
+            policies(
+                "sendgrid_api_key",
+                &json!({"api_key": "k", "region": "mars"}),
+                &Allowances::default()
+            )
+            .is_none()
         );
     }
 }

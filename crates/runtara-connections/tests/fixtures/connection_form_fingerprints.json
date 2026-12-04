@@ -162,6 +162,12 @@
     "fnv1a64": "e14014babfd945a5"
   },
   {
+    "integrationId": "sendgrid_api_key",
+    "fieldCount": 4,
+    "serializedBytes": 1688,
+    "fnv1a64": "cf8ad95c6454b2b0"
+  },
+  {
     "integrationId": "shippo_api_token",
     "fieldCount": 1,
     "serializedBytes": 547,

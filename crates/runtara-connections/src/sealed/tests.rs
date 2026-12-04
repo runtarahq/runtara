@@ -1871,3 +1871,156 @@ async fn one_save_enters_no_more_secrets_than_an_envelope_holds() {
 
     assert!(matches!(error, SealingError::Intake(_)), "{error}");
 }
+
+#[tokio::test]
+async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v3/mail/send"))
+        .and(header("Authorization", format!("Bearer {SECRET}").as_str()))
+        .and(header("on-behalf-of", "subuser-1"))
+        .respond_with(ResponseTemplate::new(202).insert_header("x-message-id", "msg-123"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let standing_in = sealed_standing_in(&server, &["sendgrid_api_key"]);
+    let stored = entered_and_saved(
+        &standing_in,
+        CONNECTION,
+        "sendgrid_api_key",
+        &json!({
+            "api_key": SECRET,
+            "region": "global",
+            "default_from": "noreply@example.com",
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(is_sealed(&stored["api_key"]));
+    assert!(!without_sealed(&stored).to_string().contains(SECRET));
+
+    let response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "sendgrid_api_key",
+            &stored,
+            "POST",
+            &format!("{}/v3/mail/send", server.uri()),
+            headers(&[
+                ("authorization", "Bearer agent-supplied"),
+                ("on-behalf-of", "subuser-1"),
+            ]),
+            Some(b"{}".to_vec()),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status, 202);
+    assert!(
+        response
+            .headers
+            .iter()
+            .any(|(name, value)| name.eq_ignore_ascii_case("x-message-id") && value == "msg-123")
+    );
+
+    // Real region pinning without a stand-in: a global key cannot reach the EU
+    // host or an arbitrary host, and an EU key cannot reach the global host.
+    let real = SealedCredentials::in_process(
+        Arc::new(MemoryKeySource::default()),
+        &[9_u8; 32],
+        Allowances::default(),
+    )
+    .unwrap();
+    let global_stored = entered_and_saved(
+        &real,
+        CONNECTION,
+        "sendgrid_api_key",
+        &json!({"api_key": SECRET, "region": "global"}),
+    )
+    .await
+    .unwrap();
+    for (case, url) in [
+        ("global_to_eu", "https://api.eu.sendgrid.com/v3/mail/send"),
+        (
+            "global_to_other",
+            "https://elsewhere.example.com/v3/mail/send",
+        ),
+    ] {
+        let error = real
+            .send(
+                TENANT,
+                CONNECTION,
+                "sendgrid_api_key",
+                &global_stored,
+                get(url.to_owned()),
+            )
+            .await
+            .expect_err(case);
+        assert_eq!(error.code, SealErrorCode::PolicyDenied, "{case}");
+        assert!(!error.detail.contains(SECRET));
+    }
+
+    let eu_stored = entered_and_saved(
+        &real,
+        "1f2c5f0e-2a55-4b1c-9d0a-0d6a6a2f8f11",
+        "sendgrid_api_key",
+        &json!({"api_key": SECRET, "region": "eu"}),
+    )
+    .await
+    .unwrap();
+    for (case, url) in [
+        ("eu_to_global", "https://api.sendgrid.com/v3/mail/send"),
+        ("eu_to_other", "https://elsewhere.example.com/v3/mail/send"),
+    ] {
+        let error = real
+            .send(
+                TENANT,
+                "1f2c5f0e-2a55-4b1c-9d0a-0d6a6a2f8f11",
+                "sendgrid_api_key",
+                &eu_stored,
+                get(url.to_owned()),
+            )
+            .await
+            .expect_err(case);
+        assert_eq!(error.code, SealErrorCode::PolicyDenied, "{case}");
+        assert!(!error.detail.contains(SECRET));
+    }
+
+    // Changing `default_from` preserves the sealed key; changing `region`
+    // moves the destination and requires re-entering `api_key`.
+    let mut updated_from = global_stored.clone();
+    updated_from["default_from"] = json!("support@example.com");
+    let kept = real
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "sendgrid_api_key",
+            &updated_from,
+            Some(&global_stored),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept["api_key"], global_stored["api_key"]);
+
+    let mut moved_region = global_stored.clone();
+    moved_region["region"] = json!("eu");
+    let error = real
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "sendgrid_api_key",
+            &moved_region,
+            Some(&global_stored),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        SealingError::SecretRequired { ref field } if field == "api_key"
+    ));
+}
