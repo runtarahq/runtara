@@ -215,6 +215,16 @@
     ]
   },
   {
+    "integrationId": "sendgrid_api_key",
+    "trimmedByTheServer": [
+      "default_from",
+      "default_from_name"
+    ],
+    "trimmedFields": [
+      "api_key"
+    ]
+  },
+  {
     "integrationId": "shippo_api_token",
     "trimmedByTheServer": [],
     "trimmedFields": [

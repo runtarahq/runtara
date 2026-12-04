@@ -2067,6 +2067,80 @@ fn test_ups_connection_type_is_registered() {
 }
 
 // ============================================================================
+// SendGridExtractor Tests
+// ============================================================================
+
+#[test]
+fn test_sendgrid_extractor_pins_region_url_and_leaves_auth_to_seal() {
+    let sealed_marker = json!({ "$sealed": { "envelope": {} } });
+
+    for (region, expected_url) in [
+        (json!("global"), "https://api.sendgrid.com"),
+        (json!(" GLOBAL "), "https://api.sendgrid.com"),
+        (json!("eu"), "https://api.eu.sendgrid.com"),
+        (json!(" EU\n"), "https://api.eu.sendgrid.com"),
+        (json!(""), "https://api.sendgrid.com"),
+        (Value::Null, "https://api.sendgrid.com"),
+    ] {
+        let config = extract_http_config(
+            "sendgrid_api_key",
+            &json!({
+                "api_key": sealed_marker,
+                "region": region,
+                "default_from": "noreply@example.com",
+                "default_from_name": "Acme",
+            }),
+            None,
+        )
+        .expect("region should extract");
+        assert_eq!(config.url_prefix, expected_url);
+        assert!(config.headers.is_empty(), "auth must be left to seal");
+    }
+
+    // Missing region defaults to global.
+    let default_cfg = extract_http_config(
+        "sendgrid_api_key",
+        &json!({ "api_key": sealed_marker }),
+        None,
+    )
+    .expect("missing region defaults to global");
+    assert_eq!(default_cfg.url_prefix, "https://api.sendgrid.com");
+    assert!(default_cfg.headers.is_empty());
+}
+
+#[test]
+fn test_sendgrid_extractor_refuses_unknown_region_or_bad_types() {
+    for params in [
+        json!({ "region": "us" }),
+        json!({ "region": "evil.example.com" }),
+        json!({ "region": 42 }),
+        json!({ "region": "global", "default_from": 123 }),
+        json!({ "region": "global", "default_from_name": true }),
+    ] {
+        assert!(
+            extract_http_config("sendgrid_api_key", &params, None).is_err(),
+            "must reject {params}"
+        );
+    }
+}
+
+#[test]
+fn test_sendgrid_connection_type_is_registered() {
+    assert!(get_http_extractor_ids().contains(&"sendgrid_api_key"));
+    let meta = crate::registry::find_connection_type("sendgrid_api_key")
+        .expect("sendgrid_api_key is in the static registry");
+    assert_eq!(meta.display_name, "SendGrid");
+    let field = |name: &str| meta.fields.iter().find(|f| f.name == name).unwrap();
+    assert!(field("api_key").is_secret);
+    assert!(field("api_key").trims);
+    assert!(!field("region").is_secret);
+    assert_eq!(field("region").default_value, Some("global"));
+    assert_eq!(field("region").enum_values, Some(&["global", "eu"][..]));
+    assert!(!field("default_from").is_secret);
+    assert!(!field("default_from_name").is_secret);
+}
+
+// ============================================================================
 // GeminiExtractor Tests
 // ============================================================================
 

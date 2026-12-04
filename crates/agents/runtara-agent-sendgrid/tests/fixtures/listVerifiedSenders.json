@@ -1,0 +1,36 @@
+{
+  "results": [
+    {
+      "address": "1234 Fake St.",
+      "address2": "PO Box 1234",
+      "city": "San Francisco",
+      "country": "USA",
+      "from_email": "orders@example.com",
+      "from_name": "Example Orders",
+      "id": 1234,
+      "locked": false,
+      "nickname": "Example Orders",
+      "reply_to": "orders@example.com",
+      "reply_to_name": "Example Orders",
+      "state": "CA",
+      "verified": true,
+      "zip": "94105"
+    },
+    {
+      "address": "1234 Fake St.",
+      "address2": "PO Box 1234",
+      "city": "San Francisco",
+      "country": "USA",
+      "from_email": "support@example.com",
+      "from_name": "Example Support",
+      "id": 1235,
+      "locked": false,
+      "nickname": "Example Support",
+      "reply_to": "support@example.com",
+      "reply_to_name": "Example Support",
+      "state": "CA",
+      "verified": true,
+      "zip": "94105"
+    }
+  ]
+}

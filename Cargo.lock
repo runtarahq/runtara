@@ -5027,6 +5027,7 @@ dependencies = [
  "runtara-agent-pipedrive",
  "runtara-agent-quickbooks",
  "runtara-agent-s3-storage",
+ "runtara-agent-sendgrid",
  "runtara-agent-sharepoint",
  "runtara-agent-shippo",
  "runtara-agent-shopify",
@@ -5356,6 +5357,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "runtara-agent-sendgrid"
+version = "14.0.4"
+dependencies = [
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-http",
+ "runtara-workflow-sdk",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
 name = "runtara-agent-sharepoint"
 version = "14.0.4"
 dependencies = [
@@ -5532,7 +5546,7 @@ dependencies = [
 
 [[package]]
 name = "runtara-agent-twilio"
-version = "14.0.2"
+version = "14.0.4"
 dependencies = [
  "runtara-agent-macro",
  "runtara-dsl",

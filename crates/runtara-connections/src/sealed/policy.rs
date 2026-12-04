@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::auth::provider_auth::{
     bigcommerce_store_url, braintree_environment_url, first_string_param, jira_account_url,
     magento_store_url, normalize_endpoint, openai_proxy_base_url, resolve_azure_blob_base_url,
-    resolve_named_endpoint, twilio_account_url, woocommerce_store_url,
+    resolve_named_endpoint, sendgrid_region_url, twilio_account_url, woocommerce_store_url,
 };
 
 /// Destinations a deployment lets credentials go to that seal refuses by
@@ -1253,6 +1253,46 @@ pub fn signs_with_sigv4(integration_id: &str, params: &Value) -> bool {
         })
 }
 
+/// SendGrid API path prefixes the `sendgrid` agent uses.
+///
+/// SendGrid exposes credential-management and account-administration endpoints
+/// (`/v3/api_keys`, `/v3/subusers`, `/v3/teammates`, `/v3/sso`,
+/// `/v3/access_settings`) on the same regional host as mail sending. A Full
+/// Access key (or one with `api_keys.create`) can mint a new plaintext API key
+/// via `POST /v3/api_keys` and receive it in the response body. Allowlisting
+/// only the required operational prefixes keeps the sealed key off every
+/// credential-minting and admin route even through the generic `http` agent.
+const SENDGRID_ALLOWED_PATHS: &[&str] = &[
+    "/v3/mail/send",
+    "/v3/templates",
+    "/v3/verified_senders",
+    "/v3/suppression/bounces",
+    "/v3/suppression/unsubscribes",
+    "/v3/asm/suppressions/global",
+    "/v3/marketing/contacts",
+    "/v3/marketing/lists",
+];
+
+fn sendgrid_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
+    let default_base = sendgrid_region_url(params)?;
+    let base_url = api_base
+        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
+        .unwrap_or(default_base);
+    let targets = SENDGRID_ALLOWED_PATHS
+        .iter()
+        .map(|path| Target {
+            base_url: format!("{base_url}{path}"),
+            inject: bearer(),
+            methods: None,
+            plain: Vec::new(),
+        })
+        .collect();
+    Some(vec![Secret {
+        field: "api_key",
+        usage: Usage::Targets(targets),
+    }])
+}
+
 /// An MCP server's secrets. The one its `auth_mode` names is sent; the other,
 /// if the connection still holds it, is sealed and left out. The server's URL
 /// is one endpoint, and the proxy does not hold requests to its path, so the
@@ -1483,6 +1523,7 @@ fn secrets_for(
                 verifies("webhook_signing_key"),
             ])
         }
+        "sendgrid_api_key" => sendgrid_secrets(params, api_base),
         "mcp" => mcp_secrets(params),
         // The private key of a client certificate. The certificate, and any
         // CA the server is checked with, are public: they are part of the
@@ -1864,6 +1905,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "telegram_bot",
     "slack_bot",
     "mailgun",
+    "sendgrid_api_key",
     "mcp",
     "aws_credentials",
     "s3_compatible",
@@ -4285,6 +4327,76 @@ mod tests {
         assert_eq!(
             first,
             policies("http_bearer", &other, &Allowances::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_sendgrid_api_key_goes_only_to_its_regions_allowed_paths() {
+        let of = |params: Value| {
+            canonical(
+                &policies("sendgrid_api_key", &params, &Allowances::default())
+                    .expect("sendgrid_api_key is sealed")["api_key"],
+            )
+        };
+        let expected_rules = |host: &str| {
+            Value::Array(
+                SENDGRID_ALLOWED_PATHS
+                    .iter()
+                    .map(|path_prefix| {
+                        json!({
+                            "destination": {
+                                "scheme": "https",
+                                "host": host,
+                                "path_prefix": path_prefix,
+                            },
+                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                        })
+                    })
+                    .collect(),
+            )
+        };
+
+        let global = of(json!({"api_key": "k", "region": "global"}));
+        assert_eq!(global["rules"], expected_rules("api.sendgrid.com"));
+        // Every rule carries an explicit path_prefix — no host-wide wildcard
+        // rule may admit credential-management endpoints such as `/v3/api_keys`.
+        let prefixes: Vec<&str> = global["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r["destination"]["path_prefix"]
+                    .as_str()
+                    .expect("every SendGrid rule must scope path_prefix")
+            })
+            .collect();
+        assert!(!prefixes.iter().any(|p| p.contains("api_keys")));
+
+        // Omitting or leaving `region` blank defaults to global.
+        assert_eq!(of(json!({"api_key": "k"})), global);
+        assert_eq!(of(json!({"api_key": "k", "region": ""})), global);
+        assert_eq!(of(json!({"api_key": "k", "region": null})), global);
+
+        let eu = of(json!({"api_key": "k", "region": "eu"}));
+        assert_eq!(eu["rules"], expected_rules("api.eu.sendgrid.com"));
+        assert_ne!(global, eu);
+        assert_eq!(
+            injected_headers("sendgrid_api_key", &json!({"region": "eu"})),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_fields("sendgrid_api_key", &json!({"region": "global"})),
+            ["api_key"]
+        );
+
+        // An unknown region names no destination.
+        assert!(
+            policies(
+                "sendgrid_api_key",
+                &json!({"api_key": "k", "region": "mars"}),
+                &Allowances::default()
+            )
+            .is_none()
         );
     }
 }

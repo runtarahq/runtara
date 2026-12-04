@@ -40,6 +40,7 @@ runtara-agent-openai = { path = "../agents/runtara-agent-openai" }
 runtara-agent-paypal = { path = "../agents/runtara-agent-paypal" }
 runtara-agent-pipedrive = { path = "../agents/runtara-agent-pipedrive" }
 runtara-agent-s3-storage = { path = "../agents/runtara-agent-s3-storage" }
+runtara-agent-sendgrid = { path = "../agents/runtara-agent-sendgrid" }
 runtara-agent-sqs = { path = "../agents/runtara-agent-sqs" }
 runtara-agent-sharepoint = { path = "../agents/runtara-agent-sharepoint" }
 runtara-agent-shippo = { path = "../agents/runtara-agent-shippo" }

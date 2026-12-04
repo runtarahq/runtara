@@ -13,6 +13,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **SendGrid agent, generated from Twilio SendGrid's OpenAPI 3.1 specs.**
+  Twenty-seven capabilities: transactional plain-text/HTML email sending
+  (`send-email`) and dynamic/legacy template email sending
+  (`send-template-email`, returning `X-Message-Id`, supporting `sandbox_mode`,
+  attachments, categories, custom args, scheduling, and connection
+  `default_from`/`default_from_name` fallback via `describe_connection` guest
+  metadata); transactional template and version management (`list-templates`,
+  `get-template`, `create-template`, `update-template`, `delete-template`,
+  `create-template-version`, `activate-template-version`); verified sender
+  listing (`list-verified-senders`); bounce and global suppression management
+  (`list-bounces`, `get-bounce`, `delete-bounce`, `list-global-suppressions`,
+  `add-global-suppressions`, `get-global-suppression`,
+  `delete-global-suppression`); and Marketing Campaigns contacts and lists
+  (`upsert-contacts`, `search-contacts`, `get-contacts-by-email`,
+  `get-contact`, `delete-contacts`, `list-lists`, `create-list`, `get-list`,
+  `update-list`, `delete-list`). The new `sendgrid_api_key` connection type
+  pins sealed Bearer API keys strictly to the configured region host
+  (`https://api.sendgrid.com` for `global`, `https://api.eu.sendgrid.com` for
+  `eu`) and allowlists only the required mail, template, sender, suppression,
+  and marketing API paths (refusing credential-management and admin endpoints
+  such as `/v3/api_keys`), trims API keys as entered, and supports optional
+  `default_from` and `default_from_name`. Limited by default to 5 requests/s
+  with a burst of 10. SendGrid `errors` array and singular `error` payloads
+  are extracted into error messages, HTTP 401 (`SENDGRID_UNAUTHORIZED`) is
+  separated from HTTP 403 (`SENDGRID_FORBIDDEN`), 429 honors `Retry-After`,
+  and reads (including `search-contacts` and `get-contacts-by-email`) retry
+  on network errors and 5xx while ambiguous writes fail with
+  `SENDGRID_OUTCOME_UNKNOWN`.
+
 - **Twilio agent, generated from Twilio's OpenAPI specifications (`twilio/twilio-oai`).**
   Twenty-one capabilities across three Twilio services: SMS/MMS/WhatsApp
   messages (`send-message`, `get-message`, `list-messages`, `update-message`,

@@ -82,6 +82,7 @@ static HTTP_EXTRACTORS: &[&dyn HttpConnectionExtractor] = &[
     &connection_types::PaypalClientCredentialsExtractor,
     &connection_types::BraintreeExtractor,
     &connection_types::TwilioExtractor,
+    &connection_types::SendGridExtractor,
     &connection_types::McpExtractor,
 ];
 

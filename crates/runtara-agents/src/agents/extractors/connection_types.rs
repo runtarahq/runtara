@@ -3273,6 +3273,132 @@ impl HttpConnectionExtractor for TwilioExtractor {
 }
 
 // ============================================================================
+// SendGrid Connection Type
+// ============================================================================
+
+/// Reads the optional `region` parameter of a SendGrid connection: `global`
+/// when absent, null, or blank; an error for any non-string value.
+pub fn sendgrid_region(params: &Value) -> Result<&str, String> {
+    match params.get("region") {
+        None | Some(Value::Null) => Ok("global"),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Ok("global")
+            } else {
+                Ok(trimmed)
+            }
+        }
+        Some(_) => Err("Invalid SendGrid region: must be a string (`global` or `eu`)".to_string()),
+    }
+}
+
+/// The SendGrid v3 Web API origin for a data residency region: `global`
+/// (`https://api.sendgrid.com`) or `eu` (`https://api.eu.sendgrid.com`).
+/// Anything else is rejected so credentials can only ever go to SendGrid's
+/// hosts.
+pub fn sendgrid_base_url(region: &str) -> Result<&'static str, String> {
+    match region.trim().to_ascii_lowercase().as_str() {
+        "global" => Ok("https://api.sendgrid.com"),
+        "eu" => Ok("https://api.eu.sendgrid.com"),
+        _ => Err("Invalid SendGrid region: use `global` or `eu`".to_string()),
+    }
+}
+
+/// Twilio SendGrid v3 API credentials: an API key (`SG.…`) attached by `seal`
+/// as `Authorization: Bearer <api_key>`, pinned to `api.sendgrid.com` (global)
+/// or `api.eu.sendgrid.com` (EU data residency).
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "sendgrid_api_key",
+    display_name = "SendGrid",
+    description = "Connect to Twilio SendGrid v3 API for transactional email, dynamic templates, suppressions, and marketing contacts/lists",
+    category = "email",
+    auth_type = "api_key"
+)]
+pub struct SendGridApiKeyParams {
+    /// SendGrid API key (starts with SG.)
+    #[field(
+        display_name = "API Key",
+        description = "SendGrid API key (starts with SG.) from SendGrid Dashboard → Settings → API Keys",
+        placeholder = "SG.your-api-key",
+        secret,
+        is_required,
+        trim
+    )]
+    pub api_key: String,
+
+    /// SendGrid data residency region
+    #[serde(default = "default_sendgrid_region")]
+    #[field(
+        display_name = "Region",
+        description = "SendGrid data residency region: global (api.sendgrid.com, default) or eu (api.eu.sendgrid.com)",
+        default = "global",
+        enum_values = "global,eu"
+    )]
+    pub region: String,
+
+    /// Optional default verified sender email address
+    #[serde(default)]
+    #[field(
+        display_name = "Default From Email",
+        description = "Optional verified sender email address used by Send Email / Send Template Email when a step does not pass From",
+        placeholder = "noreply@example.com",
+        trim
+    )]
+    pub default_from: Option<String>,
+
+    /// Optional default sender display name
+    #[serde(default)]
+    #[field(
+        display_name = "Default From Name",
+        description = "Optional sender display name paired with Default From Email",
+        placeholder = "Acme Support",
+        trim
+    )]
+    pub default_from_name: Option<String>,
+}
+
+fn default_sendgrid_region() -> String {
+    "global".to_string()
+}
+
+/// HTTP extractor for SendGrid connections.
+///
+/// Authentication is attached by `seal`, never read here, so a real saved
+/// connection whose `api_key` is stored sealed extracts its pinned regional
+/// base URL cleanly.
+pub struct SendGridExtractor;
+
+impl HttpConnectionExtractor for SendGridExtractor {
+    fn integration_id(&self) -> &'static str {
+        "sendgrid_api_key"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        let region = sendgrid_region(params)?;
+        let base_url = sendgrid_base_url(region)?;
+        for optional_field in ["default_from", "default_from_name"] {
+            if let Some(value) = params.get(optional_field)
+                && !value.is_null()
+                && !value.is_string()
+            {
+                return Err(format!(
+                    "Invalid sendgrid_api_key connection parameters: `{optional_field}` must be a string"
+                ));
+            }
+        }
+
+        Ok(HttpConnectionConfig {
+            headers: HashMap::new(),
+            query_parameters: HashMap::new(),
+            url_prefix: base_url.to_string(),
+            rate_limit_config: None,
+        })
+    }
+}
+
+// ============================================================================
 // MCP (Model Context Protocol) Connection Type
 // ============================================================================
 

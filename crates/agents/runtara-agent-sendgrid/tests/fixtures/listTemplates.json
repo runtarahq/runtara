@@ -1,0 +1,15 @@
+{
+  "_metadata": {
+    "count": 1,
+    "self": "https://api.sendgrid.com/v3/templates"
+  },
+  "result": [
+    {
+      "generation": "legacy",
+      "id": "fae7c985-eb92-4b47-9987-28ec29dbc698",
+      "name": "example_name",
+      "updated_at": "2020-11-12 12:00:09",
+      "versions": []
+    }
+  ]
+}

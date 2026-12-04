@@ -1,0 +1,8 @@
+{
+  "_metadata": {
+    "self": "https://api.sendgrid.com/v3/marketing/lists/abc12312-x3y4-1234-abcd-123qwe456rty"
+  },
+  "contact_count": 0,
+  "id": "abc12312-x3y4-1234-abcd-123qwe456rty",
+  "name": "updated-list-name"
+}
