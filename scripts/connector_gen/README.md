@@ -216,6 +216,31 @@ request goes to is the connection's either way:
 server: https://api-m.paypal.com
 ```
 
+When a vendor splits products across subdomains that share one connection
+through `named_endpoint(...)` (as Twilio splits `api.twilio.com`,
+`lookups.twilio.com` and `verify.twilio.com`), name the endpoint on each
+secondary spec entry (`endpoint: lookups`), and optionally set a per-spec
+`connection_path_prefix`:
+
+```yaml
+specs:
+  - name: Api
+    url: https://.../twilio_api_v2010.json
+    sha256: ...
+    connection_path_prefix: /2010-04-01/Accounts/{AccountSid}
+    operations: [CreateMessage]
+  - name: Lookups
+    url: https://.../twilio_lookups_v2.json
+    sha256: ...
+    endpoint: lookups
+    operations: [FetchPhoneNumber]
+```
+
+Operations whose only request body is `application/x-www-form-urlencoded` are
+supported alongside JSON bodies: `spec.slice.json` keeps the form media type
+with `x-runtara-form-body: true`, and `src/generated.rs` calls
+`kit::Request::form_body` / `form` instead of `json_body` / `json`.
+
 No path and method may be in two of the specs. A schema that two specs define differently under one generated name
 gets the spec's name in front in each of them (`ErrorResponse` becomes
 `TrackingErrorResponse` and `ShippingErrorResponse`); one they define the same

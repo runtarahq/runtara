@@ -51,6 +51,7 @@ runtara-agent-teams = { path = "../agents/runtara-agent-teams" }
 runtara-agent-stripe = { path = "../agents/runtara-agent-stripe" }
 runtara-agent-text = { path = "../agents/runtara-agent-text" }
 runtara-agent-transform = { path = "../agents/runtara-agent-transform" }
+runtara-agent-twilio = { path = "../agents/runtara-agent-twilio" }
 runtara-agent-ups = { path = "../agents/runtara-agent-ups" }
 runtara-agent-utils = { path = "../agents/runtara-agent-utils" }
 # Test-only: its meta.json is written beside its wasm for tests; never staged.

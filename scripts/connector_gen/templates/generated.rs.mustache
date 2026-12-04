@@ -37,7 +37,7 @@ pub struct {{#lambda.pascalcase}}{{name}}{{/lambda.pascalcase}} {
     flattened body field does: a model sent inside a request (a batch of
     records) can clear a value with null. }}
     #[field({{>field_output_attrs}})]
-    #[serde(rename = "{{baseName}}", default, skip_serializing_if = "Option::is_none"{{#isNullable}}, deserialize_with = "kit::nullable"{{/isNullable}})]
+    #[serde(rename = "{{{baseName}}}", default, skip_serializing_if = "Option::is_none"{{#isNullable}}, deserialize_with = "kit::nullable"{{/isNullable}})]
     pub {{name}}: Option<{{#isNullable}}Option<{{/isNullable}}{{#isCircularReference}}Box<{{/isCircularReference}}{{>rt_type}}{{#isCircularReference}}>{{/isCircularReference}}{{#isNullable}}>{{/isNullable}}>,
 {{/vars}}
     /// Fields the vendor returns but its spec does not declare; passed through unchanged.
@@ -78,7 +78,7 @@ pub struct {{operationIdCamelCase}}Input {
 {{#allParams}}
 {{^isBodyParam}}
     #[field({{>field_input_attrs}})]
-    #[serde(rename = "{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{baseName}}{{/vendorExtensions.x-runtara-input-name}}"{{^required}}, default, skip_serializing_if = "Option::is_none"{{/required}})]
+    #[serde(rename = "{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{{baseName}}}{{/vendorExtensions.x-runtara-input-name}}"{{^required}}, default, skip_serializing_if = "Option::is_none"{{/required}})]
     pub {{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{paramName}}{{/vendorExtensions.x-runtara-input-name}}: {{^required}}Option<{{/required}}{{#isModel}}{{#lambda.pascalcase}}{{baseType}}{{/lambda.pascalcase}}{{/isModel}}{{^isModel}}{{{dataType}}}{{/isModel}}{{^required}}>{{/required}},
 {{/isBodyParam}}
 {{/allParams}}
@@ -89,7 +89,7 @@ pub struct {{operationIdCamelCase}}Input {
 {{! A nullable field keeps an explicit null apart from an absent field:
     optional ones are Option<Option<T>> (None = omit, Some(None) = send null). }}
     #[field({{>field_input_attrs}})]
-    #[serde(rename = "{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{baseName}}{{/vendorExtensions.x-runtara-input-name}}"{{^required}}, default, skip_serializing_if = "Option::is_none"{{#isNullable}}, deserialize_with = "kit::nullable"{{/isNullable}}{{/required}})]
+    #[serde(rename = "{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{{baseName}}}{{/vendorExtensions.x-runtara-input-name}}"{{^required}}, default, skip_serializing_if = "Option::is_none"{{#isNullable}}, deserialize_with = "kit::nullable"{{/isNullable}}{{/required}})]
     pub {{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{name}}{{/vendorExtensions.x-runtara-input-name}}: {{^required}}Option<{{/required}}{{#isNullable}}Option<{{/isNullable}}{{>rt_type}}{{#isNullable}}>{{/isNullable}}{{^required}}>{{/required}},
 {{/isReadOnly}}
 {{/vars}}
@@ -131,7 +131,7 @@ impl {{operationIdCamelCase}}Input {
 {{#bodyParam}}
 {{#vars}}
 {{^isReadOnly}}
-            .{{#required}}field{{/required}}{{^required}}field_opt{{/required}}("{{baseName}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{name}}{{/vendorExtensions.x-runtara-input-name}})
+            .{{#required}}field{{/required}}{{^required}}field_opt{{/required}}("{{{baseName}}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{name}}{{/vendorExtensions.x-runtara-input-name}})
 {{/isReadOnly}}
 {{/vars}}
 {{/bodyParam}}
@@ -155,21 +155,24 @@ impl {{operationIdCamelCase}}Input {
         let path = String::from("{{basePathWithoutHost}}{{{path}}}");
 {{/hasPathParams}}
         let request = kit::Request::new("{{httpMethod}}", path)
+{{#vendorExtensions.x-runtara-endpoint}}
+            .endpoint("{{.}}")
+{{/vendorExtensions.x-runtara-endpoint}}
 {{#queryParams}}
 {{! An exploded array (the OpenAPI default) repeats the parameter: ids=1&ids=2. }}
-            .{{#vendorExtensions.x-runtara-free-form-query}}query_object{{/vendorExtensions.x-runtara-free-form-query}}{{^vendorExtensions.x-runtara-free-form-query}}{{#isArray}}{{#isExplode}}query_each{{/isExplode}}{{^isExplode}}query{{/isExplode}}{{/isArray}}{{^isArray}}query{{/isArray}}{{/vendorExtensions.x-runtara-free-form-query}}{{^required}}_opt{{/required}}("{{baseName}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{paramName}}{{/vendorExtensions.x-runtara-input-name}})
+            .{{#vendorExtensions.x-runtara-free-form-query}}query_object{{/vendorExtensions.x-runtara-free-form-query}}{{^vendorExtensions.x-runtara-free-form-query}}{{#isArray}}{{#isExplode}}query_each{{/isExplode}}{{^isExplode}}query{{/isExplode}}{{/isArray}}{{^isArray}}query{{/isArray}}{{/vendorExtensions.x-runtara-free-form-query}}{{^required}}_opt{{/required}}("{{{baseName}}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{paramName}}{{/vendorExtensions.x-runtara-input-name}})
 {{/queryParams}}
 {{#headerParams}}
-            .{{#required}}header{{/required}}{{^required}}header_opt{{/required}}("{{baseName}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{paramName}}{{/vendorExtensions.x-runtara-input-name}})
+            .{{#required}}header{{/required}}{{^required}}header_opt{{/required}}("{{{baseName}}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{paramName}}{{/vendorExtensions.x-runtara-input-name}})
 {{/headerParams}}
         ;
 {{#bodyParam}}
 {{^vars.isEmpty}}
-        request.json_body(
+        request.{{#vendorExtensions.x-runtara-form-body}}form_body{{/vendorExtensions.x-runtara-form-body}}{{^vendorExtensions.x-runtara-form-body}}json_body{{/vendorExtensions.x-runtara-form-body}}(
             kit::Body::new()
 {{#vars}}
 {{^isReadOnly}}
-                .{{#required}}field{{/required}}{{^required}}field_opt{{/required}}("{{baseName}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{name}}{{/vendorExtensions.x-runtara-input-name}})
+                .{{#required}}field{{/required}}{{^required}}field_opt{{/required}}("{{{baseName}}}", &self.{{#vendorExtensions.x-runtara-input-name}}{{.}}{{/vendorExtensions.x-runtara-input-name}}{{^vendorExtensions.x-runtara-input-name}}{{name}}{{/vendorExtensions.x-runtara-input-name}})
 {{/isReadOnly}}
 {{/vars}}
 {{! `fetch` unwrapped a body envelope (the fields were sent inside "ticket", say): wrap them back. }}
@@ -181,7 +184,7 @@ impl {{operationIdCamelCase}}Input {
         )
 {{/vars.isEmpty}}
 {{#vars.isEmpty}}
-        request.{{#required}}json{{/required}}{{^required}}json_opt{{/required}}(&self.body, "{{errorPrefix}}")
+        request.{{#vendorExtensions.x-runtara-form-body}}form{{/vendorExtensions.x-runtara-form-body}}{{^vendorExtensions.x-runtara-form-body}}json{{/vendorExtensions.x-runtara-form-body}}{{^required}}_opt{{/required}}(&self.body, "{{errorPrefix}}")
 {{/vars.isEmpty}}
 {{/bodyParam}}
 {{^bodyParam}}

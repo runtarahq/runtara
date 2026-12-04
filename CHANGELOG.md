@@ -13,6 +13,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Twilio agent, generated from Twilio's OpenAPI specifications (`twilio/twilio-oai`).**
+  Twenty-one capabilities across three Twilio services: SMS/MMS/WhatsApp
+  messages (`send-message`, `get-message`, `list-messages`, `update-message`,
+  `delete-message`), voice calls (`create-call`, `get-call`, `list-calls`,
+  `update-call`, `delete-call`), incoming phone numbers
+  (`list-incoming-phone-numbers`, `get-incoming-phone-number`), Lookup v2
+  phone validation (`lookup-phone-number` on `lookups.twilio.com`), and
+  Verify v2 OTP workflows (`list-verify-services`, `create-verify-service`,
+  `get-verify-service`, `delete-verify-service`, `create-verification`,
+  `get-verification`, `update-verification`, `check-verification` on
+  `verify.twilio.com`). The new `twilio_credentials` connection type accepts
+  an Account SID (`AC…`), an optional scoped API Key SID (`SK…`), and a sealed
+  Auth Token / API Key Secret sent as HTTP Basic; seal pins requests to
+  messaging, voice, and phone-number sub-paths under the account on
+  `api.twilio.com` (refusing the bare account resource and `/Keys.json`) plus
+  the `lookups` and `verify` named endpoints, limited by default to 10
+  requests/s with a burst of 20. `scripts/connector_gen` now supports
+  `application/x-www-form-urlencoded` request bodies and per-spec named
+  endpoints (`endpoint:` / `connection_path_prefix:` on `specs:` entries).
+
 - **Dropbox agent, generated from an OpenAPI document of its API v2.** Twenty-one
   capabilities: list folders (`list-folder`, `list-folder-continue`, and
   `list-all-files` paging up to a configurable cap), read metadata

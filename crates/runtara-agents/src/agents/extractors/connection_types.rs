@@ -3139,6 +3139,140 @@ impl HttpConnectionExtractor for BraintreeExtractor {
 }
 
 // ============================================================================
+// Twilio Connection Type
+// ============================================================================
+
+/// Validates a Twilio Account SID (`AC` followed by 32 hex digits) and returns
+/// the trimmed SID. Accepting only this shape keeps the account segment safe
+/// inside `https://api.twilio.com/2010-04-01/Accounts/{account_sid}`.
+pub fn twilio_account_sid(raw: &str) -> Result<&str, String> {
+    let sid = raw.trim();
+    let valid =
+        sid.len() == 34 && sid.starts_with("AC") && sid[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid {
+        return Err(
+            "Invalid Twilio Account SID: expected `AC` followed by 32 hex characters".to_string(),
+        );
+    }
+    Ok(sid)
+}
+
+/// The account-scoped Twilio REST API v2010 base URL (`api.twilio.com`).
+pub fn twilio_base_url(account_sid: &str) -> Result<String, String> {
+    let sid = twilio_account_sid(account_sid)?;
+    Ok(format!("https://api.twilio.com/2010-04-01/Accounts/{sid}"))
+}
+
+/// The HTTP Basic username for Twilio requests: `api_key_sid` (`SK` + 32 hex
+/// digits) when set, otherwise `account_sid` (`AC` + 32 hex digits).
+pub fn twilio_basic_username<'a>(
+    account_sid: &'a str,
+    api_key_sid: Option<&'a str>,
+) -> Result<&'a str, String> {
+    let account = twilio_account_sid(account_sid)?;
+    match api_key_sid.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(account),
+        Some(key) => {
+            let valid = key.len() == 34
+                && key.starts_with("SK")
+                && key[2..].bytes().all(|b| b.is_ascii_hexdigit());
+            if !valid {
+                return Err(
+                    "Invalid Twilio API Key SID: expected `SK` followed by 32 hex characters"
+                        .to_string(),
+                );
+            }
+            Ok(key)
+        }
+    }
+}
+
+/// Twilio credentials: Account SID + Auth Token, or Account SID + API Key SID
+/// and Secret, sent as HTTP Basic auth across `api.twilio.com`,
+/// `lookups.twilio.com`, and `verify.twilio.com`.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "twilio_credentials",
+    named_endpoint(name = "lookups", url = "https://lookups.twilio.com"),
+    named_endpoint(name = "verify", url = "https://verify.twilio.com"),
+    display_name = "Twilio",
+    description = "Connect to Twilio (SMS, WhatsApp, Voice, Lookup, Verify) using Account SID and Auth Token, or an API Key SID and Secret",
+    category = "messaging",
+    auth_type = "api_key"
+)]
+pub struct TwilioCredentialsParams {
+    /// Twilio Account SID (AC...)
+    #[field(
+        display_name = "Account SID",
+        description = "Twilio Account SID (AC followed by 32 hex characters) from Twilio Console → Account Info. Also accepts a Test Account SID for zero-cost write testing.",
+        placeholder = "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        is_required,
+        trim
+    )]
+    pub account_sid: String,
+
+    /// Optional API Key SID (SK...) when authenticating with a scoped API key
+    #[serde(default)]
+    #[field(
+        display_name = "API Key SID (Optional)",
+        description = "Optional API Key SID (SK followed by 32 hex characters) when using a scoped API Key instead of the primary Auth Token. Leave blank to authenticate with Account SID + Auth Token.",
+        placeholder = "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        trim
+    )]
+    pub api_key_sid: Option<String>,
+
+    /// Auth Token or API Key Secret
+    #[field(
+        display_name = "Auth Token / API Key Secret",
+        description = "Primary Auth Token (when API Key SID is blank) or the API Key Secret paired with API Key SID.",
+        secret,
+        is_required,
+        trim
+    )]
+    pub auth_token: String,
+}
+
+/// HTTP extractor for Twilio connections.
+///
+/// Authentication is attached by `seal` (`twilio_secrets`), never read here,
+/// so a real saved connection whose `auth_token` is stored sealed still
+/// extracts its account-scoped base URL cleanly.
+pub struct TwilioExtractor;
+
+impl HttpConnectionExtractor for TwilioExtractor {
+    fn integration_id(&self) -> &'static str {
+        "twilio_credentials"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        let account_sid = params
+            .get("account_sid")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "Invalid twilio_credentials connection parameters: missing account_sid".to_string()
+            })?;
+        let api_key_sid = match params.get("api_key_sid") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) => Some(value.as_str()),
+            Some(_) => {
+                return Err(
+                    "Invalid twilio_credentials connection parameters: api_key_sid must be a string"
+                        .to_string(),
+                );
+            }
+        };
+        twilio_basic_username(account_sid, api_key_sid)?;
+
+        Ok(HttpConnectionConfig {
+            headers: HashMap::new(),
+            query_parameters: HashMap::new(),
+            url_prefix: twilio_base_url(account_sid)?,
+            rate_limit_config: None,
+        })
+    }
+}
+
+// ============================================================================
 // MCP (Model Context Protocol) Connection Type
 // ============================================================================
 
