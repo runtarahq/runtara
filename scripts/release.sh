@@ -5,8 +5,15 @@
 # Release script: bump version, update Cargo.toml files and Cargo.lock, commit, tag, and push.
 # The tag push triggers the release CI workflow which builds GitHub release artifacts.
 #
-# Usage: ./scripts/release.sh <patch|minor|major>
+# The tag's release is a pre-release until it is published (promote.yml moves
+# :latest then). runtara, its console (runtarahq/runtara-frontend), the
+# compiler (runtarahq/runtara-compiler) and fenders are released together, at
+# one version: Runtara Cloud's scripts/release-upstream.sh runs this with the
+# version and --yes.
+#
+# Usage: ./scripts/release.sh <patch|minor|major|X.Y.Z> [--yes]
 # Example: ./scripts/release.sh patch   # 1.3.1 -> 1.3.2
+#          ./scripts/release.sh 14.1.0 --yes
 
 set -euo pipefail
 
@@ -17,8 +24,9 @@ cd "$ROOT_DIR"
 
 # --- Parse arguments ---
 BUMP_TYPE="${1:-}"
-if [[ ! "$BUMP_TYPE" =~ ^(patch|minor|major)$ ]]; then
-    echo "Usage: $0 <patch|minor|major>"
+YES="${2:-}"
+if [[ ! "$BUMP_TYPE" =~ ^(patch|minor|major|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || [[ -n "$YES" && "$YES" != --yes ]]; then
+    echo "Usage: $0 <patch|minor|major|X.Y.Z> [--yes]"
     echo "Example: $0 patch"
     exit 1
 fi
@@ -45,9 +53,15 @@ case "$BUMP_TYPE" in
     major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
     minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
     patch) PATCH=$((PATCH + 1)) ;;
+    *) IFS='.' read -r MAJOR MINOR PATCH <<< "$BUMP_TYPE" ;;
 esac
 
 NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+if [ "$NEW_VERSION" = "$CURRENT_VERSION" ] \
+    || [ "$(printf '%s\n%s\n' "$CURRENT_VERSION" "$NEW_VERSION" | sort -V | tail -1)" != "$NEW_VERSION" ]; then
+    echo "Error: $NEW_VERSION is not after $CURRENT_VERSION."
+    exit 1
+fi
 TAG="v${NEW_VERSION}"
 
 echo "New version:     $NEW_VERSION"
@@ -78,7 +92,8 @@ git tag "$TAG"
 echo ""
 echo "Created commit and tag $TAG."
 echo ""
-read -rp "Push commit and tag to origin? [y/N] " CONFIRM
+CONFIRM=y
+[ "$YES" = --yes ] || read -rp "Push commit and tag to origin? [y/N] " CONFIRM
 if [[ "$CONFIRM" =~ ^[Yy]$ ]]; then
     git push origin HEAD "$TAG"
     echo "Pushed. Release CI will build GitHub release artifacts."

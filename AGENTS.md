@@ -103,8 +103,11 @@ scoped README files, examples.
   [runtarahq/runtara-frontend](https://github.com/runtarahq/runtara-frontend)
   and is deployed on its own (its image `ghcr.io/runtarahq/runtara-frontend`,
   or a static host), calling the server's API across origins. Console changes
-  go to that repository. The release smoke test runs the console release named
-  by `RUNTARA_FRONTEND_VERSION` in `.github/workflows/release.yml`.
+  go to that repository. runtara and its console are released together, at
+  one version (`scripts/release.sh`, then the console's): a tag's release is a
+  pre-release until the pair passes the smoke test (`smoke.yml`) and is
+  published, which moves `:latest` (`promote.yml`). Runtara Cloud's
+  `scripts/release-upstream.sh` runs all of it.
 - `prototypes` and `spikes` are experimental and are not production code unless
   a task explicitly targets them.
 

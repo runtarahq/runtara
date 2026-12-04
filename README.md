@@ -149,6 +149,10 @@ Each release publishes a multi-arch server image, `ghcr.io/runtarahq/runtara`
 curl -fsSL https://github.com/runtarahq/runtara/releases/latest/download/install.sh | sh
 ```
 
+The server and its console are released together, at one version: a release is
+a pre-release until the pair passes the smoke test, and is then published,
+which moves `:latest` of both.
+
 The image holds `runtara-server` with its toolchain and agent components;
 supply PostgreSQL, Valkey, and configuration through the environment, using
 `docker-compose.yml` as the reference. State is written under `/data`. Run

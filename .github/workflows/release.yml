@@ -26,6 +26,12 @@ on:
           smoke test on it, and publish nothing.
         type: boolean
         default: false
+      frontend_ref:
+        description: >-
+          The runtara-frontend tag, branch or commit whose console and smoke
+          suite a smoke-only check runs.
+        type: string
+        default: main
 
 permissions:
   contents: write
@@ -172,7 +178,7 @@ jobs:
       # scripts/build-bundle.sh, which invokes scripts/build-agent-components.sh
       # to drive `cargo build --target wasm32-wasip2` and emit the sidecar meta.json for all
       # agent crates. Any breakage there fails the bundle build itself before
-      # this step would run. The downstream `smoke:` job extracts the resulting
+      # this step would run. The smoke test (smoke.yml) extracts the resulting
       # tarball and runs the full server end-to-end (with
       # RUNTARA_AGENT_COMPONENTS_DIR pointing into the bundled tarball) — which
       # exercises the actual server compile path (in-process direct emitter)
@@ -187,239 +193,28 @@ jobs:
             target/bundle/runtara-*.tar.gz.sha256
             target/bundle/openapi.json
 
+  # The smoke test (smoke.yml), in a smoke-only check alone: a commit before it
+  # is tagged, with a console of choice (runtara-frontend's main by default). A
+  # tag's release is a pre-release, checked with the console of its version
+  # after both are published (Runtara Cloud's scripts/release-upstream.sh runs
+  # smoke.yml on the pair) and published only then.
   smoke:
-    name: Smoke Bundle
-    # Pinned: the console's Playwright supports the browsers of a given Ubuntu
-    # release only, and ubuntu-latest moved to 26.04, which the console's
-    # Playwright refuses ("does not support chromium on ubuntu26.04-x64").
-    runs-on: ubuntu-24.04
+    name: Smoke
     needs: bundle
-    # On a tag push there are no inputs, so a release is always smoked.
-    if: ${{ !inputs.dev_snapshot }}
-    timeout-minutes: 20
-    env:
-      # The console release whose image and smoke suite run against the
-      # bundle: console X.Y works with server X.Y and the minor on either side.
-      RUNTARA_FRONTEND_VERSION: 12.0.0
-      SMOKE_API_BASE_URL: http://127.0.0.1:7001
-      # The console runs in its own container (runtara-frontend's image) and
-      # calls the server across origins.
-      PLAYWRIGHT_BASE_URL: http://127.0.0.1:8080
-      CORS_ALLOWED_ORIGINS: http://127.0.0.1:8080
-      RUNTARA_UI_PUBLIC_URL: http://127.0.0.1:8080/
-      # The console image is statically hosted, where the first segment under
-      # its mount names the tenant (/ui/<tenant>/usage): without it the suite's
-      # /ui/usage opens tenant "usage" at its home page. TENANT_ID's value.
-      E2E_UI_BASE_PATH: /ui/Organity
-      E2E_SMOKE_AUTH_MODE: local
-      RUNTARA_SERVER_DATABASE_URL: postgresql://smo_worker:GueUkDKea0CjKP4Rn5Bk0FDV@127.0.0.1:5432/smo_object_model
-      # The smoke tenant's object model database is this job's own Postgres,
-      # on loopback and reached with no TLS.
-      RUNTARA_DATABASE_CONNECTION_GUARD: "off"
-      RUNTARA_PROXY_ALLOW_HTTP_HOSTS: 127.0.0.1
-      RUNTARA_SEAL_PRIVATE_CIDRS: 127.0.0.0/8
-      RUNTARA_DATABASE_URL: postgresql://smo_worker:GueUkDKea0CjKP4Rn5Bk0FDV@127.0.0.1:5432/runtara
-      AUTH_PROVIDER: local
-      TENANT_ID: Organity
-      SERVER_HOST: 127.0.0.1
-      SERVER_PORT: "7001"
-      VALKEY_HOST: 127.0.0.1
-      VALKEY_PORT: "6379"
-      DATA_DIR: ${{ github.workspace }}/.data/smoke
-      RUNTARA_DEV_MODE: "true"
-      RUNTARA_SDK_BACKEND: http
-      RUNTARA_COMPILE_TARGET: wasm32-wasip2
-      RUST_LOG: info
-      OTEL_SDK_DISABLED: "true"
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      # docker-compose.yml is downloaded and run on its own (the README's quick
-      # start), and the smoke suite below builds the console from source, so
-      # nothing else here pulls the image users get. Its default console tag
-      # is this release's console, and that image must be published.
-      - name: Check the console image docker-compose.yml pulls
-        run: |
-          tag=$(sed -nE 's|^[[:space:]]*image: ghcr\.io/runtarahq/runtara-frontend:\$\{RUNTARA_CONSOLE_TAG:-([^}]+)\}.*|\1|p' docker-compose.yml)
-          if [ "$tag" != "$RUNTARA_FRONTEND_VERSION" ]; then
-              echo "::error file=docker-compose.yml::the console tag defaults to '${tag}', not RUNTARA_FRONTEND_VERSION (${RUNTARA_FRONTEND_VERSION})"
-              exit 1
-          fi
-          if ! docker pull "ghcr.io/runtarahq/runtara-frontend:${tag}"; then
-              echo "::error::ghcr.io/runtarahq/runtara-frontend:${tag} is not published; release runtara-frontend ${tag} first"
-              exit 1
-          fi
-
-      # The smoke suite is runtara-frontend's, at RUNTARA_FRONTEND_VERSION.
-      - name: Checkout runtara-frontend
-        uses: actions/checkout@v4
-        with:
-          repository: runtarahq/runtara-frontend
-          ref: v${{ env.RUNTARA_FRONTEND_VERSION }}
-          path: frontend
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: frontend/.node-version
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci --no-audit --no-fund
-
-      - name: Install Playwright browsers
-        working-directory: frontend
-        run: npx playwright install chromium --with-deps
-
-      - name: Download linux bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: bundle-linux-x86_64
-          path: target/smoke-bundle
-
-      - name: Extract linux bundle
-        run: |
-          mkdir -p target/smoke-bundle/extracted
-          tarball="$(find target/smoke-bundle -maxdepth 1 -name 'runtara-*-x86_64-linux.tar.gz' | head -n 1)"
-          if [ -z "$tarball" ]; then
-              echo "::error::Linux x86_64 bundle artifact not found"
-              exit 1
-          fi
-
-          tar -xzf "$tarball" -C target/smoke-bundle/extracted
-          bundle_dir="$(find target/smoke-bundle/extracted -maxdepth 1 -type d -name 'runtara-*' | head -n 1)"
-          if [ -z "$bundle_dir" ]; then
-              echo "::error::Extracted bundle directory not found"
-              exit 1
-          fi
-
-          echo "RUNTARA_BUNDLE_DIR=${bundle_dir}" >> "$GITHUB_ENV"
-          echo "RUNTARA_SERVER_BIN=${bundle_dir}/bin/runtara-server" >> "$GITHUB_ENV"
-
-      - name: Start local dependencies
-        run: |
-          docker compose -f dev/docker-compose.yml up -d postgres valkey
-
-          for _ in {1..60}; do
-              postgres_status="$(docker inspect --format='{{.State.Health.Status}}' runtara-dev-postgres 2>/dev/null || true)"
-              valkey_status="$(docker inspect --format='{{.State.Health.Status}}' runtara-dev-valkey 2>/dev/null || true)"
-
-              if [ "$postgres_status" = "healthy" ] && [ "$valkey_status" = "healthy" ]; then
-                  exit 0
-              fi
-
-              sleep 2
-          done
-
-          docker compose -f dev/docker-compose.yml ps
-          docker compose -f dev/docker-compose.yml logs postgres valkey
-          exit 1
-
-      - name: Start release backend
-        run: |
-          mkdir -p "$DATA_DIR"
-          export PATH="${RUNTARA_BUNDLE_DIR}/bin:${PATH}"
-          # Without this the dispatcher silently falls through to the
-          # static-registry path and the smoke test never exercises the
-          # bundled .wasm + .meta.json pairs.
-          export RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_BUNDLE_DIR}/agents"
-          # The server refuses to start without the key connections are
-          # sealed under. A throwaway one per run, as the e2e scripts do;
-          # exported here so `object-model set` and the server share it.
-          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
-
-          # The tenant's object model database, entered as an operator
-          # enters one: once, on standard input, stored sealed.
-          printf '%s' "${RUNTARA_SERVER_DATABASE_URL}?sslmode=disable" \
-              | "$RUNTARA_SERVER_BIN" object-model set --tenant-id "$TENANT_ID" --if-unset
-
-          "$RUNTARA_SERVER_BIN" > "$DATA_DIR/runtara-server.log" 2>&1 &
-          echo "$!" > "$DATA_DIR/runtara-server.pid"
-
-          for _ in {1..90}; do
-              if curl -fsS "${SMOKE_API_BASE_URL}/health" >/dev/null; then
-                  exit 0
-              fi
-              sleep 2
-          done
-
-          tail -200 "$DATA_DIR/runtara-server.log"
-          exit 1
-
-      # The console image built from the same checkout as the suite, so the
-      # two always match.
-      - name: Start the console
-        run: |
-          docker build -t runtara-frontend:smoke \
-            --build-arg VERSION="${RUNTARA_FRONTEND_VERSION}" frontend
-          docker run -d --name runtara-console -p 8080:8080 \
-            -e RUNTARA_UI_AUTH_MODE="${AUTH_PROVIDER}" \
-            -e RUNTARA_UI_API_BASE_URL="${SMOKE_API_BASE_URL}" \
-            -e RUNTARA_UI_TENANT_ID="${TENANT_ID}" \
-            -e RUNTARA_UI_STRIP_ORG_ID=true \
-            runtara-frontend:smoke
-
-          for _ in {1..30}; do
-              if curl -fsS http://127.0.0.1:8080/healthz >/dev/null; then
-                  exit 0
-              fi
-              sleep 1
-          done
-
-          docker logs runtara-console
-          exit 1
-
-      - name: Run smoke tests
-        working-directory: frontend
-        run: npm run test:e2e:smoke -- --max-failures=5
-        env:
-          CI: "true"
-
-      - name: Stop local stack
-        if: always()
-        run: |
-          if [ -f "$DATA_DIR/runtara-server.pid" ]; then
-              pid="$(cat "$DATA_DIR/runtara-server.pid")"
-              kill "$pid" 2>/dev/null || true
-
-              for _ in {1..15}; do
-                  if ! kill -0 "$pid" 2>/dev/null; then
-                      break
-                  fi
-                  sleep 1
-              done
-
-              kill -9 "$pid" 2>/dev/null || true
-          fi
-          docker logs runtara-console > "$DATA_DIR/runtara-console.log" 2>&1 || true
-          docker rm -f runtara-console 2>/dev/null || true
-          docker compose -f dev/docker-compose.yml down -v
-
-      - name: Upload smoke test results
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke-test-results
-          path: |
-            frontend/e2e-results/
-            frontend/e2e-report/
-            .data/smoke/runtara-server.log
-            .data/smoke/runtara-console.log
-          retention-days: 7
+    if: ${{ inputs.smoke_only }}
+    uses: ./.github/workflows/smoke.yml
+    with:
+      runtara_ref: ${{ github.sha }}
+      frontend_ref: ${{ inputs.frontend_ref || 'main' }}
 
   # Publish the release's agents, shared components and index to the artifact
-  # bucket (SYN-779), from the bundle the smoke test passed. A server with no
+  # bucket (SYN-779), from the tag's bundle. A server with no
   # components directory pointed at that bucket runs the release. The bucket's
   # credentials live only in these secrets; until they are set, this skips.
   publish-artifacts:
     name: Publish Release Artifacts
     runs-on: ubuntu-latest
-    needs: smoke
+    needs: bundle
     if: startsWith(github.ref, 'refs/tags/v')
     env:
       RUNTARA_ARTIFACT_STORE_URL: ${{ secrets.RELEASE_ARTIFACT_STORE_URL }}
@@ -452,9 +247,9 @@ jobs:
   release:
     name: Create Release
     runs-on: ubuntu-latest
-    needs: [smoke, frontend-inputs]
-    # Runs when smoke passed or was skipped (the dev snapshot); not when any
-    # job before it failed, and not in a smoke-only check.
+    needs: [bundle, smoke, frontend-inputs]
+    # Runs when smoke was skipped (a tag, the dev snapshot); not when any job
+    # before it failed, and not in a smoke-only check.
     if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
 
     steps:
@@ -549,11 +344,12 @@ jobs:
 
           Install: \`curl -fsSL https://install.runtara.com | sh -s -- --version ${VERSION}\`"
           else
+              # A pre-release until it is published, once it is checked with
+              # the console of its version; publishing it moves :latest
+              # (promote.yml).
               TITLE="Release ${VERSION}"
               NOTES=""
-              if [[ "$TAG" == *-* ]]; then
-                  FLAGS=(--prerelease)
-              fi
+              FLAGS=(--prerelease --latest=false)
           fi
 
           if [[ -n "$NOTES" ]]; then
@@ -609,7 +405,7 @@ jobs:
 
   # ── Docker image ────────────────────────────────────────────────────────────
   #
-  # Repackages the already-built, smoke-tested linux bundles into an OCI image
+  # Repackages the already-built linux bundles into an OCI image
   # published to ghcr.io/<owner>/runtara. Each arch is built natively (the
   # bundle's runtara-server binary is arch-specific; workflow execution is
   # embedded in it), pushed by digest, then merged into one multi-arch
@@ -617,7 +413,7 @@ jobs:
   docker:
     name: Build Docker Image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: smoke
+    needs: [bundle, smoke]
     if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
     strategy:
       fail-fast: false
@@ -713,14 +509,15 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       # Tag rules mirror the GitHub Release / bundle behaviour:
-      #   tag v1.2.3      -> :1.2.3 + :latest
-      #   tag v1.2.3-rc1  -> :1.2.3-rc1   (latest=auto skips prereleases)
+      #   tag v1.2.3      -> :1.2.3 (:latest when the release is published: promote.yml)
+      #   tag v1.2.3-rc1  -> :1.2.3-rc1
       #   push to main    -> :dev         (rolling snapshot)
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
             type=raw,value=dev,enable={{is_default_branch}}
