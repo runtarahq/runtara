@@ -818,8 +818,13 @@ const TEAMS_BOT_CONNECTORS: &[&str] = &[
 /// out: the request's shape is taken, and the stand-in never sent.
 const SECRET_STAND_IN: &str = "(sealed)";
 
-/// The parameter holding a client-credentials connection's secret.
+/// The parameter holding a client-credentials connection's secret. A type
+/// an agent declared holds it where its base does.
 pub fn client_secret_field(integration_id: &str) -> Option<&'static str> {
+    let declared = runtara_agents::derived::find(integration_id);
+    let integration_id = declared
+        .as_ref()
+        .map_or(integration_id, |declared| declared.base.integration_id);
     CLIENT_CREDENTIALS_TYPES
         .iter()
         .find(|(known, _)| *known == integration_id)

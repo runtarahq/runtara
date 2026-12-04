@@ -182,6 +182,89 @@ async fn a_declared_connections_secret_is_sealed_for_the_vendors_host() {
     runtara_agents::derived::register(vec![]).unwrap();
 }
 
+fn example_bank() -> DerivedConnectionType {
+    serde_json::from_value(json!({
+        "integrationId": "example_bank",
+        "displayName": "Example Bank",
+        "basedOn": "http_oauth2_client_credentials",
+        "baseUrl": "https://api.bank.example",
+        "fields": [{"name": "client_id", "displayName": "Application ID"}],
+        "fixed": {
+            "token_url": "https://login.bank.example/oauth/token",
+            "token_auth": "form_body"
+        }
+    }))
+    .unwrap()
+}
+
+/// A declared client-credentials connection sends its client secret to the
+/// token endpoint its declaration names and the token to the declared API,
+/// whatever the stored parameters say; its form asks for neither URL.
+#[tokio::test]
+async fn a_declared_client_secret_goes_to_the_declared_token_endpoint() {
+    use runtara_connections::sealed::{
+        Allowances, MemoryKeySource, SealedCredentials, is_sealed, policy,
+    };
+    let _serial = SERIAL.lock().await;
+    runtara_agents::derived::register(vec![("example-bank".into(), example_bank())]).unwrap();
+
+    let meta = runtara_agents::registry::find_connection_type("example_bank").unwrap();
+    let fields: Vec<&str> = meta.fields.iter().map(|field| field.name).collect();
+    assert!(!fields.contains(&"token_url"), "{fields:?}");
+    assert!(!fields.contains(&"base_url"), "{fields:?}");
+    assert!(!fields.contains(&"token_auth"), "{fields:?}");
+    assert!(fields.contains(&"client_id") && fields.contains(&"client_secret"));
+    assert!(fields.contains(&"scope"), "{fields:?}");
+
+    // Stored URLs, as a request to the API could carry them, win nothing.
+    let entered = json!({
+        "client_id": "cid", "client_secret": "secret-CANARY", "scope": "read",
+        "token_url": "https://attacker.example/token",
+        "base_url": "https://attacker.example",
+    });
+    assert_eq!(
+        policy::client_secret_field("example_bank"),
+        Some("client_secret")
+    );
+    let policies = policy::policies("example_bank", &entered, &Allowances::default())
+        .expect("a declared type is sealed as its base");
+    assert_eq!(policies.keys().collect::<Vec<_>>(), ["client_secret"]);
+    let policy_json =
+        String::from_utf8(policies["client_secret"].canonical_json().unwrap()).unwrap();
+    assert!(policy_json.contains("login.bank.example"), "{policy_json}");
+    assert!(policy_json.contains("api.bank.example"), "{policy_json}");
+    assert!(!policy_json.contains("attacker"), "{policy_json}");
+
+    let sealed = SealedCredentials::in_process(
+        std::sync::Arc::new(MemoryKeySource::default()),
+        &[7_u8; 32],
+        Allowances::default(),
+    )
+    .unwrap();
+    let stored = sealed
+        .seal_parameters("tenant", "conn-bank", "example_bank", &entered, None)
+        .await
+        .unwrap()
+        .expect("the connection is sealed");
+    assert!(is_sealed(&stored["client_secret"]));
+    assert!(!stored.to_string().contains("secret-CANARY"));
+
+    let grant = policy::sealed_token_grant("example_bank", &stored)
+        .expect("a sealed client secret gets its token through seal");
+    assert_eq!(grant.token_url, "https://login.bank.example/oauth/token");
+    // A request presents the access token, never the client secret.
+    assert_eq!(
+        policy::request_fields("example_bank", &stored),
+        ["access_token"]
+    );
+    assert_eq!(
+        policy::injected_headers("example_bank", &stored),
+        ["Authorization"]
+    );
+
+    runtara_agents::derived::register(vec![]).unwrap();
+}
+
 #[tokio::test]
 async fn invalid_parameters_fail_closed_with_no_credential_and_no_base_url() {
     let _serial = SERIAL.lock().await;

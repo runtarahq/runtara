@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An agent can declare a connection type for a service that takes OAuth2
+  client credentials.** A declared connection type may now be based on
+  `http_oauth2_client_credentials`, beside `http_basic`, `http_api_key` and
+  `http_bearer`. Its declaration fixes `token_url`, written out in full, so
+  the client secret goes to the endpoint the agent names and the token to
+  the declared base URL, whatever a connection's stored parameters say; the
+  user enters the client id and secret and neither URL. The secret is
+  sealed, and the token got and kept, as the base type's are.
+
 - **SendGrid agent, generated from Twilio SendGrid's OpenAPI 3.1 specs.**
   Twenty-seven capabilities: transactional plain-text/HTML email sending
   (`send-email`) and dynamic/legacy template email sending

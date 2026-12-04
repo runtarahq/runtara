@@ -31,6 +31,9 @@
 //!   `"Token {}"` where the service wants text around the key).
 //! - The base type's `base_url` is never a user field: it is `baseUrl`
 //!   with the params substituted.
+//! - A type based on `http_oauth2_client_credentials` fixes `token_url`:
+//!   the client secret goes there, so where that is is the declaration's
+//!   to say, never the user's.
 //!
 //! At request time the host turns the stored parameters into the base
 //! type's ([`DerivedConnectionType::to_base_parameters`]) and authenticates
@@ -55,8 +58,22 @@ use serde_json::{Map, Value};
 use crate::url_template::{self, Segment};
 
 /// The generic connection types a derived type may be based on: those that
-/// authenticate with headers against one base URL.
-pub const DERIVABLE_BASES: &[&str] = &["http_basic", "http_api_key", "http_bearer"];
+/// authenticate with headers against one base URL. The last gets its header
+/// from a token endpoint first, which the declaration names
+/// ([`TOKEN_URL_FIELD`]).
+pub const DERIVABLE_BASES: &[&str] = &[
+    "http_basic",
+    "http_api_key",
+    "http_bearer",
+    CLIENT_CREDENTIALS_BASE,
+];
+
+/// The base whose credentials go to a token endpoint.
+pub const CLIENT_CREDENTIALS_BASE: &str = "http_oauth2_client_credentials";
+
+/// The [`CLIENT_CREDENTIALS_BASE`] field that names the token endpoint. A
+/// derived type always fixes it.
+pub const TOKEN_URL_FIELD: &str = "token_url";
 
 /// The base field that a derived type always computes from `baseUrl`.
 pub const BASE_URL_FIELD: &str = "base_url";
@@ -232,6 +249,21 @@ impl DerivedConnectionType {
             return fail(format!("fixed `{VALUE_FORMAT_FIELD}` {problem}"));
         }
 
+        // The client secret is sent to the token endpoint: the declaration
+        // names it, as it names the API's host.
+        if self.based_on == CLIENT_CREDENTIALS_BASE {
+            match self.fixed.get(TOKEN_URL_FIELD) {
+                Some(url) => check_token_url(url).map_err(|e| {
+                    format!("connection type `{id}`: fixed `{TOKEN_URL_FIELD}` {e}")
+                })?,
+                None => {
+                    return fail(format!(
+                        "a type based on `{CLIENT_CREDENTIALS_BASE}` must fix `{TOKEN_URL_FIELD}`"
+                    ));
+                }
+            }
+        }
+
         if let Some(url) = &self.icon_url {
             check_icon_url(url).map_err(|e| format!("connection type `{id}`: iconUrl {e}"))?;
         }
@@ -394,6 +426,33 @@ impl DerivedConnectionType {
     }
 }
 
+/// A token endpoint is an absolute `https://` URL, written out (no
+/// placeholder), without credentials, a port, a query or a fragment, on a
+/// host of two or more labels.
+fn check_token_url(url: &str) -> Result<(), String> {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err("must start with https://".into());
+    };
+    if url.contains(['{', '}']) {
+        return Err("may not hold a placeholder".into());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("contains whitespace".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains(['@', ':']) {
+        return Err("may not carry user info or a port".into());
+    }
+    let labels: Vec<&str> = authority.split('.').collect();
+    if labels.len() < 2 || !labels.iter().all(|label| LITERAL_LABEL.is_match(label)) {
+        return Err("must name a host of two or more labels".into());
+    }
+    if rest.contains(['?', '#']) {
+        return Err("may not carry a query or fragment".into());
+    }
+    Ok(())
+}
+
 /// An icon URL is an absolute `https://` URL without credentials, a port,
 /// a query or a fragment.
 fn check_icon_url(url: &str) -> Result<(), String> {
@@ -505,6 +564,52 @@ mod tests {
             d.based_on = "http_oauth2_authorization_code".into()
         }));
         assert!(error.contains("basedOn"), "{error}");
+    }
+
+    fn example_bank() -> DerivedConnectionType {
+        serde_json::from_value(json!({
+            "integrationId": "example_bank",
+            "displayName": "Example Bank",
+            "basedOn": "http_oauth2_client_credentials",
+            "baseUrl": "https://api.bank.example",
+            "fixed": {"token_url": "https://login.bank.example/oauth/token"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_client_credentials_type_names_its_token_endpoint() {
+        example_bank().validate_shape().unwrap();
+        let base = example_bank()
+            .to_base_parameters(&json!({
+                "client_id": "cid", "client_secret": "s",
+                // Neither is the user's to choose.
+                "token_url": "https://attacker.example/token",
+                "base_url": "https://attacker.example",
+            }))
+            .unwrap();
+        assert_eq!(base["token_url"], "https://login.bank.example/oauth/token");
+        assert_eq!(base["base_url"], "https://api.bank.example");
+
+        let mut unnamed = example_bank();
+        unnamed.fixed.clear();
+        let error = shape_error(unnamed);
+        assert!(error.contains("must fix `token_url`"), "{error}");
+
+        for url in [
+            "http://login.bank.example/oauth/token",
+            "https://{tenant}.bank.example/oauth/token",
+            "https://user@login.bank.example/token",
+            "https://login.bank.example:8443/token",
+            "https://login.bank.example/token?audience=x",
+            "https://localhost/token",
+            "https://login.bank.example/to ken",
+        ] {
+            let mut declared = example_bank();
+            declared.fixed.insert("token_url".into(), url.into());
+            let error = shape_error(declared);
+            assert!(error.contains("fixed `token_url`"), "{url}: {error}");
+        }
     }
 
     #[test]
