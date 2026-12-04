@@ -417,8 +417,6 @@ pub enum FlowNodeDetail {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parallelism: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        batch_size: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         max_retries: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_delay_ms: Option<u64>,
@@ -1598,7 +1596,10 @@ impl<'a> FlowBuilder<'a> {
                 let rt_id = node_id.filter(|_| step.is_effect_step()).cloned();
                 let alt_rt_ids = Vec::new();
                 let id = node_id.cloned().unwrap_or_else(|| "step".to_string());
-                let label = step.step_name().unwrap_or(&id).to_string();
+                let label = match step.step_name() {
+                    Some(name) => name.to_string(),
+                    None => fail_label(spanned).unwrap_or_else(|| id.clone()),
+                };
                 let (kind, subtitle, is_container, detail) =
                     build_effect_step_meta(self.wf, spanned, &id);
                 let before_idx = self.nodes.len();
@@ -1842,6 +1843,17 @@ impl<'a> FlowBuilder<'a> {
     }
 }
 
+/// What a `fail`'s card is called: the `:name` of the error it raises. A
+/// `fail` is no step of the run, so this names the card only; the run
+/// reports the name in the error. Without one the card keeps its id, which
+/// views word by the error's code.
+fn fail_label(spanned: &Spanned<Expr>) -> Option<String> {
+    let Some(StepNode::Effect(Effect::Fail(error))) = step_of_expr(spanned) else {
+        return None;
+    };
+    error.name.filter(|name| !name.trim().is_empty())
+}
+
 pub(crate) fn tail_pure_expr(expr: &Expr) -> Option<&Expr> {
     match expr {
         Expr::Let { body, .. } => tail_pure_expr(&body.node),
@@ -2068,7 +2080,6 @@ fn build_effect_step_meta(
                 collection_expr: coll,
                 parallelism,
                 // The language's mapping form has none of these.
-                batch_size: None,
                 max_retries: None,
                 retry_delay_ms: None,
                 timeout_ms: s
@@ -2441,6 +2452,24 @@ mod tests {
             .iter()
             .find(|n| n.id.starts_with("fail:"))
             .unwrap();
+        assert_eq!(fail.runtime_step_id, None);
+        // Without a `:name` the card keeps its id.
+        assert_eq!(fail.label, fail.id);
+    }
+
+    /// A `fail`'s card is called by the `:name` of the error it raises; the
+    /// card is still no step of the run.
+    #[test]
+    fn a_fail_s_card_is_called_by_its_error_s_name() {
+        let view = project(
+            "(ns demo.t\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (if (:ok data)\n    {:ok true}\n    (fail {:id \"step_err_reject\" :name \"Reject unapproved bill\" :code \"REJECTED\" :message \"Not approved\"})))\n",
+        );
+        let fail = view
+            .nodes
+            .iter()
+            .find(|n| n.id.starts_with("fail:"))
+            .unwrap();
+        assert_eq!(fail.label, "Reject unapproved bill");
         assert_eq!(fail.runtime_step_id, None);
     }
 
