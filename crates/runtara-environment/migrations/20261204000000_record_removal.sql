@@ -29,13 +29,17 @@ CREATE POLICY runtara_tenant ON run_label_generations
 -- The generation a run belongs to, kept with its image binding.
 ALTER TABLE instance_images ADD COLUMN label_generation INTEGER NOT NULL DEFAULT 0;
 
--- A row per label and generation; at most one not removed.
+-- A row per label and generation; at most one not removed, which the
+-- label's lock keeps so (`runtara_offer_run_key`, `runtara_remove_run_label`).
+-- The index of live rows is not unique: an upsert resolves its conflict on
+-- one unique index only and raises on any other, so two runs of a label
+-- offered at once would fail on whichever the upsert did not name.
 ALTER TABLE run_keys
     ADD COLUMN generation INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN removed_at TIMESTAMPTZ;
 ALTER TABLE run_keys DROP CONSTRAINT run_keys_pkey;
 ALTER TABLE run_keys ADD PRIMARY KEY (tenant_id, workflow_id, run_label, generation);
-CREATE UNIQUE INDEX run_keys_live_idx ON run_keys (tenant_id, workflow_id, run_label)
+CREATE INDEX run_keys_live_idx ON run_keys (tenant_id, workflow_id, run_label)
     WHERE removed_at IS NULL;
 CREATE INDEX run_keys_removed_idx ON run_keys (removed_at) WHERE removed_at IS NOT NULL;
 
@@ -113,8 +117,22 @@ CREATE TRIGGER run_keys_on_label
 -- Offers one run as its generation's newest. A run of a removed generation
 -- offers itself to that generation's row, which is marked removed when it is
 -- first written after the removal too.
+--
+-- Under the label's lock, shared, as a bind is: a removal is wholly before
+-- the offer, which then reads the removal's generation and marks a removed
+-- generation's row as it writes it, or wholly after the offer's transaction,
+-- and marks the row the offer wrote. Without it an offer that began before a
+-- removal committed would read the generation as it was and write a removed
+-- generation's row live beside the next generation's.
 CREATE OR REPLACE FUNCTION runtara_offer_run_key(offered TEXT) RETURNS VOID
-LANGUAGE sql AS $$
+LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended(
+            i.tenant_id || chr(31) || split_part(img.name, ':', 1) || chr(31) || i.run_label, 0))
+       FROM instances i
+       JOIN instance_images ii ON ii.instance_id = i.instance_id
+       JOIN images img ON img.image_id = ii.image_id
+      WHERE i.instance_id = offered AND i.run_label IS NOT NULL;
     INSERT INTO run_keys AS k
         (tenant_id, workflow_id, run_label, generation, removed_at, instance_id, image_name,
          run_created_at, state, state_updated_at, status, started_at, finished_at)
@@ -147,7 +165,8 @@ LANGUAGE sql AS $$
            finished_at = EXCLUDED.finished_at
      WHERE k.instance_id = EXCLUDED.instance_id
         OR (coalesce(EXCLUDED.state_updated_at, '-infinity'), EXCLUDED.run_created_at, EXCLUDED.instance_id)
-         > (coalesce(k.state_updated_at, '-infinity'), k.run_created_at, k.instance_id)
+         > (coalesce(k.state_updated_at, '-infinity'), k.run_created_at, k.instance_id);
+END
 $$;
 
 -- A run carries the state of its own generation: a run started before a
