@@ -653,12 +653,6 @@ pub fn workflow_lowering_tag() -> String {
     runtara_workflows::direct_lowering_tag()
 }
 
-/// The ids a dry run's effects are keyed by: the step ids the Runtara Lisp
-/// compiler gives a workflow's steps (`docs/lisp-module.md`).
-pub fn dry_run_step_naming() -> runtara_dsl::lisp_steps::flow_projection::StepNaming {
-    runtara_dsl::lisp_steps::flow_projection::StepNaming::Module
-}
-
 /// Initialize the global configuration for a unit test, if nothing has yet.
 ///
 /// The global is a `OnceLock` shared by every test in this binary, so this

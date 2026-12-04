@@ -8,7 +8,7 @@ description: >-
 inputs:
   revision:
     description: The runtara-compiler commit to check out.
-    default: 87f102235de7d146a5c9e035440388dcaf390c5c
+    default: 6542504c30dcb2d30afeb9c96768459abaef6590
 
 runs:
   using: composite
