@@ -1457,13 +1457,10 @@ fn steps_of(built: &Built) -> Vec<ModuleStep> {
 /// for it.
 fn canvas_steps(source: &str) -> std::collections::BTreeSet<String> {
     use runtara_dsl::lisp_steps::flow_projection::{
-        FlowProjectionOptions, StepNaming, project_flow_graph_with_options,
+        FlowProjectionOptions, project_flow_graph_with_options,
     };
     let workflow = runtara_dsl::lisp_steps::parse_workflow(source).expect("parses");
-    let options = FlowProjectionOptions {
-        step_naming: StepNaming::Module,
-        ..FlowProjectionOptions::default()
-    };
+    let options = FlowProjectionOptions::default();
     project_flow_graph_with_options(&workflow, Some(source), None, &options)
         .nodes
         .into_iter()
@@ -3446,8 +3443,7 @@ fn dry_run(
 fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
     use runtara_component_host::dry_run::{DryRunSetup, UnmockedMode};
     use runtara_dsl::agent_meta::AgentCatalog;
-    use runtara_dsl::lisp_steps::dry_run::dry_run_prepare_named;
-    use runtara_dsl::lisp_steps::flow_projection::StepNaming;
+    use runtara_dsl::lisp_steps::dry_run::dry_run_prepare;
     use runtara_workflows::compile_request::{
         DryRunCompile, LispCompilationInput, RequestLispChild, compile_lisp_workflow_direct,
     };
@@ -3532,7 +3528,7 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
         ),
     )]
     .into();
-    let plan = dry_run_prepare_named(SOURCE, &root, Some(&staged), &children, StepNaming::Module);
+    let plan = dry_run_prepare(SOURCE, &root, Some(&staged), &children);
     let held = plan
         .effects
         .iter()

@@ -96,12 +96,11 @@ pub async fn dry_run(
     }
 
     // What the run must answer, keyed as it reports it.
-    let plan = runtara_dsl::lisp_steps::dry_run::dry_run_prepare_named(
+    let plan = runtara_dsl::lisp_steps::dry_run::dry_run_prepare(
         &source,
         &root,
         Some(&catalog),
         &parsed_children,
-        crate::config::dry_run_step_naming(),
     );
 
     // Which agents run for real: under `unmocked: real`, those whose every

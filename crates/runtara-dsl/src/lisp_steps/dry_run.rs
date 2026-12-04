@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use runtara_lisp::ast::{Expr, LetPattern, LispSchemaField, LispWorkflow};
 
-use super::flow_projection::{FlowProjectionOptions, StepNaming, project_flow_graph_with_options};
+use super::flow_projection::{FlowProjectionOptions, project_flow_graph_with_options};
 use super::model::{self, JournalKind, StepNode};
 use super::read::step_of_expr;
 use crate::agent_meta::{AgentCatalog, FieldTypeInfo, OutputField};
@@ -69,33 +69,19 @@ pub struct DryRunPlan {
 }
 
 /// Walk `wf` (parsed from `source`) and its embedded `children`
-/// (`child workflow id → (source, parsed)`), keying each effect as a run
-/// compiled the way in use reports it.
+/// (`child workflow id → (source, parsed)`), keying each effect as the run
+/// reports it (`docs/lisp-module.md`): by the Runtara Lisp compiler's id of
+/// the step (`runtara_lisp::node_ids::step_ids`). A child's step is under the
+/// id of the call that runs the child (`first/page`), once for each such
+/// call, and the AI agent is answered a turn at a time, under `<id>.turn`.
 pub fn dry_run_prepare(
     source: &str,
     wf: &LispWorkflow,
     catalog: Option<&AgentCatalog>,
     children: &BTreeMap<String, (String, LispWorkflow)>,
 ) -> DryRunPlan {
-    dry_run_prepare_named(source, wf, catalog, children, StepNaming::Manifest)
-}
-
-/// [`dry_run_prepare`], keying each effect by the ids of the lowering the dry
-/// run is compiled with (`docs/lisp-module.md`).
-///
-/// Under [`StepNaming::Module`] a key is the Runtara Lisp compiler's id of
-/// the step (`runtara_lisp::node_ids::step_ids`); a child's step is under the
-/// id of the call that runs the child (`first/page`), once for each such
-/// call; and the AI agent is answered a turn at a time, under `<id>.turn`.
-pub fn dry_run_prepare_named(
-    source: &str,
-    wf: &LispWorkflow,
-    catalog: Option<&AgentCatalog>,
-    children: &BTreeMap<String, (String, LispWorkflow)>,
-    naming: StepNaming,
-) -> DryRunPlan {
     let mut effects = Vec::new();
-    collect(source, wf, catalog, None, children, &mut effects, 0, naming);
+    collect(source, wf, catalog, None, children, &mut effects, 0);
     let mut mocks = Map::new();
     for effect in &effects {
         if effect.kind == "journal" {
@@ -126,13 +112,9 @@ fn collect(
     children: &BTreeMap<String, (String, LispWorkflow)>,
     out: &mut Vec<Effect>,
     depth: usize,
-    naming: StepNaming,
 ) {
-    let options = FlowProjectionOptions {
-        step_naming: naming,
-        ..FlowProjectionOptions::default()
-    };
-    let view = project_flow_graph_with_options(wf, Some(source), None, &options);
+    let view =
+        project_flow_graph_with_options(wf, Some(source), None, &FlowProjectionOptions::default());
     let mut ids: HashMap<usize, String> = HashMap::new();
     let mut notes: HashMap<String, String> = HashMap::new();
     for node in &view.nodes {
@@ -150,9 +132,9 @@ fn collect(
         source,
         lines: LineIndex::new(source),
         ids,
-        // The compiler's own ids, where the run is compiled by it: a step
-        // the canvas draws no node for (one held inside a value) has one.
-        step_ids: (naming == StepNaming::Module).then(|| runtara_lisp::node_ids::step_ids(wf)),
+        // The compiler's own ids: a step the canvas draws no node for (one
+        // held inside a value) has one.
+        step_ids: runtara_lisp::node_ids::step_ids(wf),
         catalog,
         in_child,
         loops: Vec::new(),
@@ -177,18 +159,11 @@ fn collect(
                     children,
                     &mut nested,
                     depth + 1,
-                    naming,
                 );
                 for mut effect in nested {
-                    if naming == StepNaming::Module {
-                        // A child's steps are under the call that runs it,
-                        // however deep.
-                        effect.key = format!("{embed_key}/{}", effect.key);
-                    } else if !effect.key.contains('/')
-                        || effect.in_child.as_deref() == Some(&child_id)
-                    {
-                        effect.key = format!("{child_id}/{}", effect.key);
-                    }
+                    // A child's steps are under the call that runs it, however
+                    // deep.
+                    effect.key = format!("{embed_key}/{}", effect.key);
                     let mut in_loop = loops.clone();
                     in_loop.extend(effect.in_loop);
                     effect.in_loop = in_loop;
@@ -204,9 +179,8 @@ struct Walker<'a> {
     source: &'a str,
     lines: LineIndex<'a>,
     ids: HashMap<usize, String>,
-    /// Each step's id by where its form starts and ends, for a run compiled
-    /// to a module.
-    step_ids: Option<BTreeMap<(usize, usize), String>>,
+    /// Each step's id by where its form starts and ends.
+    step_ids: BTreeMap<(usize, usize), String>,
     catalog: Option<&'a AgentCatalog>,
     in_child: Option<&'a str>,
     loops: Vec<String>,
@@ -218,11 +192,7 @@ struct Walker<'a> {
 
 impl Walker<'_> {
     fn key(&self, expr: &Spanned<Expr>, binding: Option<&str>) -> String {
-        if let Some(id) = self
-            .step_ids
-            .as_ref()
-            .and_then(|ids| ids.get(&(expr.span.start, expr.span.end)))
-        {
+        if let Some(id) = self.step_ids.get(&(expr.span.start, expr.span.end)) {
             return id.clone();
         }
         if let Some(id) = expr.node.explicit_id() {
@@ -307,11 +277,9 @@ impl Walker<'_> {
                     arguments.insert("user".into(), Value::String(self.text(&ai.user)));
                     let connection = ai.connection.as_ref().map(|c| self.text(c));
                     let effect = &mut self.out[at];
-                    // Compiled to a module the agent is a loop of calls, and
-                    // the one a dry run answers is a turn of its model.
-                    if self.step_ids.is_some() {
-                        effect.key = format!("{}.turn", effect.key);
-                    }
+                    // The agent is a loop of calls, and the one a dry run
+                    // answers is a turn of its model.
+                    effect.key = format!("{}.turn", effect.key);
                     effect.capability = Some("ai-agent".to_string());
                     effect.arguments = arguments;
                     effect.connection = connection;
@@ -738,8 +706,9 @@ mod tests {
         let plan = dry_run_prepare(parent, &pwf, None, &children);
         let keys: Vec<&str> = plan.effects.iter().map(|e| e.key.as_str()).collect();
         assert!(keys.contains(&"res"), "{keys:?}");
-        assert!(keys.contains(&"child/got"), "{keys:?}");
-        let got = plan.effects.iter().find(|e| e.key == "child/got").unwrap();
+        // Under the call that runs the child.
+        assert!(keys.contains(&"res/got"), "{keys:?}");
+        let got = plan.effects.iter().find(|e| e.key == "res/got").unwrap();
         assert_eq!(got.in_child.as_deref(), Some("child"));
     }
 
@@ -768,7 +737,7 @@ mod tests {
         let cwf = parse_workflow(child).expect("child parses");
         let mut children = BTreeMap::new();
         children.insert("child".to_string(), (child.to_string(), cwf));
-        let plan = dry_run_prepare_named(parent, &pwf, None, &children, StepNaming::Module);
+        let plan = dry_run_prepare(parent, &pwf, None, &children);
         let keys: Vec<&str> = plan.effects.iter().map(|e| e.key.as_str()).collect();
         // Every key is a step of the compiler's, by the compiler's own word.
         let steps: Vec<String> = runtara_lisp::node_ids::step_ids(&pwf)

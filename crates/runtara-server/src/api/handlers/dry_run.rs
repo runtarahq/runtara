@@ -144,13 +144,8 @@ pub async fn dry_run_prepare_handler(
     }
 
     let catalog = crate::workflow_agents::catalog_with_workflow_agents(&agent_catalog, &tenant_id);
-    let plan = runtara_dsl::lisp_steps::dry_run::dry_run_prepare_named(
-        &source,
-        &wf,
-        Some(&catalog),
-        &children,
-        crate::config::dry_run_step_naming(),
-    );
+    let plan =
+        runtara_dsl::lisp_steps::dry_run::dry_run_prepare(&source, &wf, Some(&catalog), &children);
     (
         StatusCode::OK,
         Json(json!({ "success": true, "data": plan })),
