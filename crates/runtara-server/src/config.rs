@@ -640,6 +640,10 @@ pub fn init(config: Config) {
     CONFIG
         .set(config)
         .expect("Config can only be initialized once");
+    // A source installed before, which could not read its entries yet.
+    if let Some(source) = ENTITLEMENT_SOURCE.get() {
+        source.configured();
+    }
 }
 
 /// Get the global configuration.
@@ -924,6 +928,10 @@ pub fn entitlements() -> &'static EntitlementSnapshot {
 /// (`ServerOptions::entitlements`).
 pub trait EntitlementSource: Send + Sync {
     fn entitlements(&self, tenant: &str) -> Arc<EntitlementSnapshot>;
+
+    /// Called once the configuration is initialized ([`init`]): a source
+    /// whose entries are read against it (its agents) reads them now.
+    fn configured(&self) {}
 }
 
 static ENTITLEMENT_SOURCE: OnceLock<Arc<dyn EntitlementSource>> = OnceLock::new();

@@ -59,10 +59,10 @@ pub struct EntitlementsFile {
 }
 
 impl EntitlementsFile {
-    /// From `RUNTARA_TENANT_ENTITLEMENTS_FILE`, read once now and then every
-    /// poll interval on the current runtime: `None` when it is not set.
-    /// Entries are read against this process's agents, so call it once the
-    /// server's configuration is loaded.
+    /// From `RUNTARA_TENANT_ENTITLEMENTS_FILE`, read once the server's
+    /// configuration is initialized (now, if it is; else when it is: entries
+    /// are read against this process's agents) and then every poll interval
+    /// on the current runtime: `None` when it is not set.
     pub fn from_env() -> Option<Arc<Self>> {
         let path = std::env::var(FILE_ENV)
             .ok()
@@ -81,14 +81,18 @@ impl EntitlementsFile {
             }),
             Box::new(crate::config::environment_entitlements_for),
         ));
-        file.read();
+        if crate::config::try_get().is_some() {
+            file.read();
+        }
         let _ = IN_USE.set(file.clone());
         tracing::info!(path = %file.path.display(), every_seconds = every.as_secs(), "tenants' entitlements are read from a file");
         let polled = file.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(every).await;
-                polled.read();
+                if crate::config::try_get().is_some() {
+                    polled.read();
+                }
             }
         });
         Some(file)
@@ -158,6 +162,10 @@ impl EntitlementSource for EntitlementsFile {
             entries.get(tenant).and_then(|entry| entry.snapshot.clone())
         };
         known.unwrap_or_else(|| (self.fallback)(tenant))
+    }
+
+    fn configured(&self) {
+        self.read();
     }
 }
 
