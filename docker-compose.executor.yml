@@ -63,9 +63,18 @@ services:
     command: ["runtara-executor"]
     deploy:
       replicas: ${RUNTARA_EXECUTORS:-1}
-    # The image's health check asks the server's port; this is not the server.
+    # The image's health check asks the server's port; this is not the
+    # server. Its listener speaks mutual TLS only, so this asks that it
+    # takes connections: curl fails with 7 (refused) or 28 (timed out)
+    # when nothing answers, and with another code when the handshake is
+    # refused. (A disabled check would leave `up --wait` refusing the
+    # container.)
     healthcheck:
-      disable: true
+      test: ["CMD-SHELL", "curl -so /dev/null --max-time 3 -k https://127.0.0.1:7443/; rc=$$?; [ $$rc -ne 7 ] && [ $$rc -ne 28 ]"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
     # An executor that is stopped tells the server, which recovers its runs
     # at once.
     stop_grace_period: 15s
