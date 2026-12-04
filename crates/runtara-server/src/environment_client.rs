@@ -181,6 +181,20 @@ impl EnvironmentClient {
         Ok(self.instances().query_runs(tenant, workflow, query).await?)
     }
 
+    /// Remove records of one workflow: each label's next generation.
+    pub async fn remove_records(
+        &self,
+        tenant: &str,
+        workflow: &str,
+        labels: &[String],
+        purge: bool,
+    ) -> Result<runtara_environment::record_removal::RemoveRecordsResult> {
+        Ok(self
+            .instances()
+            .remove_records(tenant, workflow, labels, purge)
+            .await?)
+    }
+
     /// Discover outstanding queues across workflow versions.
     pub async fn active_operation_queues(
         &self,

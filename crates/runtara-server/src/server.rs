@@ -45,6 +45,7 @@ use runtime_client::RuntimeClient;
         api::handlers::executions::search_handler,
         api::handlers::run_query::run_query_handler,
         api::handlers::run_query::run_state_handler,
+        api::handlers::run_query::run_remove_handler,
         api::handlers::operations::operation_queues,
         api::handlers::operations::operation_processes,
         api::handlers::operations::list_operation_views,
@@ -313,6 +314,7 @@ use runtime_client::RuntimeClient;
             api::handlers::step_summaries::RunStepAttempt,
             api::handlers::run_query::RunQueryRequest,
             api::handlers::run_query::RunQueryResultDto,
+            api::handlers::run_query::RemoveRecordsRequest,
             api::services::run_query::WorkflowState,
             api::dto::executions::ExecutionSummaryResponse,
             api::dto::executions::StateFilterDto,
@@ -1219,6 +1221,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/runs/state",
             get(api::handlers::run_query::run_state_handler),
+        )
+        .route(
+            "/api/runtime/runs/remove",
+            post(api::handlers::run_query::run_remove_handler),
         )
         // Workflow endpoints (refactored - using 3-layer architecture)
         .route(

@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use runtara_environment::record_removal::RemoveRecordsResult;
 use runtara_environment::run_query::{RunQuery, RunQueryResult};
 use serde::Serialize;
 use serde_json::Value;
@@ -73,25 +74,51 @@ pub async fn query(
     engine
         .query_runs(tenant_id, &id, query)
         .await
-        .map_err(|error| match error {
-            RuntimeError::InvalidRequest(reason) => QueryRunsError::Invalid(reason),
-            RuntimeError::Busy(reason) => QueryRunsError::Busy(reason),
-            RuntimeError::QueryTimeout(reason) => QueryRunsError::Timeout(reason),
-            // Compatibility fallback if a peer reports errors as SdkError.
-            RuntimeError::SdkError(ref text) if text.contains("Invalid request: ") => {
-                QueryRunsError::Invalid(
-                    text.split_once("Invalid request: ")
-                        .map(|(_, reason)| reason.to_owned())
-                        .unwrap_or_else(|| text.clone()),
-                )
-            }
-            RuntimeError::SdkError(ref text)
-                if text.contains(runtara_environment::run_query::BUSY) =>
-            {
-                QueryRunsError::Busy(runtara_environment::run_query::BUSY.to_owned())
-            }
-            other => QueryRunsError::Failed(other.to_string()),
-        })
+        .map_err(engine_error)
+}
+
+/// Removes the records `labels` of the tenant's `workflow`: each label's
+/// next generation (`docs/workflow-records.md`, "Removing records"). The
+/// labels' runs are not touched; they go on to their end.
+pub async fn remove(
+    pool: &PgPool,
+    engine: Arc<dyn Engine>,
+    tenant_id: &str,
+    workflow: &str,
+    labels: Vec<String>,
+    purge: bool,
+) -> Result<RemoveRecordsResult, QueryRunsError> {
+    if !engine.available() {
+        return Err(QueryRunsError::Unavailable);
+    }
+    let id = workflow_id(pool, tenant_id, workflow)
+        .await
+        .map_err(|error| QueryRunsError::Failed(format!("reading the workflows: {error}")))?
+        .ok_or_else(|| QueryRunsError::NoWorkflow(workflow.to_owned()))?;
+    engine
+        .remove_records(tenant_id, &id, labels, purge)
+        .await
+        .map_err(engine_error)
+}
+
+fn engine_error(error: RuntimeError) -> QueryRunsError {
+    match error {
+        RuntimeError::InvalidRequest(reason) => QueryRunsError::Invalid(reason),
+        RuntimeError::Busy(reason) => QueryRunsError::Busy(reason),
+        RuntimeError::QueryTimeout(reason) => QueryRunsError::Timeout(reason),
+        // Compatibility fallback if a peer reports errors as SdkError.
+        RuntimeError::SdkError(ref text) if text.contains("Invalid request: ") => {
+            QueryRunsError::Invalid(
+                text.split_once("Invalid request: ")
+                    .map(|(_, reason)| reason.to_owned())
+                    .unwrap_or_else(|| text.clone()),
+            )
+        }
+        RuntimeError::SdkError(ref text) if text.contains(runtara_environment::run_query::BUSY) => {
+            QueryRunsError::Busy(runtara_environment::run_query::BUSY.to_owned())
+        }
+        other => QueryRunsError::Failed(other.to_string()),
+    }
 }
 
 /// A workflow whose runs can be queried, with the state its runs keep.

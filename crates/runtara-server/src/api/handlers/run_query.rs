@@ -124,6 +124,79 @@ pub async fn run_query_handler(
     }
 }
 
+/// Records of one workflow to remove.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRecordsRequest {
+    /// The workflow, by id or slug.
+    pub workflow: String,
+    /// The run labels whose records to remove: 1 to 1,000.
+    pub labels: Vec<String>,
+    /// Also delete the runs that made the records as each ends, instead of
+    /// keeping them until retention.
+    #[serde(default)]
+    pub purge: bool,
+}
+
+/// Remove records of one workflow. Each label's record is gone from
+/// queries, `get-latest-run` and the label's history at once, and the next
+/// run started with the label begins a new record. Runs of the label already
+/// started, running or waiting for it, are not stopped: they run to their
+/// end, apart from the new record (`draining` counts them).
+#[utoipa::path(
+    post,
+    path = "/api/runtime/runs/remove",
+    request_body = RemoveRecordsRequest,
+    responses(
+        (status = 200, description = "Each label removed: its new generation and the runs still draining", body = Value),
+        (status = 400, description = "The request is not valid", body = Value),
+        (status = 404, description = "No such workflow", body = Value),
+        (status = 401, description = "Missing Authorization header", body = Value),
+        (status = 500, description = "The removal failed; the cause is logged, not returned", body = Value),
+        (status = 503, description = "The engine is not reachable", body = Value)
+    ),
+    tag = "runs"
+)]
+pub async fn run_remove_handler(
+    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
+    State(pool): State<PgPool>,
+    Json(request): Json<RemoveRecordsRequest>,
+) -> (StatusCode, Json<Value>) {
+    match run_query::remove(
+        &pool,
+        engine,
+        &tenant_id,
+        &request.workflow,
+        request.labels,
+        request.purge,
+    )
+    .await
+    {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({ "success": true, "data": result })),
+        ),
+        Err(error) => {
+            let (status, message) = match &error {
+                QueryRunsError::Invalid(_) => (StatusCode::BAD_REQUEST, error.to_string()),
+                QueryRunsError::NoWorkflow(_) => (StatusCode::NOT_FOUND, error.to_string()),
+                QueryRunsError::Busy(_) => (StatusCode::TOO_MANY_REQUESTS, error.to_string()),
+                QueryRunsError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, error.to_string()),
+                QueryRunsError::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()),
+                QueryRunsError::Failed(_) => {
+                    tracing::warn!(error = %error, "removing workflow records failed");
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "could not remove the workflow's records".to_owned(),
+                    )
+                }
+            };
+            (status, Json(json!({ "success": false, "error": message })))
+        }
+    }
+}
+
 /// The tenant's workflows, each with the state schema its runs keep: what
 /// to write `POST /api/runtime/runs/query` from.
 #[utoipa::path(

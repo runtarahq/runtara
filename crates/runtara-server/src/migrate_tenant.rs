@@ -149,6 +149,7 @@ const RUNTIME_TABLES: &[Table] = &[
     // workflows keep each label's latest run past retention.
     by("run_keys", "tenant_id = $1"),
     by("workflow_retention", "tenant_id = $1"),
+    by("run_label_generations", "tenant_id = $1"),
     // What the engine approved to run, and the version of each workflow that
     // runs when none is named: without them the tenant's workflows are there
     // and none of them runs.
@@ -600,5 +601,6 @@ mod tests {
         let runtime_names: Vec<&str> = RUNTIME_TABLES.iter().map(|t| t.name).collect();
         assert!(runtime_names.contains(&"run_keys"));
         assert!(runtime_names.contains(&"workflow_retention"));
+        assert!(runtime_names.contains(&"run_label_generations"));
     }
 }

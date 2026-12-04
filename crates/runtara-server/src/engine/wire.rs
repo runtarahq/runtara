@@ -522,6 +522,19 @@ operations! {
     |engine, op| for Some(&op.tenant_id) =>
         engine.query_runs(&op.tenant_id, &op.workflow_id, op.query).await;
 
+    // Remove records of one workflow: each label's next generation. The
+    // labels' runs are not touched.
+    RemoveRecords {
+        tenant_id: String,
+        workflow_id: String,
+        labels: Vec<String>,
+        purge: bool,
+    } -> Result<runtara_environment::record_removal::RemoveRecordsResult, RuntimeError>,
+    needs [InvocationHistoryDelete],
+    |engine, op| for Some(&op.tenant_id) => engine
+        .remove_records(&op.tenant_id, &op.workflow_id, op.labels, op.purge)
+        .await;
+
     // ---- Input a run waits for ------------------------------------------------
     SubmitInputResponse {
         tenant_id: String,

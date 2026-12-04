@@ -1459,3 +1459,108 @@ async fn retention_keeps_each_labels_latest_run_where_the_workflow_asks() {
         .await
         .ok();
 }
+
+/// Removed records: a removed generation's `run_keys` row is deleted once
+/// its last run has ended, and with `purge` the removed generation's runs are
+/// deleted as each ends, whatever their age. Runs started after the removal
+/// are left alone.
+#[tokio::test]
+async fn retention_drains_and_purges_removed_records() {
+    skip_if_no_db!();
+    let _sweep = SWEEP_LOCK.lock().await;
+    let pool = get_test_pool().await.unwrap();
+    let tenant = format!("removed-records-{}", Uuid::new_v4());
+    let wf = format!("records-{}", Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO images (image_id, tenant_id, name, description, binary_path) \
+         VALUES ($1, $2, $1 || ':1', 'Test image', '/usr/bin/test')",
+    )
+    .bind(&wf)
+    .bind(&tenant)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let run = |id: String, label: &'static str, status: &'static str| {
+        let (pool, tenant, wf) = (pool.clone(), tenant.clone(), wf.clone());
+        async move {
+            sqlx::query(
+                "INSERT INTO instances (instance_id, tenant_id, status, run_label, created_at) \
+                 VALUES ($1, $2, $3::instance_status, $4, NOW())",
+            )
+            .bind(&id)
+            .bind(&tenant)
+            .bind(status)
+            .bind(label)
+            .execute(&pool)
+            .await
+            .unwrap();
+            create_instance_image(&pool, &id, &wf, &tenant).await;
+            id
+        }
+    };
+    let marked = |label: &'static str| {
+        let (pool, tenant) = (pool.clone(), tenant.clone());
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM run_keys WHERE tenant_id = $1 AND run_label = $2 \
+                 AND removed_at IS NOT NULL",
+            )
+            .bind(&tenant)
+            .bind(label)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let instances = runtara_environment::instance_repository::InstanceRepository::new(pool.clone());
+    let worker = DbCleanupWorker::new(
+        pool.clone(),
+        Arc::new(PostgresPersistence::new(pool.clone())),
+        DbCleanupWorkerConfig {
+            max_age: Duration::from_secs(30 * 24 * 3600),
+            ..Default::default()
+        },
+    );
+
+    // p-1, removed with purge: one run ended, one still running.
+    let ended = run(format!("{wf}-ended"), "p-1", "completed").await;
+    let running = run(format!("{wf}-running"), "p-1", "running").await;
+    // p-2, removed without purge: one run ended.
+    let kept = run(format!("{wf}-kept"), "p-2", "completed").await;
+    instances
+        .remove_records(&tenant, &wf, &["p-1".into()], true)
+        .await
+        .unwrap();
+    instances
+        .remove_records(&tenant, &wf, &["p-2".into()], false)
+        .await
+        .unwrap();
+    // A run of p-1's new record.
+    let new = run(format!("{wf}-new"), "p-1", "completed").await;
+
+    worker.run_once().await.expect("retention pass");
+    assert!(!instance_exists(&pool, &ended).await, "purged as it ended");
+    assert!(instance_exists(&pool, &running).await, "runs on");
+    assert_eq!(marked("p-1").await, 1, "kept while its run runs");
+    assert!(instance_exists(&pool, &kept).await, "kept until retention");
+    assert_eq!(marked("p-2").await, 0, "nothing of it runs");
+    assert!(instance_exists(&pool, &new).await, "the new record's run");
+
+    sqlx::query("UPDATE instances SET status = 'completed' WHERE instance_id = $1")
+        .bind(&running)
+        .execute(&pool)
+        .await
+        .unwrap();
+    worker.run_once().await.expect("retention pass");
+    assert!(!instance_exists(&pool, &running).await);
+    assert_eq!(marked("p-1").await, 0);
+    assert!(instance_exists(&pool, &new).await);
+
+    for table in ["instances", "run_keys", "run_label_generations", "images"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE tenant_id = $1"))
+            .bind(&tenant)
+            .execute(&pool)
+            .await
+            .ok();
+    }
+}

@@ -13,7 +13,8 @@ pattern safe and usable:
 - **one run per label at a time**, so a read and the write after it cannot interleave
   with another run's;
 - **state carried forward** from a label's latest run to its next;
-- **retention** that keeps each label's latest run.
+- **retention** that keeps each label's latest run;
+- **removing** a record, without stopping the runs that made it.
 
 The design took a while to settle, and the choices below are the result. The earlier
 designs live in git history: SQL over runs through DataFusion, then a separate
@@ -114,6 +115,138 @@ cannot be started by a trigger directly; its deliveries are skipped.
   required label (`labelRequired`) is rejected with 400 at admission once the version is
   compiled; a trigger delivery is skipped.
 
+## Removing records
+
+A record is removed by its label: `POST /api/runtime/runs/remove`
+(`{workflow, labels, purge}`, 1 to 1,000 labels, `InvocationHistoryDelete`), or the MCP
+tool `remove_records`.
+
+- **At once:** the record is gone from `latestPerLabel`, `get-latest-run` and the
+  label's history.
+- **Runs are not touched.** Runs of the label already started, running, suspended or
+  waiting for it, run to their end. They belong to the removed record, which nobody
+  else reads any more: each still waits its turn and carries what the run before it
+  left, and what they write is not seen. The answer counts them, per label, as
+  `draining`.
+- **Never refused, never waits** for the label's runs, so a record that is busy all
+  the time can still be removed.
+- **The next run begins a new record**, with nothing carried. With `queue` it waits
+  for the removed record's runs, as for any run of the label, so what a removed
+  record's last run does (a call to another system, say) comes before what the new
+  record's first run does.
+- **A `once` label can be used again.**
+- **`purge`** deletes the removed record's runs as each ends, instead of keeping them
+  until retention. Without it they are kept and pruned as any run is.
+
+A label that was never used can be removed too; whatever started before the removal
+stays out of what starts after it.
+
+Removing a record runs nothing. The workflow is not called with a "removed" event, and
+nothing outside runtara changes: removal is runtara forgetting the record, not the
+thing it describes going away. See [Forgetting is not deleting](#forgetting-is-not-deleting).
+
+## Designing a record workflow
+
+The settings above make a workflow able to hold records. This section is the convention
+for writing one: what a run is given, how it applies it, and how a record ends. Runtara
+does not enforce it beyond the input schema; it is what keeps record workflows safe
+under the deliveries they actually get.
+
+### What a run is given
+
+```
+label: ORD-1                                  the run label: which record
+input: { event: "updated",                    what happened, or what to do
+         data: { description: "new desc" },   what this event knows
+         occurredAt: "2026-11-30T10:00:00Z" } optional: when the source changed it
+state: the record as runtara knows it         carried from the label's latest run
+```
+
+- **The label is not in the input.** It is fixed when the run is created and decides
+  queueing, the carried state and the record itself. A copy in the input could
+  disagree with it, and only the run label counts.
+- **`event` is a closed set,** declared as an enum in the workflow's input schema, so an
+  event the workflow does not know is refused at admission rather than handled by
+  accident. The workflow branches on it once, at the top.
+- **`data` is what the event knows,** not necessarily the whole entity. A source's
+  webhook often carries only what changed, or only an id, and fetching the whole entity
+  on every event costs calls and rate limit.
+
+### Facts and commands
+
+An event is either a fact or a command, and its name says which.
+
+- **Facts, past tense:** `created`, `updated`, `deleted`. Something happened in the
+  source. The workflow updates what it knows, and perhaps systems downstream. It does
+  not call the source back to do what the source already did.
+- **Commands, imperative:** `delete`, `resync`. Something we want done. The workflow
+  acts on the source with its integration steps, and either ends the record itself or
+  waits for the source's fact (`deleted`) to arrive as the next event.
+
+The same record workflow handles both, so what "deleted" means for this entity, and the
+clean-up it needs, is written in one place.
+
+### Applying partial data
+
+`data` is merged into state; it does not replace it. The rules that make a partial
+event safe:
+
+- **Absent is not null.** A field absent from `data` is unknown: keep what state holds.
+  A field present as `null` was cleared in the source. Merge field by field, so an
+  event never erases fields it did not mention.
+- **Set values, never relative changes.** `{stock: 7}`, not `{stockDelta: -1}`. Setting
+  a value twice changes nothing, so a delivery repeated is harmless. A relative change
+  needs exactly-once delivery, which webhooks do not give.
+- **Order per field, not per record.** Deliveries arrive late and out of order. Dropping
+  every event older than the record's last one would drop an older event that changed a
+  different field, and lose it. Where order matters, keep the source's time per field
+  in state (`{description: {value, at}}`) and overwrite a field only with something
+  newer. Where it does not, the record's queue is enough; it orders runs by when they
+  were started, which is when the router saw the delivery, not when the source made the
+  change.
+- **Fetch when it is needed.** When an event cannot be applied safely (it lacks a field
+  the workflow needs, it is older than what state holds, the workflow sees a gap),
+  fetch the entity from the source once, there. `resync` is the same fetch, asked for.
+
+### The router
+
+A webhook cannot start a record's run: a public endpoint takes no label (see
+[Where a run's label comes from](#where-a-runs-label-comes-from)). A small workflow, the
+router, receives the delivery, checks it, and starts the record workflow with
+`control:start`. It is where the source's topics become this convention:
+
+```
+source topic products/update  →  label PROD-123, { event: "updated", data: {...} }
+source topic products/delete  →  label PROD-123, { event: "deleted", data: {}   }
+```
+
+The record workflow then never sees a source's webhook format, and one record workflow
+can be fed by more than one source through more than one router. A reconciliation (a
+scheduled run that compares the source with the records) is a router too: for each
+record it finds stale or gone, it starts the record workflow with that label and an
+event, and the record workflow decides what follows.
+
+### Forgetting is not deleting
+
+Removing a record makes runtara forget it. Deleting the thing the record describes is
+the workflow's business, done with its own steps. They are told apart by who asks and
+with what:
+
+| Intent | How | The source | History |
+| --- | --- | --- | --- |
+| Forget it; learn it again from its next event | `remove_records`, from the API, MCP or the console | untouched | kept, pruned by retention |
+| Forget it entirely (privacy, test data) | `remove_records` with `purge` | untouched | deleted as its runs end |
+| It was deleted in the source | the router starts a run with `{event: "deleted"}`; the workflow cleans up downstream, then ends the record | already gone | kept |
+| We want it deleted | start a run with `{event: "delete"}`; the workflow deletes it in the source, then ends the record | deleted by the workflow's step | kept |
+| Stop acting on it, and do not learn it again | do not remove it: a run writes `{ignored: true}` to its state, and later runs see it and skip | untouched | kept |
+
+The last row is the one to watch. Removal frees the label, so the next delivery for it
+begins a new record. "Never touch this again" is a fact that has to be kept, so it stays
+a record.
+
+A run cannot yet end its own record; until it can, "ends the record" in the table is a
+call to `remove_records` from outside the run. See [Open](#open).
+
 ## How it works
 
 ### Each label's latest run: `run_keys`
@@ -198,6 +331,25 @@ run's state:
 
 `GetState` reads it; `SetState` merges onto it.
 
+### Generations
+
+A removal starts the label's next generation (`run_label_generations`; a label never
+removed is in generation 0). A run joins its label's current generation when it is
+bound to its image (`instance_images.label_generation`) and keeps it to its end.
+
+- **One `run_keys` row per generation.** The key is tenant, workflow, label and
+  generation. A run offers itself, and carries state from, its own generation's row
+  only.
+- **A removal marks** the current row (`removed_at`) and moves the label on, under the
+  label's lock. Binding a run takes the same lock, shared, so binds do not wait for
+  each other and a removal is wholly before or after each one. A run of a removed
+  generation that writes its row first after the removal writes it marked.
+- **Readers read rows not marked**: `latestPerLabel`, `get-latest-run`, `once` and
+  retention. History reads the runs of each label's current generation.
+- **The cleanup worker** deletes a marked row once none of its generation's runs is
+  pending, running or suspended, and, for a removal with `purge`, the removed
+  generations' runs as each ends.
+
 ### Retention
 
 The engine records `keepLatestPerLabel` per workflow with each start
@@ -262,6 +414,24 @@ would also compete for cache and disk.
 - `queue` adds 0.5–1 ms to a start.
 - Throughput is within the noise.
 
+**What removing records costs** (8,000 labelled runs, 16 workers; `record_removal_cost.rs`;
+medians of five rounds, the order of the cases turned each round, since the first case of
+a round runs on a quieter server). Generations were measured against a cheaper design, a
+tombstone that deletes the label's row and has runs created before it never write it again,
+which leaves a run waiting from before the removal to start with nothing:
+
+| Path | Removals | Runs/s, generations | Runs/s, tombstone | Removal p50 / p99 |
+| --- | --- | ---: | ---: | ---: |
+| Write (register, five state writes) | none (baseline 481) | 482 | 507 | — |
+| Write | one every 2 ms | 376 | 380 | 2.3 / 16 ms |
+| Admission (`queue`, carried state) | none (baseline 944) | 1,000 | 999 | — |
+| Admission | one every 2 ms | 768 | 816 | 2.4 / 9 ms |
+
+- With no removal, either costs nothing measurable: the runs/s of the same case varied by
+  more between rounds (380 to 564 for the baseline) than between designs.
+- Removals made nonstop (about 500 a second) cost both designs alike, so the one that keeps
+  waiting runs correct is the one used.
+
 **Metrics.** Turns are measured: `runtara.run_query.running`, `.waiting`,
 `.refused`, `.wait.duration` (by `outcome`) and `.limit` (by `scope`), with
 `tenant_id` when `RUNTARA_METRICS_TENANT_LABEL` is on. They are there to tune the
@@ -285,6 +455,20 @@ as the same query computed independently in Rust (`tests/run_query_test.rs`).
 - retention keeping each label's latest, then letting it go;
 - races: four concurrent starts admit one, and a start racing its holder's end never
   waits on a gone holder.
+
+**Removing records** (`tests/record_removal_test.rs`, `tests/db_cleanup_worker_test.rs`):
+
+- a running holder whose state writes after the removal do not bring the record back;
+- runs waiting from before a removal finishing the removed record, unseen, before a run
+  started after it begins a new one, with nothing carried;
+- a removal freeing a `once` label;
+- what a removal takes: one workflow, 1 to 1,000 valid labels, each once;
+- starts and removals racing on one label leaving one current record;
+- the cleanup worker deleting a removed record's row after its last run, and with `purge`
+  its runs as each ends;
+- end to end (`e2e/test_served_tenants.sh` section 12e): removed while its holder runs,
+  the holder running on, the next run beginning a new record, and the second tenant's
+  removal answering 404.
 
 **Row-level security:** a query reads its own scope's tenant only.
 
@@ -346,7 +530,35 @@ server's MCP tools, answered nine questions about three seeded workflows (1,600 
 - **The console** (runtara-frontend):
   - show `waitingFor` and `label_refused`;
   - edit the four settings;
-  - list a workflow's records.
+  - list a workflow's records, and remove them.
+- **A run ending its own record.** Decided, not built: a `control` capability,
+  `retire-record`, that takes no target. The engine reads the calling run's tenant,
+  workflow and label from the run's own row, and refuses a run without a label. It
+  does not purge: erasing history stays with a caller who holds
+  `InvocationHistoryDelete`. A run may not remove another record, of its own workflow
+  or another's: a run's control calls are not held to its starter's permissions, and
+  most record runs are started by a webhook, which has no starter to hold them to.
+  Ending other records is done by starting their workflow with an event (see
+  [The router](#the-router)), which leaves the decision to the workflow that owns them.
+  If a case comes up that this cannot express, the next step is a grant of what a
+  workflow may remove, made when it is deployed, not a broader capability.
+
+  It removes the record of the caller's own generation, and only if that is still the
+  current one. A step replayed after a new record began, or a run of a record already
+  removed, then answers `already-removed` and changes nothing; it never removes the
+  record that came after. The path, as `get-latest-run`'s:
+  - `runtara-agent-control`: the capability, `runtime:requires-run`, no input;
+  - `runtara-workflow-api`: `POST /v1/runs/retire`, a mutation (`is_mutation`), so it
+    needs the step's operation;
+  - `api/services/control.rs`: authorized for the caller only, applied under a control
+    receipt like the lifecycle commands;
+  - `runtara-environment`: a SQL function that takes the label's lock, compares the
+    caller's `label_generation` with the current one, and marks the record as
+    `runtara_remove_run_label` does;
+  - tests: retire by the holder, by a waiting run of a removed record, a replay after
+    a new record began, a run without a label; and an e2e part next to 12e.
+- **`invocation_history:delete`** is a new permission (Owner, Admin and Member;
+  not Viewer). The user-management contract and its admin UI need the same row.
 - **User documentation** of the pattern.
 - **`_run_label`.** A run cannot name its own label, so a lookup of its own record
   needs the label passed in as input. A `_run_label` runtime variable would remove

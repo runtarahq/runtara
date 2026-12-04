@@ -1029,6 +1029,22 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn remove_records(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        labels: Vec<String>,
+        purge: bool,
+    ) -> Result<runtara_environment::record_removal::RemoveRecordsResult, RuntimeError> {
+        self.ask(wire::RemoveRecords {
+            tenant_id: tenant_id.to_owned(),
+            workflow_id: workflow_id.to_owned(),
+            labels,
+            purge,
+        })
+        .await
+    }
+
     async fn submit_input_response(
         &self,
         tenant_id: &str,
@@ -2577,6 +2593,7 @@ mod tests {
                 vec![post("/api/runtime/operations/requests/submit-batch")],
             ),
             ("QueryRuns", vec![post("/api/runtime/runs/query")]),
+            ("RemoveRecords", vec![post("/api/runtime/runs/remove")]),
             (
                 "UnstageWorkflowAgent",
                 vec![

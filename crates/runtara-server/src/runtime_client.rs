@@ -1173,6 +1173,19 @@ impl RuntimeClient {
             .map_err(map_run_query_error)
     }
 
+    pub async fn remove_records(
+        &self,
+        tenant: &str,
+        workflow: &str,
+        labels: &[String],
+        purge: bool,
+    ) -> Result<runtara_environment::record_removal::RemoveRecordsResult, RuntimeError> {
+        self.client
+            .remove_records(tenant, workflow, labels, purge)
+            .await
+            .map_err(map_run_query_error)
+    }
+
     pub async fn active_operation_queues(
         &self,
         tenant: &str,

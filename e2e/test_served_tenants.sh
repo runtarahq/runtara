@@ -56,7 +56,10 @@
 #      names it; a refused one that never starts (label_refused); a
 #      workflow's steps reading another workflow's records. The second tenant
 #      reads none of the primary's: its queries answer 404, and its run naming
-#      the primary's workflow finds none.
+#      the primary's workflow finds none. A record removed while its holder
+#      runs is gone at once; the holder runs to its end, and the label's next
+#      run begins a new record with nothing carried. The second tenant cannot
+#      remove the primary's records.
 #
 # With SERVED_TENANTS_KEY_ID_PER_TENANT, a host that seals each tenant's
 # credentials under its own keys (key id `{tenant}-k1`) is checked to.
@@ -1518,5 +1521,60 @@ AUTH=()
 echo "${RESP}" | jq -e '.data.status == "failed"' >/dev/null && echo "${RESP}" | grep -q "no workflow" \
     || { print_error "the second tenant's run read the primary's store: $(echo "${RESP}" | jq -c '.data | {status, error, outputs}')"; exit 1; }
 echo "  a workflow's steps read another workflow's records; the second tenant's, naming the primary's, found no such workflow ✓"
+
+# e. A record removed while a run of its label holds it: gone at once, the
+# holder runs to its end unseen, and the label's next run (queued behind it)
+# begins a new record with nothing carried. The second tenant removes none
+# of the primary's.
+HELD_RECORDS_SOURCE=$(cat <<'LISP'
+(ns workflow.held-records
+  (:require [runtara.core :as wf]))
+
+(def config
+  {:name "Held records"
+   :label-concurrency :queue
+   :carry-state-forward true
+   :keep-latest-per-label true
+   :inputs {:value {:type :string}}
+   :state {:last {:type :string}}})
+
+(defn run [data]
+  (let [get (wf/get-state)
+        set (wf/set-state {:last (:value data)})
+        wait (wf/delay 4000)]
+    {:previous (:last get)}))
+LISP
+)
+HELD_RECORDS_WF=$(create_and_compile "Held records" "${HELD_RECORDS_SOURCE}")
+RUN=$(start_labelled "${HELD_RECORDS_WF}" p-1 '{"value": "one"}')
+[ "$(echo "$(wait_run "${RUN}")" | jq -r '.data.status')" = "completed" ] \
+    || { print_error "the record's first run did not complete"; tail -30 "${TEST_LOG}"; exit 1; }
+HOLDER=$(start_labelled "${HELD_RECORDS_WF}" p-1 '{"value": "two"}')
+wait_holding "${HOLDER}"
+RESP=$(api_post /runs/remove "{\"workflow\": \"${HELD_RECORDS_WF}\", \"labels\": [\"p-1\"]}")
+echo "${RESP}" | jq -e '.data.removed == [{"label": "p-1", "generation": 1, "draining": 1}]' >/dev/null \
+    || { print_error "the record was not removed as asked: ${RESP}"; exit 1; }
+RESP=$(api_post /runs/query "{\"workflow\": \"${HELD_RECORDS_WF}\", \"query\": {\"latestPerLabel\": true, \"count\": true}}")
+echo "${RESP}" | jq -e '.data.total == 0' >/dev/null \
+    || { print_error "the removed record is still read: ${RESP}"; exit 1; }
+NEXT=$(start_labelled "${HELD_RECORDS_WF}" p-1 '{"value": "three"}')
+RESP=$(wait_run "${HOLDER}")
+[ "$(echo "${RESP}" | jq -r '.data.status')" = "completed" ] \
+    || { print_error "the holder was stopped by the removal: $(echo "${RESP}" | jq -c '.data | {status, error}')"; exit 1; }
+RESP=$(wait_run "${NEXT}")
+echo "${RESP}" | jq -e '.data.status == "completed" and .data.outputs.previous == null' >/dev/null \
+    || { print_error "the next run did not begin a new record: $(echo "${RESP}" | jq -c '.data | {status, error, outputs}')"; exit 1; }
+[ "$(runtime_sql "SELECT (SELECT started_at FROM instances WHERE instance_id = '${NEXT}') >= (SELECT finished_at FROM instances WHERE instance_id = '${HOLDER}')")" = "t" ] \
+    || { print_error "the new record's run started before the removed record's holder ended"; exit 1; }
+RESP=$(api_post /runs/query "{\"workflow\": \"${HELD_RECORDS_WF}\", \"query\": {\"latestPerLabel\": true, \"select\": [\"label\", \"state.last\"]}}")
+echo "${RESP}" | jq -e '.data.rows == [["p-1", "three"]]' >/dev/null \
+    || { print_error "the new record was not read: ${RESP}"; exit 1; }
+RESP=$(api_post /runs/query "{\"workflow\": \"${HELD_RECORDS_WF}\", \"query\": {\"count\": true}}")
+echo "${RESP}" | jq -e '.data.total == 1' >/dev/null \
+    || { print_error "the label's history still shows the removed record's runs: ${RESP}"; exit 1; }
+CODE=$(curl -sS -o "${TEST_DATA_DIR}/remove_body" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H "Authorization: Bearer ${SECOND_KEY}" -d "{\"workflow\": \"${HELD_RECORDS_WF}\", \"labels\": [\"p-1\"]}" "${API}/runs/remove")
+[ "${CODE}" = "404" ] || { print_error "the second tenant's removal answered ${CODE}: $(head -c 300 "${TEST_DATA_DIR}/remove_body")"; exit 1; }
+echo "  a record removed while its holder ran: gone at once, the holder ran on, the next run began a new record; the second tenant's removal answered 404 ✓"
 
 print_success "served tenants: webhooks, API keys, triggers, cron, OAuth callbacks and connection events reach exactly the tenants this server serves, each its own, under its own limits"
