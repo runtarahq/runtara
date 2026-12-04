@@ -675,7 +675,6 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
             index_var: s.index_var.clone(),
             collection: exb(&s.collection),
             parallelism: s.parallelism,
-            batch_size: None,
             input_schema: BTreeMap::new(),
             output_schema: BTreeMap::new(),
             max_retries: None,

@@ -347,7 +347,6 @@ pub struct SplitExpr<E = Expr> {
     pub index_var: Option<Spanned<String>>,
     pub collection: Box<Spanned<E>>,
     pub parallelism: Option<Parallelism>,
-    pub batch_size: Option<NonZeroU32>,
     pub input_schema: BTreeMap<String, LispSchemaField>,
     pub output_schema: BTreeMap<String, LispSchemaField>,
     pub max_retries: Option<u32>,
