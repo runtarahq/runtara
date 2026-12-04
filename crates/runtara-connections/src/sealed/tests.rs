@@ -1873,13 +1873,20 @@ async fn one_save_enters_no_more_secrets_than_an_envelope_holds() {
 }
 
 #[tokio::test]
-async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
+async fn a_sendgrid_api_key_is_sent_only_to_its_regions_allowed_paths() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v3/mail/send"))
         .and(header("Authorization", format!("Bearer {SECRET}").as_str()))
         .and(header("on-behalf-of", "subuser-1"))
         .respond_with(ResponseTemplate::new(202).insert_header("x-message-id", "msg-123"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v3/templates/d-123"))
+        .and(header("Authorization", format!("Bearer {SECRET}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id":"d-123"}"#))
         .expect(1)
         .mount(&server)
         .await;
@@ -1900,6 +1907,7 @@ async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
     assert!(is_sealed(&stored["api_key"]));
     assert!(!without_sealed(&stored).to_string().contains(SECRET));
 
+    // Allowed exact and subpath endpoints succeed with seal-injected Bearer auth.
     let response = standing_in
         .send_bounded(
             TENANT,
@@ -1925,8 +1933,84 @@ async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
             .any(|(name, value)| name.eq_ignore_ascii_case("x-message-id") && value == "msg-123")
     );
 
-    // Real region pinning without a stand-in: a global key cannot reach the EU
-    // host or an arbitrary host, and an EU key cannot reach the global host.
+    let tpl_response = standing_in
+        .send(
+            TENANT,
+            CONNECTION,
+            "sendgrid_api_key",
+            &stored,
+            get(format!("{}/v3/templates/d-123", server.uri())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tpl_response.status(), 200);
+
+    // Credential-management, admin, traversal, and lookalike paths on the same
+    // host are refused by seal before anything leaves the host.
+    for (case, method_name, suffix, expected_code) in [
+        (
+            "create_api_key",
+            "POST",
+            "/v3/api_keys",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "list_api_keys",
+            "GET",
+            "/v3/api_keys",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "subusers",
+            "POST",
+            "/v3/subusers",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "teammates",
+            "POST",
+            "/v3/teammates",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "path_traversal",
+            "POST",
+            "/v3/mail/send/../../api_keys",
+            SealErrorCode::BadRequest,
+        ),
+        (
+            "prefix_lookalike",
+            "GET",
+            "/v3/templates_evil",
+            SealErrorCode::PolicyDenied,
+        ),
+    ] {
+        let error = standing_in
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "sendgrid_api_key",
+                &stored,
+                method_name,
+                &format!("{}{suffix}", server.uri()),
+                headers(&[]),
+                Some(b"{\"name\":\"workflow-key\"}".to_vec()),
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(SECRET));
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    // Real region and path pinning without a stand-in: a global key cannot
+    // reach `/v3/api_keys`, the EU host, or an arbitrary host, and an EU key
+    // cannot reach `/v3/api_keys` or the global host.
     let real = SealedCredentials::in_process(
         Arc::new(MemoryKeySource::default()),
         &[9_u8; 32],
@@ -1941,11 +2025,36 @@ async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
     )
     .await
     .unwrap();
-    for (case, url) in [
-        ("global_to_eu", "https://api.eu.sendgrid.com/v3/mail/send"),
+    for (case, url, expected_code) in [
+        (
+            "global_api_keys",
+            "https://api.sendgrid.com/v3/api_keys",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "global_subusers",
+            "https://api.sendgrid.com/v3/subusers",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "global_teammates",
+            "https://api.sendgrid.com/v3/teammates",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "global_traversal",
+            "https://api.sendgrid.com/v3/mail/send/../../api_keys",
+            SealErrorCode::BadRequest,
+        ),
+        (
+            "global_to_eu",
+            "https://api.eu.sendgrid.com/v3/mail/send",
+            SealErrorCode::PolicyDenied,
+        ),
         (
             "global_to_other",
             "https://elsewhere.example.com/v3/mail/send",
+            SealErrorCode::PolicyDenied,
         ),
     ] {
         let error = real
@@ -1958,7 +2067,7 @@ async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
             )
             .await
             .expect_err(case);
-        assert_eq!(error.code, SealErrorCode::PolicyDenied, "{case}");
+        assert_eq!(error.code, expected_code, "{case}");
         assert!(!error.detail.contains(SECRET));
     }
 
@@ -1971,6 +2080,7 @@ async fn a_sendgrid_api_key_is_sent_only_to_its_regions_host() {
     .await
     .unwrap();
     for (case, url) in [
+        ("eu_api_keys", "https://api.eu.sendgrid.com/v3/api_keys"),
         ("eu_to_global", "https://api.sendgrid.com/v3/mail/send"),
         ("eu_to_other", "https://elsewhere.example.com/v3/mail/send"),
     ] {
