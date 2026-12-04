@@ -301,6 +301,10 @@ async fn manager(
 /// (`runtara-server invite`) when there is none. Already a member, already invited and not an
 /// email are skipped, each with its reason. The answer carries each new invitation's link, the
 /// only time it is shown.
+///
+/// The platform's invitation replaces an open one for the same email, whose link then stops
+/// working: an operator who has lost the link of a workspace's first owner has no other way to a
+/// new one, as no one in the workspace can invite yet.
 pub async fn invite(
     pool: &PgPool,
     tenant: &str,
@@ -380,13 +384,15 @@ pub async fn invite(
             });
             continue;
         }
-        // An expired invitation makes way for a new one.
+        // An expired invitation makes way for a new one; for the platform, an open one does too.
         sqlx::query(
             "DELETE FROM workspace_invitations \
-             WHERE org_id = $1 AND lower(email) = $2 AND accepted_at IS NULL AND expires_at <= now()",
+             WHERE org_id = $1 AND lower(email) = $2 AND accepted_at IS NULL \
+               AND (expires_at <= now() OR $3)",
         )
         .bind(tenant)
         .bind(&email)
+        .bind(caller.is_none())
         .execute(&mut *tx)
         .await?;
         let token = hex::encode(rand::random::<[u8; 32]>());

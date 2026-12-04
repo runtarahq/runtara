@@ -300,6 +300,84 @@ async fn invitations_make_members_and_every_change_is_checked_on_the_next_reques
     }
 }
 
+/// The platform's invitation (`runtara-server invite`, no caller).
+async fn platform_invite(pool: &PgPool, tenant: &str, email: &str) -> String {
+    let (answer, _) = scoped(
+        tenant.to_owned(),
+        members::invite(
+            pool,
+            tenant,
+            None,
+            InviteRequest {
+                emails: vec![email.to_owned()],
+                role: "owner".into(),
+                space_id: None,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(answer.skipped.is_empty(), "{:?}", answer.skipped);
+    token_of(answer.invitations[0].link.as_deref().unwrap())
+}
+
+#[tokio::test]
+async fn the_platform_reissues_an_open_invitation_and_a_member_does_not() {
+    let pool = setup_pool().await;
+    let tenant = format!("t_{}", Uuid::new_v4().simple());
+
+    // A first owner's link was lost: the platform's next invitation replaces it.
+    let lost = platform_invite(&pool, &tenant, "ada@acme.test").await;
+    let reissued = platform_invite(&pool, &tenant, "Ada@Acme.test").await;
+    assert_ne!(lost, reissued);
+    assert!(matches!(
+        accept(&pool, &tenant, "u_ada", "ada@acme.test", &lost).await,
+        Err(MembersError::NotFound(_))
+    ));
+    accept(&pool, &tenant, "u_ada", "ada@acme.test", &reissued)
+        .await
+        .unwrap();
+
+    // A member's invitation still skips an email already invited.
+    invite(&pool, &tenant, "u_ada", "bob@acme.test", "member")
+        .await
+        .unwrap();
+    let (answer, _) = scoped(
+        tenant.clone(),
+        members::invite(
+            &pool,
+            &tenant,
+            Some(&caller(&tenant, "u_ada")),
+            InviteRequest {
+                emails: vec!["bob@acme.test".into()],
+                role: "member".into(),
+                space_id: None,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer.skipped[0].reason, SkippedReason::Invited);
+
+    // A member is never invited again, by the platform either.
+    let (answer, _) = scoped(
+        tenant.clone(),
+        members::invite(
+            &pool,
+            &tenant,
+            None,
+            InviteRequest {
+                emails: vec!["ada@acme.test".into()],
+                role: "owner".into(),
+                space_id: None,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer.skipped[0].reason, SkippedReason::Member);
+}
+
 #[tokio::test]
 async fn a_callers_tenants_are_their_memberships_with_names() {
     let pool = setup_pool().await;
