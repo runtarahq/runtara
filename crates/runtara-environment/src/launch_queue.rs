@@ -2932,9 +2932,10 @@ async fn carry_state(
     Ok(())
 }
 
-/// Whether a run of the workflow with `label` has completed: one still
-/// stored, or, after runs are pruned, the label's latest as `run_keys`
-/// keeps it.
+/// Whether a run of the workflow with `label` has completed since its record
+/// was last removed: one still stored, or, after runs are pruned, the label's
+/// latest as `run_keys` keeps it. A removal frees the label: runs of a
+/// removed generation do not count.
 async fn label_completed(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: &str,
@@ -2946,12 +2947,14 @@ async fn label_completed(
         SELECT EXISTS (
             SELECT 1 FROM instances i
             JOIN instance_launches l ON l.instance_id = i.instance_id
+            JOIN instance_images ii ON ii.instance_id = i.instance_id
             WHERE i.tenant_id = $1 AND i.run_label = $3 AND l.workflow_id = $2
               AND i.status = 'completed'
+              AND ii.label_generation = runtara_label_generation($1, $2, $3)
         ) OR EXISTS (
             SELECT 1 FROM run_keys k
             WHERE k.tenant_id = $1 AND k.workflow_id = $2 AND k.run_label = $3
-              AND k.status = 'completed'
+              AND k.removed_at IS NULL AND k.status = 'completed'
         )
         "#,
     )

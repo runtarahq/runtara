@@ -1007,8 +1007,8 @@ mod tests {
     }
 
     #[test]
-    fn live_routes_use_workflow_read_and_keep_permission_all_at_21() {
-        assert_eq!(Permission::ALL.len(), 21);
+    fn live_routes_use_workflow_read_and_keep_permission_all_at_22() {
+        assert_eq!(Permission::ALL.len(), 22);
         assert_eq!(
             crate::middleware::authorization::permission_for(&Method::GET, "/api/live/stream"),
             Some(Permission::WorkflowRead)

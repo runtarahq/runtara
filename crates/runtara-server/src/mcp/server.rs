@@ -347,6 +347,16 @@ impl SmoMcpServer {
     }
 
     #[tool(
+        description = "Remove records of one workflow: each named run label's record is gone from query_runs, get-latest-run and the label's history at once, and the next run started with the label begins a new record with no state carried. Runs of the label already started, running or waiting for it, are not stopped: they run to their end apart from the new record, and a new run with labelConcurrency queue waits for them as for any run of the label. A labelConcurrency once label can be used again. With purge, the runs that made the records are deleted as each ends instead of being kept until retention. Returns, per label, its new generation and how many of its runs are still draining."
+    )]
+    async fn remove_records(
+        &self,
+        params: Parameters<tools::run_query::RemoveRecordsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::run_query::remove_records(self, params.0).await
+    }
+
+    #[tool(
         description = "Get execution result including status, outputs, timing, errors, and optional runLabel metadata. Supply run_label when starting an execution. Display runLabel when present, otherwise workflowName. Labels are preserved exactly; invalid or oversized start labels are rejected. Labels are not unique; identify executions by instance_id."
     )]
     async fn get_execution(
@@ -1015,7 +1025,7 @@ impl ServerHandler for SmoMcpServer {
                 **Source**: read_source, edit_source, write_source, search_source (which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
                 **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow, compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow, delete_workflow, list_workflow_folders, publish_workflow_agent, unpublish_workflow_agent\n\
                 **Trying**: evaluate_expression (one pure expression), eval_repl, dry_run_prepare, dry_run\n\
-                **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
+                **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), remove_records (forget records by run label; their runs run on), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
                 **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\
                 **Object Model**: list_object_schemas, get_object_schema, create_object_schema, update_object_schema, delete_object_schema, list_object_instances, query_object_instances, query_aggregate, query_sql, query_sql_one, query_sql_raw, execute_sql, create_object_instance, update_object_instance, bulk_create_instances, bulk_update_instances, bulk_delete_instances. SQL tools use SQLx prepared statements with Postgres positional placeholders ($1, $2, ...), not named parameters; params are typed and bound in array order, and execute_sql returns rowsAffected.\n\
                 **Agents**: list_agents, get_agent, get_capability, test_capability\n\

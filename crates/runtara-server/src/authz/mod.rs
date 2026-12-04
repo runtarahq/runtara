@@ -108,6 +108,10 @@ pub enum Permission {
     /// is Owner/Admin-only. Gates `PUT /workflows/folders/rename` (see `permission_for`).
     WorkflowFolderRename,
     InvocationHistoryRead,
+    /// Remove a workflow's records (`POST /api/runtime/runs/remove`,
+    /// `docs/workflow-records.md`): a run label's record is forgotten, and
+    /// with `purge` the runs that made it are deleted as they end.
+    InvocationHistoryDelete,
     DatabaseRead,
     DatabaseCreate,
     DatabaseUpdate,
@@ -128,7 +132,7 @@ pub enum Permission {
 
 impl Permission {
     /// Every permission, in table order.
-    pub const ALL: [Permission; 21] = [
+    pub const ALL: [Permission; 22] = [
         WorkflowRead,
         WorkflowCreate,
         WorkflowUpdate,
@@ -136,6 +140,7 @@ impl Permission {
         WorkflowExecute,
         WorkflowFolderRename,
         InvocationHistoryRead,
+        InvocationHistoryDelete,
         DatabaseRead,
         DatabaseCreate,
         DatabaseUpdate,
@@ -163,6 +168,7 @@ impl Permission {
             Permission::WorkflowExecute => "workflow:execute",
             Permission::WorkflowFolderRename => "workflow:folder_rename",
             Permission::InvocationHistoryRead => "invocation_history:read",
+            Permission::InvocationHistoryDelete => "invocation_history:delete",
             Permission::DatabaseRead => "database:read",
             Permission::DatabaseCreate => "database:create",
             Permission::DatabaseUpdate => "database:update",
@@ -240,9 +246,10 @@ impl<'de> Deserialize<'de> for Permission {
 use Access::{Allow, Own};
 use Permission::{
     AnalyticsRead, ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
-    DatabaseCreate, DatabaseDelete, DatabaseRead, DatabaseUpdate, InvocationHistoryRead,
-    TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate, UserManagementAccess, WorkflowCreate,
-    WorkflowDelete, WorkflowExecute, WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
+    DatabaseCreate, DatabaseDelete, DatabaseRead, DatabaseUpdate, InvocationHistoryDelete,
+    InvocationHistoryRead, TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate,
+    UserManagementAccess, WorkflowCreate, WorkflowDelete, WorkflowExecute, WorkflowFolderRename,
+    WorkflowRead, WorkflowUpdate,
 };
 
 /// Owner: every permission, unconditionally.
@@ -254,6 +261,7 @@ const OWNER_ACCESS: &[(Permission, Access)] = &[
     (WorkflowExecute, Allow),
     (WorkflowFolderRename, Allow),
     (InvocationHistoryRead, Allow),
+    (InvocationHistoryDelete, Allow),
     (DatabaseRead, Allow),
     (DatabaseCreate, Allow),
     (DatabaseUpdate, Allow),
@@ -280,6 +288,7 @@ const ADMIN_ACCESS: &[(Permission, Access)] = &[
     (WorkflowExecute, Allow),
     (WorkflowFolderRename, Allow),
     (InvocationHistoryRead, Allow),
+    (InvocationHistoryDelete, Allow),
     (DatabaseRead, Allow),
     (DatabaseCreate, Allow),
     (DatabaseUpdate, Allow),
@@ -310,6 +319,7 @@ const MEMBER_ACCESS: &[(Permission, Access)] = &[
     (WorkflowDelete, Own),
     (WorkflowExecute, Allow),
     (InvocationHistoryRead, Allow),
+    (InvocationHistoryDelete, Allow),
     (DatabaseRead, Allow),
     (DatabaseCreate, Allow),
     // Object-model rows carry no per-row owner — we do not track `created_by` for database
@@ -504,6 +514,10 @@ mod tests {
             (
                 Permission::InvocationHistoryRead,
                 [Allow, Allow, Allow, Allow],
+            ),
+            (
+                Permission::InvocationHistoryDelete,
+                [Allow, Allow, Allow, Deny],
             ),
             (Permission::DatabaseRead, [Allow, Allow, Allow, Allow]),
             (Permission::DatabaseCreate, [Allow, Allow, Allow, Deny]),

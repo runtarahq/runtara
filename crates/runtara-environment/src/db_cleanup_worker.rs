@@ -24,6 +24,11 @@
 //! Environment-specific tables cleaned before instance deletion:
 //! - `container_registry`
 //! - `instance_images`
+//!
+//! Removed records (`record_removal`): a removed generation's `run_keys` row
+//! is deleted once none of that generation's runs is left pending, running or
+//! suspended, and with `purge` the removed generations' runs are deleted as
+//! soon as each has ended, whatever their age.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -148,6 +153,11 @@ pub struct RetentionPassStats {
     pub pruned_children: u64,
     /// Pages the prune pass read.
     pub prune_pages: u64,
+    /// Removed records' rows deleted, their last run having ended.
+    pub removed_records_drained: u64,
+    /// Ended runs of removed records deleted at the removal's asking
+    /// (`purge`).
+    pub purged: u64,
 }
 
 /// Background worker that cleans up old database records.
@@ -222,6 +232,7 @@ impl DbCleanupWorker {
     pub async fn run_once(&self) -> Result<RetentionPassStats> {
         let cutoff = self.retention_cutoff()?;
         let mut stats = self.cleanup_old_instances(cutoff).await?;
+        self.cleanup_removed_records(&mut stats).await?;
         self.prune_pinned_children(cutoff, &mut stats).await?;
         self.cleanup_old_debug_events().await?;
         Ok(stats)
@@ -414,10 +425,93 @@ impl DbCleanupWorker {
         Ok(stats)
     }
 
+    /// Removed records: the ended runs of removed generations whose removal
+    /// asked for them to be purged, then the rows of removed generations none
+    /// of whose runs is left. A purged run goes the way retention deletes
+    /// one; one whose parent is live, or that has live children, waits for
+    /// them, as retention's own runs do.
+    async fn cleanup_removed_records(&self, stats: &mut RetentionPassStats) -> Result<()> {
+        let batch = self.config.batch_size.max(1);
+        loop {
+            let ids: Vec<String> = sqlx::query_scalar(
+                r#"
+                SELECT i.instance_id
+                  FROM run_label_generations g
+                  JOIN instances i
+                    ON i.tenant_id = g.tenant_id AND i.run_label = g.run_label
+                  JOIN instance_images ii ON ii.instance_id = i.instance_id
+                  JOIN images img ON img.image_id = ii.image_id
+                 WHERE g.purge_below > 0
+                   AND split_part(img.name, ':', 1) = g.workflow_id
+                   AND ii.label_generation < g.purge_below
+                   AND i.status IN ('completed', 'failed', 'cancelled')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM instances p
+                        WHERE p.instance_id = i.parent_instance_id
+                          AND p.status IN ('pending', 'running', 'suspended'))
+                   AND NOT EXISTS (
+                       SELECT 1 FROM instances c
+                        WHERE c.parent_instance_id = i.instance_id
+                          AND c.status IN ('pending', 'running', 'suspended'))
+                 LIMIT $1
+                "#,
+            )
+            .bind(batch)
+            .fetch_all(&self.pool)
+            .await?;
+            if ids.is_empty() {
+                break;
+            }
+            self.cleanup_environment_tables(&ids).await?;
+            stats.purged += self.persistence.delete_instances_batch(&ids).await?;
+            if (ids.len() as i64) < batch {
+                break;
+            }
+        }
+        loop {
+            let drained = sqlx::query(
+                r#"
+                DELETE FROM run_keys k
+                 WHERE (k.tenant_id, k.workflow_id, k.run_label, k.generation) IN (
+                     SELECT r.tenant_id, r.workflow_id, r.run_label, r.generation
+                       FROM run_keys r
+                      WHERE r.removed_at IS NOT NULL
+                        AND NOT EXISTS (
+                            SELECT 1
+                              FROM instances i
+                              JOIN instance_images ii ON ii.instance_id = i.instance_id
+                              JOIN images img ON img.image_id = ii.image_id
+                             WHERE i.tenant_id = r.tenant_id AND i.run_label = r.run_label
+                               AND split_part(img.name, ':', 1) = r.workflow_id
+                               AND ii.label_generation = r.generation
+                               AND i.status IN ('pending', 'running', 'suspended'))
+                      LIMIT $1)
+                "#,
+            )
+            .bind(batch)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+            stats.removed_records_drained += drained;
+            if (drained as i64) < batch {
+                break;
+            }
+        }
+        if stats.purged > 0 || stats.removed_records_drained > 0 {
+            info!(
+                purged = stats.purged,
+                drained = stats.removed_records_drained,
+                "Cleaned up removed records"
+            );
+        }
+        Ok(())
+    }
+
     /// `instance_ids` less the runs retention keeps: each one that is its
     /// run label's latest (`run_keys`) in a workflow that keeps each label's
     /// latest run (`keepLatestPerLabel`, recorded in `workflow_retention`).
-    /// A run stops being kept when a newer run of its label takes its place.
+    /// A run stops being kept when a newer run of its label takes its place,
+    /// or when its record is removed.
     async fn without_kept_latest(&self, mut instance_ids: Vec<String>) -> Result<Vec<String>> {
         if instance_ids.is_empty() {
             return Ok(instance_ids);
@@ -428,7 +522,8 @@ impl DbCleanupWorker {
             FROM run_keys k
             JOIN workflow_retention r
               ON r.tenant_id = k.tenant_id AND r.workflow_id = k.workflow_id
-            WHERE k.instance_id = ANY($1) AND r.keep_latest_per_label
+            WHERE k.instance_id = ANY($1) AND k.removed_at IS NULL
+              AND r.keep_latest_per_label
             "#,
         )
         .bind(&instance_ids)

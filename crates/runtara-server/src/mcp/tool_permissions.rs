@@ -104,6 +104,7 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "list_pending_signals"
         | "query_runs"
         | "describe_run_state" => ToolAuthz::Needs(InvocationHistoryRead),
+        "remove_records" => ToolAuthz::Needs(InvocationHistoryDelete),
 
         // ── Object model / database ─────────────────────────────────────────────────────
         "list_object_schemas"
@@ -229,6 +230,7 @@ mod tests {
         "query_sql",
         "query_sql_one",
         "query_sql_raw",
+        "remove_records",
         "resolve_connection_resource",
         "restore_version",
         "resume_execution",

@@ -314,6 +314,17 @@ pub trait Engine: Send + Sync {
         query: runtara_environment::run_query::RunQuery,
     ) -> Result<runtara_environment::run_query::RunQueryResult, RuntimeError>;
 
+    /// Remove records of one workflow (`docs/workflow-records.md`, "Removing
+    /// records"): each label's next generation. Never waits for or is
+    /// refused by the labels' runs, which go on to their end.
+    async fn remove_records(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        labels: Vec<String>,
+        purge: bool,
+    ) -> Result<runtara_environment::record_removal::RemoveRecordsResult, RuntimeError>;
+
     // ---- Input a run waits for --------------------------------------------
 
     async fn submit_input_response(
@@ -1393,6 +1404,18 @@ impl Engine for LocalEngine {
     ) -> Result<runtara_environment::run_query::RunQueryResult, RuntimeError> {
         self.runtime()?
             .query_runs(tenant_id, workflow_id, query)
+            .await
+    }
+
+    async fn remove_records(
+        &self,
+        tenant_id: &str,
+        workflow_id: &str,
+        labels: Vec<String>,
+        purge: bool,
+    ) -> Result<runtara_environment::record_removal::RemoveRecordsResult, RuntimeError> {
+        self.runtime()?
+            .remove_records(tenant_id, workflow_id, &labels, purge)
             .await
     }
 

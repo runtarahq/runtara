@@ -266,10 +266,10 @@ pub fn require(
 pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
     use Permission::{
         AnalyticsRead, ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
-        DatabaseCreate, DatabaseDelete, DatabaseRead, DatabaseUpdate, InvocationHistoryRead,
-        TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate, UserManagementAccess,
-        WorkflowCreate, WorkflowDelete, WorkflowExecute, WorkflowFolderRename, WorkflowRead,
-        WorkflowUpdate,
+        DatabaseCreate, DatabaseDelete, DatabaseRead, DatabaseUpdate, InvocationHistoryDelete,
+        InvocationHistoryRead, TriggerCreate, TriggerDelete, TriggerRead, TriggerUpdate,
+        UserManagementAccess, WorkflowCreate, WorkflowDelete, WorkflowExecute,
+        WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
     };
 
     let m = method.as_str();
@@ -365,6 +365,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/operations/requests/submit-batch") => WorkflowExecute,
         ("POST", "/api/runtime/runs/query") => InvocationHistoryRead,
         ("GET", "/api/runtime/runs/state") => InvocationHistoryRead,
+        ("POST", "/api/runtime/runs/remove") => InvocationHistoryDelete,
         // What was said in a conversation is its runs' history.
         ("GET", "/api/runtime/workflows/{id}/conversations") => InvocationHistoryRead,
         ("GET", "/api/runtime/workflows/{id}/conversations/{key}") => InvocationHistoryRead,

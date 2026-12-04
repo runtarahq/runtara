@@ -1077,13 +1077,15 @@ fn push_base(q: &mut QueryBuilder<'_, Postgres>, tenant: &str, workflow: &str, l
         q.push(
             " AS version, k.run_created_at AS created_at, k.started_at, k.finished_at, \
              k.state_updated_at AS updated_at, k.state \
-             FROM run_keys k WHERE k.tenant_id = ",
+             FROM run_keys k WHERE k.removed_at IS NULL AND k.tenant_id = ",
         )
         .push_bind(tenant.to_owned())
         .push(" AND k.workflow_id = ")
         .push_bind(workflow.to_owned())
         .push(") r");
     } else {
+        // History is the current generation's: a removed record's runs are
+        // gone from it, the ones still running included.
         q.push("(SELECT i.instance_id AS run_id, i.run_label AS label, i.status::text AS status, ");
         version(q, "img.name");
         q.push(
@@ -1092,8 +1094,11 @@ fn push_base(q: &mut QueryBuilder<'_, Postgres>, tenant: &str, workflow: &str, l
              FROM instances i JOIN instance_images ii ON ii.instance_id = i.instance_id \
              JOIN images img ON img.image_id = ii.image_id \
              LEFT JOIN instance_state s ON s.instance_id = i.instance_id \
-             WHERE i.tenant_id = ",
+             LEFT JOIN run_label_generations g ON g.tenant_id = i.tenant_id \
+             AND g.run_label = i.run_label AND g.workflow_id = ",
         )
+        .push_bind(workflow.to_owned())
+        .push(" WHERE ii.label_generation >= coalesce(g.generation, 0) AND i.tenant_id = ")
         .push_bind(tenant.to_owned())
         .push(" AND img.tenant_id = ")
         .push_bind(tenant.to_owned())
@@ -1715,6 +1720,7 @@ impl InstanceRepository {
             )::text
             FROM run_keys k
             WHERE k.tenant_id = $1 AND k.workflow_id = $2 AND k.run_label = $3
+              AND k.removed_at IS NULL
             "#,
         )
         .bind(tenant)

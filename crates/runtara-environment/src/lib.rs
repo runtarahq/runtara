@@ -228,6 +228,8 @@ pub mod approved_builtins;
 pub mod control_reads;
 
 pub mod operations;
+/// Removing a workflow's records: a label's next generation.
+pub mod record_removal;
 /// Queries over one workflow's runs: filters, groups and aggregates by
 /// run columns and paths into state.
 pub mod run_query;

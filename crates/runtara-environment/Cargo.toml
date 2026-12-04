@@ -153,6 +153,11 @@ path = "tests/run_query_test.rs"
 required-features = ["db-integration-tests"]
 
 [[test]]
+name = "record_removal_test"
+path = "tests/record_removal_test.rs"
+required-features = ["db-integration-tests"]
+
+[[test]]
 name = "handlers_test"
 path = "tests/handlers_test.rs"
 required-features = ["db-integration-tests"]

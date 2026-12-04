@@ -54,6 +54,37 @@ pub struct QueryRunsParams {
 #[serde(deny_unknown_fields)]
 pub struct DescribeRunStateParams {}
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveRecordsParams {
+    /// The workflow, by id or slug.
+    pub workflow: String,
+    /// The run labels whose records to remove, 1 to 1000.
+    pub labels: Vec<String>,
+    /// Also delete the runs that made the records, each as it ends, instead
+    /// of keeping them until retention.
+    pub purge: Option<bool>,
+}
+
+pub async fn remove_records(
+    server: &SmoMcpServer,
+    params: RemoveRecordsParams,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let result = api_post(
+        server,
+        "/api/runtime/runs/remove",
+        Some(json!({
+            "workflow": params.workflow,
+            "labels": params.labels,
+            "purge": params.purge.unwrap_or(false),
+        })),
+    )
+    .await?;
+    Ok(CallToolResult::success(vec![ContentBlock::text(
+        serde_json::to_string(result.get("data").unwrap_or(&result)).unwrap_or_default(),
+    )]))
+}
+
 pub async fn query_runs(
     server: &SmoMcpServer,
     params: QueryRunsParams,
