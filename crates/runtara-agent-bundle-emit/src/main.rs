@@ -110,3 +110,118 @@ fn main() -> Result<()> {
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    //! Every agent's capability outputs are compact (each nested object type
+    //! defined once and referred to by name) and expand to exactly the
+    //! schemas the agents had when they were written inline.
+
+    use super::*;
+    use runtara_dsl::agent_meta::FieldTypeInfo;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    /// `<agent id> <sha256 of its expanded AgentInfo's JSON>`, one per line:
+    /// the schemas as they were inline. An agent whose schema changes on
+    /// purpose updates its line: `UPDATE_SCHEMA_DIGESTS=1 cargo test -p
+    /// runtara-agent-bundle-emit`.
+    const DIGESTS: &str = include_str!("../tests/expanded_schema_digests.txt");
+
+    /// No agent's catalog entry is larger than this.
+    const MAX_META_JSON_BYTES: usize = 1024 * 1024;
+
+    fn expanded_digests() -> BTreeMap<&'static str, String> {
+        agents()
+            .into_iter()
+            .map(|(id, info)| {
+                let json = serde_json::to_vec(&info.expanded()).unwrap();
+                (id, format!("{:x}", Sha256::digest(&json)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn expanded_schemas_are_what_they_were() {
+        let actual = expanded_digests();
+        if std::env::var_os("UPDATE_SCHEMA_DIGESTS").is_some() {
+            let lines: String = actual
+                .iter()
+                .map(|(id, digest)| format!("{id} {digest}\n"))
+                .collect();
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/expanded_schema_digests.txt");
+            std::fs::write(path, lines).unwrap();
+            return;
+        }
+        let expected: BTreeMap<&str, String> = DIGESTS
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(id, digest)| (id, digest.to_string()))
+            .collect();
+        let changed: Vec<&str> = actual
+            .iter()
+            .filter(|(id, digest)| expected.get(*id) != Some(digest))
+            .map(|(id, _)| *id)
+            .chain(
+                expected
+                    .keys()
+                    .filter(|id| !actual.contains_key(*id))
+                    .copied(),
+            )
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "the expanded schemas of {changed:?} changed; if on purpose, \
+             UPDATE_SCHEMA_DIGESTS=1 cargo test -p runtara-agent-bundle-emit"
+        );
+    }
+
+    #[test]
+    fn every_agent_s_metadata_is_compact() {
+        for (id, info) in agents() {
+            let size = serde_json::to_vec(&info).unwrap().len();
+            assert!(
+                size <= MAX_META_JSON_BYTES,
+                "{id}'s metadata is {size} bytes, over {MAX_META_JSON_BYTES}"
+            );
+        }
+    }
+
+    /// With `RUNTARA_SCHEMA_BASELINE_DIR` set to a directory of `emit-meta`
+    /// output (from any revision, compact or inline), each agent there
+    /// expands to what this revision's does, capability by capability.
+    #[test]
+    fn expanded_schemas_match_a_baseline_directory() {
+        let Some(dir) = std::env::var_os("RUNTARA_SCHEMA_BASELINE_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let mut compared = 0;
+        for (id, info) in agents() {
+            let Ok(bytes) = std::fs::read(meta_path_for(&dir, id)) else {
+                continue;
+            };
+            // Compared as JSON: a round trip through `AgentInfo` would drop
+            // what it reads as absent (an input's `"default": null`).
+            let mut baseline: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            for capability in baseline["capabilities"].as_array_mut().unwrap() {
+                let output: FieldTypeInfo =
+                    serde_json::from_value(capability["output"].take()).unwrap();
+                capability["output"] = serde_json::to_value(output.expanded()).unwrap();
+            }
+            let current = serde_json::to_value(info.expanded()).unwrap();
+            for (before, now) in baseline["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(current["capabilities"].as_array().unwrap())
+            {
+                assert_eq!(before, now, "{id}/{}", now["id"]);
+            }
+            assert_eq!(baseline, current, "{id}");
+            compared += 1;
+        }
+        assert!(compared > 0, "no meta.json in {}", dir.display());
+    }
+}

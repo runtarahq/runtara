@@ -331,6 +331,17 @@ fn generate_schemas(agents: &[Value]) -> Value {
                     "items": {
                         "$ref": "#/components/schemas/OutputField"
                     }
+                },
+                "items": {"$ref": "#/components/schemas/FieldTypeInfo"},
+                "nullable": {"type": "boolean"},
+                "typeRef": {
+                    "type": ["string", "null"],
+                    "description": "The named object type this is; without `fields`, its fields are those of `definitions[typeRef]` at the schema's root"
+                },
+                "definitions": {
+                    "type": ["object", "null"],
+                    "description": "At a capability output's root: each object type its `typeRef`s name, defined once",
+                    "additionalProperties": {"$ref": "#/components/schemas/FieldTypeInfo"}
                 }
             }
         }),
@@ -347,7 +358,17 @@ fn generate_schemas(agents: &[Value]) -> Value {
                     "type": "string",
                     "enum": ["string", "number", "integer", "boolean", "array", "object", "file"]
                 },
-                "description": {"type": ["string", "null"]}
+                "description": {"type": ["string", "null"]},
+                "nullable": {"type": "boolean"},
+                "items": {"$ref": "#/components/schemas/FieldTypeInfo"},
+                "fields": {
+                    "type": ["array", "null"],
+                    "items": {"$ref": "#/components/schemas/OutputField"}
+                },
+                "typeRef": {
+                    "type": ["string", "null"],
+                    "description": "The named object type this field holds; without `fields`, its fields are those of `definitions[typeRef]` at the schema's root"
+                }
             }
         }),
     );

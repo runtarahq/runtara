@@ -379,6 +379,17 @@ pub struct FieldTypeInfo {
     /// Whether this field can be null
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nullable: bool,
+    /// The named object type this is. Without `fields`, its fields are those
+    /// of `definitions[typeRef]` at the schema's root (see
+    /// [`FieldTypeInfo::expanded`]); a capability's output defines each object
+    /// type once there instead of inlining it wherever it is used.
+    #[serde(rename = "typeRef", default, skip_serializing_if = "Option::is_none")]
+    pub type_ref: Option<String>,
+    /// At a schema's root only: the object types its `typeRef`s name, each
+    /// with its fields (themselves referring to others by `typeRef`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "utoipa", schema(no_recursion))]
+    pub definitions: Option<std::collections::BTreeMap<String, FieldTypeInfo>>,
 }
 
 /// API-compatible output field info.
@@ -409,6 +420,10 @@ pub struct OutputField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "utoipa", schema(no_recursion))]
     pub fields: Option<Box<Vec<OutputField>>>,
+    /// The named object type this field holds; without `fields`, its fields
+    /// are those of `definitions[typeRef]` at the schema's root.
+    #[serde(rename = "typeRef", default, skip_serializing_if = "Option::is_none")]
+    pub type_ref: Option<String>,
 }
 
 // ============================================================================
@@ -1297,6 +1312,8 @@ pub fn input_field_to_api(field: &InputFieldMeta) -> CapabilityField {
             fields: None,
             items: None,
             nullable: false,
+            type_ref: None,
+            definitions: None,
         }
     });
 
@@ -1328,11 +1345,11 @@ pub fn input_field_to_api(field: &InputFieldMeta) -> CapabilityField {
 }
 
 /// Depth cap for resolving nested output types. The visited-set below is the
-/// primary cycle guard; this bounds pathological (deep but acyclic) chains so
-/// the serialized meta.json stays reasonable.
+/// primary cycle guard; this bounds pathological (deep but acyclic) chains.
+/// The expanded form ([`FieldTypeInfo::expanded`]) stops at the same depth.
 const MAX_OUTPUT_TYPE_DEPTH: usize = 8;
 
-/// Registry of output struct metadata keyed by type name, used to inline
+/// Registry of output struct metadata keyed by type name, used to resolve
 /// nested/item struct fields into the serialized schema. Agents build this
 /// from their macro-emitted `__OUTPUT_META_*` statics.
 pub type OutputTypeRegistry<'a> = std::collections::HashMap<&'a str, &'a OutputTypeMeta>;
@@ -1354,110 +1371,304 @@ fn is_custom_type_name(name: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn resolve_output_fields(
-    meta: &OutputTypeMeta,
-    output_types: &OutputTypeRegistry<'_>,
-    visited: &mut Vec<String>,
-) -> Vec<OutputField> {
-    meta.fields
-        .iter()
-        .map(|field| resolve_output_field(field, output_types, visited))
-        .collect()
+/// An object type whose fields are given elsewhere (inline, by reference, or
+/// not at all).
+fn object_type(display_name: Option<String>, description: Option<String>) -> FieldTypeInfo {
+    FieldTypeInfo {
+        type_name: "object".to_string(),
+        format: None,
+        display_name,
+        description,
+        fields: None,
+        items: None,
+        nullable: false,
+        type_ref: None,
+        definitions: None,
+    }
 }
 
-fn resolve_output_field(
-    field: &OutputFieldMeta,
-    output_types: &OutputTypeRegistry<'_>,
-    visited: &mut Vec<String>,
-) -> OutputField {
-    let (mut type_name, format, items_json) = rust_to_json_schema_type(field.type_name);
-    let mut fields: Option<Box<Vec<OutputField>>> = None;
-    let mut items: Option<Box<FieldTypeInfo>> = None;
+/// The element of a `Vec` of an unregistered custom type: shape unknown.
+fn unknown_type() -> FieldTypeInfo {
+    FieldTypeInfo {
+        type_name: "any".to_string(),
+        ..object_type(None, None)
+    }
+}
 
-    if let Some(nested) = field.nested_type_name {
-        if let Some(meta) = output_types.get(nested) {
-            // Registered type: definitely a struct — resolve its fields inline.
-            type_name = "object".to_string();
-            if can_descend(nested, visited) {
-                visited.push(nested.to_string());
-                fields = Some(Box::new(resolve_output_fields(meta, output_types, visited)));
-                visited.pop();
+/// How nested registered output types are written into a schema.
+trait NestedTypes {
+    /// The fields of `meta`, a type nested in the one being written.
+    fn fields_of(&mut self, meta: &OutputTypeMeta) -> Option<Vec<OutputField>>;
+    /// The `typeRef` naming `meta` where it is used.
+    fn reference(&mut self, meta: &OutputTypeMeta) -> Option<String>;
+
+    fn field(
+        &mut self,
+        field: &OutputFieldMeta,
+        output_types: &OutputTypeRegistry<'_>,
+    ) -> OutputField {
+        let (mut type_name, format, items_json) = rust_to_json_schema_type(field.type_name);
+        let mut fields: Option<Box<Vec<OutputField>>> = None;
+        let mut items: Option<Box<FieldTypeInfo>> = None;
+        let mut type_ref = None;
+
+        if let Some(nested) = field.nested_type_name {
+            if let Some(meta) = output_types.get(nested) {
+                // Registered type: definitely a struct.
+                type_name = "object".to_string();
+                fields = self.fields_of(meta).map(Box::new);
+                type_ref = self.reference(meta);
+            } else {
+                // Unregistered custom type: could be a struct, a unit enum
+                // (string on the wire), or a data enum like http's
+                // HttpResponseBody whose wire form varies per response. The
+                // mapper's catch-all "string" would be a confident lie the
+                // editor surfaces as badges and mismatch warnings — declare
+                // the type unknown instead.
+                type_name = "any".to_string();
+            }
+        } else if let Some(item_type) = field.items_type_name {
+            // Vec<T>: the macro records T for every Vec, primitive or struct.
+            if let Some(meta) = output_types.get(item_type) {
+                type_name = "array".to_string();
+                items = Some(Box::new(self.item(meta)));
+            } else if is_custom_type_name(item_type) {
+                // Vec of an unregistered custom type: the elements' wire shape
+                // is unknown — say so instead of the mapper's catch-all
+                // "string".
+                type_name = "array".to_string();
+                items = Some(Box::new(unknown_type()));
+            }
+            // Primitive item types keep the type mapper's items_json result below.
+        }
+
+        // Vec<primitive>: surface the item type computed by the type mapper.
+        if items.is_none()
+            && let Some(items_str) = items_json
+        {
+            items = serde_json::from_str::<FieldTypeInfo>(&items_str)
+                .ok()
+                .map(Box::new);
+        }
+
+        OutputField {
+            name: field.name.to_string(),
+            display_name: field.display_name.map(|s| s.to_string()),
+            description: field.description.map(|s| s.to_string()),
+            type_name,
+            format,
+            example: field
+                .example
+                .map(|s| serde_json::Value::String(s.to_string())),
+            nullable: field.nullable,
+            items,
+            fields,
+            type_ref,
+        }
+    }
+
+    /// The element type of a `Vec` of the registered `meta`.
+    fn item(&mut self, meta: &OutputTypeMeta) -> FieldTypeInfo;
+}
+
+/// Writes every nested type inline, as deep as [`can_descend`] lets it: the
+/// expanded form.
+struct Inline<'r, 'a> {
+    output_types: &'r OutputTypeRegistry<'a>,
+    visited: Vec<String>,
+}
+
+impl Inline<'_, '_> {
+    fn fields(&mut self, meta: &OutputTypeMeta) -> Vec<OutputField> {
+        let output_types = self.output_types;
+        meta.fields
+            .iter()
+            .map(|field| self.field(field, output_types))
+            .collect()
+    }
+}
+
+impl NestedTypes for Inline<'_, '_> {
+    fn fields_of(&mut self, meta: &OutputTypeMeta) -> Option<Vec<OutputField>> {
+        if !can_descend(meta.type_name, &self.visited) {
+            return None;
+        }
+        self.visited.push(meta.type_name.to_string());
+        let fields = self.fields(meta);
+        self.visited.pop();
+        Some(fields)
+    }
+
+    fn reference(&mut self, _meta: &OutputTypeMeta) -> Option<String> {
+        None
+    }
+
+    fn item(&mut self, meta: &OutputTypeMeta) -> FieldTypeInfo {
+        FieldTypeInfo {
+            fields: self.fields_of(meta).map(Box::new),
+            ..object_type(
+                meta.display_name.map(|s| s.to_string()),
+                meta.description.map(|s| s.to_string()),
+            )
+        }
+    }
+}
+
+/// The registered type a field holds or lists, as [`NestedTypes::field`]
+/// reads it.
+fn nested_type<'a>(
+    field: &OutputFieldMeta,
+    output_types: &OutputTypeRegistry<'a>,
+) -> Option<&'a OutputTypeMeta> {
+    match (field.nested_type_name, field.items_type_name) {
+        (Some(nested), _) => output_types.get(nested).copied(),
+        (None, Some(item)) => output_types.get(item).copied(),
+        (None, None) => None,
+    }
+}
+
+/// The types nested under `root` (itself included when it is) that are
+/// written in more than one place, or inside themselves: those a compact
+/// schema defines once and refers to. Each other nested type is used in
+/// exactly one place and is written there.
+fn shared_types(
+    root: &OutputTypeMeta,
+    output_types: &OutputTypeRegistry<'_>,
+) -> (std::collections::BTreeSet<String>, bool) {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::from([root.type_name]);
+    let mut queue = vec![root];
+    while let Some(meta) = queue.pop() {
+        for field in meta.fields {
+            if let Some(nested) = nested_type(field, output_types) {
+                *uses.entry(nested.type_name).or_default() += 1;
+                children
+                    .entry(meta.type_name)
+                    .or_default()
+                    .push(nested.type_name);
+                if seen.insert(nested.type_name) {
+                    queue.push(nested);
+                }
+            }
+        }
+    }
+    let within_itself = |start: &str| {
+        let mut stack: Vec<&str> = children.get(start).cloned().unwrap_or_default();
+        let mut visited = BTreeSet::new();
+        while let Some(name) = stack.pop() {
+            if name == start {
+                return true;
+            }
+            if visited.insert(name) {
+                stack.extend(children.get(name).into_iter().flatten().copied());
+            }
+        }
+        false
+    };
+    let shared = uses
+        .iter()
+        .filter(|(name, count)| **count > 1 || within_itself(name))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    (shared, !uses.is_empty())
+}
+
+/// Writes each type used in more than one place (or inside itself) once,
+/// into `definitions`, and refers to it by name where it is used; every
+/// other nested type is written where it is used, named too: the compact
+/// form.
+struct Referenced<'r, 'a> {
+    output_types: &'r OutputTypeRegistry<'a>,
+    shared: std::collections::BTreeSet<String>,
+    definitions: std::collections::BTreeMap<String, FieldTypeInfo>,
+    pending: Vec<&'a OutputTypeMeta>,
+}
+
+impl Referenced<'_, '_> {
+    fn fields(&mut self, meta: &OutputTypeMeta) -> Vec<OutputField> {
+        let output_types = self.output_types;
+        meta.fields
+            .iter()
+            .map(|field| self.field(field, output_types))
+            .collect()
+    }
+
+    /// Define every shared type referred to so far, and those they refer to.
+    fn define_pending(&mut self) {
+        while let Some(meta) = self.pending.pop() {
+            let fields = self.fields(meta);
+            self.definitions.insert(
+                meta.type_name.to_string(),
+                FieldTypeInfo {
+                    fields: Some(Box::new(fields)),
+                    ..object_type(
+                        meta.display_name.map(|s| s.to_string()),
+                        meta.description.map(|s| s.to_string()),
+                    )
+                },
+            );
+        }
+    }
+}
+
+impl NestedTypes for Referenced<'_, '_> {
+    fn fields_of(&mut self, meta: &OutputTypeMeta) -> Option<Vec<OutputField>> {
+        if self.shared.contains(meta.type_name) {
+            None
+        } else {
+            Some(self.fields(meta))
+        }
+    }
+
+    fn reference(&mut self, meta: &OutputTypeMeta) -> Option<String> {
+        let name = meta.type_name;
+        if self.shared.contains(name)
+            && !self.definitions.contains_key(name)
+            && let Some(registered) = self.output_types.get(name).copied()
+        {
+            self.pending.push(registered);
+            // Reserve the name so a type is queued once; defined by
+            // `define_pending`.
+            self.definitions
+                .insert(name.to_string(), object_type(None, None));
+        }
+        Some(name.to_string())
+    }
+
+    fn item(&mut self, meta: &OutputTypeMeta) -> FieldTypeInfo {
+        let type_ref = self.reference(meta);
+        if self.shared.contains(meta.type_name) {
+            // Described by its definition.
+            FieldTypeInfo {
+                type_ref,
+                ..object_type(None, None)
             }
         } else {
-            // Unregistered custom type: could be a struct, a unit enum (string
-            // on the wire), or a data enum like http's HttpResponseBody whose
-            // wire form varies per response. The mapper's catch-all "string"
-            // would be a confident lie the editor now surfaces as badges and
-            // mismatch warnings — declare the type unknown instead.
-            type_name = "any".to_string();
-        }
-    } else if let Some(item_type) = field.items_type_name {
-        // Vec<T>: the macro records T for every Vec, primitive or struct.
-        if let Some(meta) = output_types.get(item_type) {
-            type_name = "array".to_string();
-            let mut item_fields = None;
-            if can_descend(item_type, visited) {
-                visited.push(item_type.to_string());
-                item_fields = Some(Box::new(resolve_output_fields(meta, output_types, visited)));
-                visited.pop();
+            FieldTypeInfo {
+                fields: Some(Box::new(self.fields(meta))),
+                type_ref,
+                ..object_type(
+                    meta.display_name.map(|s| s.to_string()),
+                    meta.description.map(|s| s.to_string()),
+                )
             }
-            items = Some(Box::new(FieldTypeInfo {
-                type_name: "object".to_string(),
-                format: None,
-                display_name: meta.display_name.map(|s| s.to_string()),
-                description: meta.description.map(|s| s.to_string()),
-                fields: item_fields,
-                items: None,
-                nullable: false,
-            }));
-        } else if is_custom_type_name(item_type) {
-            // Vec of an unregistered custom type: the elements' wire shape is
-            // unknown — say so instead of the mapper's catch-all "string".
-            type_name = "array".to_string();
-            items = Some(Box::new(FieldTypeInfo {
-                type_name: "any".to_string(),
-                format: None,
-                display_name: None,
-                description: None,
-                fields: None,
-                items: None,
-                nullable: false,
-            }));
         }
-        // Primitive item types keep the type mapper's items_json result below.
-    }
-
-    // Vec<primitive>: surface the item type computed by the type mapper.
-    if items.is_none()
-        && let Some(items_str) = items_json
-    {
-        items = serde_json::from_str::<FieldTypeInfo>(&items_str)
-            .ok()
-            .map(Box::new);
-    }
-
-    OutputField {
-        name: field.name.to_string(),
-        display_name: field.display_name.map(|s| s.to_string()),
-        description: field.description.map(|s| s.to_string()),
-        type_name,
-        format,
-        example: field
-            .example
-            .map(|s| serde_json::Value::String(s.to_string())),
-        nullable: field.nullable,
-        items,
-        fields,
     }
 }
 
 /// Convert OutputFieldMeta to OutputField, resolving nested struct types
-/// through the registry so the serialized schema carries the full shape.
+/// through the registry inline (the expanded form).
 pub fn output_field_to_api_with_types(
     field: &OutputFieldMeta,
     output_types: &OutputTypeRegistry<'_>,
 ) -> OutputField {
-    resolve_output_field(field, output_types, &mut Vec::new())
+    Inline {
+        output_types,
+        visited: Vec::new(),
+    }
+    .field(field, output_types)
 }
 
 /// Convert OutputFieldMeta to OutputField without a type registry: nested
@@ -1483,12 +1694,105 @@ pub fn capability_to_api(
 }
 
 /// Convert CapabilityMeta to CapabilityInfo, resolving nested output struct
-/// types through the registry so meta.json carries the full recursive shape.
+/// types through the registry.
+///
+/// The output is compact: its top-level fields (or, for a `Vec<T>` output,
+/// its items' fields) are inline, and every object type nested below them is
+/// defined once in the output's `definitions` and referred to by `typeRef`.
+/// [`FieldTypeInfo::expanded`] turns it into the inline form
+/// [`capability_to_api_expanded`] writes; an output with no nested object
+/// types is the same in both.
 pub fn capability_to_api_with_types(
     cap: &CapabilityMeta,
     input_type_meta: Option<&InputTypeMeta>,
     output_type_meta: Option<&OutputTypeMeta>,
     output_types: &OutputTypeRegistry<'_>,
+) -> CapabilityInfo {
+    // The type whose fields are the output's top level: the output's own, or
+    // its items' for a `Vec<T>` output.
+    let root = output_type_meta
+        .or_else(|| vec_item_type(cap.output_type).and_then(|t| output_types.get(t).copied()));
+    let (shared, nested) = root
+        .map(|root| shared_types(root, output_types))
+        .unwrap_or_default();
+    let mut referenced = Referenced {
+        output_types,
+        shared,
+        definitions: std::collections::BTreeMap::new(),
+        pending: Vec::new(),
+    };
+    let mut info = capability_info(
+        cap,
+        input_type_meta,
+        output_type_meta,
+        output_types,
+        |meta| referenced.fields(meta),
+    );
+    referenced.define_pending();
+    if nested {
+        // The top level is named too, like every nested type: the expansion
+        // counts it in the depth and stops at a reference back to it, as the
+        // inline form does.
+        let top = if info.output.fields.is_some() {
+            Some(&mut info.output)
+        } else {
+            info.output.items.as_deref_mut()
+        };
+        if let Some(top) = top {
+            top.type_ref = root.map(|meta| meta.type_name.to_string());
+        }
+    }
+    if !referenced.definitions.is_empty() {
+        info.output.definitions = Some(referenced.definitions);
+    }
+    info
+}
+
+/// Convert CapabilityMeta to CapabilityInfo with every nested output type
+/// written inline wherever it is used, to [`MAX_OUTPUT_TYPE_DEPTH`] and
+/// stopping at a type already being written. This is what
+/// [`FieldTypeInfo::expanded`] gives for [`capability_to_api_with_types`]'s
+/// compact output; it can be many times larger.
+pub fn capability_to_api_expanded(
+    cap: &CapabilityMeta,
+    input_type_meta: Option<&InputTypeMeta>,
+    output_type_meta: Option<&OutputTypeMeta>,
+    output_types: &OutputTypeRegistry<'_>,
+) -> CapabilityInfo {
+    capability_info(
+        cap,
+        input_type_meta,
+        output_type_meta,
+        output_types,
+        |meta| {
+            Inline {
+                output_types,
+                visited: vec![meta.type_name.to_string()],
+            }
+            .fields(meta)
+        },
+    )
+}
+
+/// `T` of a `Vec<T>` (or `Vec<Option<T>>`) type name.
+fn vec_item_type(type_name: &str) -> Option<&str> {
+    let inner = type_name.strip_prefix("Vec<")?.strip_suffix('>')?;
+    Some(
+        inner
+            .strip_prefix("Option<")
+            .and_then(|s| s.strip_suffix('>'))
+            .unwrap_or(inner),
+    )
+}
+
+/// The capability's info, its top-level output type's fields written by
+/// `top_fields`.
+fn capability_info(
+    cap: &CapabilityMeta,
+    input_type_meta: Option<&InputTypeMeta>,
+    output_type_meta: Option<&OutputTypeMeta>,
+    output_types: &OutputTypeRegistry<'_>,
+    mut top_fields: impl FnMut(&OutputTypeMeta) -> Vec<OutputField>,
 ) -> CapabilityInfo {
     let (mut output_type, output_format, output_items_json) =
         rust_to_json_schema_type(cap.output_type);
@@ -1498,13 +1802,7 @@ pub fn capability_to_api_with_types(
         .map(|m| m.fields.iter().map(input_field_to_api).collect())
         .unwrap_or_default();
 
-    let output_fields = output_type_meta.map(|m| {
-        Box::new(resolve_output_fields(
-            m,
-            output_types,
-            &mut vec![m.type_name.to_string()],
-        ))
-    });
+    let output_fields = output_type_meta.map(|m| Box::new(top_fields(m)));
 
     if output_type_meta.is_some() {
         // A registered output struct is an object; the type mapper's catch-all
@@ -1513,40 +1811,18 @@ pub fn capability_to_api_with_types(
     } else if output_type == "array" {
         // Vec<T> capability output: resolve the item struct when registered.
         // Items that may be null (Vec<Option<T>>) resolve to T.
-        let inner = cap
-            .output_type
-            .strip_prefix("Vec<")
-            .and_then(|s| s.strip_suffix('>'))
-            .unwrap_or("");
-        let inner = inner
-            .strip_prefix("Option<")
-            .and_then(|s| s.strip_suffix('>'))
-            .unwrap_or(inner);
+        let inner = vec_item_type(cap.output_type).unwrap_or("");
         if let Some(meta) = output_types.get(inner) {
             output_items = Some(Box::new(FieldTypeInfo {
-                type_name: "object".to_string(),
-                format: None,
-                display_name: meta.display_name.map(|s| s.to_string()),
-                description: meta.description.map(|s| s.to_string()),
-                fields: Some(Box::new(resolve_output_fields(
-                    meta,
-                    output_types,
-                    &mut vec![meta.type_name.to_string()],
-                ))),
-                items: None,
-                nullable: false,
+                fields: Some(Box::new(top_fields(meta))),
+                ..object_type(
+                    meta.display_name.map(|s| s.to_string()),
+                    meta.description.map(|s| s.to_string()),
+                )
             }));
         } else if is_custom_type_name(inner) {
             // Vec of an unregistered custom type: element shape unknown.
-            output_items = Some(Box::new(FieldTypeInfo {
-                type_name: "any".to_string(),
-                format: None,
-                display_name: None,
-                description: None,
-                fields: None,
-                items: None,
-                nullable: false,
-            }));
+            output_items = Some(Box::new(unknown_type()));
         } else if let Some(items_str) = output_items_json {
             output_items = serde_json::from_str::<FieldTypeInfo>(&items_str)
                 .ok()
@@ -1579,6 +1855,8 @@ pub fn capability_to_api_with_types(
             fields: output_fields,
             items: output_items,
             nullable: false,
+            type_ref: None,
+            definitions: None,
         },
         has_side_effects: cap.has_side_effects,
         is_idempotent: cap.is_idempotent,
@@ -1588,6 +1866,171 @@ pub fn capability_to_api_with_types(
         known_errors,
         tags: cap.tags.iter().map(|s| s.to_string()).collect(),
         workflow_run: None,
+    }
+}
+
+// ============================================================================
+// Expanding a compact schema
+// ============================================================================
+
+type Definitions = std::collections::BTreeMap<String, FieldTypeInfo>;
+
+impl FieldTypeInfo {
+    /// This schema with every `typeRef` replaced by the fields it names, from
+    /// this root's `definitions`: each named type written inline wherever it
+    /// is used, to [`MAX_OUTPUT_TYPE_DEPTH`] and stopping at a type already
+    /// being written (where `fields` is then absent). The result has no
+    /// `typeRef` and no `definitions`. A schema without them is returned as
+    /// it is.
+    pub fn expanded(&self) -> FieldTypeInfo {
+        let empty = Definitions::new();
+        let definitions = self.definitions.as_ref().unwrap_or(&empty);
+        expand_type(self, definitions, &mut Vec::new())
+    }
+
+    /// True when this schema refers to named types (and so has fields only
+    /// once [`expanded`](Self::expanded)).
+    pub fn is_compact(&self) -> bool {
+        self.definitions.as_ref().is_some_and(|d| !d.is_empty())
+    }
+}
+
+impl CapabilityInfo {
+    /// This capability with its output [`expanded`](FieldTypeInfo::expanded).
+    pub fn expanded(&self) -> CapabilityInfo {
+        CapabilityInfo {
+            output: self.output.expanded(),
+            ..self.clone()
+        }
+    }
+}
+
+impl AgentInfo {
+    /// This agent with every capability's output
+    /// [`expanded`](FieldTypeInfo::expanded).
+    pub fn expanded(&self) -> AgentInfo {
+        AgentInfo {
+            capabilities: self
+                .capabilities
+                .iter()
+                .map(CapabilityInfo::expanded)
+                .collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// The fields `name` stands for, written inline when [`can_descend`] lets it.
+fn expand_reference(
+    name: &str,
+    definitions: &Definitions,
+    visited: &mut Vec<String>,
+) -> Option<Vec<OutputField>> {
+    let fields = definitions.get(name)?.fields.as_deref()?;
+    if !can_descend(name, visited) {
+        return None;
+    }
+    visited.push(name.to_string());
+    let expanded = expand_fields(fields, definitions, visited);
+    visited.pop();
+    Some(expanded)
+}
+
+fn expand_fields(
+    fields: &[OutputField],
+    definitions: &Definitions,
+    visited: &mut Vec<String>,
+) -> Vec<OutputField> {
+    fields
+        .iter()
+        .map(|field| expand_field(field, definitions, visited))
+        .collect()
+}
+
+/// `fields` given inline. Under a named type they are written when
+/// [`can_descend`] lets them, as a reference's would be; unnamed (an inline
+/// schema) they are written as they are.
+fn expand_inline(
+    type_ref: Option<&String>,
+    fields: &[OutputField],
+    definitions: &Definitions,
+    visited: &mut Vec<String>,
+) -> Option<Vec<OutputField>> {
+    let Some(name) = type_ref else {
+        return Some(expand_fields(fields, definitions, visited));
+    };
+    if !can_descend(name, visited) {
+        return None;
+    }
+    visited.push(name.clone());
+    let expanded = expand_fields(fields, definitions, visited);
+    visited.pop();
+    Some(expanded)
+}
+
+fn expand_field(
+    field: &OutputField,
+    definitions: &Definitions,
+    visited: &mut Vec<String>,
+) -> OutputField {
+    let fields = match (&field.fields, &field.type_ref) {
+        (Some(fields), type_ref) => {
+            expand_inline(type_ref.as_ref(), fields, definitions, visited).map(Box::new)
+        }
+        (None, Some(name)) => expand_reference(name, definitions, visited).map(Box::new),
+        (None, None) => None,
+    };
+    OutputField {
+        name: field.name.clone(),
+        display_name: field.display_name.clone(),
+        description: field.description.clone(),
+        type_name: field.type_name.clone(),
+        format: field.format.clone(),
+        example: field.example.clone(),
+        nullable: field.nullable,
+        items: field
+            .items
+            .as_deref()
+            .map(|items| Box::new(expand_type(items, definitions, visited))),
+        fields,
+        type_ref: None,
+    }
+}
+
+fn expand_type(
+    info: &FieldTypeInfo,
+    definitions: &Definitions,
+    visited: &mut Vec<String>,
+) -> FieldTypeInfo {
+    let mut display_name = info.display_name.clone();
+    let mut description = info.description.clone();
+    let fields = match (&info.fields, &info.type_ref) {
+        (Some(fields), type_ref) => {
+            expand_inline(type_ref.as_ref(), fields, definitions, visited).map(Box::new)
+        }
+        (None, Some(name)) => {
+            // A referenced type is described by its definition.
+            if let Some(definition) = definitions.get(name) {
+                display_name = display_name.or_else(|| definition.display_name.clone());
+                description = description.or_else(|| definition.description.clone());
+            }
+            expand_reference(name, definitions, visited).map(Box::new)
+        }
+        (None, None) => None,
+    };
+    FieldTypeInfo {
+        type_name: info.type_name.clone(),
+        format: info.format.clone(),
+        display_name,
+        description,
+        fields,
+        items: info
+            .items
+            .as_deref()
+            .map(|items| Box::new(expand_type(items, definitions, visited))),
+        nullable: info.nullable,
+        type_ref: None,
+        definitions: None,
     }
 }
 
@@ -2081,6 +2524,7 @@ pub fn workflow_agent_info(
                 .as_ref()
                 .map(|item| Box::new(field_type_info_from_schema(item))),
             fields: None,
+            type_ref: None,
         })
         .collect();
     output_fields.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2132,6 +2576,8 @@ pub fn workflow_agent_info(
                 },
                 items: None,
                 nullable: false,
+                type_ref: None,
+                definitions: None,
             },
             has_side_effects: true,
             is_idempotent: false,
@@ -2198,6 +2644,8 @@ fn field_type_info_from_schema(field: &crate::SchemaField) -> FieldTypeInfo {
             .as_ref()
             .map(|item| Box::new(field_type_info_from_schema(item))),
         nullable: field.nullable.unwrap_or(false),
+        type_ref: None,
+        definitions: None,
     }
 }
 
@@ -2624,10 +3072,391 @@ mod output_schema_tests {
         let cap = capability("Customer");
         let info = capability_to_api_with_types(&cap, None, Some(&CUSTOMER), &registry());
         assert_eq!(info.output.type_name, "object");
-        let fields = info.output.fields.expect("fields resolved");
-        // Nested fields come through the registry now.
+        let fields = info.output.fields.as_ref().expect("fields resolved");
+        // A nested struct is defined once and referred to by name...
         let address = fields.iter().find(|f| f.name == "address").unwrap();
-        assert!(address.fields.is_some());
+        assert_eq!(address.type_ref.as_deref(), Some("Address"));
+        assert!(address.fields.is_none());
+        let definitions = info.output.definitions.as_ref().expect("definitions");
+        assert!(definitions.contains_key("Address"));
+        // ...and its fields come back inline when expanded.
+        let expanded = info.output.expanded();
+        let fields = expanded.fields.expect("fields");
+        let address = fields.iter().find(|f| f.name == "address").unwrap();
+        assert_eq!(
+            address.fields.as_ref().expect("address fields")[0].name,
+            "city"
+        );
+        assert!(expanded.definitions.is_none());
+    }
+
+    // ---- compact (referenced) and expanded (inline) forms ----
+
+    const fn object_field(name: &'static str, ty: &'static str) -> OutputFieldMeta {
+        OutputFieldMeta {
+            name,
+            type_name: ty,
+            display_name: None,
+            description: Some("a nested object"),
+            example: None,
+            nullable: true,
+            items_type_name: None,
+            nested_type_name: Some(ty),
+        }
+    }
+
+    const fn list_field(name: &'static str, ty: &'static str) -> OutputFieldMeta {
+        OutputFieldMeta {
+            name,
+            type_name: ty,
+            display_name: Some("A list"),
+            description: None,
+            example: None,
+            nullable: false,
+            items_type_name: Some(ty),
+            nested_type_name: None,
+        }
+    }
+
+    const fn text_field(name: &'static str) -> OutputFieldMeta {
+        OutputFieldMeta {
+            name,
+            type_name: "String",
+            display_name: None,
+            description: Some("text"),
+            example: Some("x"),
+            nullable: false,
+            items_type_name: None,
+            nested_type_name: None,
+        }
+    }
+
+    // Mutually referring types, like an accounting API's invoices, payments
+    // and credit notes: inlined, every path through them is written out.
+    const INVOICE: OutputTypeMeta = OutputTypeMeta {
+        type_name: "Invoice",
+        display_name: Some("Invoice"),
+        description: Some("An invoice"),
+        fields: &[
+            text_field("number"),
+            object_field("contact", "Contact"),
+            list_field("payments", "Payment"),
+            list_field("credit_notes", "CreditNote"),
+        ],
+    };
+    const PAYMENT: OutputTypeMeta = OutputTypeMeta {
+        type_name: "Payment",
+        display_name: Some("Payment"),
+        description: None,
+        fields: &[
+            text_field("id"),
+            object_field("invoice", "Invoice"),
+            object_field("credit_note", "CreditNote"),
+        ],
+    };
+    const CREDIT_NOTE: OutputTypeMeta = OutputTypeMeta {
+        type_name: "CreditNote",
+        display_name: None,
+        description: Some("A credit note"),
+        fields: &[
+            text_field("id"),
+            object_field("contact", "Contact"),
+            list_field("payments", "Payment"),
+            object_field("invoice", "Invoice"),
+        ],
+    };
+    const CONTACT: OutputTypeMeta = OutputTypeMeta {
+        type_name: "Contact",
+        display_name: None,
+        description: None,
+        fields: &[text_field("name"), object_field("address", "Address")],
+    };
+    const INVOICES: OutputTypeMeta = OutputTypeMeta {
+        type_name: "Invoices",
+        display_name: None,
+        description: None,
+        fields: &[list_field("invoices", "Invoice")],
+    };
+
+    // A chain longer than the depth cap.
+    const CHAIN: [OutputTypeMeta; 11] = [
+        OutputTypeMeta {
+            type_name: "C0",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C1")],
+        },
+        OutputTypeMeta {
+            type_name: "C1",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C2")],
+        },
+        OutputTypeMeta {
+            type_name: "C2",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C3")],
+        },
+        OutputTypeMeta {
+            type_name: "C3",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C4")],
+        },
+        OutputTypeMeta {
+            type_name: "C4",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C5")],
+        },
+        OutputTypeMeta {
+            type_name: "C5",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C6")],
+        },
+        OutputTypeMeta {
+            type_name: "C6",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C7")],
+        },
+        OutputTypeMeta {
+            type_name: "C7",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C8")],
+        },
+        OutputTypeMeta {
+            type_name: "C8",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C9")],
+        },
+        OutputTypeMeta {
+            type_name: "C9",
+            display_name: None,
+            description: None,
+            fields: &[object_field("next", "C10")],
+        },
+        OutputTypeMeta {
+            type_name: "C10",
+            display_name: None,
+            description: None,
+            fields: &[text_field("end")],
+        },
+    ];
+
+    // Six types that each refer to all the others: inlined, every ordering
+    // of them is a path written out.
+    const WEB: [OutputTypeMeta; 6] = [
+        OutputTypeMeta {
+            type_name: "W0",
+            display_name: None,
+            description: Some("one of six types that all refer to each other"),
+            fields: &[
+                text_field("id"),
+                object_field("to_w1", "W1"),
+                object_field("to_w2", "W2"),
+                object_field("to_w3", "W3"),
+                object_field("to_w4", "W4"),
+                object_field("to_w5", "W5"),
+            ],
+        },
+        OutputTypeMeta {
+            type_name: "W1",
+            display_name: None,
+            description: Some("one of six types that all refer to each other"),
+            fields: &[
+                text_field("id"),
+                object_field("to_w0", "W0"),
+                object_field("to_w2", "W2"),
+                object_field("to_w3", "W3"),
+                object_field("to_w4", "W4"),
+                object_field("to_w5", "W5"),
+            ],
+        },
+        OutputTypeMeta {
+            type_name: "W2",
+            display_name: None,
+            description: Some("one of six types that all refer to each other"),
+            fields: &[
+                text_field("id"),
+                object_field("to_w0", "W0"),
+                object_field("to_w1", "W1"),
+                object_field("to_w3", "W3"),
+                object_field("to_w4", "W4"),
+                object_field("to_w5", "W5"),
+            ],
+        },
+        OutputTypeMeta {
+            type_name: "W3",
+            display_name: None,
+            description: Some("one of six types that all refer to each other"),
+            fields: &[
+                text_field("id"),
+                object_field("to_w0", "W0"),
+                object_field("to_w1", "W1"),
+                object_field("to_w2", "W2"),
+                object_field("to_w4", "W4"),
+                object_field("to_w5", "W5"),
+            ],
+        },
+        OutputTypeMeta {
+            type_name: "W4",
+            display_name: None,
+            description: Some("one of six types that all refer to each other"),
+            fields: &[
+                text_field("id"),
+                object_field("to_w0", "W0"),
+                object_field("to_w1", "W1"),
+                object_field("to_w2", "W2"),
+                object_field("to_w3", "W3"),
+                object_field("to_w5", "W5"),
+            ],
+        },
+        OutputTypeMeta {
+            type_name: "W5",
+            display_name: None,
+            description: Some("one of six types that all refer to each other"),
+            fields: &[
+                text_field("id"),
+                object_field("to_w0", "W0"),
+                object_field("to_w1", "W1"),
+                object_field("to_w2", "W2"),
+                object_field("to_w3", "W3"),
+                object_field("to_w4", "W4"),
+            ],
+        },
+    ];
+
+    fn accounting() -> OutputTypeRegistry<'static> {
+        let mut types = registry();
+        for meta in [&INVOICE, &PAYMENT, &CREDIT_NOTE, &CONTACT, &INVOICES] {
+            types.insert(meta.type_name, meta);
+        }
+        for meta in CHAIN.iter().chain(&WEB) {
+            types.insert(meta.type_name, meta);
+        }
+        types
+    }
+
+    fn json_len<T: Serialize>(value: &T) -> usize {
+        serde_json::to_string(value).unwrap().len()
+    }
+
+    /// The compact output expands to exactly the inline one, for each kind of
+    /// top-level output.
+    #[test]
+    fn compact_output_expands_to_the_inline_output() {
+        let types = accounting();
+        let outputs: [(&'static str, Option<&OutputTypeMeta>); 9] = [
+            ("Invoice", Some(&INVOICE)),
+            ("Invoices", Some(&INVOICES)),
+            ("Payment", Some(&PAYMENT)),
+            ("Vec<Invoice>", None),
+            ("Vec<Option<CreditNote>>", None),
+            ("Customer", Some(&CUSTOMER)),
+            ("TreeNode", Some(&TREE_NODE)),
+            ("C0", Some(&CHAIN[0])),
+            ("String", None),
+        ];
+        for (output_type, meta) in outputs {
+            let cap = capability(output_type);
+            let compact = capability_to_api_with_types(&cap, None, meta, &types);
+            let inline = capability_to_api_expanded(&cap, None, meta, &types);
+            assert_eq!(
+                serde_json::to_value(compact.expanded()).unwrap(),
+                serde_json::to_value(&inline).unwrap(),
+                "{output_type}"
+            );
+            // And so does what a client parses back from the wire.
+            let parsed: CapabilityInfo =
+                serde_json::from_str(&serde_json::to_string(&compact).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::to_value(parsed.expanded()).unwrap(),
+                serde_json::to_value(&inline).unwrap(),
+                "{output_type} (parsed)"
+            );
+        }
+    }
+
+    #[test]
+    fn mutually_referring_types_are_defined_once() {
+        let types = accounting();
+        let cap = capability("Invoice");
+        let compact = capability_to_api_with_types(&cap, None, Some(&INVOICE), &types);
+        let inline = capability_to_api_expanded(&cap, None, Some(&INVOICE), &types);
+        let definitions = compact.output.definitions.as_ref().expect("definitions");
+        assert_eq!(
+            definitions.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Contact", "CreditNote", "Invoice", "Payment"]
+        );
+        // Address is used in one place only, Contact's: written there, named.
+        let contact = definitions["Contact"].fields.as_ref().unwrap();
+        let address = contact.iter().find(|f| f.name == "address").unwrap();
+        assert_eq!(address.type_ref.as_deref(), Some("Address"));
+        assert_eq!(address.fields.as_ref().unwrap()[0].name, "city");
+        // The top level is the Invoice, referred to back from its payments.
+        assert_eq!(compact.output.type_ref.as_deref(), Some("Invoice"));
+        assert!(json_len(&compact) < json_len(&inline));
+    }
+
+    #[test]
+    fn many_mutually_referring_types_stay_small() {
+        let types = accounting();
+        let cap = capability("W0");
+        let compact = capability_to_api_with_types(&cap, None, Some(&WEB[0]), &types);
+        let inline = capability_to_api_expanded(&cap, None, Some(&WEB[0]), &types);
+        assert_eq!(
+            serde_json::to_value(compact.expanded()).unwrap(),
+            serde_json::to_value(&inline).unwrap()
+        );
+        // Each type once, against every ordering of them.
+        assert_eq!(compact.output.definitions.as_ref().unwrap().len(), 6);
+        assert!(json_len(&compact) * 20 < json_len(&inline));
+    }
+
+    #[test]
+    fn expansion_stops_at_the_depth_cap() {
+        let types = accounting();
+        let cap = capability("C0");
+        let compact = capability_to_api_with_types(&cap, None, Some(&CHAIN[0]), &types);
+        let expanded = compact.output.expanded();
+        let mut depth = 1;
+        let mut fields = expanded.fields.expect("fields");
+        while let Some(next) = fields[0].fields.take() {
+            fields = next;
+            depth += 1;
+        }
+        assert_eq!(depth, MAX_OUTPUT_TYPE_DEPTH);
+    }
+
+    #[test]
+    fn outputs_without_nested_types_have_no_references() {
+        let types = accounting();
+        for (output_type, meta) in [("Address", Some(&ADDRESS)), ("Vec<Address>", None)] {
+            let cap = capability(output_type);
+            let compact = capability_to_api_with_types(&cap, None, meta, &types);
+            let inline = capability_to_api_expanded(&cap, None, meta, &types);
+            assert!(!compact.output.is_compact());
+            assert_eq!(
+                serde_json::to_string(&compact).unwrap(),
+                serde_json::to_string(&inline).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_schema_without_references_expands_to_itself() {
+        let types = accounting();
+        let inline =
+            capability_to_api_expanded(&capability("Invoice"), None, Some(&INVOICE), &types);
+        assert_eq!(
+            serde_json::to_value(inline.expanded()).unwrap(),
+            serde_json::to_value(&inline).unwrap()
+        );
     }
 
     #[test]
@@ -2695,6 +3524,8 @@ mod catalog_tests {
                     items: None,
                     fields: None,
                     nullable: false,
+                    type_ref: None,
+                    definitions: None,
                 },
                 has_side_effects: false,
                 is_idempotent: true,
@@ -3580,6 +4411,8 @@ mod tests {
                 fields: None,
                 items: None,
                 nullable: false,
+                type_ref: None,
+                definitions: None,
             },
             has_side_effects: true,
             is_idempotent: false,
@@ -3634,6 +4467,8 @@ mod tests {
                 fields: None,
                 items: None,
                 nullable: false,
+                type_ref: None,
+                definitions: None,
             },
             has_side_effects: false,
             is_idempotent: true,

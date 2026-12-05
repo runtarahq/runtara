@@ -61,6 +61,20 @@ again any connection stored before this release.
   flight (the API rate limit's refusal was `TENANT_RATE_LIMITED`), `403` for a
   count or a bulk request's size.
 
+- **Agent output schemas are compact (R-A5).** A capability's `output`
+  (`FieldTypeInfo`) no longer writes a nested object type out in full
+  wherever it is used: a type used in more than one place, or inside itself,
+  is defined once in the output's new `definitions` map and referred to by
+  the new `typeRef` property; every nested object type carries `typeRef`
+  (its name). Each capability's output stays self-contained. Xero's
+  catalog entry goes from 9.7 MB to 0.78 MB (its `get-invoices` capability
+  from 1.2 MB to 74 KB), PayPal's from 1.7 MB to 0.84 MB; an output without
+  nested object types is unchanged. `FieldTypeInfo::expanded()` (and
+  `CapabilityInfo`/`AgentInfo::expanded()`) gives the inline form, exactly
+  what was answered before; `capability_to_api_expanded` builds it
+  directly. A client reading nested `fields` below an output's top level
+  resolves `typeRef` against `definitions`.
+
 ### Removed
 
 - **Entitlements.** Pricing tiers, feature gates (database, API and MCP are

@@ -644,6 +644,8 @@ mod tests {
                 fields: None,
                 items: None,
                 nullable: false,
+                type_ref: None,
+                definitions: None,
             },
             has_side_effects: true,
             is_idempotent: false,
