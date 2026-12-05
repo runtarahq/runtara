@@ -10,9 +10,9 @@ name: Publish Dev Snapshot
 # and the previous `dev` stays. Slack hears of the release when it is published
 # (release.yml) and of a failure (below).
 #
-# It can also be run by hand from the Actions tab: on main, to publish again;
-# or with smoke_only, on any branch, to check a release before tagging it —
-# linux x86_64 built and smoke-tested, nothing published.
+# It can also be run by hand from the Actions tab, on main, to publish again.
+# The smoke test runs before a build is released, from Runtara Cloud's Promote
+# workflow (smoke.yml), not here.
 on:
   push:
     branches:
@@ -21,11 +21,6 @@ on:
       - '**.md'
       - 'LICENSE*'
   workflow_dispatch:
-    inputs:
-      smoke_only:
-        description: Build linux x86_64 and run the smoke test; publish nothing.
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -36,10 +31,9 @@ permissions:
 
 # One publish at a time, never cancelled mid-publish (that can leave a partial
 # release or a manifest naming images never pushed). Pushes that land while one
-# runs wait, and only the newest of them is built. A smoke-only check publishes
-# nothing, so it runs on its own, outside that queue.
+# runs wait, and only the newest of them is built.
 concurrency:
-  group: ${{ inputs.smoke_only && format('dev-release-check-{0}', github.run_id) || 'dev-release' }}
+  group: dev-release
   cancel-in-progress: false
 
 jobs:
@@ -51,14 +45,13 @@ jobs:
     # unchanged. dev_snapshot leaves out the smoke test.
     uses: ./.github/workflows/release.yml
     with:
-      dev_snapshot: ${{ !inputs.smoke_only }}
-      smoke_only: ${{ inputs.smoke_only == true }}
+      dev_snapshot: true
     secrets: inherit
 
   notify-failure:
     name: Notify Slack — dev snapshot failed
     needs: dev-release
-    if: failure() && !inputs.smoke_only
+    if: failure()
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -20,18 +20,6 @@ on:
           image), without the smoke test.
         type: boolean
         default: false
-      smoke_only:
-        description: >-
-          Check a release before tagging it: build linux x86_64 and run the
-          smoke test on it, and publish nothing.
-        type: boolean
-        default: false
-      frontend_ref:
-        description: >-
-          The runtara-frontend tag, branch or commit whose console and smoke
-          suite a smoke-only check runs.
-        type: string
-        default: main
 
 permissions:
   contents: write
@@ -60,7 +48,6 @@ jobs:
   frontend-inputs:
     name: Frontend Inputs
     # Only the release uses it.
-    if: ${{ !inputs.smoke_only }}
     uses: ./.github/workflows/frontend-inputs.yml
 
   # The agent/workflow components target wasm32-wasip2, so one build serves all
@@ -122,7 +109,7 @@ jobs:
       # x86_64. On a tag push there are no inputs, so a release takes both.
       # No macOS bundle: run on macOS from the Docker image.
       matrix:
-        include: ${{ fromJSON(inputs.smoke_only && '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"}]' || '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"}]') }}
+        include: [{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"}]
 
     steps:
       - name: Checkout code
@@ -196,18 +183,9 @@ jobs:
             target/bundle/runtara-*.tar.gz.sha256
             target/bundle/openapi.json
 
-  # The smoke test (smoke.yml), in a smoke-only check alone: a commit before it
-  # is tagged, with a console of choice (runtara-frontend's main by default). A
-  # tag's release is a pre-release, checked with the console of its version
-  # after both are published (Runtara Cloud's scripts/release-upstream.sh runs
-  # smoke.yml on the pair) and published only then.
-  smoke:
-    name: Smoke
-    needs: bundle
-    if: ${{ inputs.smoke_only }}
-    uses: ./.github/workflows/smoke.yml
-    with:
-      frontend_ref: ${{ inputs.frontend_ref || 'main' }}
+  # The smoke test (smoke.yml) is not run here: a build is checked before it is
+  # released, by Runtara Cloud's Promote workflow, with the console of the
+  # same moment, on the very bundle it releases.
 
   # Publish the release's agents, shared components and index to the artifact
   # bucket (SYN-779), from the tag's bundle. A server with no
@@ -249,10 +227,7 @@ jobs:
   release:
     name: Create Release
     runs-on: ubuntu-latest
-    needs: [bundle, smoke, frontend-inputs]
-    # Runs when smoke was skipped (a tag, the dev snapshot); not when any job
-    # before it failed, and not in a smoke-only check.
-    if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
+    needs: [bundle, frontend-inputs]
 
     steps:
       - name: Checkout code
@@ -412,8 +387,7 @@ jobs:
   docker:
     name: Build Docker Image (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    needs: [bundle, smoke]
-    if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
+    needs: [bundle]
     strategy:
       fail-fast: false
       # As the bundles: both platforms, which a release promotes.
@@ -487,7 +461,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: docker
     # A skipped smoke two jobs up would otherwise skip this too.
-    if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
+    if: ${{ !cancelled() && !failure() }}
 
     steps:
       - name: Download digests
