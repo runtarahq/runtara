@@ -2,6 +2,7 @@
 // Services coordinate repositories and implement business rules
 // NOTE: Connection, OAuth, rate limit, and proxy auth services are now in runtara-connections crate.
 
+pub mod agent_catalog;
 pub mod agent_testing;
 pub mod compilation;
 pub mod connections_host;

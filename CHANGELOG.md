@@ -17,6 +17,10 @@ agent allow-lists) are gone; connection credentials are protected by seal
 alone. Nothing migrates: see Removed for what is no longer read, and enter
 again any connection stored before this release.
 
+**15.1.0** adds the agent catalog's summaries, search and schema batches
+(additive: every existing answer is unchanged), and a partial catalog for the
+browser's validator.
+
 ### Changed
 
 - **The tenants a server serves are kept in its database.** The server
@@ -78,6 +82,41 @@ again any connection stored before this release.
   Nothing is migrated.
 
 ### Added
+
+- **The agent catalog is browsed and searched as summaries; schemas come on
+  demand** (R-A1–R-A3). `GET /api/runtime/agents` with `q`, `limit` or
+  `cursor` answers a page of agent summaries (`{ agents, nextCursor }`: id,
+  name, description, connection types, side effects, capability count,
+  whether the tenant published it) and, without them, the full list as
+  before. `GET /api/runtime/agents/{name}/capabilities` pages one agent's
+  capability summaries (id, name, display name, description, tags, side
+  effects); `GET /api/runtime/capabilities/search?q=&per_agent=` searches
+  every agent's, grouped by agent, each group with its best `per_agent`
+  (default 5, at most 50) and a cursor for more of that agent's; `POST
+  /api/runtime/capabilities/schemas` answers up to 100 capabilities' full
+  schemas at once, under their agents, and lists those not found. Pages are
+  cut by an opaque cursor over a stable order (best match, then id; `limit`
+  default 50, at most 200), so an agent published while a client pages
+  neither repeats nor skips one. Matching ignores case and diacritics and
+  ranks an exact id or name, a prefix, a word prefix, a substring of a name,
+  then of a description. The listing, search and capability answers carry an
+  `ETag` (the server's build and a digest of the tenant's agents' metadata)
+  and `Cache-Control: private, max-age=60`, and answer `304` to a matching
+  `If-None-Match`; CORS allows `If-None-Match` and exposes `ETag`. The engine
+  answers the summaries in one operation (`AgentCatalogOf`), so a separate
+  API process does not fetch every agent's schemas to list them. MCP follows:
+  `list_agents` answers pages of summaries (`q`, `limit`, `cursor`), the new
+  `search_capabilities` the grouped search, and `get_capability` one schema.
+
+- **The browser's validator works with a partial catalog** (R-A4).
+  `addAgentCapabilities(json)` merges agents and capabilities (an `AgentInfo`
+  array, or the schema batch's answer as it is) into the loaded catalog,
+  making a partial one if none is loaded; `agentCatalogComplete()` tells the
+  two apart. Against a partial catalog an agent or capability not loaded is
+  unknown yet, not missing: no `E020`/`E021` (graph or Lisp), and nothing of
+  a step using one is checked against a schema; what is loaded is checked as
+  before. A catalog pushed whole by `initAgentCatalog`, and the server's
+  validation, are unchanged.
 
 - **An agent can declare a connection type for a service that takes OAuth2
   client credentials.** A declared connection type may now be based on

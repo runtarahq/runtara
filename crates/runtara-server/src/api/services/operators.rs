@@ -50,6 +50,9 @@ pub struct ComponentsStatus {
 pub struct AgentsService {
     component_dispatcher: Option<Arc<ComponentDispatcherService>>,
     agent_catalog: Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
+    /// The loaded agents' catalog entries, made once: what the dispatcher
+    /// loaded does not change while it runs.
+    built_in_entries: Arc<std::sync::OnceLock<Vec<super::agent_catalog::CatalogAgent>>>,
 }
 
 impl AgentsService {
@@ -199,6 +202,27 @@ impl AgentsService {
                 integration_ids: info.integration_ids,
             })
             .collect()
+    }
+
+    /// The catalog's summaries for the tenant: the loaded agents and the
+    /// tenant's published ones (see [`super::agent_catalog`]).
+    pub fn catalog_snapshot(&self, tenant_id: &str) -> super::agent_catalog::CatalogSnapshot {
+        use super::agent_catalog::{catalog_agent, snapshot};
+        let built_in = self.built_in_entries.get_or_init(|| {
+            let Some(d) = self.component_dispatcher.as_deref() else {
+                return Vec::new();
+            };
+            d.agent_ids()
+                .filter_map(|id| self.agent_by_id(id))
+                .map(|(info, _)| catalog_agent(&info, false))
+                .collect()
+        });
+        let published = self
+            .published_agents(tenant_id)
+            .iter()
+            .map(|info| catalog_agent(info, true))
+            .collect::<Vec<_>>();
+        snapshot(built_in.iter().cloned(), published)
     }
 
     /// Snapshot of the component dispatcher state for

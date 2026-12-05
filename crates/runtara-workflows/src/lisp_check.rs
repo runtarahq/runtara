@@ -72,7 +72,25 @@ pub fn check_lisp_workflow_against(
             .into_iter()
             .map(|(why, at)| Diagnostic::error("L021", why, at)),
     );
+    if catalog.is_some_and(AgentCatalog::is_partial) {
+        found.retain(|diagnostic| !not_loaded_yet(diagnostic));
+    }
     found
+}
+
+/// Against a partial catalog: whether `diagnostic` says an agent's namespace
+/// or capability is not declared (E020, E021), which there means it is not
+/// loaded yet rather than missing. One naming a namespace of the engine's
+/// own, which is always declared whole, still stands.
+fn not_loaded_yet(diagnostic: &Diagnostic) -> bool {
+    if diagnostic.code != "E020" && diagnostic.code != "E021" {
+        return false;
+    }
+    let Some(namespace) = diagnostic.message.split('`').nth(1) else {
+        return false;
+    };
+    let engine_only = effect_declarations(&AgentCatalog::new(), false);
+    !engine_only.has_namespace(namespace) && !namespace.starts_with(WORKFLOW_NAMESPACE_PREFIX)
 }
 
 /// What a step needs of the workflow's settings: state that the `:state`

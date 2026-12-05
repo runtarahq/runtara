@@ -45,6 +45,8 @@ fn allowed_headers() -> Vec<HeaderName> {
         HeaderName::from_static("idempotency-key"),
         // SSE EventSource / fetch reconnect cursor header.
         HeaderName::from_static("last-event-id"),
+        // The agent catalog's answers are revalidated by their ETag.
+        HeaderName::from_static("if-none-match"),
     ]
 }
 
@@ -54,6 +56,7 @@ fn expose_headers() -> Vec<HeaderName> {
         HeaderName::from_static("content-type"),
         HeaderName::from_static("x-request-id"),
         HeaderName::from_static("live-cursor"),
+        HeaderName::from_static("etag"),
     ]
 }
 
