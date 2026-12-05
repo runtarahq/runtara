@@ -5091,15 +5091,6 @@ mod ui_static_tests {
     }
 }
 
-/// [`runtara_connections::AgentAccess`] from each tenant's entitlements.
-struct EntitledAgents;
-
-impl runtara_connections::AgentAccess for EntitledAgents {
-    fn is_agent_enabled(&self, tenant: &str, agent_id: &str) -> bool {
-        config::entitlements_for(tenant).is_agent_enabled(agent_id)
-    }
-}
-
 #[cfg(test)]
 mod openapi_doc_tests {
     use super::*;
