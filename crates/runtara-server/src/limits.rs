@@ -9,10 +9,11 @@
 //! the platform OAuth apps the tenant's connections may use, NULL for every
 //! one.
 //!
-//! Lookups ([`for_tenant`]) answer from memory: the served tenants' rows are
-//! read at boot ([`install`]), and again as they change, as the table
-//! announces each change on [`CHANNEL`], with every row read again each
-//! [`RELOADED_EVERY`] in case a notice was missed.
+//! Lookups ([`for_tenant`]) answer from memory: the tenants' rows are read at
+//! boot ([`install`]), and again as they change, as the table announces each
+//! change on [`CHANNEL`], with every row read again each [`RELOADED_EVERY`]
+//! in case a notice was missed ([`crate::tenants::LiveTenants::follow`], which
+//! keeps the served tenants from the same reading).
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, RwLock};
@@ -24,7 +25,7 @@ use sqlx::PgPool;
 /// The channel `tenants` announces a changed row on, with the tenant's id.
 pub const CHANNEL: &str = "runtara_tenants";
 
-/// How often every served tenant's row is read again, whatever was heard.
+/// How often every tenant's row is read again, whatever was heard.
 pub const RELOADED_EVERY: Duration = Duration::from_secs(60);
 
 /// One of a tenant's limits.
@@ -327,53 +328,22 @@ impl LimitsCache {
         Ok(())
     }
 
-    /// Keeps `tenants`' rows as they change, until the runtime stops:
-    /// each announced change is read as it is heard, and every row again each
-    /// [`RELOADED_EVERY`], and whenever listening starts over.
-    pub fn follow(
-        self: &Arc<Self>,
-        pool: PgPool,
-        tenants: Vec<String>,
-    ) -> tokio::task::JoinHandle<()> {
-        let cache = self.clone();
-        tokio::spawn(async move {
-            loop {
-                if let Err(error) = cache.listen(&pool, &tenants).await {
-                    tracing::warn!(%error, "tenants' limits changes are not heard; listening again");
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        })
-    }
-
-    async fn listen(&self, pool: &PgPool, tenants: &[String]) -> Result<(), sqlx::Error> {
-        let mut listener = sqlx::postgres::PgListener::connect_with(pool).await?;
-        listener.listen(CHANNEL).await?;
-        self.reload(pool, tenants).await;
-        let mut every = tokio::time::interval(RELOADED_EVERY);
-        every.tick().await;
-        loop {
-            tokio::select! {
-                notice = listener.try_recv() => match notice? {
-                    Some(notice) => {
-                        let tenant = notice.payload();
-                        if tenants.iter().any(|served| served == tenant) {
-                            self.reload(pool, std::slice::from_ref(&tenant.to_owned())).await;
-                        }
-                    }
-                    // The connection was lost and is made again on the next
-                    // call: what changed meanwhile was not heard.
-                    None => self.reload(pool, tenants).await,
-                },
-                _ = every.tick() => self.reload(pool, tenants).await,
-            }
-        }
-    }
-
-    async fn reload(&self, pool: &PgPool, tenants: &[String]) {
-        if let Err(error) = self.load(pool, tenants).await {
-            tracing::warn!(%error, "tenants' limits were not read again; they keep the last read");
-        }
+    /// Takes `rows` as every tenant's: a tenant without one has the
+    /// defaults.
+    pub fn replace(&self, rows: Vec<(String, TenantLimits)>) {
+        let defaults = self
+            .defaults
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let tenants = rows
+            .into_iter()
+            .map(|(tenant, row)| {
+                let resolved = Arc::new(row.resolved(&defaults));
+                (tenant, (row, resolved))
+            })
+            .collect();
+        *self.tenants.write().unwrap_or_else(|e| e.into_inner()) = tenants;
     }
 }
 
@@ -389,13 +359,13 @@ pub fn for_tenant(tenant: &str) -> Arc<TenantLimits> {
     cache().get(tenant)
 }
 
-/// Reads the server's defaults and `tenants`' rows, then keeps the rows as
-/// they change. At boot, once the served tenants are known.
-pub async fn install(pool: &PgPool, tenants: &[String]) -> Result<(), String> {
+/// Reads the server's defaults and every tenant's row. At boot; the rows
+/// are then kept as they change by the one listener on the table
+/// ([`crate::tenants::follow`]).
+pub async fn install(pool: &PgPool) -> Result<(), String> {
     let cache = cache();
     cache.set_defaults(defaults_from_env()?);
-    cache.load(pool, tenants).await?;
-    cache.follow(pool.clone(), tenants.to_vec());
+    cache.replace(crate::tenants::list_with_limits(pool).await?);
     Ok(())
 }
 

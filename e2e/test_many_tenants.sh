@@ -15,6 +15,10 @@
 # it keeps, plus any a request still uses as it is evicted), each run is its
 # tenant's own, and another tenant's run is not found. Prints latencies.
 #
+# Then a tenant is added to the running server (`runtara-server tenants
+# add`): it is served within seconds and runs its workflow; removed, its
+# requests are refused and its run is kept. The server never restarts.
+#
 # Prerequisites: as test_served_tenants.sh.
 
 set -euo pipefail
@@ -303,5 +307,49 @@ SEEN=$(PGPASSWORD="${RUNTIME_PASSWORD}" psql -qtA -U "${RUNTIME_ROLE}" -h "${POS
     -c "SELECT set_config('runtara.tenant_id', '${TENANTS[1]}', false); SELECT count(*) FROM instances WHERE tenant_id <> '${TENANTS[1]}'" | tail -1)
 [ "${SEEN}" = 0 ] || { print_error "naming ${TENANTS[1]}, the runtime role saw ${SEEN} other runs"; exit 1; }
 echo "  ${TENANTS[1]} reads none of ${TENANT}'s runs, and the runtime role naming it sees only its ${OWN} ✓"
+
+#-------------------------------------------------------------------------
+print_step "A tenant joins the running server, runs its work, and leaves, with no restart..."
+LATE="many_e2e_late"
+LATE_KEY="rt_${LATE}_$(openssl rand -hex 24)"
+LATE_HASH=$(printf '%s' "${LATE_KEY}" | shasum -a 256 | cut -d' ' -f1)
+server_sql "CREATE TEMP TABLE k AS SELECT * FROM api_keys WHERE id = '${KEY_ID}';
+            UPDATE k SET id = gen_random_uuid(), org_id = '${LATE}', key_hash = '${LATE_HASH}', jti = gen_random_uuid()::text;
+            INSERT INTO api_keys SELECT * FROM k;" >/dev/null
+late() { curl -sS --max-time 900 -H "Authorization: Bearer ${LATE_KEY}" -H "Content-Type: application/json" "$@"; }
+late_status() { http_status -H "Authorization: Bearer ${LATE_KEY}" "${API}/workflows"; }
+tenants_command() {
+    RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" TENANT_ID="${TENANT}" SQLX_OFFLINE="${SQLX_OFFLINE}" \
+        "${RUNTARA_SERVER_BIN}" tenants "$@" >/dev/null 2>>"${TEST_LOG}"
+}
+[ "$(late_status)" = 403 ] || { print_error "a tenant not yet added answered $(late_status), not 403"; exit 1; }
+tenants_command add "${LATE}"
+for _ in {1..30}; do [ "$(late_status)" = 200 ] && break; sleep 0.5; done
+[ "$(late_status)" = 200 ] || { print_error "the tenant added was not served within seconds"; tail -30 "${TEST_LOG}"; exit 1; }
+wf=$(late -X POST -d '{"name":"Answer","description":"many tenants e2e"}' "${API}/workflows/create" | jq -r '.data.id // empty')
+[ -n "${wf}" ] || { print_error "${LATE}: workflow create failed"; exit 1; }
+late -X POST -d "${UPDATE}" "${API}/workflows/${wf}/update" | jq -e '.success == true' >/dev/null \
+    || { print_error "${LATE}: update failed"; exit 1; }
+version=$(late "${API}/workflows/${wf}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
+late -X POST -d '{}' "${API}/workflows/${wf}/versions/${version}/compile" | jq -e '.success == true' >/dev/null \
+    || { print_error "${LATE}: compile failed"; exit 1; }
+instance=$(late -X POST -d '{"inputs":{"data":{}}}' "${API}/workflows/${wf}/execute" | jq -r '.data.instanceId // empty')
+[ -n "${instance}" ] || { print_error "${LATE}: execute failed"; exit 1; }
+status=""
+for _ in $(seq 1 $((RUN_TIMEOUT * 4))); do
+    status=$(late "${API}/workflows/instances/${instance}" | jq -r '.data.status // empty')
+    case "${status}" in completed|cancelled|finished|failed|crashed|stopped) break ;; esac
+    sleep 0.25
+done
+[ "${status}" = completed ] || { print_error "${LATE}: its run ended ${status}"; tail -30 "${TEST_LOG}"; exit 1; }
+tenants_command remove "${LATE}"
+for _ in {1..30}; do [ "$(late_status)" = 403 ] && break; sleep 0.5; done
+[ "$(late_status)" = 403 ] || { print_error "the tenant removed was still served"; exit 1; }
+[ "$(runtime_sql "SELECT count(*) FROM instances WHERE tenant_id = '${LATE}'")" = 1 ] \
+    || { print_error "the removed tenant's run is gone"; exit 1; }
+[ "$(http_status -H "Authorization: Bearer ${KEYS[1]}" "${API}/workflows")" = 200 ] \
+    || { print_error "${TENANTS[1]} was no longer served"; exit 1; }
+kill -0 "${SERVER_PID}" 2>/dev/null || { print_error "the server did not keep running"; exit 1; }
+echo "  ${LATE} added while running: served within seconds, its workflow compiled and ran; removed: refused (403), its run kept ✓"
 
 print_success "many tenants: ${TENANTS_COUNT} tenants served at once on one server within its runtime pool and the external pool cap, each its own"

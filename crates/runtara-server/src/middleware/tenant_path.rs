@@ -66,8 +66,7 @@ pub async fn scope_requested_tenant(
 /// what it names, and runs unscoped meanwhile: where tenants share a process,
 /// only the tenant's own form is served (M7.16), as the edge always sends.
 pub(crate) fn is_an_event_of_no_tenant_among_several(path: &str) -> bool {
-    path.starts_with("/api/runtime/events/")
-        && crate::config::try_get().is_some_and(|config| config.served_tenants.len() > 1)
+    path.starts_with("/api/runtime/events/") && crate::config::serves_several_tenants()
 }
 
 /// Runs `work`, which finds whose something a request names is (a trigger,
@@ -80,7 +79,8 @@ pub async fn finding_the_tenant<F: std::future::Future>(work: F) -> F::Output {
     if runtara_store_postgres::tenant_scope::current().is_some() {
         return work.await;
     }
-    match only_tenant(crate::config::try_get().map(|config| config.served_tenants.as_slice())) {
+    let served = crate::config::try_get().map(|_| crate::config::served_tenants());
+    match only_tenant(served.as_deref()) {
         Some(tenant) => runtara_store_postgres::tenant_scope::scoped(tenant, work).await,
         None => runtara_store_postgres::tenant_scope::locating(work).await,
     }

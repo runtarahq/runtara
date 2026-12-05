@@ -6,14 +6,17 @@
 //! keys nor the fleet's routing for them. By default every tenant's work is
 //! claimed, as by a process that has its store to itself.
 
-static TENANTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+use std::sync::{Arc, RwLock};
 
-/// Claim only `tenants`' wakes and launches from now on. Set once, at boot.
+static TENANTS: RwLock<Option<Arc<[String]>>> = RwLock::new(None);
+
+/// Claim only `tenants`' wakes and launches from now on. Set at boot, and
+/// again whenever the tenants a process serves change.
 pub fn set_claim_tenants(tenants: Vec<String>) {
-    let _ = TENANTS.set(tenants);
+    *TENANTS.write().unwrap_or_else(|e| e.into_inner()) = Some(tenants.into());
 }
 
-/// The tenants whose work this process claims; `None` for every tenant.
-pub fn claim_tenants() -> Option<&'static [String]> {
-    TENANTS.get().map(Vec::as_slice)
+/// The tenants whose work this process claims now; `None` for every tenant.
+pub fn claim_tenants() -> Option<Arc<[String]>> {
+    TENANTS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }

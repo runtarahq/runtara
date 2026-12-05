@@ -13,6 +13,7 @@
 use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, Script};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
@@ -119,7 +120,7 @@ pub struct CompilationQueue {
     /// operation — no new TCP connection per call).
     manager: ConnectionManager,
     /// The tenants whose queues this process consumes.
-    tenants: Vec<String>,
+    tenants: QueueTenants,
     /// Which tenant's queue `dequeue` tries first, rotated so one busy tenant
     /// does not starve the others.
     next: std::sync::atomic::AtomicUsize,
@@ -198,10 +199,28 @@ end
 return requeued
 "#;
 
+/// Whose queues a [`CompilationQueue`] consumes.
+enum QueueTenants {
+    /// These tenants'.
+    Fixed(Arc<[String]>),
+    /// The tenants the process serves now, as they change.
+    Served,
+}
+
 impl CompilationQueue {
     /// Create a compilation queue consuming `tenants`' work from a shared
     /// connection manager.
     pub fn new(manager: ConnectionManager, tenants: Vec<String>) -> Self {
+        Self::with_tenants(manager, QueueTenants::Fixed(tenants.into()))
+    }
+
+    /// Create a compilation queue consuming the work of the tenants the
+    /// process serves at each call ([`crate::config::served_tenants`]).
+    pub fn for_served(manager: ConnectionManager) -> Self {
+        Self::with_tenants(manager, QueueTenants::Served)
+    }
+
+    fn with_tenants(manager: ConnectionManager, tenants: QueueTenants) -> Self {
         Self {
             manager,
             tenants,
@@ -214,6 +233,14 @@ impl CompilationQueue {
     pub fn with_lease(mut self, lease: Duration) -> Self {
         self.lease = lease;
         self
+    }
+
+    /// The tenants whose queues it consumes now.
+    fn tenants(&self) -> Arc<[String]> {
+        match &self.tenants {
+            QueueTenants::Fixed(tenants) => tenants.clone(),
+            QueueTenants::Served => crate::config::served_tenants(),
+        }
     }
 
     /// Get a connection from the shared manager (cheap clone — no TCP).
@@ -308,7 +335,8 @@ impl CompilationQueue {
         timeout: Duration,
     ) -> Result<Option<CompilationRequest>, CompilationQueueError> {
         let mut conn = self.get_connection();
-        if self.tenants.is_empty() {
+        let tenants = self.tenants();
+        if tenants.is_empty() {
             tokio::time::sleep(timeout).await;
             return Ok(None);
         }
@@ -321,8 +349,8 @@ impl CompilationQueue {
         let result: Option<(String, String)> = loop {
             let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut taken = None;
-            for i in 0..self.tenants.len() {
-                let tenant = &self.tenants[(start + i) % self.tenants.len()];
+            for i in 0..tenants.len() {
+                let tenant = &tenants[(start + i) % tenants.len()];
                 let key: Option<String> = Script::new(TAKE)
                     .key(queue_key(tenant))
                     .key(inflight_key(tenant))
@@ -391,7 +419,7 @@ impl CompilationQueue {
     pub async fn recover_expired(&self) -> Result<usize, CompilationQueueError> {
         let mut conn = self.get_connection();
         let mut requeued = 0usize;
-        for tenant in &self.tenants {
+        for tenant in self.tenants().iter() {
             let count: i64 = Script::new(RECOVER_EXPIRED)
                 .key(inflight_key(tenant))
                 .key(pending_key(tenant))
@@ -465,7 +493,7 @@ impl CompilationQueue {
         let mut conn = self.get_connection();
 
         let mut count = 0usize;
-        for tenant in &self.tenants {
+        for tenant in self.tenants().iter() {
             let pending: usize = conn
                 .scard(pending_key(tenant))
                 .await
@@ -520,7 +548,7 @@ impl CompilationQueue {
             self.drain_legacy().await?;
         }
         let mut recovered = 0;
-        for tenant in &self.tenants {
+        for tenant in self.tenants().iter() {
             recovered += self.recover_orphaned_for(tenant).await?;
         }
         Ok(recovered)
@@ -539,7 +567,7 @@ impl CompilationQueue {
             let Some(parsed) = CompilationRequest::from_unique_key(&key) else {
                 continue;
             };
-            if !self.tenants.contains(&parsed.tenant_id) {
+            if !self.tenants().contains(&parsed.tenant_id) {
                 continue;
             }
             let payload: Option<String> = conn

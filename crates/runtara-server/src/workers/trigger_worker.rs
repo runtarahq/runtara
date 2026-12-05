@@ -23,44 +23,60 @@ use crate::valkey::stream::{StreamAcker, StreamConsumer};
 use crate::workers::execution_engine::{DetachedExecution, ExecutionEngine, ExecutionError};
 use crate::workers::execution_outbox::{DurableLaunchClaim, ExecutionOutbox};
 
-/// Operational per-worker concurrency pools, observed as a single process total.
-#[derive(Debug)]
+/// Operational per-worker concurrency pools, observed as a single process
+/// total. A pool is added for each worker as it starts ([`Self::add`]), and
+/// counted while the worker holds it: one whose tenant is removed drops out.
+#[derive(Debug, Clone)]
 pub struct TriggerPermits {
-    permits: Vec<Arc<tokio::sync::Semaphore>>,
+    per_worker_limit: usize,
+    pools: Arc<std::sync::Mutex<Vec<std::sync::Weak<tokio::sync::Semaphore>>>>,
 }
 
 impl TriggerPermits {
-    pub fn new(workers: usize, per_worker_limit: usize) -> Self {
-        let permits: Vec<_> = (0..workers)
-            .map(|_| Arc::new(tokio::sync::Semaphore::new(per_worker_limit)))
-            .collect();
+    pub fn new(per_worker_limit: usize) -> Self {
+        let permits = Self {
+            per_worker_limit,
+            pools: Arc::default(),
+        };
         if let Some(metrics) = metrics() {
-            observe_trigger_pools(metrics.meter(), &permits, per_worker_limit);
+            observe_trigger_pools(metrics.meter(), permits.pools.clone(), per_worker_limit);
         }
-        Self { permits }
+        permits
     }
 
-    pub fn for_worker(&self, index: usize) -> Option<Arc<tokio::sync::Semaphore>> {
-        self.permits.get(index).cloned()
+    /// A pool for one more worker.
+    pub fn add(&self) -> Arc<tokio::sync::Semaphore> {
+        let pool = Arc::new(tokio::sync::Semaphore::new(self.per_worker_limit));
+        let mut pools = self
+            .pools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pools.retain(|pool| pool.strong_count() > 0);
+        pools.push(Arc::downgrade(&pool));
+        pool
     }
 }
 
 fn observe_trigger_pools(
     meter: &opentelemetry::metrics::Meter,
-    permits: &[Arc<tokio::sync::Semaphore>],
+    pools: Arc<std::sync::Mutex<Vec<std::sync::Weak<tokio::sync::Semaphore>>>>,
     per_worker_limit: usize,
 ) {
     for (name, capacity) in [
         ("runtara.pipeline.pool.usage", false),
         ("runtara.pipeline.pool.capacity", true),
     ] {
-        let pools: Vec<_> = permits.iter().map(Arc::downgrade).collect();
+        let pools = pools.clone();
         meter
             .i64_observable_up_down_counter(name)
             .with_unit("{permit}")
             .with_callback(move |observer| {
                 let mut total = 0;
                 let mut active = false;
+                let pools = pools
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
                 for pool in pools.iter().filter_map(|pool| pool.upgrade()) {
                     active = true;
                     total += if capacity {

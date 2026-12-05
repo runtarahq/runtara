@@ -392,7 +392,7 @@ impl WakeScheduler {
                 chrono::Utc::now()
                     + chrono::Duration::from_std(self.config.claim_lease)
                         .unwrap_or_else(|_| chrono::Duration::seconds(300)),
-                crate::claim_scope::claim_tenants(),
+                crate::claim_scope::claim_tenants().as_deref(),
             )
             .await
             .map_err(|e| crate::error::Error::Other(format!("Core persistence error: {}", e)))?;
