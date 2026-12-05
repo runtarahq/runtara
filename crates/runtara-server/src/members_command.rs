@@ -8,7 +8,8 @@
 //! runtara-server members add --tenant T --subject S --email E [--name N] [--role R]
 //! ```
 //!
-//! `invite` prints the accept link once (and emails it, where a relay is configured);
+//! `invite` prints the accept link once (and emails it, where a relay is configured); asked
+//! again for the same email, it replaces the open invitation, whose link stops working.
 //! `members add` seats a subject already known, such as a paid signup's payer.
 
 use std::ffi::OsString;
