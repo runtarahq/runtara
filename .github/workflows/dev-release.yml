@@ -26,10 +26,6 @@ on:
         description: Build linux x86_64 and run the smoke test; publish nothing.
         type: boolean
         default: false
-      frontend_ref:
-        description: The runtara-frontend tag, branch or commit the smoke test runs (smoke_only).
-        type: string
-        default: main
 
 permissions:
   contents: write
@@ -57,7 +53,6 @@ jobs:
     with:
       dev_snapshot: ${{ !inputs.smoke_only }}
       smoke_only: ${{ inputs.smoke_only == true }}
-      frontend_ref: ${{ inputs.frontend_ref || 'main' }}
     secrets: inherit
 
   notify-failure:
