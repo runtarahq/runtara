@@ -9,7 +9,10 @@ name: Smoke
 # build's (runtara_release its commit, 12 characters: the build from main
 # kept on the `dev` pre-release). Runtara Cloud's Promote workflow runs it on
 # the builds it is about to release, with the console of the same moment.
-# Run it by hand to check any of them with any console.
+# By hand: runtara's dev-release.yml with smoke_only (a branch's own bundle),
+# or runtara-cloud's Promote workflow (a build). It takes no dispatch of its
+# own: code from refs a dispatch names, run here, could fill caches main's
+# builds restore (CodeQL's cache-poisoning rule).
 
 on:
   workflow_call:
@@ -26,20 +29,6 @@ on:
         description: The runtara-frontend tag, branch or commit whose console and smoke suite to run.
         type: string
         required: true
-  workflow_dispatch:
-    inputs:
-      runtara_release:
-        description: The runtara release (vX.Y.Z or dev) or build (its commit, 12 characters) whose bundle to smoke
-        type: string
-        required: true
-      frontend_ref:
-        description: The runtara-frontend tag, branch or commit (vX.Y.Z, main)
-        type: string
-        required: true
-      runtara_ref:
-        description: The runtara commit or tag for dev/docker-compose.yml (default the release's tag)
-        type: string
-        default: ''
 
 permissions:
   contents: read
