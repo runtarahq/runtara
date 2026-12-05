@@ -125,7 +125,10 @@ for i in $(seq 0 $((TENANTS_COUNT - 1))); do
     psql_quiet -d postgres -c "CREATE DATABASE ${EXT_PREFIX}_${i}" >/dev/null
 done
 SERVER_DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_SERVER}"
-SERVED=$(IFS=,; echo "${TENANTS[*]:1}")
+# The tenants the server serves, in its database (`runtara-server tenants`).
+for tenant in "${TENANTS[@]}"; do
+    RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" "${RUNTARA_SERVER_BIN}" tenants add "${tenant}" >/dev/null 2>>"${TEST_LOG}"
+done
 
 # No platform object-model database: tenants sharing a process take none
 # (M7.16). Their own databases are local here, which the guard would refuse.
@@ -139,7 +142,6 @@ OBJECT_MODEL_POOL_CACHE_MAX="${POOL_CACHE_MAX}" \
 OBJECT_MODEL_POOL_MAX_CONNECTIONS="${POOL_MAX}" \
 OBJECT_MODEL_POOL_MIN_CONNECTIONS=0 \
 TENANT_ID="${TENANT}" \
-RUNTARA_SERVED_TENANTS="${SERVED}" \
 SERVER_HOST=127.0.0.1 \
 SERVER_PORT="${TEST_PORT_PUBLIC}" \
 RUNTARA_CORE_PORT="${TEST_CORE_PORT}" \

@@ -1,8 +1,9 @@
 #!/bin/bash
 # E2E Test: a server serves exactly its tenants (M5.1, first slice).
 #
-# The server's primary tenant is TENANT_ID; RUNTARA_SERVED_TENANTS adds a
-# second one. Nothing here may authenticate or run work for a third.
+# The server's primary tenant is TENANT_ID; its tenants table (`runtara-server
+# tenants add`) holds a second one. Nothing here may authenticate or run work
+# for a third.
 #
 #   1. WEBHOOKS — the primary tenant's HTTP trigger and sync endpoint run its
 #      workflow; a trigger row of an unserved tenant is not found.
@@ -258,6 +259,11 @@ for extension in uuid-ossp vector fuzzystrmatch pg_trgm; do
 done
 psql_quiet -d postgres -c "CREATE DATABASE ${TEST_DB_RUNTIME} OWNER ${RUNTIME_ROLE}" >/dev/null
 SERVER_DB_URL="postgresql://${RUNTIME_ROLE}:${RUNTIME_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_SERVER}"
+# The two tenants served, in the server database (`runtara-server tenants`).
+for tenant in "${TENANT}" "${SECOND_TENANT}"; do
+    RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" SQLX_OFFLINE="${SQLX_OFFLINE}" \
+        "${RUNTARA_SERVER_BIN}" tenants add "${tenant}" >/dev/null 2>>"${TEST_LOG}"
+done
 # The API in front of an engine is a role of its own, which owns nothing: it
 # is granted its own records once the engine has made the tables.
 API_DB_URL="${SERVER_DB_URL}"
@@ -375,7 +381,6 @@ start_intake() {
     RUNTARA_SEAL_MODE=unix \
     RUNTARA_SEAL_SOCKET="${SEAL_DIR}/seal-intake.sock" \
     TENANT_ID="${TENANT}" \
-    RUNTARA_SERVED_TENANTS="${SECOND_TENANT}" \
     RUNTARA_OAUTH_TENANTLESS_CALLBACK=false \
     RUST_LOG="warn,runtara_server=info" \
     AUTH_PROVIDER=local \
@@ -406,7 +411,6 @@ start_api() {
     RUNTARA_ENGINE_TLS_DIR="${TEST_DATA_DIR}/pki-api" \
     RUNTARA_SERVER_DATABASE_URL="${API_DB_URL}" \
     TENANT_ID="${TENANT}" \
-    RUNTARA_SERVED_TENANTS="${SECOND_TENANT}" \
     RUNTARA_REQUIRE_ROW_SECURITY=true \
     RUNTARA_TENANT_ENTITLEMENTS_JSON="{\"${SECOND_TENANT}\": {\"overrides\": {\"limits\": {\"maxWorkflows\": 1, \"workflowCallsPerMinute\": 12}}}}" \
     SERVER_HOST=127.0.0.1 \
@@ -478,7 +482,6 @@ start_one_server() {
     RUNTARA_DATABASE_CONNECTION_GUARD=off RUNTARA_SEAL_PRIVATE_CIDRS="${RUNTARA_SEAL_PRIVATE_CIDRS:-127.0.0.0/8,::1/128}" \
     RUNTARA_DATABASE_URL="postgresql://${RUNTIME_ROLE}:${RUNTIME_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_RUNTIME}" \
     TENANT_ID="${TENANT}" \
-    RUNTARA_SERVED_TENANTS="${SECOND_TENANT}" \
     RUNTARA_REQUIRE_ROW_SECURITY=true \
     RUNTARA_TENANT_ENTITLEMENTS_JSON="{\"${SECOND_TENANT}\": {\"overrides\": {\"limits\": {\"maxWorkflows\": 1, \"workflowCallsPerMinute\": 12}}}}" \
     RUNTARA_PROXY_ALLOWED_HOSTS=127.0.0.1 \

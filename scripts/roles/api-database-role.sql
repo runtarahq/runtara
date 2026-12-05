@@ -45,6 +45,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE
 GRANT SELECT ON workspace_members, workspace_invitations TO :"api_role";
 GRANT UPDATE (space_ids, updated_at) ON workspace_members TO :"api_role";
 GRANT SELECT, INSERT ON audit_events TO :"api_role";
+-- The tenants served, which every role reads as it starts.
+GRANT SELECT ON tenants TO :"api_role";
 
 -- A deleted workflow's triggers are switched off with it. Triggers are
 -- otherwise the engine's, which serves them.

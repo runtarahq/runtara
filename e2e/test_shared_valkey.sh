@@ -160,12 +160,17 @@ start_server() {
     local name="$1" tenant="$2" port="$3" base="$4" served="${5:-}" db
     db=$(echo "${name}" | tr 'AB' 'ab')
     print_step "Starting server ${name} (tenant ${tenant}) on :${port}..."
+    # Its tenants, in its server database (`runtara-server tenants`).
+    local each
+    for each in "${tenant}" ${served//,/ }; do
+        RUNTARA_SERVER_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${DB_PREFIX}_${db}_server" \
+        SQLX_OFFLINE="${SQLX_OFFLINE:-true}" "${RUNTARA_SERVER_BIN}" tenants add "${each}" >/dev/null 2>>"$(log_of "${name}")"
+    done
     RUNTARA_SERVER_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${DB_PREFIX}_${db}_server" \
     RUNTARA_DATABASE_CONNECTION_GUARD="${served:+off}" \
     RUNTARA_SEAL_PRIVATE_CIDRS="${RUNTARA_SEAL_PRIVATE_CIDRS:-127.0.0.0/8,::1/128}" \
     RUNTARA_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${DB_PREFIX}_${db}_runtime" \
     TENANT_ID="${tenant}" \
-    RUNTARA_SERVED_TENANTS="${served}" \
     SERVER_HOST=127.0.0.1 \
     SERVER_PORT="${port}" \
     RUNTARA_CORE_PORT="$((base + 1))" \

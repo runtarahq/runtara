@@ -2150,7 +2150,9 @@ struct Common {
 
 async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error>> {
     // Load all env-derived configuration up front; fails fast on missing/invalid.
-    let server_config = config::Config::from_env()?;
+    let mut server_config = config::Config::from_env()?;
+    // The tenants to serve, from the server database (`runtara-server tenants`).
+    server_config.served_tenants = crate::tenants::served(pool, &server_config.tenant_id).await?;
 
     // Initialize OpenTelemetry with Datadog integration
     // Must be called BEFORE any tracing macros are used

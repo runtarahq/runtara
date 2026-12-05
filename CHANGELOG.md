@@ -11,6 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The tenants a server serves are kept in its database.** The server
+  database's `tenants` table lists them, and `runtara-server tenants
+  list|add|remove` keeps it. They are read when the server starts, so a
+  tenant added or removed is served, or no longer, from the next start;
+  removing one keeps its data. On an empty table the first start adds
+  `TENANT_ID`, which stays the primary tenant and must be among them.
+  `RUNTARA_SERVED_TENANTS` is no longer read. One server database is one
+  set of tenants: every process on it serves them all. `migrate-tenant`
+  adds the tenant it copies to the target's. The API and intake database
+  roles (`scripts/roles/`) may read `tenants`.
+
 ### Added
 
 - **An agent can declare a connection type for a service that takes OAuth2
