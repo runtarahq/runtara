@@ -1,9 +1,8 @@
 //! Agents Handlers
 //!
 //! HTTP endpoints for querying agent metadata. What agents there are and
-//! what each can do is the engine's to say, which loaded them; which of them
-//! a tenant's plan includes is decided here. The calling tenant's published
-//! workflow-agents are served next to them.
+//! what each can do is the engine's to say, which loaded them. The calling
+//! tenant's published workflow-agents are served next to them.
 
 use axum::{
     extract::{Path, State},
@@ -11,9 +10,8 @@ use axum::{
     response::{IntoResponse, Json, Response},
 };
 
-use crate::api::dto::operators::{AgentInfo, AgentSummary, CapabilityInfo, ListAgentsResponse};
+use crate::api::dto::operators::{AgentInfo, CapabilityInfo, ListAgentsResponse};
 use crate::engine::Engine;
-use crate::entitlement_error::EntitlementDenial;
 use crate::middleware::tenant_auth::OrgId;
 
 /// Get all available agents (without capabilities details)
@@ -29,14 +27,8 @@ pub async fn list_agents_handler(
     OrgId(tenant_id): OrgId,
     State(engine): State<std::sync::Arc<dyn Engine>>,
 ) -> Result<Json<ListAgentsResponse>, Response> {
-    // Filter against the tenant's materialised allowlist so discovery matches
-    // invocation: an agent the per-handler gates would deny must not appear
-    // in the listing the SPA and MCP `list_agents` tool render from.
-    let allowlist = crate::config::entitlements_for(&tenant_id).materialised_agents();
     let listing = engine.list_agents(&tenant_id).await.map_err(away)?;
-    let mut agents = filter_agents_by_allowlist(listing.built_in, &allowlist);
-    // The tenant's published workflow-agents are its own workflows, not
-    // licensed integrations: they are exempt from the allowlist, as on save.
+    let mut agents = listing.built_in;
     agents.extend(listing.published);
     agents.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(Json(ListAgentsResponse { agents }))
@@ -48,17 +40,17 @@ fn away(reason: String) -> Response {
     StatusCode::SERVICE_UNAVAILABLE.into_response()
 }
 
-/// Drop agents that aren't in the tenant's materialised allowlist. Pure
-/// function so the filtering rule is unit-testable without booting the
-/// global config snapshot.
-fn filter_agents_by_allowlist(
-    agents: Vec<AgentSummary>,
-    allowlist: &std::collections::BTreeSet<String>,
-) -> Vec<AgentSummary> {
-    agents
-        .into_iter()
-        .filter(|a| allowlist.contains(&a.id))
-        .collect()
+/// The built-in agent `name`, else the tenant's published workflow-agent of
+/// that id: a built-in id always wins.
+async fn find_agent(
+    engine: &dyn Engine,
+    tenant_id: &str,
+    name: &str,
+) -> Result<Option<AgentInfo>, Response> {
+    if let Some(agent) = engine.agent(tenant_id, name, false).await.map_err(away)? {
+        return Ok(Some(agent));
+    }
+    engine.agent(tenant_id, name, true).await.map_err(away)
 }
 
 /// Get a specific agent by name
@@ -79,19 +71,7 @@ pub async fn get_agent_handler(
     State(engine): State<std::sync::Arc<dyn Engine>>,
     Path(name): Path<String>,
 ) -> Result<Json<AgentInfo>, Response> {
-    // Per-agent allowlist check. Surfaces AGENT_NOT_ENABLED with the same
-    // stable code the workflow compile gate emits.
-    if let Err(err) = crate::config::entitlements_for(&tenant_id).require_agent(&name) {
-        // A denied id may be one of this tenant's published workflow-agents,
-        // which are exempt, as on save. None of them shares an id with a
-        // built-in, so a built-in stays denied. Checking the allowlist first
-        // keeps the staging-directory read off the common path.
-        return match engine.agent(&tenant_id, &name, true).await.map_err(away)? {
-            Some(agent) => Ok(Json(agent)),
-            None => Err(EntitlementDenial::from(err).into_response()),
-        };
-    }
-    match engine.agent(&tenant_id, &name, false).await.map_err(away)? {
+    match find_agent(engine.as_ref(), &tenant_id, &name).await? {
         Some(agent) => Ok(Json(agent)),
         None => Err(StatusCode::NOT_FOUND.into_response()),
     }
@@ -116,15 +96,7 @@ pub async fn get_capability_handler(
     State(engine): State<std::sync::Arc<dyn Engine>>,
     Path((name, capability_id)): Path<(String, String)>,
 ) -> Result<Json<CapabilityInfo>, Response> {
-    // Per-agent allowlist check, with the tenant's published workflow-agents
-    // exempt as in `get_agent_handler`.
-    let agent = match crate::config::entitlements_for(&tenant_id).require_agent(&name) {
-        Ok(()) => engine.agent(&tenant_id, &name, false).await.map_err(away)?,
-        Err(err) => match engine.agent(&tenant_id, &name, true).await.map_err(away)? {
-            Some(agent) => Some(agent),
-            None => return Err(EntitlementDenial::from(err).into_response()),
-        },
-    };
+    let agent = find_agent(engine.as_ref(), &tenant_id, &name).await?;
     // The capability with the given id, ignoring ASCII case.
     agent
         .and_then(|agent| {
@@ -165,14 +137,7 @@ pub(crate) fn agent_lookup_routes() -> axum::Router {
         (status = 501, description = "Not implemented"),
     )
 )]
-pub async fn get_agent_connection_schema_handler(
-    OrgId(tenant_id): OrgId,
-    Path(name): Path<String>,
-) -> Response {
-    // Per-agent allowlist check.
-    if let Err(err) = crate::config::entitlements_for(&tenant_id).require_agent(&name) {
-        return EntitlementDenial::from(err).into_response();
-    }
+pub async fn get_agent_connection_schema_handler(Path(name): Path<String>) -> Response {
     let response = serde_json::json!({
         "success": false,
         "error": "not_implemented",
@@ -206,60 +171,4 @@ pub async fn components_status_handler(
         .await
         .map(Json)
         .map_err(away)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    fn summary(id: &str) -> AgentSummary {
-        AgentSummary {
-            id: id.to_string(),
-            name: id.to_string(),
-            description: String::new(),
-            supports_connections: false,
-            integration_ids: Vec::new(),
-            component_backed: false,
-        }
-    }
-
-    #[test]
-    fn filter_drops_agents_outside_allowlist() {
-        // Regression guard: discovery must mirror invocation. An agent the
-        // per-handler gates would deny must not appear in `list_agents`.
-        let allowlist: BTreeSet<String> = ["http", "csv"].into_iter().map(String::from).collect();
-        let input = vec![summary("http"), summary("openai"), summary("csv")];
-        let kept: Vec<String> = filter_agents_by_allowlist(input, &allowlist)
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(kept, vec!["http".to_string(), "csv".to_string()]);
-    }
-
-    #[test]
-    fn filter_with_empty_allowlist_returns_empty() {
-        // Explicit empty allowlist (`agents: []` in the entitlement JSON) is
-        // the documented "deny everything" case. List must collapse to empty.
-        let allowlist: BTreeSet<String> = BTreeSet::new();
-        let input = vec![summary("http"), summary("csv")];
-        assert!(filter_agents_by_allowlist(input, &allowlist).is_empty());
-    }
-
-    #[test]
-    fn filter_with_full_allowlist_is_identity() {
-        // The materialised allowlist contains every registered module under
-        // the implicit-all default. The filter must be a no-op then —
-        // otherwise the default-tier deployment would silently lose agents.
-        let allowlist: BTreeSet<String> = ["http", "csv", "openai"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        let input = vec![summary("http"), summary("csv"), summary("openai")];
-        let kept: Vec<String> = filter_agents_by_allowlist(input, &allowlist)
-            .into_iter()
-            .map(|a| a.id)
-            .collect();
-        assert_eq!(kept.len(), 3);
-    }
 }

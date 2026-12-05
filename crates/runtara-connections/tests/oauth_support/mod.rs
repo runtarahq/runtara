@@ -192,7 +192,6 @@ impl Fixture {
         let catalog = Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(vec![]));
         ConnectionsConfig {
             sealed: self.sealed.clone(),
-            agent_access: std::sync::Arc::new(runtara_connections::EveryAgent),
             db_pool: self.pool.clone(),
             redis_manager: Some(self.valkey.clone()),
             public_base_url: BASE.to_string(),

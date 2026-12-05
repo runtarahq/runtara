@@ -49,27 +49,6 @@ fn image_source_checksum(image: &ImageSummary) -> Option<&str> {
         .and_then(|v| v.as_str())
 }
 
-/// The agents an image was composed with, from the direct artifact metadata
-/// stored at registration. A launch checks them against the allowlist, since
-/// an image keeps the children it was built with. `None` when the image
-/// carries no such record (registered before it existed, or without its
-/// artifact metadata), or when the record is malformed.
-pub(crate) fn image_agent_ids(image: &ImageSummary) -> Option<Vec<String>> {
-    image
-        .metadata
-        .as_ref()?
-        .pointer("/workflow/directArtifact/agentComponents")?
-        .as_array()?
-        .iter()
-        .map(|component| {
-            component
-                .get("agentId")
-                .and_then(|v| v.as_str())
-                .map(str::to_owned)
-        })
-        .collect()
-}
-
 /// `templateMajor` stored in image metadata at registration time. Used by the
 /// cache check below to invalidate every workflow on a major-version bump of
 /// the compiler (e.g. `5` → `6`); minor / patch bumps don't recompile.
@@ -573,129 +552,6 @@ pub fn reject_uninstalled_trusted_pins(trusted_pins: &[String]) -> Result<(), Se
         message: trusted_dependency_unavailable_message(&uninstalled),
         trusted_pins: trusted_pins.to_vec(),
     })
-}
-
-/// Why [`check_compile_agent_allowlist`] refused a compile.
-#[derive(Debug)]
-pub enum CompileAgentGateError {
-    /// A step in the version's closure calls an agent the tenant's allowlist
-    /// leaves out.
-    Denied(crate::entitlement_error::EntitlementDenial),
-    /// The database could not load the closure, so it was not checked.
-    Unchecked(String),
-    /// The closure as stored cannot be checked: an EmbedWorkflow reference
-    /// does not resolve, or a graph does not parse. It stays that way until
-    /// the workflow changes.
-    Invalid(String),
-}
-
-/// What [`check_compile_agent_allowlist`] found in a closure it allowed.
-///
-/// A workflow in Runtara Lisp is compiled from its source and its
-/// children's each time, so nothing of the closure is kept here.
-#[derive(Debug, Clone, Default)]
-pub struct AllowedClosure {}
-
-impl AllowedClosure {
-    /// The version embeds other workflows, as far as this record says:
-    /// it keeps none.
-    pub fn embeds_workflows(&self) -> bool {
-        false
-    }
-
-    /// Whether a compile may hand back `image_id`, the version's cached
-    /// image, instead of building one from the closure just checked.
-    pub async fn may_reuse_cached_image(
-        &self,
-        _engine: &dyn crate::engine::Engine,
-        _tenant_id: &str,
-        _image_id: &str,
-    ) -> bool {
-        true
-    }
-}
-
-/// The agent allowlist check on a stored version's graph and its whole
-/// EmbedWorkflow closure, with the tenant's published workflow-agents exempt,
-/// as on save.
-///
-/// Save checks the closure when the version is written, but the allowlist can
-/// change afterwards. The REST and MCP compiles run this before their
-/// compiled-image fast paths, so a version saved under an older allowlist can
-/// neither compile nor keep handing out its cached image with an agent the
-/// tenant may no longer use. A closure that cannot be loaded or parsed is
-/// refused, as save refuses it, rather than checked in part.
-///
-/// The closure is loaded the way the compiler loads it, so every
-/// EmbedWorkflow reference must resolve. A cached image keeps the children it
-/// was built with, so a child that has since been deleted, or a child version
-/// that no longer resolves, would leave agents in that image this check
-/// cannot see: such a closure is refused, as a fresh compile of it would be.
-/// A closure that resolves can still differ from the one a cached image was
-/// built with; see [`AllowedClosure::may_reuse_cached_image`].
-///
-/// A version that does not exist passes: the compile reports it as not found.
-pub async fn check_compile_agent_allowlist(
-    pool: &sqlx::PgPool,
-    tenant_id: &str,
-    workflow_id: &str,
-    version: i32,
-) -> Result<AllowedClosure, CompileAgentGateError> {
-    let row = WorkflowRepository::new(pool.clone())
-        .get_definition_with_lisp(tenant_id, workflow_id, version)
-        .await
-        .map_err(|e| {
-            CompileAgentGateError::Unchecked(format!("Failed to load workflow definition: {}", e))
-        })?;
-    let Some((definition, lisp_source)) = row else {
-        return Ok(AllowedClosure::default());
-    };
-    if let Some(src) = lisp_source {
-        let root_wf = runtara_dsl::lisp_steps::parse_workflow(&src)
-            .map_err(|d| CompileAgentGateError::Invalid(format!("Lisp parse error: {d}")))?;
-        let lisp_children = crate::compiler::child_workflows::load_lisp_child_workflows(
-            pool,
-            tenant_id,
-            workflow_id,
-            version,
-            &root_wf,
-        )
-        .await
-        .map_err(|e| {
-            let message = format!("Failed to load child workflows: {e}");
-            if e.starts_with("Database error") {
-                CompileAgentGateError::Unchecked(message)
-            } else {
-                CompileAgentGateError::Invalid(message)
-            }
-        })?;
-        let parsed_children: Vec<runtara_lisp::ast::LispWorkflow> = lisp_children
-            .iter()
-            .map(|c| {
-                runtara_dsl::lisp_steps::parse_workflow(&c.lisp_source).map_err(|d| {
-                    CompileAgentGateError::Invalid(format!(
-                        "Failed to parse child workflow '{}': {d}",
-                        c.workflow_ref.workflow_id
-                    ))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        crate::middleware::entitlement::walk_lisp_closure_for_agents(
-            &crate::config::entitlements_for(tenant_id),
-            &root_wf,
-            &parsed_children,
-            &crate::workflow_agents::published_agent_ids(tenant_id),
-        )
-        .map_err(CompileAgentGateError::Denied)?;
-        return Ok(AllowedClosure::default());
-    }
-    // A workflow is Runtara Lisp. A row kept from before, with a graph and
-    // no source, is not compiled, so there is nothing of it to allow.
-    let _ = definition;
-    Err(CompileAgentGateError::Invalid(format!(
-        "Workflow '{workflow_id}' version {version} has no Lisp source: it was saved as a graph, \
-         which is no longer compiled. Save it again as Runtara Lisp."
-    )))
 }
 
 /// A failed direct compile as a service error. A parent refused because a
@@ -1347,9 +1203,7 @@ impl CompilationService {
             // gone from disk is precisely what a forced recompile is here to
             // repair — and reusing it re-registers nothing, so the file stays
             // missing and the caller retries into the same failure until its
-            // budget runs out. A row without the agents the image records is
-            // the same: a launch rebuilds such an image to check them, and
-            // only re-registering stores the record.
+            // budget runs out.
             Ok(Some(existing_image))
                 if image_matches_compiled_artifact(
                     &existing_image,
@@ -1358,7 +1212,6 @@ impl CompilationService {
                     track_events,
                     &result.binary_checksum,
                 ) && image_memory_limit_bytes(&existing_image) == Some(memory_limit_bytes)
-                    && image_agent_ids(&existing_image).is_some()
                     && self
                         .artifact_present_for_reuse(client, &existing_image.image_id)
                         .await =>
@@ -2648,43 +2501,6 @@ mod tests {
             description: None,
             created_at: chrono::Utc::now(),
             metadata: Some(metadata),
-        }
-    }
-
-    #[test]
-    fn an_image_records_the_agents_it_was_composed_with() {
-        let image = image_summary_with_metadata(serde_json::json!({
-            "workflow": {
-                "directArtifact": {
-                    "agentComponents": [
-                        {"kind": "agent", "agentId": "csv", "package": "runtara:agent-csv"},
-                        {"kind": "agent", "agentId": "http", "package": "runtara:agent-http"}
-                    ]
-                }
-            }
-        }));
-        assert_eq!(
-            image_agent_ids(&image),
-            Some(vec!["csv".to_string(), "http".to_string()])
-        );
-
-        // No record to check: an image registered before it existed, or
-        // without its artifact metadata, or one whose record is malformed.
-        let without_metadata = ImageSummary {
-            metadata: None,
-            ..image_summary_with_metadata(serde_json::json!({}))
-        };
-        assert_eq!(image_agent_ids(&without_metadata), None);
-        for metadata in [
-            serde_json::json!({"workflow": {"executionTimeoutSeconds": 30}}),
-            serde_json::json!({
-                "workflow": {"directArtifact": {"agentComponents": [{"kind": "agent"}]}}
-            }),
-        ] {
-            assert_eq!(
-                image_agent_ids(&image_summary_with_metadata(metadata)),
-                None
-            );
         }
     }
 

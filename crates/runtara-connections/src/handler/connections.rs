@@ -44,27 +44,11 @@ pub async fn create_connection_handler(
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(events): State<crate::events::ConnectionEvents>,
     State(oauth): State<crate::config::OAuthOptions>,
-    State(agent_access): State<Arc<dyn crate::config::AgentAccess>>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
     State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     payload: Result<Json<CreateConnectionRequest>, JsonRejection>,
 ) -> Result<(StatusCode, Json<CreateConnectionResponse>), (StatusCode, Json<Value>)> {
     let Json(payload) = payload.map_err(json_rejection_error)?;
-    // A connection type an agent declared exists only for the tenants that
-    // may use one of its agents; for any other it is an unknown type.
-    if let Some(integration_id) = payload.integration_id.as_deref()
-        && runtara_agents::derived::find(integration_id).is_some()
-        && !crate::config::connection_type_offered(
-            agent_access.as_ref(),
-            &tenant_id,
-            integration_id,
-        )
-    {
-        return Err(service_error_response(
-            ServiceError::UnknownType(format!("Connection type '{integration_id}' not found")),
-            "Failed to create connection",
-        ));
-    }
     // Create service with repository
     let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
     let service = ConnectionService::new(repository, compatibility, sealed)
@@ -355,26 +339,11 @@ pub async fn offer_for_create_handler(
     State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(oauth): State<crate::config::OAuthOptions>,
-    State(agent_access): State<Arc<dyn crate::config::AgentAccess>>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
     State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     payload: Result<Json<CreateConnectionRequest>, JsonRejection>,
 ) -> Result<Json<ConnectionOfferResponse>, (StatusCode, Json<Value>)> {
     let Json(payload) = payload.map_err(json_rejection_error)?;
-    // As create: a type an agent declared exists only for its tenants.
-    if let Some(integration_id) = payload.integration_id.as_deref()
-        && runtara_agents::derived::find(integration_id).is_some()
-        && !crate::config::connection_type_offered(
-            agent_access.as_ref(),
-            &tenant_id,
-            integration_id,
-        )
-    {
-        return Err(service_error_response(
-            ServiceError::UnknownType(format!("Connection type '{integration_id}' not found")),
-            "Failed to make an offer",
-        ));
-    }
     if payload.sealed_secrets.is_some() {
         return Err(offer_error(ServiceError::ValidationError(
             "an offer is asked for before the secrets are sealed: leave sealedSecrets out"
@@ -955,17 +924,10 @@ fn managed_apps(
 pub async fn list_connection_types_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(oauth): State<crate::config::OAuthOptions>,
-    State(agent_access): State<Arc<dyn crate::config::AgentAccess>>,
 ) -> Json<ListConnectionTypesResponse> {
     let apps = managed_apps(&oauth, &tenant_id);
     let connection_types: Vec<ConnectionTypeDto> = get_all_connection_types()
-        .filter(|meta| {
-            crate::config::connection_type_offered(
-                agent_access.as_ref(),
-                &tenant_id,
-                meta.integration_id,
-            )
-        })
+        .filter(|meta| crate::config::connection_type_offered(meta.integration_id))
         .map(|meta| with_managed_apps(meta_to_dto(meta), &apps))
         .collect();
     let count = connection_types.len();
@@ -1048,11 +1010,9 @@ pub async fn list_connection_auth_types_handler() -> Json<ListConnectionAuthType
 pub async fn get_connection_type_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(oauth): State<crate::config::OAuthOptions>,
-    State(agent_access): State<Arc<dyn crate::config::AgentAccess>>,
     Path(integration_id): Path<String>,
 ) -> Result<Json<ConnectionTypeResponse>, (StatusCode, Json<Value>)> {
-    let offered =
-        crate::config::connection_type_offered(agent_access.as_ref(), &tenant_id, &integration_id);
+    let offered = crate::config::connection_type_offered(&integration_id);
     match find_connection_type(&integration_id).filter(|_| offered) {
         Some(meta) => Ok(Json(ConnectionTypeResponse {
             success: true,
@@ -1130,7 +1090,7 @@ mod tests {
     use super::*;
     use crate::config::{
         ConnectionHostError, ConnectionHostHooks, ConnectionSummaryQuery, ConnectionsConfig,
-        EveryAgent, HostHookFuture, OAuthOptions,
+        HostHookFuture, OAuthOptions,
     };
     use crate::crypto::noop::NoOpCipher;
     use crate::integration_compatibility::IntegrationCompatibility;
@@ -1210,7 +1170,6 @@ mod tests {
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::default()),
             connection_events: None,
             oauth: OAuthOptions::default(),
-            agent_access: Arc::new(EveryAgent),
             sealed,
             host_hooks,
         };

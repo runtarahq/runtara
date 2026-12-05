@@ -303,7 +303,7 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    use crate::config::{ConnectionsConfig, EveryAgent, NoOpConnectionHostHooks, OAuthOptions};
+    use crate::config::{ConnectionsConfig, NoOpConnectionHostHooks, OAuthOptions};
     use crate::connections_router;
     use crate::crypto::noop::NoOpCipher;
     use crate::integration_compatibility::IntegrationCompatibility;
@@ -327,7 +327,6 @@ mod tests {
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::default()),
             connection_events: None,
             oauth: OAuthOptions::default(),
-            agent_access: Arc::new(EveryAgent),
             sealed,
             host_hooks: Some(Arc::new(NoOpConnectionHostHooks)),
         };

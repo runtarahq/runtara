@@ -21,13 +21,10 @@ use crate::api::services::spaces::{
 };
 use crate::auth::AuthContext;
 use crate::authz::Permission;
-use crate::entitlement_error::EntitlementDenial;
-use crate::entitlements::FeatureKey;
 
 #[derive(Debug)]
 pub enum OnboardingError {
     Space(SpaceError),
-    Entitlement(EntitlementDenial),
     PermissionDenied(crate::middleware::authorization::AuthzDenial),
     ScopeDenied(crate::middleware::authorization::ScopeDenial),
 }
@@ -44,17 +41,10 @@ impl From<sqlx::Error> for OnboardingError {
     }
 }
 
-impl From<EntitlementDenial> for OnboardingError {
-    fn from(err: EntitlementDenial) -> Self {
-        Self::Entitlement(err)
-    }
-}
-
 impl OnboardingError {
     pub fn into_response(self) -> Response {
         match self {
             Self::Space(err) => err.into_http_response().into_response(),
-            Self::Entitlement(denial) => denial.into_response(),
             Self::PermissionDenied(denial) => (
                 StatusCode::FORBIDDEN,
                 Json(ErrorResponse::with_code(
@@ -503,11 +493,6 @@ impl OnboardingService {
         auth: &AuthContext,
         req: SetAiToolRequest,
     ) -> Result<AiToolState, OnboardingError> {
-        if let Some(snap) = crate::config::try_entitlements_for(tenant_id) {
-            snap.require_feature(FeatureKey::Mcp)
-                .map_err(EntitlementDenial::from)?;
-        }
-
         let tool = AiTool::parse(&req.tool).ok_or_else(|| SpaceError::Validation {
             code: "invalid_request",
             message: "Unknown AI tool.".to_string(),
@@ -754,10 +739,6 @@ async fn patch_setup_with_store(
     }
 
     let ai_tool_next = if let Some(raw_tool) = patch.ai_tool.as_deref() {
-        if let Some(snap) = crate::config::try_entitlements_for(tenant_id) {
-            snap.require_feature(FeatureKey::Mcp)
-                .map_err(EntitlementDenial::from)?;
-        }
         let parsed = AiTool::parse(raw_tool).ok_or_else(|| SpaceError::Validation {
             code: "invalid_request",
             message: "Unknown AI tool.".to_string(),

@@ -122,7 +122,7 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_wait_ms: 60000,
         }),
         // Xero: 60 calls a minute per organisation per app, 5 at once, under a
-        // daily cap that depends on the app's pricing tier. 1 req/s keeps to the
+        // daily cap that depends on the app's plan. 1 req/s keeps to the
         // minute limit, and a burst of 5 lets a run's few calls in a row through
         // without each waiting for the limiter: a refused step is parked and
         // retried by the wake scheduler, seconds later. Only a minute of

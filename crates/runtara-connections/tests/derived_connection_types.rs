@@ -7,7 +7,6 @@
 //! the crate's unit tests enumerate every connection type.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use runtara_connections::handler::connections::{
@@ -15,7 +14,7 @@ use runtara_connections::handler::connections::{
 };
 use runtara_connections::tenant::TenantId;
 use runtara_connections::util::rate_limit_defaults::get_default_rate_limit_config;
-use runtara_connections::{AgentAccess, EveryAgent, OAuthOptions, connection_type_offered};
+use runtara_connections::{OAuthOptions, connection_type_offered};
 use runtara_dsl::derived_connection::DerivedConnectionType;
 use serde_json::json;
 
@@ -37,15 +36,6 @@ fn example_crm() -> DerivedConnectionType {
         "iconUrl": "https://cdn.example.com/icons/example-crm.svg"
     }))
     .unwrap()
-}
-
-/// Tenants named `paying*` may use the example-crm agent; nobody else may.
-struct PayingOnly;
-
-impl AgentAccess for PayingOnly {
-    fn is_agent_enabled(&self, tenant: &str, agent_id: &str) -> bool {
-        agent_id != "example-crm" || tenant.starts_with("paying")
-    }
 }
 
 async fn resolve(params: serde_json::Value) -> (Option<String>, HashMap<String, String>) {
@@ -283,73 +273,53 @@ async fn invalid_parameters_fail_closed_with_no_credential_and_no_base_url() {
 }
 
 #[tokio::test]
-async fn a_declared_type_is_offered_only_to_tenants_entitled_to_its_agent() {
+async fn a_declared_type_is_offered_while_its_agent_is_installed() {
     let _serial = SERIAL.lock().await;
     runtara_agents::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
 
-    assert!(connection_type_offered(
-        &PayingOnly,
-        "paying-1",
-        "example_crm"
-    ));
-    assert!(!connection_type_offered(
-        &PayingOnly,
-        "free-1",
-        "example_crm"
-    ));
-    assert!(connection_type_offered(&PayingOnly, "free-1", "http_basic"));
-    assert!(!connection_type_offered(&EveryAgent, "any", "no_such_type"));
+    assert!(connection_type_offered("example_crm"));
+    assert!(connection_type_offered("http_basic"));
+    assert!(!connection_type_offered("no_such_type"));
 
-    let access: Arc<dyn AgentAccess> = Arc::new(PayingOnly);
-    let listed = |tenant: &'static str| {
-        let access = access.clone();
-        async move {
-            list_connection_types_handler(
-                TenantId(tenant.into()),
-                State(OAuthOptions::default()),
-                State(access),
-            )
+    let listed = |tenant: &'static str| async move {
+        list_connection_types_handler(TenantId(tenant.into()), State(OAuthOptions::default()))
             .await
             .0
             .connection_types
             .into_iter()
             .map(|t| (t.integration_id, t.icon_url))
             .collect::<HashMap<_, _>>()
-        }
     };
-    let paying = listed("paying-1").await;
+    let listed = listed("any-1").await;
     assert_eq!(
-        paying["example_crm"].as_deref(),
+        listed["example_crm"].as_deref(),
         Some("https://cdn.example.com/icons/example-crm.svg")
     );
     assert_eq!(
-        paying["http_basic"], None,
+        listed["http_basic"], None,
         "built-in types carry no icon URL"
     );
-    let free = listed("free-1").await;
-    assert!(!free.contains_key("example_crm"));
-    assert!(free.contains_key("http_basic"));
 
     let found = get_connection_type_handler(
-        TenantId("paying-1".into()),
+        TenantId("any-1".into()),
         State(OAuthOptions::default()),
-        State(access.clone()),
         Path("example_crm".into()),
     )
     .await
     .expect("offered");
     assert_eq!(found.0.connection_type.display_name, "Example CRM");
+
+    // Its agent gone, so is the type.
+    runtara_agents::derived::register(vec![]).unwrap();
+    assert!(!connection_type_offered("example_crm"));
     let hidden = get_connection_type_handler(
-        TenantId("free-1".into()),
+        TenantId("any-1".into()),
         State(OAuthOptions::default()),
-        State(access.clone()),
         Path("example_crm".into()),
     )
     .await
     .unwrap_err();
     assert_eq!(hidden.0, axum::http::StatusCode::NOT_FOUND);
-
-    runtara_agents::derived::register(vec![]).unwrap();
 }
 
 #[tokio::test]

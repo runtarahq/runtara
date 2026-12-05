@@ -896,9 +896,8 @@ impl InstanceService {
 
         let store = get_store(&self.manager, Some(&self.facade), connection_id, tenant_id).await?;
 
-        // Bulk-size cap is enforced at the handler edge via
-        // `check_bulk_size_entitlement` so the overflow surfaces with the
-        // documented `ENTITLEMENT_LIMIT_EXCEEDED` shape (SYN-433 Finding 2).
+        // The tenant's bulk-size limit is enforced at the handler edge via
+        // `check_bulk_size_limit` so the overflow surfaces as `LIMIT_EXCEEDED`.
         // The store crate retains its own `bulk_request_limit` check as
         // defense-in-depth for non-handler callers.
 

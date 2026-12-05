@@ -338,19 +338,7 @@ pub async fn create_workflow_handler(
                 Json(serde_json::to_value(response).unwrap()),
             )
         }
-        Err(e) => {
-            // `maxWorkflows` is the only entitlement gate `create_workflow` can hit — this
-            // filters to that (a feature-gate denial would no-op here, but there isn't one on
-            // this path today).
-            if let ServiceError::EntitlementDenied(ref denial) = e {
-                crate::product_events::emit_quota_exceeded(
-                    &events,
-                    ProductEvent::from_auth(EventType::QuotaExceeded, &ctx).source(source),
-                    denial,
-                );
-            }
-            map_service_error_to_response(e)
-        }
+        Err(e) => map_service_error_to_response(e),
     }
 }
 
@@ -1472,17 +1460,7 @@ pub async fn clone_workflow_handler(
             });
             (StatusCode::OK, Json(response))
         }
-        Err(e) => {
-            // `maxWorkflows` is the only entitlement gate `clone_workflow` can hit.
-            if let ServiceError::EntitlementDenied(ref denial) = e {
-                crate::product_events::emit_quota_exceeded(
-                    &events,
-                    ProductEvent::from_auth(EventType::QuotaExceeded, &ctx).source(source),
-                    denial,
-                );
-            }
-            map_service_error_to_response(e)
-        }
+        Err(e) => map_service_error_to_response(e),
     }
 }
 
@@ -1536,54 +1514,7 @@ pub async fn compile_workflow_handler(
         Ok(v) => v,
     };
 
-    // Re-check the persisted graph and its full EmbedWorkflow closure against
-    // the current allowlist, even when a compiled binary is cached: the
-    // allowlist may have changed since the version was saved.
-    let closure = match crate::api::services::compilation::check_compile_agent_allowlist(
-        &pool,
-        &tenant_id,
-        &workflow_id,
-        version_num,
-    )
-    .await
-    {
-        Ok(closure) => closure,
-        Err(crate::api::services::compilation::CompileAgentGateError::Denied(denial)) => {
-            return (StatusCode::FORBIDDEN, Json(denial.json_body()));
-        }
-        Err(
-            crate::api::services::compilation::CompileAgentGateError::Unchecked(message)
-            | crate::api::services::compilation::CompileAgentGateError::Invalid(message),
-        ) => {
-            let error_response = json!({
-                "success": false,
-                "error": "allowlist_check_failed",
-                "code": "allowlist_check_failed",
-                "message": message,
-                "workflowId": workflow_id,
-                "version": version
-            });
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response));
-        }
-    };
-
-    // A cached image of a version that embeds workflows may hold children
-    // other than the ones just checked; such an image is rebuilt, not reused.
-    let mut force_recompile = query.force_recompile.unwrap_or(false);
-    if !force_recompile {
-        let cached_image = WorkflowRepository::new(pool.clone())
-            .get_fresh_registered_image_id(&tenant_id, &workflow_id, version_num)
-            .await;
-        force_recompile = match cached_image {
-            Ok(Some(image_id)) => {
-                !closure
-                    .may_reuse_cached_image(engine.as_ref(), &tenant_id, &image_id)
-                    .await
-            }
-            Ok(None) => false,
-            Err(_) => closure.embeds_workflows(),
-        };
-    }
+    let force_recompile = query.force_recompile.unwrap_or(false);
     if force_recompile {
         // Stamp `queued` in Redis BEFORE invalidating the DB row. Without
         // this, the frontend's first compilation-progress poll can race
@@ -3080,11 +3011,9 @@ pub(crate) fn map_service_error_to_response(error: ServiceError) -> (StatusCode,
             });
             (StatusCode::INTERNAL_SERVER_ERROR, Json(response))
         }
-        ServiceError::EntitlementDenied(denial) => {
-            // Surface AGENT_NOT_ENABLED with the stable `code` that the UI
-            // / MCP clients switch on. Body matches what the per-handler
-            // agent gates emit, so callers see one shape.
-            (StatusCode::FORBIDDEN, Json(denial.json_body()))
+        ServiceError::Refused(refusal) => {
+            // The stable `code` (`LIMIT_EXCEEDED`) clients switch on.
+            (refusal.status(), Json(refusal.json_body()))
         }
         ServiceError::CompilationTimeout(msg) => {
             let response = json!({
@@ -3200,8 +3129,8 @@ pub struct ValidateGraphQuery {
 /// Validates the execution graph with the checks saving it applies: the
 /// runtara-workflows validation with the embedded child workflows it
 /// references (loaded from the database) and the tenant's published
-/// workflow-agents (read from its staging directory), the agent allowlist
-/// across that closure, the existence of the connections it pins, and the
+/// workflow-agents (read from its staging directory), the existence of the
+/// connections it pins, and the
 /// definition limits. Pass `workflowId` when validating a saved workflow's
 /// graph, so that a child embedding that workflow is checked against this
 /// graph, as on save.
@@ -3292,7 +3221,7 @@ pub async fn validate_graph_handler(
                 refused(lines, json!(errors))
             }
             Err(ServiceError::ValidationError(message)) => refused(vec![message], json!([])),
-            Err(ServiceError::EntitlementDenied(denial)) => refused(
+            Err(ServiceError::Refused(denial)) => refused(
                 vec![format!("[{}] {}", denial.code(), denial.message())],
                 json!([]),
             ),
@@ -3368,16 +3297,6 @@ pub async fn validate_graph_handler(
                 None => text,
             };
             let mut errors: Vec<String> = Vec::new();
-            // The save gate's allowlist walk over the whole closure, with the
-            // tenant's published workflow-agents exempt.
-            if let Err(denial) = crate::middleware::entitlement::walk_closure_for_agents(
-                &crate::config::entitlements_for(&tenant_id),
-                &workflow.execution_graph,
-                closure_children.iter().map(|c| &c.execution_graph),
-                &crate::workflow_agents::published_agent_ids(&tenant_id),
-            ) {
-                errors.push(format!("[{}] {}", denial.code(), denial.message()));
-            }
             errors.extend(
                 report
                     .errors()

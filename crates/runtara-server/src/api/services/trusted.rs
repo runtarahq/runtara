@@ -15,15 +15,10 @@ impl TrustedCredentials for BuiltinTrustedCredentials {
     async fn resolve(
         &self,
         tenant: &str,
-        agent: &str,
+        _agent: &str,
         connection: &str,
         allowed: &[String],
     ) -> Result<TrustedContext, String> {
-        crate::middleware::entitlement::agent_decision(
-            &crate::config::entitlements_for(tenant),
-            agent,
-        )
-        .map_err(|_| error("AGENT_NOT_ENABLED", "Agent is not enabled"))?;
         let conn = self
             .0
             .get_with_parameters_for_types(connection, tenant, allowed)
@@ -55,21 +50,12 @@ impl TrustedCredentials for BuiltinTrustedCredentials {
     async fn answer(
         &self,
         tenant: &str,
-        agent: &str,
+        _agent: &str,
         capability: &str,
         connection: &str,
         allowed: &[String],
         input: &[u8],
     ) -> Option<Result<Vec<u8>, String>> {
-        // The checks `resolve` makes, in its order.
-        if crate::middleware::entitlement::agent_decision(
-            &crate::config::entitlements_for(tenant),
-            agent,
-        )
-        .is_err()
-        {
-            return Some(Err(error("AGENT_NOT_ENABLED", "Agent is not enabled")));
-        }
         self.answer_for_sealed(tenant, capability, connection, allowed, input)
             .await
     }

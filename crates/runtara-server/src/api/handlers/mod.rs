@@ -9,7 +9,6 @@ pub mod common;
 pub mod conversations;
 pub mod csv_import_export;
 pub mod dry_run;
-pub mod entitlements;
 pub mod events;
 pub mod executions;
 pub mod live;

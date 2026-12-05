@@ -211,9 +211,7 @@ pub async fn dry_run_handler(
         Err(err) => {
             let (status, code) = match &err {
                 ReplEvalError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
-                ReplEvalError::EntitlementDenied(_) | ReplEvalError::NotApproved(_) => {
-                    (StatusCode::FORBIDDEN, "forbidden")
-                }
+                ReplEvalError::NotApproved(_) => (StatusCode::FORBIDDEN, "forbidden"),
                 ReplEvalError::RateLimitExceeded(_) => {
                     (StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded")
                 }

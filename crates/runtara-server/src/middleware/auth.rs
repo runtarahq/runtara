@@ -94,7 +94,12 @@ async fn authenticate_with(
         && let Err(retry_after_ms) =
             tenant_quota::take(&auth_context.org_id, tenant_quota::Quota::Api).await
     {
-        return tenant_quota::refusal(tenant_quota::Quota::Api, retry_after_ms);
+        return tenant_quota::refusal(
+            &auth_context.org_id,
+            tenant_quota::Quota::Api,
+            retry_after_ms,
+        )
+        .into_response();
     }
 
     let span = auth_span(&auth_context);
@@ -234,7 +239,7 @@ async fn as_tenant(
 /// request future so any downstream `tracing` event inherits `user_id` and
 /// `auth_method` fields. Subscribers that flatten parent-span fields onto
 /// each emitted event (JSON formatter, OTLP exporter) surface these
-/// alongside entitlement-denial warns, so denial logs identify the caller
+/// alongside refusal warns, so refusal logs identify the caller
 /// without per-line plumbing through every gate.
 fn auth_span(ctx: &AuthContext) -> tracing::Span {
     tracing::info_span!(

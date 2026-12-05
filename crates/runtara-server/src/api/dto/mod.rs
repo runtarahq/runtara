@@ -7,7 +7,6 @@ pub mod common;
 
 pub mod csv_import_export;
 pub mod dry_run;
-pub mod entitlements;
 pub mod executions;
 pub mod live;
 pub mod metrics;

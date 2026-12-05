@@ -47,7 +47,7 @@ pub async fn get_setup(
     request_body = SetupPatch,
     responses(
         (status = 200, description = "Onboarding setup state updated", body = ApiResponse<SetupState>),
-        (status = 403, description = "Forbidden or entitlement required", body = ErrorResponse),
+        (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 404, description = "Space not found", body = ErrorResponse),
         (status = 422, description = "Validation error", body = ErrorResponse)
     ),
@@ -180,7 +180,7 @@ pub async fn get_ai_tool(
     request_body = SetAiToolRequest,
     responses(
         (status = 200, description = "AI tool selected", body = ApiResponse<AiToolState>),
-        (status = 403, description = "MCP entitlement required", body = ErrorResponse),
+        (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 422, description = "Invalid AI tool", body = ErrorResponse)
     ),
     tag = "onboarding-controller",

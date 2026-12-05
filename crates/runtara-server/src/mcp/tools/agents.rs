@@ -2,8 +2,6 @@ use rmcp::model::{CallToolResult, ContentBlock};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::mcp::entitlement::require_agent;
-
 use super::super::server::SmoMcpServer;
 use super::internal_api::{api_get, api_post, normalize_json_arg, validate_path_param};
 
@@ -65,7 +63,6 @@ pub async fn get_agent(
     params: GetAgentParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("agent_id", &params.agent_id)?;
-    require_agent(server, &params.agent_id)?;
     let mut result = api_get(server, &format!("/api/runtime/agents/{}", params.agent_id)).await?;
 
     // Slim down capabilities and reduce id/name confusion.
@@ -96,7 +93,6 @@ pub async fn get_capability(
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("agent_id", &params.agent_id)?;
     validate_path_param("capability_id", &params.capability_id)?;
-    require_agent(server, &params.agent_id)?;
     let result = api_get(
         server,
         &format!(
@@ -114,7 +110,6 @@ pub async fn test_capability(
 ) -> Result<CallToolResult, rmcp::ErrorData> {
     validate_path_param("agent_id", &params.agent_id)?;
     validate_path_param("capability_id", &params.capability_id)?;
-    require_agent(server, &params.agent_id)?;
     let inputs = normalize_json_arg(params.inputs, "inputs")?;
     // A capability tagged `runtime:requires-run` needs a calling run (and a
     // step operation), which a test invocation never has; answer without
@@ -261,19 +256,17 @@ mod tests {
 
         let listing = json(list_agents(&server(OTHER)).await.unwrap());
         assert!(agent_ids(listing).is_empty());
-        let code = |err: rmcp::ErrorData| err.data.and_then(|d| d.get("code").cloned());
-        assert_eq!(
-            get(OTHER).await.map(json).map_err(code).unwrap_err(),
-            Some(serde_json::json!("AGENT_NOT_ENABLED")),
-            "the MCP gate denies it to another tenant"
+        let not_found = |err: rmcp::ErrorData| err.message.contains("404");
+        assert!(
+            get(OTHER).await.map(json).map_err(not_found).unwrap_err(),
+            "another tenant does not find it"
         );
-        assert_eq!(
+        assert!(
             api_get(&server(OTHER), "/api/runtime/agents/published-child")
                 .await
-                .map_err(code)
+                .map_err(not_found)
                 .unwrap_err(),
-            Some(serde_json::json!("AGENT_NOT_ENABLED")),
-            "and so does the REST lookup"
+            "and neither does the REST lookup"
         );
     }
 

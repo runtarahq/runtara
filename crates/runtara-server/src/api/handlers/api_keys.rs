@@ -218,7 +218,7 @@ pub async fn create_api_key(
     // created before scopes existed — there is exactly one representation of "no narrowing".
     let scope = requested.to_column();
 
-    let snapshot = crate::config::entitlements_for(&tenant_id);
+    let limits = crate::limits::for_tenant(&tenant_id);
     match sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM public.api_keys WHERE org_id = $1 AND is_revoked = false",
     )
@@ -227,17 +227,13 @@ pub async fn create_api_key(
     .await
     {
         Ok(current) => {
-            if let Err(denial) = crate::middleware::entitlement::limit_decision(
+            if let Err(refusal) = crate::limits::count_decision(
+                &limits,
+                crate::limits::Limit::MaxApiKeys,
                 current as u64,
-                snapshot.limits.max_api_keys,
-                "maxApiKeys",
             ) {
-                crate::product_events::emit_quota_exceeded(
-                    &events,
-                    ProductEvent::from_auth(EventType::QuotaExceeded, &ctx).source(source),
-                    &denial,
-                );
-                return (StatusCode::FORBIDDEN, Json(denial.json_body()));
+                refusal.audit_log(&tenant_id);
+                return (refusal.status(), Json(refusal.json_body()));
             }
         }
         Err(e) => {

@@ -907,7 +907,7 @@ fn default_hubspot_scopes() -> String {
 /// second host so an HTTP step bound to this connection can reach it under the same
 /// managed OAuth token, without the proxy's base-URL pin having to be loosened.
 ///
-/// Two entitlement gates sit in front of that endpoint, and both surface as an
+/// Two provider restrictions sit in front of that endpoint, and both surface as an
 /// authorization failure rather than anything this descriptor can detect:
 /// the Dimensions API is limited to Silver-tier-and-above Intuit partners, and it
 /// needs a restricted scope the connection does not request by default (see
@@ -1000,7 +1000,7 @@ pub struct QuickBooksOnlineParams {
     /// that an app must first enable on its Permissions page, and requesting one
     /// the app has not been granted fails the authorization request outright. So
     /// defaulting it on would break consent for every connection whose app has no
-    /// dimensions entitlement, to help the few that do.
+    /// dimensions access, to help the few that do.
     #[serde(default = "default_quickbooks_scopes")]
     #[field(
         display_name = "Scopes",

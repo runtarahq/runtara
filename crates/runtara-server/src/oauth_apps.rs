@@ -202,6 +202,40 @@ pub async fn run(pool: PgPool, args: AppsArgs) -> Result<(), String> {
     }
 }
 
+/// The platform's apps, each tenant offered those its row allows
+/// (`tenants.oauth_apps`, [`crate::limits`]): every one when it says none.
+pub struct TenantOAuthApps {
+    apps: std::sync::Arc<dyn oauth_apps::OAuthApps>,
+}
+
+impl TenantOAuthApps {
+    pub fn new(apps: std::sync::Arc<dyn oauth_apps::OAuthApps>) -> Self {
+        Self { apps }
+    }
+}
+
+impl oauth_apps::OAuthApps for TenantOAuthApps {
+    fn get(
+        &self,
+        tenant: &str,
+        app_id: &str,
+    ) -> Option<std::sync::Arc<runtara_connections::OAuthAppCredentials>> {
+        if !crate::limits::for_tenant(tenant).allows_oauth_app(app_id) {
+            return None;
+        }
+        self.apps.get(tenant, app_id)
+    }
+
+    fn available(&self, tenant: &str) -> Vec<runtara_connections::OAuthAppSummary> {
+        let limits = crate::limits::for_tenant(tenant);
+        self.apps
+            .available(tenant)
+            .into_iter()
+            .filter(|app| limits.allows_oauth_app(&app.id))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +328,72 @@ mod tests {
         ] {
             assert!(matches!(parse(bad), Some(Err(_))), "{bad:?}");
         }
+    }
+
+    struct Platform;
+    impl oauth_apps::OAuthApps for Platform {
+        fn get(
+            &self,
+            _tenant: &str,
+            app_id: &str,
+        ) -> Option<std::sync::Arc<runtara_connections::OAuthAppCredentials>> {
+            Some(std::sync::Arc::new(
+                runtara_connections::OAuthAppCredentials {
+                    app_id: app_id.into(),
+                    integration_id: "hubspot_private_app".into(),
+                    display_name: app_id.into(),
+                    client_id: "platform-client".into(),
+                    client_secret: serde_json::json!({}),
+                    parameters: serde_json::json!({}),
+                    scopes: "oauth".into(),
+                    required_scopes: "oauth".into(),
+                },
+            ))
+        }
+        fn available(&self, _tenant: &str) -> Vec<runtara_connections::OAuthAppSummary> {
+            ["hubspot", "slack"]
+                .into_iter()
+                .map(|id| runtara_connections::OAuthAppSummary {
+                    id: id.into(),
+                    integration_id: id.into(),
+                    display_name: id.into(),
+                    scopes: String::new(),
+                    required_scopes: String::new(),
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_tenant_is_offered_the_apps_its_row_allows() {
+        use oauth_apps::OAuthApps as _;
+        let rows = [
+            ("oauth-null", None),
+            ("oauth-list", Some(vec!["hubspot".to_string()])),
+            ("oauth-empty", Some(Vec::new())),
+        ];
+        for (tenant, oauth_apps) in &rows {
+            crate::limits::cache().put(
+                tenant,
+                Some(crate::limits::TenantLimits {
+                    oauth_apps: oauth_apps.clone(),
+                    ..Default::default()
+                }),
+            );
+        }
+        let apps = TenantOAuthApps::new(std::sync::Arc::new(Platform));
+        let offered = |tenant: &str| {
+            apps.available(tenant)
+                .into_iter()
+                .map(|app| app.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered("oauth-null"), ["hubspot", "slack"]);
+        assert_eq!(offered("oauth-list"), ["hubspot"]);
+        assert!(offered("oauth-empty").is_empty());
+        assert!(apps.get("oauth-null", "slack").is_some());
+        assert!(apps.get("oauth-list", "hubspot").is_some());
+        assert!(apps.get("oauth-list", "slack").is_none());
+        assert!(apps.get("oauth-empty", "hubspot").is_none());
     }
 }

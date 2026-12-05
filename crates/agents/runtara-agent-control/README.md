@@ -4,7 +4,7 @@ The built-in `control` agent: a workflow starts child runs, reads runs of its
 tenant, answers their signals, and pauses, resumes and cancels its children.
 Waiting for children without holding a runner is the `WaitForInstances` step.
 Headline use: parallel approvals.
-It is available on every pricing tier, whatever the agent allowlist says.
+It is available to every tenant.
 
 ## Capabilities
 

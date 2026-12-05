@@ -430,7 +430,7 @@ pub async fn get_space_groups(
     params(("spaceId" = String, Path, description = "Space ID")),
     responses(
         (status = 200, description = "Table grouping suggestion (or null)", body = ApiResponse<Option<GroupingSuggestion>>),
-        (status = 403, description = "Forbidden / entitlement required", body = ErrorResponse),
+        (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 404, description = "Space not found", body = ErrorResponse)
     ),
     tag = "spaces-controller",
@@ -462,7 +462,7 @@ pub async fn get_grouping_suggestion(
     request_body = ApplyGroupingRequest,
     responses(
         (status = 200, description = "Grouping applied", body = ApiResponse<ApplyGroupingResponse>),
-        (status = 403, description = "Forbidden / entitlement required", body = ErrorResponse),
+        (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 404, description = "Space not found", body = ErrorResponse),
         (status = 409, description = "Duplicate space name", body = ErrorResponse),
         (status = 422, description = "Validation error", body = ErrorResponse)

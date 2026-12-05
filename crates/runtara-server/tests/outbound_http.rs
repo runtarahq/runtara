@@ -95,7 +95,6 @@ fn facade_with_redis(
 ) -> ConnectionsFacade {
     ConnectionsFacade::new(ConnectionsState::from_config(ConnectionsConfig {
         sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
-        agent_access: std::sync::Arc::new(runtara_connections::EveryAgent),
         db_pool: pool,
         redis_manager,
         public_base_url: "http://localhost".to_string(),
@@ -1122,7 +1121,6 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
     let facade_with = |sealed| {
         ConnectionsFacade::new(ConnectionsState::from_config(ConnectionsConfig {
             sealed,
-            agent_access: Arc::new(runtara_connections::EveryAgent),
             db_pool: pool.clone(),
             redis_manager: None,
             public_base_url: "http://localhost".to_string(),
@@ -1256,7 +1254,6 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
         facade: Arc::new(ConnectionsFacade::new(ConnectionsState::from_config(
             ConnectionsConfig {
                 sealed,
-                agent_access: Arc::new(runtara_connections::EveryAgent),
                 db_pool: pool.clone(),
                 redis_manager: None,
                 public_base_url: "http://localhost".to_string(),
@@ -1374,7 +1371,6 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     let credentials = BuiltinTrustedCredentials(Arc::new(ConnectionsFacade::new(
         ConnectionsState::from_config(ConnectionsConfig {
             sealed,
-            agent_access: Arc::new(runtara_connections::EveryAgent),
             db_pool: pool.clone(),
             redis_manager: None,
             public_base_url: "http://localhost".to_string(),
@@ -1587,7 +1583,6 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
         facade: Arc::new(ConnectionsFacade::new(ConnectionsState::from_config(
             ConnectionsConfig {
                 sealed,
-                agent_access: Arc::new(runtara_connections::EveryAgent),
                 db_pool: pool.clone(),
                 redis_manager: None,
                 public_base_url: "http://localhost".to_string(),
@@ -1719,7 +1714,6 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
         facade: Arc::new(ConnectionsFacade::new(ConnectionsState::from_config(
             ConnectionsConfig {
                 sealed,
-                agent_access: Arc::new(runtara_connections::EveryAgent),
                 db_pool: pool.clone(),
                 redis_manager: None,
                 public_base_url: "http://localhost".to_string(),
@@ -1873,7 +1867,6 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
         facade: Arc::new(ConnectionsFacade::new(ConnectionsState::from_config(
             ConnectionsConfig {
                 sealed,
-                agent_access: Arc::new(runtara_connections::EveryAgent),
                 db_pool: pool.clone(),
                 redis_manager: None,
                 public_base_url: "http://localhost".to_string(),

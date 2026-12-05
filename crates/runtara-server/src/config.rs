@@ -2,12 +2,10 @@ mod runtime;
 
 pub use runtime::{RuntimeOverrides, RuntimePoolConfig, ShutdownGrace, core_instance_api_enabled};
 
-use crate::entitlements::EntitlementSnapshot;
 use runtara_environment::execution_timeout::{
     DEFAULT_EXECUTION_TIMEOUT_SECS, ExecutionTimeoutPolicy, MAX_EXECUTION_TIMEOUT_SECS,
 };
-use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const DEFAULT_MCP_ALLOWED_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
@@ -108,11 +106,6 @@ pub struct Config {
     /// builds so `cargo run` exits promptly; production release builds keep
     /// the full drain unless `RUNTARA_DEV_MODE=true` is set explicitly.
     pub dev_mode: bool,
-    /// The primary tenant's entitlements.
-    pub entitlement_snapshot: EntitlementSnapshot,
-    /// Other served tenants' own entitlements (`RUNTARA_TENANT_ENTITLEMENTS_JSON`);
-    /// a served tenant without an entry has the primary's.
-    pub tenant_entitlements: std::collections::BTreeMap<String, Arc<EntitlementSnapshot>>,
 }
 
 /// Backing store for MCP Streamable HTTP session recovery.
@@ -304,37 +297,6 @@ impl Config {
 
         let dev_mode: bool = parse_bool_or("RUNTARA_DEV_MODE", cfg!(debug_assertions))?;
 
-        // The entitlement allowlist tracks exactly the agents that are
-        // deployable — i.e. the agents of the release this server runs (see
-        // `agent_release`). The runtime only dispatches
-        // components, so an agent that isn't there can't run and must not be
-        // "registered". (The static `runtara_agents::registry` is no longer a
-        // source here: most of it duplicates components that supersede it, and
-        // serving those ids would let a workflow validate against an agent the
-        // runtime can't actually execute.)
-        let registered_agents: BTreeSet<String> = discover_component_agent_ids();
-
-        let entitlement_snapshot: EntitlementSnapshot = EntitlementSnapshot::parse_entitlements(
-            &tenant_id,
-            std::env::var("RUNTARA_PRICING_TIER").ok().as_deref(),
-            std::env::var("RUNTARA_ENTITLEMENTS_JSON").ok().as_deref(),
-            std::env::var("RUNTARA_ENTITLEMENT_OVERRIDES_JSON")
-                .ok()
-                .as_deref(),
-            &registered_agents,
-        )?;
-        let mut tenant_entitlements = tenant_entitlements_from_raw(
-            std::env::var("RUNTARA_TENANT_ENTITLEMENTS_JSON")
-                .ok()
-                .as_deref(),
-            &served_tenants,
-            &registered_agents,
-        )?;
-        // The primary's own entry, which every unlisted tenant shares.
-        tenant_entitlements
-            .entry(tenant_id.clone())
-            .or_insert_with(|| Arc::new(entitlement_snapshot.clone()));
-
         Ok(Self {
             tenant_id,
             served_tenants,
@@ -365,8 +327,6 @@ impl Config {
             mcp_session_store,
             mcp_session_ttl_seconds,
             dev_mode,
-            entitlement_snapshot,
-            tenant_entitlements,
         })
     }
 }
@@ -448,8 +408,6 @@ fn parse_bool_or(name: &'static str, default: bool) -> Result<bool, ConfigError>
     }
 }
 
-static RELEASE_AGENTS: OnceLock<BTreeSet<String>> = OnceLock::new();
-
 /// The platform release workflows compile against: its name, the digest of
 /// its index, and the directory it is materialized in for composition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,51 +431,6 @@ pub fn compile_component_release() -> Option<&'static ComponentRelease> {
     let release = COMPONENT_RELEASE.get()?;
     (CONFIG.get()?.direct_wasm_components_dir.as_deref() == Some(release.dir.as_path()))
         .then_some(release)
-}
-
-/// Record the agents of the release this server runs, before the config is
-/// loaded; the entitlement allowlist is exactly these. Set once, at boot.
-pub fn install_release_agents(ids: impl IntoIterator<Item = String>) {
-    let _ = RELEASE_AGENTS.set(ids.into_iter().collect());
-}
-
-/// The kebab-cased agent ids of the release this server runs, as installed
-/// at boot by [`install_release_agents`]. A config built outside the server's
-/// boot (tests, tools) has no release, and falls back to the agent ids
-/// deployed at `$RUNTARA_AGENT_COMPONENTS_DIR`, derived from
-/// `runtara_agent_*.wasm` filenames. Returns an empty set when the env var is unset or the directory
-/// is unreadable — the static registry alone is enough for CLI / fallback
-/// paths. Doesn't parse the `.meta.json` files (the `ComponentDispatcherService`
-/// already does that at boot for full metadata); the filename stem is all the
-/// entitlement allowlist needs, and parsing has to wait until after env-var
-/// parsing has finished anyway.
-fn discover_component_agent_ids() -> BTreeSet<String> {
-    if let Some(ids) = RELEASE_AGENTS.get() {
-        return ids.clone();
-    }
-    let Ok(dir) = std::env::var("RUNTARA_AGENT_COMPONENTS_DIR") else {
-        return BTreeSet::new();
-    };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return BTreeSet::new();
-    };
-    let mut ids = BTreeSet::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("wasm") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(stem_id) = stem.strip_prefix("runtara_agent_") else {
-            continue;
-        };
-        // Matches `ComponentDispatcherService::from_dir` — cargo-component
-        // emits snake_case wasm filenames, the canonical id is kebab.
-        ids.insert(stem_id.replace('_', "-"));
-    }
-    ids
 }
 
 fn parse_bool(s: &str) -> Option<bool> {
@@ -642,10 +555,6 @@ pub fn init(config: Config) {
     CONFIG
         .set(config)
         .expect("Config can only be initialized once");
-    // A source installed before, which could not read its entries yet.
-    if let Some(source) = ENTITLEMENT_SOURCE.get() {
-        source.configured();
-    }
 }
 
 /// Get the global configuration.
@@ -724,23 +633,9 @@ pub fn try_tenant_id() -> Option<&'static str> {
     CONFIG.get().map(|c| c.tenant_id.as_str())
 }
 
-/// Returns `min(infra, entitlement)`; entitlement values can only lower the cap, never
-/// raise it.
+/// The most runs in flight at once (`MAX_CONCURRENT_EXECUTIONS`), for the
+/// whole process; a tenant's own limit ([`crate::limits`]) can only lower it.
 pub fn max_concurrent_executions() -> usize {
-    crate::middleware::entitlement::effective_limit(
-        get().max_concurrent_executions,
-        entitlements().limits.max_concurrent_executions,
-    )
-}
-
-/// Returns the **raw infra cap** (just the env-derived value), without
-/// composing against the tenant entitlement. Callers that need the
-/// composed cap should use [`max_concurrent_executions`]; callers that
-/// need to do the composition themselves (e.g. the in-flight gate in
-/// `ExecutionEngine::queue`) read this and call `effective_limit` with the
-/// entitlement value, so the source of each side of the `min` is explicit
-/// at the call site.
-pub fn raw_max_concurrent_executions() -> usize {
     get().max_concurrent_executions
 }
 
@@ -868,16 +763,14 @@ pub fn raw_sql_guardrails() -> runtara_object_store::SqlGuardrails {
     get().raw_sql_guardrails
 }
 
-/// Maximum number of items accepted per bulk request (create/upsert/update-by-ids).
-/// The store's default before config is initialised (unit tests).
+/// Maximum number of items accepted per bulk request (create/upsert/update-by-ids),
+/// for every tenant (`OBJECT_MODEL_BULK_REQUEST_LIMIT`); a tenant's own limit
+/// ([`crate::limits`]) can only lower it. The store's default before config is
+/// initialised (unit tests).
 pub fn object_model_bulk_request_limit() -> usize {
-    let Some(config) = try_get() else {
-        return runtara_object_store::DEFAULT_BULK_REQUEST_LIMIT;
-    };
-    crate::middleware::entitlement::effective_limit(
-        config.object_model_bulk_request_limit,
-        entitlements().limits.object_model_bulk_request_limit,
-    )
+    try_get().map_or(runtara_object_store::DEFAULT_BULK_REQUEST_LIMIT, |config| {
+        config.object_model_bulk_request_limit
+    })
 }
 
 /// Directory containing components used by direct WASM static composition.
@@ -904,134 +797,6 @@ pub fn mcp_session_ttl_seconds() -> u64 {
 /// skips the graceful execution/instance drain so Ctrl+C exits promptly.
 pub fn dev_mode() -> bool {
     get().dev_mode
-}
-
-/// The primary tenant's entitlement snapshot, built once at startup by
-/// `Config::from_env()`. Work done for a tenant reads that tenant's with
-/// [`entitlements_for`]; this is for process-level decisions (boot logs, plan
-/// change detection, the SPA's inline config).
-pub fn entitlements() -> &'static EntitlementSnapshot {
-    &get().entitlement_snapshot
-}
-
-/// Where each tenant's entitlements come from. The default reads them from
-/// the environment at boot; a host serving many tenants supplies its own
-/// (`ServerOptions::entitlements`).
-pub trait EntitlementSource: Send + Sync {
-    fn entitlements(&self, tenant: &str) -> Arc<EntitlementSnapshot>;
-
-    /// Called once the configuration is initialized ([`init`]): a source
-    /// whose entries are read against it (its agents) reads them now.
-    fn configured(&self) {}
-}
-
-static ENTITLEMENT_SOURCE: OnceLock<Arc<dyn EntitlementSource>> = OnceLock::new();
-
-/// Read every tenant's entitlements from `source`. Set once, at boot.
-pub fn install_entitlement_source(source: Arc<dyn EntitlementSource>) {
-    let _ = ENTITLEMENT_SOURCE.set(source);
-}
-
-/// `tenant`'s entitlements: from the installed source, else the environment
-/// (its `RUNTARA_TENANT_ENTITLEMENTS_JSON` entry, else the primary's).
-pub fn entitlements_for(tenant: &str) -> Arc<EntitlementSnapshot> {
-    match ENTITLEMENT_SOURCE.get() {
-        Some(source) => source.entitlements(tenant),
-        None => environment_entitlements_for(tenant),
-    }
-}
-
-/// Like [`entitlements_for`], returning `None` when neither an entitlement
-/// source nor global `Config` has been initialized (e.g., hermetic unit tests).
-pub fn try_entitlements_for(tenant: &str) -> Option<Arc<EntitlementSnapshot>> {
-    match ENTITLEMENT_SOURCE.get() {
-        Some(source) => Some(source.entitlements(tenant)),
-        None => try_get().map(|_| environment_entitlements_for(tenant)),
-    }
-}
-
-/// `tenant`'s entitlements as the environment gives them: its
-/// `RUNTARA_TENANT_ENTITLEMENTS_JSON` entry, else the primary's. What an
-/// installed source may fall back to.
-pub fn environment_entitlements_for(tenant: &str) -> Arc<EntitlementSnapshot> {
-    let config = get();
-    let snapshot = config
-        .tenant_entitlements
-        .get(tenant)
-        .or_else(|| config.tenant_entitlements.get(&config.tenant_id))
-        .cloned()
-        .unwrap_or_else(|| Arc::new(config.entitlement_snapshot.clone()));
-    // A tenant inheriting the primary's entitlements still names itself.
-    if snapshot.tenant_id == tenant {
-        snapshot
-    } else {
-        let mut own = (*snapshot).clone();
-        own.tenant_id = tenant.to_owned();
-        Arc::new(own)
-    }
-}
-
-/// `RUNTARA_TENANT_ENTITLEMENTS_JSON`: an object of served tenant to
-/// `{"pricingTier", "entitlements", "overrides"}`, each optional and read as
-/// `RUNTARA_PRICING_TIER`, `RUNTARA_ENTITLEMENTS_JSON` and
-/// `RUNTARA_ENTITLEMENT_OVERRIDES_JSON` are for the primary.
-fn tenant_entitlements_from_raw(
-    raw: Option<&str>,
-    served_tenants: &[String],
-    registered_agents: &BTreeSet<String>,
-) -> Result<std::collections::BTreeMap<String, Arc<EntitlementSnapshot>>, ConfigError> {
-    let mut snapshots = std::collections::BTreeMap::new();
-    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
-        return Ok(snapshots);
-    };
-    let entries: std::collections::BTreeMap<String, serde_json::Value> = serde_json::from_str(raw)
-        .map_err(|error| {
-            ConfigError::InvalidValue("RUNTARA_TENANT_ENTITLEMENTS_JSON", error.to_string())
-        })?;
-    for (tenant, entry) in entries {
-        if !served_tenants.contains(&tenant) {
-            return Err(ConfigError::InvalidValue(
-                "RUNTARA_TENANT_ENTITLEMENTS_JSON",
-                format!("{tenant} is not a served tenant"),
-            ));
-        }
-        let snapshot = tenant_entry(&tenant, &entry, registered_agents)?;
-        snapshots.insert(tenant, Arc::new(snapshot));
-    }
-    Ok(snapshots)
-}
-
-/// One tenant's `{"pricingTier", "entitlements", "overrides"}` entry.
-fn tenant_entry(
-    tenant: &str,
-    entry: &serde_json::Value,
-    registered_agents: &BTreeSet<String>,
-) -> Result<EntitlementSnapshot, ConfigError> {
-    let field = |name: &str| entry.get(name).filter(|value| !value.is_null());
-    let tier = field("pricingTier").and_then(serde_json::Value::as_str);
-    let entitlements = field("entitlements").map(serde_json::Value::to_string);
-    let overrides = field("overrides").map(serde_json::Value::to_string);
-    EntitlementSnapshot::parse_entitlements(
-        tenant,
-        tier,
-        entitlements.as_deref(),
-        overrides.as_deref(),
-        registered_agents,
-    )
-}
-
-/// `tenant`'s entitlements from an entry shaped as in
-/// `RUNTARA_TENANT_ENTITLEMENTS_JSON`, against this process's agents: how an
-/// [`EntitlementSource`] turns a record it was given into a snapshot.
-pub fn entitlements_from_entry(
-    tenant: &str,
-    entry: &serde_json::Value,
-) -> Result<EntitlementSnapshot, ConfigError> {
-    tenant_entry(
-        tenant,
-        entry,
-        get().entitlement_snapshot.registered_agents(),
-    )
 }
 
 /// Whether source admission counting uses Valkey instead of the
@@ -1157,44 +922,6 @@ mod tests {
         let policy = execution_timeout_policy_from_raw(Some("120"), Some("300")).unwrap();
         assert_eq!(policy.default_timeout().as_secs(), 120);
         assert_eq!(policy.maximum_timeout().as_secs(), 300);
-    }
-
-    #[test]
-    fn each_served_tenant_may_have_its_own_entitlements() {
-        let served = ["a".to_string(), "b".to_string()];
-        let agents = BTreeSet::new();
-        assert!(
-            tenant_entitlements_from_raw(None, &served, &agents)
-                .unwrap()
-                .is_empty()
-        );
-        let parsed = tenant_entitlements_from_raw(
-            Some(r#"{"b": {"overrides": {"limits": {"maxConcurrentExecutions": 1}}}}"#),
-            &served,
-            &agents,
-        )
-        .unwrap();
-        assert_eq!(parsed["b"].limits.max_concurrent_executions, Some(1));
-        assert!(
-            tenant_entitlements_from_raw(Some(r#"{"c": {}}"#), &served, &agents).is_err(),
-            "only served tenants"
-        );
-    }
-
-    #[test]
-    fn a_source_parses_a_tenants_entry_against_this_processs_agents() {
-        init_for_test();
-        let entry = serde_json::json!({"overrides": {"limits": {"maxWorkflows": 1}}});
-        let snapshot = entitlements_from_entry("t2", &entry).unwrap();
-        assert_eq!(snapshot.tenant_id, "t2");
-        assert_eq!(snapshot.limits.max_workflows, Some(1));
-        let invalid = [
-            serde_json::json!({"pricingTier": "gold"}),
-            serde_json::json!({"overrides": {"limits": {"x": 1}}}),
-        ];
-        for entry in invalid {
-            assert!(entitlements_from_entry("t2", &entry).is_err(), "{entry}");
-        }
     }
 
     #[test]

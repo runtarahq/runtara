@@ -70,7 +70,7 @@ pub enum StartChildError {
     /// The concurrency limit or control's share of it is full. Not
     /// retryable when the limit can never admit a child (at most 1).
     Capacity { retryable: bool },
-    /// Refused by an entitlement other than the concurrency limit.
+    /// Refused other than by the concurrency limit (the tenant is not served).
     Denied(String),
     /// A transient platform failure.
     Unavailable(String),
@@ -309,19 +309,6 @@ impl ExecutionEngine {
                 "this workflow requires a run label".to_owned(),
             ));
         }
-        // The launch would refuse it, so refuse it before admitting it. An
-        // image being rebuilt is admitted like a version not compiled yet.
-        match self
-            .require_allowed_agents(tenant_id, &start.workflow_id, version, &compilation)
-            .await
-        {
-            Ok(()) | Err(super::ExecutionError::NotCompiled { .. }) => {}
-            Err(super::ExecutionError::EntitlementDenied(denial)) => {
-                return Err(StartChildError::Denied(denial.message()));
-            }
-            Err(other) => return Err(unavailable(other)),
-        }
-
         let cap = self.effective_concurrency_cap(tenant_id);
         let limit = u32::try_from(cap).unwrap_or(u32::MAX);
         if !contract::capacity_satisfiable(limit) {
@@ -329,7 +316,7 @@ impl ExecutionEngine {
         }
         if let Err(denial) = self.try_admit_locally(tenant_id).await {
             return Err(match denial {
-                crate::entitlement_error::EntitlementDenial::LimitExceeded { .. } => {
+                crate::limit_error::Refusal::LimitExceeded { .. } => {
                     StartChildError::Capacity { retryable: true }
                 }
                 other => StartChildError::Denied(other.message()),

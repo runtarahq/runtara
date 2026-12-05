@@ -1,13 +1,14 @@
-//! Per-tenant rate limits from the tenant's entitlements: `apiRequestsPerMinute`
-//! for authenticated API requests, `compilationsPerHour` for requested
-//! compilations, and `workflowCallsPerMinute` for the calls runs make that
-//! start external work, which wait for a token rather than being refused.
+//! Per-tenant rate limits from the tenant's limits ([`crate::limits`]):
+//! `api_requests_per_minute` for authenticated API requests,
+//! `compilations_per_hour` for requested compilations, and
+//! `workflow_calls_per_minute` for the calls runs make that start external
+//! work, which wait for a token rather than being refused.
 //!
 //! Each is a token bucket in Valkey, `{tenant}:quota:{name}`, shared by every
 //! process serving the tenant: it holds the limit's worth of tokens and refills
 //! at the limit's rate, so a tenant may burst to its limit and then continues
-//! at that rate. A request without a token is refused with `429` and
-//! `Retry-After`.
+//! at that rate. A request without a token is refused with `429`
+//! `LIMIT_EXCEEDED` and `Retry-After`.
 //!
 //! Without Valkey, or when it errors, the request goes through: a Valkey outage
 //! must not refuse every tenant, which is how connection rate limits behave
@@ -15,15 +16,13 @@
 
 use std::sync::OnceLock;
 
-use axum::Json;
 use axum::extract::Request;
-use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use redis::aio::ConnectionManager;
-use serde_json::json;
 
-use crate::entitlements::EntitlementLimits;
+use crate::limit_error::Refusal;
+use crate::limits::{Limit, TenantLimits};
 
 static MANAGER: OnceLock<ConnectionManager> = OnceLock::new();
 
@@ -35,11 +34,11 @@ pub fn install(manager: ConnectionManager) {
 /// What a tenant is limited in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quota {
-    /// Authenticated API requests (`apiRequestsPerMinute`).
+    /// Authenticated API requests (`api_requests_per_minute`).
     Api,
-    /// Requested compilations (`compilationsPerHour`).
+    /// Requested compilations (`compilations_per_hour`).
     Compile,
-    /// Runs' calls that start external work (`workflowCallsPerMinute`).
+    /// Runs' calls that start external work (`workflow_calls_per_minute`).
     WorkflowCalls,
 }
 
@@ -53,14 +52,22 @@ impl Quota {
         }
     }
 
+    /// The limit it counts against.
+    pub const fn limit(self) -> Limit {
+        match self {
+            Quota::Api => Limit::ApiRequestsPerMinute,
+            Quota::Compile => Limit::CompilationsPerHour,
+            Quota::WorkflowCalls => Limit::WorkflowCallsPerMinute,
+        }
+    }
+
     /// The tenant's limit as tokens per window in milliseconds, if it has one.
-    fn limit(self, limits: &EntitlementLimits) -> Option<(u32, u64)> {
-        let (tokens, window_ms) = match self {
-            Quota::Api => (limits.api_requests_per_minute?, 60_000),
-            Quota::Compile => (limits.compilations_per_hour?, 3_600_000),
-            Quota::WorkflowCalls => (limits.workflow_calls_per_minute?, 60_000),
+    fn tokens(self, limits: &TenantLimits) -> Option<(u32, u64)> {
+        let window_ms = match self {
+            Quota::Api | Quota::WorkflowCalls => 60_000,
+            Quota::Compile => 3_600_000,
         };
-        Some((tokens, window_ms))
+        Some((limits.get(self.limit())?, window_ms))
     }
 }
 
@@ -93,8 +100,7 @@ return 1
 /// Takes one of `tenant`'s `quota` tokens. `Err` carries how long until the
 /// next one, in milliseconds.
 pub async fn take(tenant: &str, quota: Quota) -> Result<(), u64> {
-    let entitlements = crate::config::entitlements_for(tenant);
-    let Some((capacity, window_ms)) = quota.limit(&entitlements.limits) else {
+    let Some((capacity, window_ms)) = quota.tokens(&crate::limits::for_tenant(tenant)) else {
         return Ok(());
     };
     if capacity == 0 {
@@ -142,7 +148,7 @@ async fn take_from(
         .await
 }
 
-/// Refuses a compilation request over the tenant's `compilationsPerHour`.
+/// Refuses a compilation request over the tenant's `compilations_per_hour`.
 /// Runs after authentication, which names the tenant.
 pub async fn limit_compilations(request: Request, next: Next) -> Response {
     let tenant = request
@@ -152,13 +158,13 @@ pub async fn limit_compilations(request: Request, next: Next) -> Response {
     if let Some(tenant) = tenant
         && let Err(retry_after_ms) = take(&tenant, Quota::Compile).await
     {
-        return refusal(Quota::Compile, retry_after_ms);
+        return refusal(&tenant, Quota::Compile, retry_after_ms).into_response();
     }
     next.run(request).await
 }
 
 /// Paces runs' calls that start external work by their tenant's
-/// `workflowCallsPerMinute`: such a call waits for a token instead of being
+/// `workflow_calls_per_minute`: such a call waits for a token instead of being
 /// refused, so a run over the limit slows down rather than fails.
 pub struct WorkflowCallLimiter;
 
@@ -177,23 +183,16 @@ impl runtara_workflow_api::server::CallLimiter for WorkflowCallLimiter {
     }
 }
 
-/// The refusal of a request over `quota`, retryable after `retry_after_ms`.
-pub fn refusal(quota: Quota, retry_after_ms: u64) -> Response {
-    let seconds = retry_after_ms.div_ceil(1000).max(1);
-    let mut response = (
-        StatusCode::TOO_MANY_REQUESTS,
-        Json(json!({
-            "error": "TENANT_RATE_LIMITED",
-            "quota": quota.name(),
-            "retryAfterSeconds": seconds,
-            "message": format!("this tenant's {} rate limit is reached", quota.name()),
-        })),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
-    response
+/// The refusal of `tenant`'s request over `quota`, retryable after
+/// `retry_after_ms`.
+pub fn refusal(tenant: &str, quota: Quota, retry_after_ms: u64) -> Refusal {
+    Refusal::LimitExceeded {
+        limit: quota.limit(),
+        maximum: crate::limits::for_tenant(tenant)
+            .get(quota.limit())
+            .map_or(0, u64::from),
+        retry_after_seconds: Some(retry_after_ms.div_ceil(1000).max(1)),
+    }
 }
 
 #[cfg(test)]
@@ -202,15 +201,15 @@ mod tests {
 
     #[test]
     fn each_quota_reads_its_own_limit_over_its_own_window() {
-        let limits = EntitlementLimits {
+        let limits = TenantLimits {
             api_requests_per_minute: Some(5),
             compilations_per_hour: Some(2),
             ..Default::default()
         };
-        assert_eq!(Quota::Api.limit(&limits), Some((5, 60_000)));
-        assert_eq!(Quota::Compile.limit(&limits), Some((2, 3_600_000)));
-        assert_eq!(Quota::WorkflowCalls.limit(&limits), None);
-        assert_eq!(Quota::Api.limit(&EntitlementLimits::default()), None);
+        assert_eq!(Quota::Api.tokens(&limits), Some((5, 60_000)));
+        assert_eq!(Quota::Compile.tokens(&limits), Some((2, 3_600_000)));
+        assert_eq!(Quota::WorkflowCalls.tokens(&limits), None);
+        assert_eq!(Quota::Api.tokens(&TenantLimits::default()), None);
         assert_eq!(key("t1", Quota::Compile), "t1:quota:compile");
     }
 
@@ -259,10 +258,29 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_says_when_to_retry_in_whole_seconds() {
-        let response = refusal(Quota::Api, 1_200);
+    fn a_refusal_names_the_limit_and_says_when_to_retry_in_whole_seconds() {
+        use axum::http::{StatusCode, header};
+        crate::limits::cache().put(
+            "quota-refusal",
+            Some(TenantLimits {
+                api_requests_per_minute: Some(30),
+                ..Default::default()
+            }),
+        );
+        let refused = refusal("quota-refusal", Quota::Api, 1_200);
+        let body = refused.json_body();
+        assert_eq!(body["code"], "LIMIT_EXCEEDED");
+        assert_eq!(body["limit"], "apiRequestsPerMinute");
+        assert_eq!(body["maximum"], 30);
+        assert_eq!(body["retryAfterSeconds"], 2);
+        let response = refused.into_response();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(response.headers()[header::RETRY_AFTER], "2");
-        assert_eq!(refusal(Quota::Api, 10).headers()[header::RETRY_AFTER], "1");
+        assert_eq!(
+            refusal("quota-refusal", Quota::Api, 10)
+                .into_response()
+                .headers()[header::RETRY_AFTER],
+            "1"
+        );
     }
 }

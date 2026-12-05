@@ -73,7 +73,6 @@ pub fn agent_error(error: DatabaseError, read_only: bool) -> AgentError {
     let retryable = error.retryable
         && (read_only || matches!(error.outcome, Outcome::NotStarted | Outcome::RolledBack));
     let code = match error.code.as_str() {
-        "ENTITLEMENT_REQUIRED" => "OBJECT_MODEL_UNAUTHORIZED",
         "DATABASE_DEADLINE_EXCEEDED" => "OBJECT_MODEL_HOST_ERROR",
         "DATABASE_INVALID_RESPONSE" => "OBJECT_MODEL_PARSE_ERROR",
         "DATABASE_RESULT_TOO_LARGE" => "OBJECT_MODEL_PAYLOAD_TOO_LARGE",
@@ -117,7 +116,6 @@ pub async fn call(
         // failures. Execution uncertainty and authority failures remain errors.
         Err(error)
             if !matches!(operation, Operation::QuerySql | Operation::ExecuteSql)
-                && error.code != "ENTITLEMENT_REQUIRED"
                 && error.code != "DATABASE_CONNECTION_UNAVAILABLE"
                 && !error.retryable
                 && matches!(error.outcome, Outcome::NotStarted | Outcome::RolledBack)

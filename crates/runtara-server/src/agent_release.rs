@@ -4,7 +4,7 @@
 //!
 //! At boot the components directory (`RUNTARA_AGENT_COMPONENTS_DIR`), when
 //! set, is published into the store as this server's release; the agent
-//! catalog, the dispatcher and the entitlement allowlist then load from that
+//! catalog and the dispatcher then load from that
 //! release's index rather than from a directory listing. Without a directory,
 //! the server runs the release the store already holds.
 

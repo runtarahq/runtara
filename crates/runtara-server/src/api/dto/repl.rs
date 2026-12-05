@@ -96,7 +96,6 @@ pub struct ReplEvalResponse {
 pub enum ReplEvalError {
     RateLimitExceeded(u64),
     InvalidInput(String),
-    EntitlementDenied(String),
     NotApproved(String),
     ExecutionFailed(String),
     ServiceUnavailable(String),
@@ -109,7 +108,6 @@ impl std::fmt::Display for ReplEvalError {
                 write!(f, "REPL rate limit exceeded; retry after {secs}s")
             }
             Self::InvalidInput(msg) => write!(f, "{msg}"),
-            Self::EntitlementDenied(msg) => write!(f, "{msg}"),
             Self::NotApproved(msg) => write!(f, "{msg}"),
             Self::ExecutionFailed(msg) => write!(f, "{msg}"),
             Self::ServiceUnavailable(msg) => write!(f, "{msg}"),

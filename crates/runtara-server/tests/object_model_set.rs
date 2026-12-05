@@ -132,7 +132,6 @@ async fn a_tenants_object_model_database_is_entered_once_and_stored_sealed() {
     let connections = Arc::new(ConnectionsFacade::new(ConnectionsState::from_config(
         ConnectionsConfig {
             sealed,
-            agent_access: Arc::new(runtara_connections::EveryAgent),
             db_pool: pool.clone(),
             redis_manager: None,
             public_base_url: "http://localhost".to_string(),

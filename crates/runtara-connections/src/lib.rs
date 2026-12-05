@@ -24,10 +24,9 @@ pub use auth::azure_signing::AzureSigningParams;
 pub use auth::provider_auth::{ResolvedConnectionAuth, resolve_connection_auth};
 pub use auth::token_cache::AuthResolutionError;
 pub use config::{
-    AgentAccess, ConnectionChangeKind, ConnectionHostError, ConnectionHostHooks,
-    ConnectionSummaryQuery, ConnectionsConfig, ConnectionsState, EveryAgent, EveryTenant,
-    HostFuture, HostHookFuture, NoOpConnectionHostHooks, OAuthOptions, TenantHost,
-    connection_type_offered,
+    ConnectionChangeKind, ConnectionHostError, ConnectionHostHooks, ConnectionSummaryQuery,
+    ConnectionsConfig, ConnectionsState, EveryTenant, HostFuture, HostHookFuture,
+    NoOpConnectionHostHooks, OAuthOptions, TenantHost, connection_type_offered,
 };
 pub use crypto::{
     CipherError, CredentialCipher, ENCRYPTION_KEY_ENV, ENVELOPE_ALG, ENVELOPE_VERSION,

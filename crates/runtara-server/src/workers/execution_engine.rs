@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use dashmap::{DashMap, DashSet};
+use dashmap::DashMap;
 use serde_json::Value;
 use sqlx::PgPool;
 use tracing::{debug, info, instrument, warn};
@@ -32,7 +32,6 @@ use crate::api::dto::workflows::{
 };
 use crate::api::repositories::trigger_stream::TriggerStreamPublisher;
 use crate::api::repositories::workflows::{CompilationStatus, WorkflowRepository};
-use crate::api::services::compilation::{CompileAgentGateError, check_compile_agent_allowlist};
 use crate::metrics::MetricsService;
 use crate::product_events::{ActorType, EventSource, EventType, ProductEvent, ProductEventSink};
 use crate::runtime_client::{RuntimeClient, RuntimeError};
@@ -120,11 +119,10 @@ pub enum ExecutionError {
     RuntimeError(String),
     DatabaseError(String),
     NotConnected(String),
-    /// Per-tenant entitlement gate denied the request
-    /// (`maxConcurrentExecutions` or similar). Carries the full
-    /// `EntitlementDenial` so the handler can render the standard
-    /// `ENTITLEMENT_LIMIT_EXCEEDED` body via `denial.json_body()`.
-    EntitlementDenied(crate::entitlement_error::EntitlementDenial),
+    /// Refused: over the tenant's `max_concurrent_executions`, or the
+    /// tenant is not served now. Carries the [`crate::limit_error::Refusal`]
+    /// so the handler can render its body via `refusal.json_body()`.
+    Refused(crate::limit_error::Refusal),
     /// Instance is not in `failed` state (for `retry`).
     NotFailed(String),
     /// Requested step number is out of range (for `retry`).
@@ -176,7 +174,7 @@ impl std::fmt::Display for ExecutionError {
             ExecutionError::RuntimeError(msg) => write!(f, "Runtime error: {}", msg),
             ExecutionError::DatabaseError(msg) => write!(f, "Database error: {}", msg),
             ExecutionError::NotConnected(msg) => write!(f, "Not connected: {}", msg),
-            ExecutionError::EntitlementDenied(denial) => write!(f, "{}", denial.message()),
+            ExecutionError::Refused(refusal) => write!(f, "{}", refusal.message()),
             ExecutionError::NotFailed(status) => {
                 write!(f, "Instance is not failed (current status: {status})")
             }
@@ -211,10 +209,7 @@ impl ExecutionError {
             ExecutionError::RuntimeError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ExecutionError::DatabaseError(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ExecutionError::NotConnected(_) => StatusCode::SERVICE_UNAVAILABLE,
-            ExecutionError::EntitlementDenied(
-                crate::entitlement_error::EntitlementDenial::TenantStatusUnavailable,
-            ) => StatusCode::SERVICE_UNAVAILABLE,
-            ExecutionError::EntitlementDenied(_) => StatusCode::FORBIDDEN,
+            ExecutionError::Refused(refusal) => refusal.status(),
             ExecutionError::NotFailed(_) => StatusCode::CONFLICT,
             ExecutionError::InvalidStep(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
@@ -239,7 +234,7 @@ impl ExecutionError {
             ExecutionError::RuntimeError(_) => "runtime_error",
             ExecutionError::DatabaseError(_) => "database_error",
             ExecutionError::NotConnected(_) => "not_connected",
-            ExecutionError::EntitlementDenied(denial) => denial.code(),
+            ExecutionError::Refused(refusal) => refusal.code(),
             ExecutionError::NotFailed(_) => "not_failed",
             ExecutionError::InvalidStep(_) => "invalid_step",
         }
@@ -628,48 +623,10 @@ pub struct ExecutionEngine {
     /// across processes/restarts; this prevents a local cached-count race
     /// before the next background runtime refresh observes a launch.
     concurrency_admission: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Registered images whose recorded agents passed the allowlist in this
-    /// process; see [`Self::require_allowed_image_agents`].
-    allowlisted_images: DashSet<String>,
     /// Live SSE event bus (installed once at composition root).
     live_bus: std::sync::Arc<std::sync::OnceLock<Arc<crate::valkey::live_bus::LiveEventBus>>>,
     /// Weak handle to `Engine` for projecting workflow/rollup refreshes without reference cycles.
     live_engine: std::sync::Arc<std::sync::OnceLock<std::sync::Weak<dyn crate::engine::Engine>>>,
-}
-
-/// Images [`ExecutionEngine::allowlisted_images`] remembers before it starts
-/// over. Each recompile registers a new image, so the set would otherwise grow
-/// for as long as the process runs.
-const ALLOWLISTED_IMAGES_CAPACITY: usize = 4096;
-
-/// The agent the compiler adds to an image for every AiAgent step.
-const AI_TOOLS_AGENT_ID: &str = "ai-tools";
-
-/// Refuse an image that records an agent the tenant may not use.
-///
-/// Each agent goes through the rule the MCP step tools apply
-/// ([`crate::middleware::entitlement::tenant_agent_decision`]): the allowlist
-/// must enable it, unless it is a workflow-agent the tenant publishes now and
-/// no built-in has its id. An agent that is neither, such as a built-in
-/// uninstalled since the image was built, is refused rather than assumed to
-/// be a workflow-agent. `ai-tools` is skipped, because the compiler adds it
-/// for every AiAgent step and the allowlist does not gate AiAgent steps on
-/// save or compile. `published_agent_ids` is read at most once, and only
-/// for an agent the allowlist refuses.
-fn image_agents_decision(
-    snapshot: &crate::entitlements::EntitlementSnapshot,
-    agents: &[String],
-    published_agent_ids: impl Fn() -> std::collections::HashSet<String>,
-) -> Result<(), crate::entitlement_error::EntitlementDenial> {
-    let published = std::cell::OnceCell::new();
-    agents
-        .iter()
-        .filter(|agent| agent.as_str() != AI_TOOLS_AGENT_ID)
-        .try_for_each(|agent| {
-            crate::middleware::entitlement::tenant_agent_decision(snapshot, agent, || {
-                published.get_or_init(&published_agent_ids).clone()
-            })
-        })
 }
 
 /// How long an in-flight execution count stays usable for the concurrency gate.
@@ -720,7 +677,6 @@ impl ExecutionEngine {
             concurrency_reservations: Arc::new(DashMap::new()),
             concurrency_refresh: Arc::new(DashMap::new()),
             concurrency_admission: Arc::new(DashMap::new()),
-            allowlisted_images: DashSet::new(),
             live_bus: Arc::new(std::sync::OnceLock::new()),
             live_engine: Arc::new(std::sync::OnceLock::new()),
         }
@@ -840,10 +796,7 @@ impl ExecutionEngine {
     /// newly accepted work. The durable enqueue stays outside the guard: it is
     /// the authoritative bound, and holding this lock across its ~6 ms of
     /// database work serialized intake for the whole tenant.
-    async fn try_admit_locally(
-        &self,
-        tenant_id: &str,
-    ) -> Result<u64, crate::entitlement_error::EntitlementDenial> {
+    async fn try_admit_locally(&self, tenant_id: &str) -> Result<u64, crate::limit_error::Refusal> {
         // A tenant not served now (not ready, or suspended) starts nothing.
         crate::tenant_status::admit(tenant_id).await?;
         let admission_lock = self.admission_lock_for(tenant_id);
@@ -887,24 +840,23 @@ impl ExecutionEngine {
     }
 
     fn effective_concurrency_cap(&self, tenant_id: &str) -> u64 {
-        let snapshot = crate::config::entitlements_for(tenant_id);
-        crate::middleware::entitlement::effective_limit(
-            crate::config::raw_max_concurrent_executions(),
-            snapshot.limits.max_concurrent_executions,
+        crate::limits::effective_limit(
+            crate::config::max_concurrent_executions(),
+            crate::limits::for_tenant(tenant_id).max_concurrent_executions,
         ) as u64
     }
 
     async fn concurrent_execution_decision(
         &self,
         tenant_id: &str,
-    ) -> Result<(), crate::entitlement_error::EntitlementDenial> {
-        let snapshot = crate::config::entitlements_for(tenant_id);
+    ) -> Result<(), crate::limit_error::Refusal> {
+        let limits = crate::limits::for_tenant(tenant_id);
         let cap = self.effective_concurrency_cap(tenant_id);
         let active = self.active_execution_count(tenant_id, cap);
-        crate::middleware::entitlement::concurrent_executions_decision(
-            &snapshot,
+        crate::limits::concurrent_executions_decision(
+            &limits,
             active,
-            crate::config::raw_max_concurrent_executions(),
+            crate::config::max_concurrent_executions(),
         )
         .inspect_err(|denial| denial.audit_log(tenant_id))
     }
@@ -968,7 +920,7 @@ impl ExecutionEngine {
         let cap = match self.try_admit_locally(tenant_id).await {
             Ok(cap) => cap,
             Err(denial) => {
-                return Err(ExecutionError::EntitlementDenied(denial));
+                return Err(ExecutionError::Refused(denial));
             }
         };
 
@@ -1022,12 +974,12 @@ impl ExecutionEngine {
             }
             Err(ExecutionOutboxError::AdmissionFull { limit }) => {
                 self.release_local_reservation(tenant_id);
-                let denial = crate::entitlement_error::EntitlementDenial::LimitExceeded {
-                    limit: "maxConcurrentExecutions",
-                    maximum: limit,
-                };
+                let denial = crate::limit_error::Refusal::limit_exceeded(
+                    crate::limits::Limit::MaxConcurrentExecutions,
+                    limit,
+                );
                 denial.audit_log(tenant_id);
-                Err(ExecutionError::EntitlementDenied(denial))
+                Err(ExecutionError::Refused(denial))
             }
             Err(error) => {
                 // Release the optimistic reservation on a failed durable enqueue.
@@ -1142,17 +1094,6 @@ impl ExecutionEngine {
             ));
         }
 
-        // 1.6 The launch refuses a workflow that calls an agent the tenant may
-        // not use; refuse it here too, so the caller hears it now. An image
-        // being rebuilt is admitted like a version not compiled yet.
-        match self
-            .require_allowed_agents(req.tenant_id, req.workflow_id, version, &compilation)
-            .await
-        {
-            Ok(()) | Err(ExecutionError::NotCompiled { .. }) => {}
-            Err(error) => return Err(error),
-        }
-
         // 2. Get workflow for input schema
         let workflow = self
             .workflow_repo
@@ -1233,19 +1174,7 @@ impl ExecutionEngine {
             .unwrap_or_else(|| source_idempotency_key(source_name, &instance_id.to_string()));
         let enqueued = self
             .enqueue_trigger_event(req.tenant_id, event, idempotency_key)
-            .await
-            .inspect_err(|error| {
-                if let ExecutionError::EntitlementDenied(denial) = &error {
-                    crate::product_events::emit_quota_exceeded(
-                        &self.events,
-                        ProductEvent::for_tenant(EventType::QuotaExceeded, req.tenant_id)
-                            .no_user_actor("execution_engine", ActorType::System)
-                            .resource(req.workflow_id, "workflow")
-                            .source(EventSource::Worker),
-                        denial,
-                    );
-                }
-            })?;
+            .await?;
 
         // A retry carrying an HTTP idempotency key can find a request whose
         // original instance ID differs from the freshly generated local UUID.
@@ -3561,134 +3490,6 @@ impl ExecutionEngine {
         }
     }
 
-    /// Refuse a run whose workflow calls an agent the tenant's allowlist
-    /// leaves out.
-    ///
-    /// Save and compile check the allowlist, but it can change after a version
-    /// was compiled, and a compiled image runs whatever it was built with. So
-    /// every launch, and the admissions in front of it, check again before
-    /// the ready image runs or a compile of the version is queued:
-    ///
-    /// - A ready image is judged by the agents it recorded when it was
-    ///   registered, since it keeps the children it was built with, whatever
-    ///   the stored ones say now; see [`Self::require_allowed_image_agents`].
-    /// - A version not compiled yet is checked as stored, with
-    ///   [`check_compile_agent_allowlist`], since that is what its compile
-    ///   builds. Only a denial the check finds refuses it: the compile reports
-    ///   a closure it cannot load or parse, as before, and the image it builds
-    ///   is checked before it runs.
-    /// - A version whose compile failed for good passes: it cannot run, and
-    ///   the caller reports why.
-    async fn require_allowed_agents(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-        compilation: &CompilationStatus,
-    ) -> Result<(), ExecutionError> {
-        match compilation {
-            CompilationStatus::Ready {
-                registered_image_id,
-                ..
-            } => {
-                self.require_allowed_image_agents(
-                    tenant_id,
-                    workflow_id,
-                    version,
-                    registered_image_id,
-                )
-                .await
-            }
-            CompilationStatus::Failed { terminal: true, .. } => Ok(()),
-            _ => match check_compile_agent_allowlist(&self.pool, tenant_id, workflow_id, version)
-                .await
-            {
-                Err(CompileAgentGateError::Denied(denial)) => {
-                    denial.audit_log(tenant_id);
-                    Err(ExecutionError::EntitlementDenied(denial))
-                }
-                Ok(_)
-                | Err(CompileAgentGateError::Unchecked(_) | CompileAgentGateError::Invalid(_)) => {
-                    Ok(())
-                }
-            },
-        }
-    }
-
-    /// Refuse a ready image that records an agent the tenant may not use, and
-    /// remember one that does not; see [`image_agents_decision`].
-    ///
-    /// The allowlist is fixed for the life of the process and a registered
-    /// image never changes, so an image that passed is remembered by its id
-    /// and later runs of it skip the check. An image registered without the
-    /// record is rebuilt, and the run waits for the compile like any version
-    /// not compiled yet ([`ExecutionError::NotCompiled`]).
-    async fn require_allowed_image_agents(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-        image_id: &str,
-    ) -> Result<(), ExecutionError> {
-        if self.allowlisted_images.contains(image_id) {
-            return Ok(());
-        }
-        // Admission can run without a runtime; a launch cannot, and checks
-        // the image then.
-        let Some(runtime_client) = self.runtime_client.as_ref() else {
-            return Ok(());
-        };
-        let image = runtime_client
-            .get_image(image_id, tenant_id)
-            .await
-            .map_err(|e| {
-                ExecutionError::RuntimeError(format!(
-                    "Failed to read image '{image_id}' to check its agents: {e}"
-                ))
-            })?;
-        let Some(agents) = image
-            .as_ref()
-            .and_then(crate::api::services::compilation::image_agent_ids)
-        else {
-            // Without Valkey nothing could rebuild it, so its compile row
-            // stays: dropping it would leave nothing to run at all. A forced
-            // compile re-registers the image with the record.
-            if crate::valkey::ValkeyConfig::from_env().is_none() {
-                warn!(
-                    tenant_id,
-                    workflow_id,
-                    version,
-                    image_id,
-                    "Image records no agents to check against the allowlist, and no compile can be queued to rebuild it; compile the workflow with forceRecompile"
-                );
-                return Err(ExecutionError::NotCompiled {
-                    workflow_id: workflow_id.to_string(),
-                    version,
-                    compilation_queued: false,
-                });
-            }
-            warn!(
-                tenant_id,
-                workflow_id,
-                version,
-                image_id,
-                "Image records no agents to check against the allowlist; rebuilding it"
-            );
-            return Err(self
-                .recompile_image(tenant_id, workflow_id, version, image_id)
-                .await);
-        };
-        image_agents_decision(&crate::config::entitlements_for(tenant_id), &agents, || {
-            crate::workflow_agents::published_agent_ids(tenant_id)
-        })
-        .map_err(|denial| {
-            denial.audit_log(tenant_id);
-            ExecutionError::EntitlementDenied(denial)
-        })?;
-        self.remember_allowlisted_image(image_id);
-        Ok(())
-    }
-
     /// Drop the compile row of exactly `image_id` and queue a forced compile
     /// of the version, returning the [`ExecutionError::NotCompiled`] a launch
     /// reports while it waits. Another compile may have attached a newer
@@ -3735,15 +3536,6 @@ impl ExecutionEngine {
         }
     }
 
-    /// Remember an image that passed [`Self::require_allowed_agents`],
-    /// starting over once [`ALLOWLISTED_IMAGES_CAPACITY`] are remembered.
-    fn remember_allowlisted_image(&self, image_id: &str) {
-        if self.allowlisted_images.len() >= ALLOWLISTED_IMAGES_CAPACITY {
-            self.allowlisted_images.clear();
-        }
-        self.allowlisted_images.insert(image_id.to_string());
-    }
-
     /// Ensure the workflow is compiled (non-blocking: queues compilation if
     /// needed and returns `NotCompiled` for the caller to retry).
     ///
@@ -3780,11 +3572,6 @@ impl ExecutionEngine {
                 "No runnable version for workflow '{workflow_id}'"
             ))
         })?;
-
-        // Every launch passes here, so this is the check that holds for runs
-        // no admission saw (cron, events, requests queued before a restart).
-        self.require_allowed_agents(tenant_id, workflow_id, version, &status)
-            .await?;
 
         // Every launch passes here too for what makes a workflow runnable:
         // the definition is the one someone who may run it approved, and the
@@ -3960,23 +3747,12 @@ impl ExecutionEngine {
             .map_err(|e| {
                 ExecutionError::DatabaseError(format!("Failed to check compilation: {}", e))
             })?;
-        // Before the compile this may queue, as on launch. An image being
-        // rebuilt is waited for like a version not compiled yet.
-        let rebuilding = match self
-            .require_allowed_agents(tenant_id, workflow_id, version, &status)
-            .await
-        {
-            Ok(()) => false,
-            Err(ExecutionError::NotCompiled { .. }) => true,
-            Err(error) => return Err(error),
-        };
-        if !rebuilding
-            && let CompilationStatus::Ready {
-                registered_image_id,
-                execution_timeout,
-                label_policy,
-                ..
-            } = status
+        if let CompilationStatus::Ready {
+            registered_image_id,
+            execution_timeout,
+            label_policy,
+            ..
+        } = status
         {
             return Ok(ReadyLaunch {
                 image_id: registered_image_id,
@@ -4135,24 +3911,24 @@ fn inclusive_execution_date_bound(
 
 fn map_outbox_error(error: ExecutionOutboxError) -> ExecutionError {
     match error {
-        ExecutionOutboxError::AdmissionFull { limit } => ExecutionError::EntitlementDenied(
-            crate::entitlement_error::EntitlementDenial::LimitExceeded {
-                limit: "maxConcurrentExecutions",
-                maximum: limit,
-            },
-        ),
+        ExecutionOutboxError::AdmissionFull { limit } => {
+            ExecutionError::Refused(crate::limit_error::Refusal::limit_exceeded(
+                crate::limits::Limit::MaxConcurrentExecutions,
+                limit,
+            ))
+        }
         ExecutionOutboxError::RunLabelConflict | ExecutionOutboxError::ParentRunLabelConflict => {
             ExecutionError::RunLabelConflict
         }
         ExecutionOutboxError::StartReplayConflict => {
             ExecutionError::ValidationError(error.to_string())
         }
-        ExecutionOutboxError::ControlShareFull { share } => ExecutionError::EntitlementDenied(
-            crate::entitlement_error::EntitlementDenial::LimitExceeded {
-                limit: "maxConcurrentExecutions",
-                maximum: share,
-            },
-        ),
+        ExecutionOutboxError::ControlShareFull { share } => {
+            ExecutionError::Refused(crate::limit_error::Refusal::limit_exceeded(
+                crate::limits::Limit::MaxConcurrentExecutions,
+                share,
+            ))
+        }
         ExecutionOutboxError::InvalidRunLabel(_)
         | ExecutionOutboxError::InvalidIdempotencyKey
         | ExecutionOutboxError::TenantMismatch => {
@@ -4168,7 +3944,7 @@ fn admission_outcome(result: &Result<EnqueuedExecution, ExecutionError>) -> &'st
     match result {
         Ok(enqueued) if enqueued.duplicate => "duplicate",
         Ok(_) => "accepted",
-        Err(ExecutionError::EntitlementDenied(_)) => "rejected",
+        Err(ExecutionError::Refused(_)) => "rejected",
         Err(_) => "error",
     }
 }
@@ -4380,157 +4156,6 @@ mod tests {
         let fresh = format!("tenant-{}", uuid::Uuid::new_v4());
         engine.reservations_for(&fresh).store(3, Ordering::SeqCst);
         assert_eq!(engine.active_execution_count(&fresh, 100), 3);
-    }
-
-    /// An engine whose database refuses connections, so any allowlist check
-    /// that reaches it fails.
-    fn engine_without_database() -> ExecutionEngine {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(Duration::from_millis(500))
-            .connect_lazy("postgres://127.0.0.1:1/unused")
-            .expect("lazy pool");
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        ExecutionEngine::new(
-            pool.clone(),
-            Arc::new(WorkflowRepository::new(pool)),
-            None,
-            None,
-            ProductEventSink::new(tx),
-        )
-    }
-
-    fn ready_image(image_id: &str) -> CompilationStatus {
-        CompilationStatus::Ready {
-            translated_path: String::new(),
-            registered_image_id: image_id.to_string(),
-            execution_timeout: None,
-            track_events: false,
-            label_policy: Default::default(),
-        }
-    }
-
-    #[tokio::test]
-    async fn an_image_that_passed_the_allowlist_runs_without_another_check() {
-        let engine = engine_without_database();
-        engine.remember_allowlisted_image("img-passed");
-
-        assert!(
-            engine
-                .require_allowed_agents("tenant", "wf", 1, &ready_image("img-passed"))
-                .await
-                .is_ok(),
-            "a remembered image must not reach the database"
-        );
-        // A compile that failed for good is reported by the caller, unchecked.
-        let failed = CompilationStatus::Failed {
-            error: "no steps".to_string(),
-            terminal: true,
-            authoring: true,
-        };
-        assert!(
-            engine
-                .require_allowed_agents("tenant", "wf", 1, &failed)
-                .await
-                .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_ready_image_is_judged_by_its_record_not_the_stored_closure() {
-        let engine = engine_without_database();
-
-        // The database refuses connections, so reading the stored closure
-        // would fail: a ready image never reads it. Admission has no runtime
-        // here to read the image's record, so the launch checks it, and the
-        // image is not remembered.
-        assert!(
-            engine
-                .require_allowed_agents("tenant", "wf", 1, &ready_image("img-unchecked"))
-                .await
-                .is_ok()
-        );
-        assert!(!engine.allowlisted_images.contains("img-unchecked"));
-
-        // Not compiled yet: the stored closure is what its compile builds.
-        // A check that cannot read it is left to the compile, which reports
-        // what it cannot load or parse.
-        assert!(
-            engine
-                .require_allowed_agents("tenant", "wf", 1, &CompilationStatus::NotReady)
-                .await
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn image_agents_are_gated_unless_published_workflow_agents() {
-        let snapshot = crate::entitlements::EntitlementSnapshot::parse_entitlements(
-            "tenant-test",
-            None,
-            Some(r#"{"agents":["http"]}"#),
-            None,
-            &crate::entitlements::parse_agents(&["http", "csv", "ai-tools", "control"]),
-        )
-        .expect("snapshot parses");
-        let agents = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        let published = || std::collections::HashSet::from(["shout-echo".to_string()]);
-        let denied_agent = |result: Result<(), crate::entitlement_error::EntitlementDenial>| {
-            let denial = result.expect_err("the image must be refused");
-            assert_eq!(
-                denial.code(),
-                crate::entitlement_error::codes::AGENT_NOT_ENABLED
-            );
-            denial.json_body()["agent"].as_str().map(str::to_owned)
-        };
-
-        assert_eq!(
-            denied_agent(image_agents_decision(
-                &snapshot,
-                &agents(&["http", "csv"]),
-                published
-            )),
-            Some("csv".to_string())
-        );
-        // A built-in uninstalled since the image was built is no longer
-        // registered, and no workflow-agent of the tenant has its id.
-        assert_eq!(
-            denied_agent(image_agents_decision(
-                &snapshot,
-                &agents(&["xlsx"]),
-                published
-            )),
-            Some("xlsx".to_string())
-        );
-        // `ai-tools` comes with every AiAgent step, `control` is always
-        // enabled, and `shout-echo` is a workflow-agent the tenant publishes.
-        assert!(
-            image_agents_decision(
-                &snapshot,
-                &agents(&["http", "ai-tools", "control", "shout-echo"]),
-                published
-            )
-            .is_ok()
-        );
-        // The published ids are read only when the allowlist refuses one.
-        assert!(
-            image_agents_decision(&snapshot, &agents(&["http"]), || {
-                panic!("an allowed image must not read the published workflow-agents")
-            })
-            .is_ok()
-        );
-    }
-
-    #[tokio::test]
-    async fn remembered_images_start_over_at_capacity() {
-        let engine = engine_without_database();
-        for n in 0..ALLOWLISTED_IMAGES_CAPACITY {
-            engine.remember_allowlisted_image(&format!("img-{n}"));
-        }
-        assert_eq!(engine.allowlisted_images.len(), ALLOWLISTED_IMAGES_CAPACITY);
-
-        engine.remember_allowlisted_image("img-next");
-        assert_eq!(engine.allowlisted_images.len(), 1);
-        assert!(engine.allowlisted_images.contains("img-next"));
     }
 
     /// Admissions the gate has made but the cached count cannot see yet must

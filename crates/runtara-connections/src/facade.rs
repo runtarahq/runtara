@@ -1179,7 +1179,6 @@ mod signature_tests {
             agent_catalog: catalog,
             connection_events: None,
             oauth: Default::default(),
-            agent_access: Arc::new(crate::config::EveryAgent),
             sealed: sealed.unwrap_or_else(SealedCredentials::for_tests),
             host_hooks: Arc::new(crate::config::NoOpConnectionHostHooks),
         })
