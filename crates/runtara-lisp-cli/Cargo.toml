@@ -13,10 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-runtara-component-host = { path = "../runtara-component-host", version = "15.0" }
-runtara-dsl = { path = "../runtara-dsl", version = "15.0", features = ["fs"] }
+runtara-component-host = { path = "../runtara-component-host", version = "15.1" }
+runtara-dsl = { path = "../runtara-dsl", version = "15.1", features = ["fs"] }
 runtara-lisp = { workspace = true }
-runtara-workflows = { path = "../runtara-workflows", version = "15.0", features = ["compiler"] }
+runtara-workflows = { path = "../runtara-workflows", version = "15.1", features = ["compiler"] }
 serde_json = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 

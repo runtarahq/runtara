@@ -451,10 +451,23 @@ impl SmoMcpServer {
     // ===== Step & Agent Metadata Tools =====
 
     #[tool(
-        description = "List all available agents (utils, transform, shopify, http, openai, etc.)."
+        description = "List agents (utils, transform, shopify, http, openai, etc.) as summaries: id, name, description, supportsConnections, integrationIds, capabilityCount. Paged: pass the answer's nextCursor as cursor for more (null on the last page). Pass q to filter by name, description or capability. Use search_capabilities to find a capability, get_agent for an agent's capabilities, get_capability for one capability's schema."
     )]
-    async fn list_agents(&self) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::agents::list_agents(self).await
+    async fn list_agents(
+        &self,
+        params: Parameters<tools::agents::ListAgentsParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::agents::list_agents(self, params.0).await
+    }
+
+    #[tool(
+        description = "Search capabilities across every agent, grouped by agent: each group is an agent's summary, its best per_agent matching capabilities (id, name, displayName, description, tags, hasSideEffects; no schemas) and a nextCursor for more of that agent's (call again with agent_id and that cursor). Best matches first: exact id or name, then prefix, then word prefix, then substring, then description. Use get_capability for a capability's input and output schema."
+    )]
+    async fn search_capabilities(
+        &self,
+        params: Parameters<tools::agents::SearchCapabilitiesParams>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        tools::agents::search_capabilities(self, params.0).await
     }
 
     #[tool(
@@ -1023,7 +1036,7 @@ impl ServerHandler for SmoMcpServer {
                 **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), remove_records (forget records by run label; their runs run on), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
                 **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\
                 **Object Model**: list_object_schemas, get_object_schema, create_object_schema, update_object_schema, delete_object_schema, list_object_instances, query_object_instances, query_aggregate, query_sql, query_sql_one, query_sql_raw, execute_sql, create_object_instance, update_object_instance, bulk_create_instances, bulk_update_instances, bulk_delete_instances. SQL tools use SQLx prepared statements with Postgres positional placeholders ($1, $2, ...), not named parameters; params are typed and bound in array order, and execute_sql returns rowsAffected.\n\
-                **Agents**: list_agents, get_agent, get_capability, test_capability\n\
+                **Agents**: list_agents (paged summaries; `q` filters), search_capabilities (find a capability across agents, grouped by agent), get_agent, get_capability (one capability's schema), test_capability\n\
                 **Signals & Actions**: list_pending_signals, get_signal_schema, submit_signal_response, submit_action_response — answer `wf/wait-for-signal` and open workflow actions in running executions\n\
                 **Connections**: list_connections, list_integrations, get_integration, describe_connection, resolve_connection_resource, start_connection_authorization (an OAuth link a member must then confirm in the console). To use a connection in an agent call:\n\
                   1. `list_agents` — each entry carries `supportsConnections` and `integrationIds`. Skip agents where `supportsConnections=false`.\n\

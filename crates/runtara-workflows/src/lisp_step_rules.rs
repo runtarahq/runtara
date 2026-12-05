@@ -460,6 +460,9 @@ impl Rules<'_> {
             };
             if let Some(kind) = OperationScopedKind::classify(catalog, agent_id, capability_id) {
                 self.rule(StepContext::AiAgentTool, kind, at);
+            } else if catalog.is_partial() && catalog.capability(agent_id, capability_id).is_none()
+            {
+                // Not loaded yet in a partial catalog: not missing.
             } else if catalog.agent(agent_id).is_none() {
                 self.found.push(Diagnostic::error(
                     "E020",
@@ -816,6 +819,38 @@ mod tests {
         assert!(found[0].message.contains("`nope`") && found[0].message.contains("`http`"));
         // With no catalog, no agent is known to be missing.
         assert!(check(r#"{:name "x"}"#, &tool("ghost", "x"), None).is_empty());
+    }
+
+    /// A partial catalog (the browser's, loaded as needed) holds only some
+    /// agents and capabilities: one it does not hold is not known yet, not
+    /// missing, whether in a call, a require or an AI tool.
+    #[test]
+    fn against_a_partial_catalog_what_is_not_loaded_is_not_missing() {
+        let unknown = |found: &[Diagnostic]| {
+            found
+                .iter()
+                .filter(|d| d.code == "E020" || d.code == "E021")
+                .count()
+        };
+        let tool = r#"(wf/ai-agent {:system "s" :user "u" :tools {:t {:tool-type :agent :agent-id "ghost" :capability-id "x"}}})"#;
+        let call = "(http/nope {:url \"u\"})";
+
+        // Complete: the required agents that are not there, the ghost tool
+        // and the capability http does not have are all reported.
+        let nothing = AgentCatalog::from_agents(Vec::new());
+        assert!(unknown(&check(r#"{:name "x"}"#, "1", Some(&nothing))) > 0);
+        assert_eq!(unknown(&check(r#"{:name "x"}"#, call, Some(&catalog()))), 1);
+        assert_eq!(unknown(&check(r#"{:name "x"}"#, tool, Some(&catalog()))), 1);
+
+        // Partial: none of them is.
+        let partial = AgentCatalog::partial(Vec::new());
+        let found = check(r#"{:name "x"}"#, tool, Some(&partial));
+        assert_eq!(unknown(&found), 0, "{found:?}");
+        let partial = AgentCatalog::partial(catalog().agents().to_vec());
+        let found = check(r#"{:name "x"}"#, call, Some(&partial));
+        assert_eq!(unknown(&found), 0, "{found:?}");
+        let found = check(r#"{:name "x"}"#, tool, Some(&partial));
+        assert_eq!(unknown(&found), 0, "{found:?}");
     }
 
     #[test]

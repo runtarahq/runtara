@@ -42,9 +42,11 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
     use Permission::*;
     match tool {
         // ── Metadata: static schemas and catalogs, no tenant data ───────────────────────
-        "get_workflow_authoring_schema" | "list_agents" | "get_agent" | "get_capability" => {
-            ToolAuthz::Metadata
-        }
+        "get_workflow_authoring_schema"
+        | "list_agents"
+        | "search_capabilities"
+        | "get_agent"
+        | "get_capability" => ToolAuthz::Metadata,
 
         // ── Workflow reads ──────────────────────────────────────────────────────────────
         "list_workflows"
@@ -204,6 +206,7 @@ mod tests {
         "read_source",
         "edit_source",
         "write_source",
+        "search_capabilities",
         "search_source",
         "diff_versions",
         "dry_run_prepare",

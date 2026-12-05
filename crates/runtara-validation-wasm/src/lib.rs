@@ -398,6 +398,69 @@ pub fn init_agent_catalog(agents_json: &str) -> String {
     }
 }
 
+/// Merge agents and capabilities into the in-WASM catalog, creating it if
+/// there is none. Takes a JSON array of `AgentInfo`s, each with the
+/// capabilities to add (an agent's other capabilities stay as loaded), or an
+/// object whose `agents` is one: the answer of
+/// `POST /api/runtime/capabilities/schemas` as it is.
+///
+/// A catalog made here is partial: an agent or capability it does not hold
+/// is not known yet rather than missing, so validation reports no unknown
+/// agent or capability and checks nothing of a step that uses one. A
+/// catalog pushed whole by [`init_agent_catalog`] stays complete.
+#[wasm_bindgen(js_name = addAgentCapabilities)]
+pub fn add_agent_capabilities(agents_json: &str) -> String {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Added {
+        Agents(Vec<runtara_dsl::agent_meta::AgentInfo>),
+        Answer {
+            agents: Vec<runtara_dsl::agent_meta::AgentInfo>,
+        },
+    }
+    let agents = match serde_json::from_str::<Added>(agents_json) {
+        Ok(Added::Agents(agents) | Added::Answer { agents }) => agents,
+        Err(e) => {
+            return json!({
+                "success": false,
+                "error": format!("Failed to parse agent capabilities JSON: {}", e),
+            })
+            .to_string();
+        }
+    };
+    let Ok(mut guard) = AGENT_CATALOG.write() else {
+        return json!({ "success": false, "error": "The agent catalog is unavailable" })
+            .to_string();
+    };
+    let mut catalog = match guard.as_deref() {
+        Some(held) => held.clone(),
+        None => runtara_dsl::agent_meta::AgentCatalog::partial(Vec::new()),
+    };
+    catalog.merge(agents);
+    let agent_count = catalog.len();
+    let capability_count: usize = catalog.agents().iter().map(|a| a.capabilities.len()).sum();
+    let complete = !catalog.is_partial();
+    *guard = Some(Arc::new(catalog));
+    json!({
+        "success": true,
+        "agentCount": agent_count,
+        "capabilityCount": capability_count,
+        "complete": complete,
+    })
+    .to_string()
+}
+
+/// True when the in-WASM catalog is complete (pushed whole by
+/// [`init_agent_catalog`]); false when it is partial (made by
+/// [`add_agent_capabilities`]) or there is none.
+#[wasm_bindgen(js_name = agentCatalogComplete)]
+pub fn agent_catalog_complete() -> bool {
+    AGENT_CATALOG
+        .read()
+        .map(|g| g.as_deref().is_some_and(|c| !c.is_partial()))
+        .unwrap_or(false)
+}
+
 /// True if the host has pushed a catalog via [`init_agent_catalog`].
 /// Useful for the frontend to gate the workflow editor until the catalog
 /// has loaded.
@@ -1527,6 +1590,156 @@ mod tests {
             serde_json::from_str(&get_capability_schema_json("http", "http-request")).unwrap();
         assert_eq!(value["id"], "http-request");
         assert!(value["inputs"].is_array());
+    }
+
+    fn clear_agent_catalog() {
+        *AGENT_CATALOG.write().unwrap() = None;
+    }
+
+    /// Two steps: one of `http`'s `http-request` without its required `url`,
+    /// and one of an agent named `agent_id` and capability `capability_id`.
+    fn graph_with(agent_id: &str, capability_id: &str) -> String {
+        json!({
+            "steps": {
+                "fetch": {
+                    "stepType": "Agent",
+                    "id": "fetch",
+                    "agentId": "http",
+                    "capabilityId": "http-request",
+                    "connectionId": "conn",
+                    "inputMapping": {}
+                },
+                "other": {
+                    "stepType": "Agent",
+                    "id": "other",
+                    "agentId": agent_id,
+                    "capabilityId": capability_id,
+                    "inputMapping": {}
+                }
+            },
+            "entryPoint": "fetch",
+            "executionPlan": [{"fromStep": "fetch", "toStep": "other"}]
+        })
+        .to_string()
+    }
+
+    fn unknown(response: &ValidationResponse) -> Vec<&String> {
+        response
+            .errors
+            .iter()
+            .filter(|e| e.contains("[E020]") || e.contains("[E021]"))
+            .collect()
+    }
+
+    fn misses_url(response: &ValidationResponse) -> bool {
+        response
+            .errors
+            .iter()
+            .any(|e| e.contains("fetch") && e.contains("url"))
+    }
+
+    /// A catalog pushed whole reports an agent or capability it does not
+    /// have, as the server does.
+    #[test]
+    fn a_complete_catalog_reports_unknown_agents_and_capabilities() {
+        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
+        init_agent_catalog(SAMPLE_CATALOG_JSON);
+        assert!(agent_catalog_complete());
+
+        let response = validate_execution_graph_json_impl(&graph_with("xero", "create-invoice"));
+        assert_eq!(unknown(&response).len(), 1, "{:?}", response.errors);
+        assert!(unknown(&response)[0].contains("xero"));
+        assert!(misses_url(&response), "{:?}", response.errors);
+
+        let response = validate_execution_graph_json_impl(&graph_with("http", "not-loaded"));
+        assert_eq!(unknown(&response).len(), 1, "{:?}", response.errors);
+        assert!(unknown(&response)[0].contains("not-loaded"));
+    }
+
+    /// A catalog made of the capabilities a workflow uses treats the others
+    /// as not loaded yet: no unknown agent or capability, and nothing checked
+    /// of the steps using them; the loaded ones are checked as before.
+    #[test]
+    fn a_partial_catalog_treats_what_it_does_not_hold_as_unknown_yet() {
+        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
+        clear_agent_catalog();
+        assert!(!agent_catalog_loaded());
+        // The answer of POST /api/runtime/capabilities/schemas, as it is.
+        let answer = format!(r#"{{"agents": {SAMPLE_CATALOG_JSON}, "notFound": []}}"#);
+        let added: Value = serde_json::from_str(&add_agent_capabilities(&answer)).unwrap();
+        assert_eq!(added["success"], true, "{added}");
+        assert_eq!(added["agentCount"], 1);
+        assert_eq!(added["capabilityCount"], 1);
+        assert_eq!(added["complete"], false);
+        assert!(agent_catalog_loaded());
+        assert!(!agent_catalog_complete());
+
+        for (agent, capability) in [("xero", "create-invoice"), ("http", "not-loaded")] {
+            let response = validate_execution_graph_json_impl(&graph_with(agent, capability));
+            assert!(unknown(&response).is_empty(), "{:?}", response.errors);
+            assert!(misses_url(&response), "{:?}", response.errors);
+        }
+
+        // Loading a capability later checks it from then on.
+        let more = r#"[{
+            "id": "xero", "name": "Xero", "description": "",
+            "hasSideEffects": true, "supportsConnections": false, "integrationIds": [],
+            "capabilities": [{
+                "id": "create-invoice", "name": "create_invoice", "inputType": "In",
+                "inputs": [{"name": "contact", "type": "string", "required": true}],
+                "output": {"type": "object"},
+                "hasSideEffects": true, "isIdempotent": false, "rateLimited": false
+            }]
+        }]"#;
+        let added: Value = serde_json::from_str(&add_agent_capabilities(more)).unwrap();
+        assert_eq!(added["agentCount"], 2);
+        let response = validate_execution_graph_json_impl(&graph_with("xero", "create-invoice"));
+        assert!(
+            response
+                .errors
+                .iter()
+                .any(|e| e.contains("other") && e.contains("contact")),
+            "{:?}",
+            response.errors
+        );
+        let capability: Value =
+            serde_json::from_str(&get_capability_schema_json("xero", "create-invoice")).unwrap();
+        assert_eq!(capability["id"], "create-invoice");
+        assert_eq!(
+            serde_json::from_str::<Value>(&get_capability_schema_json("xero", "other")).unwrap(),
+            Value::Null
+        );
+        clear_agent_catalog();
+    }
+
+    /// Capabilities added to a complete catalog join it, and it stays
+    /// complete.
+    #[test]
+    fn capabilities_added_to_a_complete_catalog_keep_it_complete() {
+        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
+        init_agent_catalog(SAMPLE_CATALOG_JSON);
+        let more = r#"[{
+            "id": "http", "name": "HTTP", "description": "HTTP requests",
+            "hasSideEffects": true, "supportsConnections": true, "integrationIds": ["http_bearer"],
+            "capabilities": [{
+                "id": "graphql", "name": "graphql", "inputType": "In", "inputs": [],
+                "output": {"type": "object"},
+                "hasSideEffects": true, "isIdempotent": false, "rateLimited": false
+            }]
+        }]"#;
+        let added: Value = serde_json::from_str(&add_agent_capabilities(more)).unwrap();
+        assert_eq!(added["complete"], true, "{added}");
+        assert_eq!(added["capabilityCount"], 2);
+        assert!(agent_catalog_complete());
+        let response = validate_execution_graph_json_impl(&graph_with("http", "not-loaded"));
+        assert_eq!(unknown(&response).len(), 1, "{:?}", response.errors);
+    }
+
+    #[test]
+    fn add_agent_capabilities_with_invalid_json_reports_error() {
+        let _guard = CATALOG_TEST_LOCK.lock().unwrap();
+        let resp: Value = serde_json::from_str(&add_agent_capabilities("{")).unwrap();
+        assert_eq!(resp["success"], false);
     }
 
     #[test]

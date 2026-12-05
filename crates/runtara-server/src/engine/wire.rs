@@ -862,6 +862,12 @@ operations! {
     |engine, op| for Some(&op.tenant_id) =>
         engine.agent(&op.tenant_id, &op.name, op.published).await;
 
+    // The agents' summaries the catalog lists and searches.
+    AgentCatalogOf { tenant_id: String }
+        -> Result<crate::api::services::agent_catalog::CatalogSnapshot, String>,
+    needs [],
+    |engine, op| for Some(&op.tenant_id) => engine.agent_catalog(&op.tenant_id).await;
+
     ComponentsStatusOf { tenant_id: String } -> Result<ComponentsStatus, String>,
     needs [],
     |engine, op| for Some(&op.tenant_id) => engine.components_status(&op.tenant_id).await;

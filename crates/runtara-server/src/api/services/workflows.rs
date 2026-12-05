@@ -816,7 +816,7 @@ impl WorkflowService {
                     Some(lisp_input),
                 )
                 .await
-                .unwrap_or_else(crate::validation_sandbox::refused),
+                .unwrap_or_else(crate::validation_sandbox::unavailable),
             None => crate::validation_sandbox::validate_lisp_workflow_closure(
                 workflow_id,
                 lisp_source,

@@ -13,6 +13,26 @@ use std::sync::{Arc, OnceLock};
 
 use runtara_workflows::{DirectWorkflowCompileOptions, NativeCompilationResult};
 
+/// What a compile's caller is told when it failed for a reason not its
+/// workflow's: the reason is logged.
+pub const COMPILE_UNAVAILABLE: &str = "the workflow could not be compiled right now";
+
+/// What a compile's caller (an API response, a recorded failure) is told of
+/// `error`: what the workflow's author can fix ([`std::io::ErrorKind::InvalidInput`],
+/// [`std::io::ErrorKind::Unsupported`]) as it is; anything else, a failure of
+/// the compiler, its sandbox or this host's files, only as
+/// [`COMPILE_UNAVAILABLE`], since it names this host's paths and internals.
+/// That cause is logged.
+pub fn told(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported => error.to_string(),
+        _ => {
+            tracing::error!(error = %error, "A workflow could not be compiled");
+            COMPILE_UNAVAILABLE.to_owned()
+        }
+    }
+}
+
 /// Compiles a workflow. Called on a blocking thread.
 pub trait CompileExecutor: Send + Sync {
     /// Compiles a native Lisp DSL 4.0 workflow (zero DSL 3.9 `ExecutionGraph`).

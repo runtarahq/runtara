@@ -1412,6 +1412,16 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn agent_catalog(
+        &self,
+        tenant_id: &str,
+    ) -> Result<crate::api::services::agent_catalog::CatalogSnapshot, String> {
+        self.ask(wire::AgentCatalogOf {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
     async fn components_status(&self, tenant_id: &str) -> Result<ComponentsStatus, String> {
         self.ask(wire::ComponentsStatusOf {
             tenant_id: tenant_id.to_owned(),
@@ -2504,6 +2514,7 @@ mod tests {
                 "WorkflowAgents",
                 "ListAgents",
                 "AgentNamed",
+                "AgentCatalogOf",
                 "ComponentsStatusOf",
                 "ApiKeyByHash",
                 "LeaveWorkspace",

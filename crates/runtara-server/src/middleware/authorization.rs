@@ -1176,6 +1176,9 @@ mod tests {
         for (method, path) in [
             (Method::GET, "/api/runtime/agents"),
             (Method::GET, "/api/runtime/agents/{name}"),
+            (Method::GET, "/api/runtime/agents/{name}/capabilities"),
+            (Method::GET, "/api/runtime/capabilities/search"),
+            (Method::POST, "/api/runtime/capabilities/schemas"),
             (Method::GET, "/api/runtime/specs/dsl"),
             (Method::GET, "/health"),
             (Method::GET, "/api/runtime/nonexistent"),

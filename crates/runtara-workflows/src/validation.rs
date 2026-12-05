@@ -5980,8 +5980,13 @@ fn validate_agents(
             let agent_id_canonical =
                 runtara_dsl::agent_meta::canonical_agent_id(&agent_step.agent_id);
 
-            // Validate agent exists in the runtime catalog
+            // Validate agent exists in the runtime catalog. A partial
+            // catalog (the browser's, which loads what it needs) does not
+            // know it yet: nothing about the step is checked against it.
             let Some(agent) = catalog.agent(&agent_step.agent_id) else {
+                if catalog.is_partial() {
+                    continue;
+                }
                 result.errors.push(ValidationError::UnknownAgent {
                     step_id: step_id.clone(),
                     agent_id: agent_step.agent_id.clone(),
@@ -6001,6 +6006,9 @@ fn validate_agents(
             }
 
             if capability.is_none() {
+                if catalog.is_partial() {
+                    continue;
+                }
                 let available_capabilities: Vec<String> =
                     agent.capabilities.iter().map(|c| c.id.clone()).collect();
                 result.errors.push(ValidationError::UnknownCapability {
@@ -15027,6 +15035,59 @@ mod tests {
             "{:?}",
             result.errors
         );
+    }
+
+    /// A partial catalog (the browser's, which loads the capabilities a
+    /// workflow uses) does not know an agent or capability it does not hold
+    /// yet: no step is reported as using an unknown one, and nothing of such
+    /// a step is checked. What it holds is checked as against a complete one.
+    #[test]
+    fn a_partial_catalog_reports_no_unknown_agent_or_capability() {
+        let mut steps = HashMap::new();
+        steps.insert(
+            "ghost".to_string(),
+            create_agent_step("ghost", "ghost", None),
+        );
+        let mut other = create_agent_step("other", "transform", None);
+        if let Step::Agent(step) = &mut other {
+            step.capability_id = "not-loaded".to_string();
+        }
+        steps.insert("other".to_string(), other);
+        steps.insert(
+            "extract".to_string(),
+            create_agent_step("extract", "transform", None),
+        );
+        let graph = create_basic_graph(steps, "extract");
+        let unknown = |result: &ValidationResult| {
+            result
+                .errors
+                .iter()
+                .filter(|error| {
+                    matches!(
+                        error,
+                        ValidationError::UnknownAgent { .. }
+                            | ValidationError::UnknownCapability { .. }
+                    )
+                })
+                .count()
+        };
+        let missing_input = |result: &ValidationResult| {
+            result.errors.iter().any(|error| {
+                matches!(error, ValidationError::MissingRequiredInput { step_id, .. } if step_id == "extract")
+            })
+        };
+
+        let complete = validate_workflow(&graph, &test_catalog());
+        assert_eq!(unknown(&complete), 2, "{:?}", complete.errors);
+        assert!(missing_input(&complete));
+
+        // Only transform's `extract` is loaded.
+        let mut transform = test_catalog().agent("transform").unwrap().clone();
+        transform.capabilities.retain(|c| c.id == "extract");
+        let partial = runtara_dsl::agent_meta::AgentCatalog::partial(vec![transform]);
+        let result = validate_workflow(&graph, &partial);
+        assert_eq!(unknown(&result), 0, "{:?}", result.errors);
+        assert!(missing_input(&result), "{:?}", result.errors);
     }
 
     /// Regression: an object-model step authored with the **canonical kebab

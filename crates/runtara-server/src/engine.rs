@@ -550,6 +550,15 @@ pub trait Engine: Send + Sync {
         published: bool,
     ) -> Result<Option<runtara_dsl::agent_meta::AgentInfo>, String>;
 
+    /// The summaries of the agents a tenant may use (the engine's and the
+    /// tenant's published ones), each with a digest of its full metadata:
+    /// what the agent catalog lists, searches and versions, without any
+    /// capability's schema.
+    async fn agent_catalog(
+        &self,
+        tenant_id: &str,
+    ) -> Result<crate::api::services::agent_catalog::CatalogSnapshot, String>;
+
     /// Whether the engine loaded its components, and which.
     async fn components_status(&self, tenant_id: &str) -> Result<ComponentsStatus, String>;
 
@@ -1937,6 +1946,13 @@ impl Engine for LocalEngine {
         } else {
             self.agents.get_agent(name).ok()
         })
+    }
+
+    async fn agent_catalog(
+        &self,
+        tenant_id: &str,
+    ) -> Result<crate::api::services::agent_catalog::CatalogSnapshot, String> {
+        Ok(self.agents.catalog_snapshot(tenant_id))
     }
 
     async fn components_status(&self, _tenant_id: &str) -> Result<ComponentsStatus, String> {

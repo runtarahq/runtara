@@ -2662,29 +2662,95 @@ fn field_type_info_from_schema(field: &crate::SchemaField) -> FieldTypeInfo {
 /// - [`AgentCatalog::from_json`] — browser-side, accepts a JSON array
 ///   shipped over `GET /api/runtime/agents` so the WASM validator doesn't
 ///   embed agents at compile time.
+///
+/// A catalog is complete (every agent there is, with every capability) unless
+/// made [`partial`](Self::partial): a client that loads only the agents and
+/// capabilities it needs (the browser's validator) holds a partial one, in
+/// which an agent or capability it does not hold is not known yet rather
+/// than missing. Validation reports an unknown agent or capability only
+/// against a complete catalog.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct AgentCatalog {
     agents: Vec<AgentInfo>,
+    /// Holds only some of the agents and capabilities there are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 
 impl AgentCatalog {
     /// Empty catalog — useful in unit tests + as a default before async load
     /// completes.
     pub fn new() -> Self {
-        Self { agents: Vec::new() }
+        Self::default()
     }
 
     /// Build a catalog directly from a list of `AgentInfo`s. Stable insertion
     /// order is preserved.
     pub fn from_agents(agents: Vec<AgentInfo>) -> Self {
-        Self { agents }
+        Self {
+            agents,
+            partial: false,
+        }
+    }
+
+    /// A partial catalog of `agents`, each with only the capabilities it
+    /// lists: anything else is unknown yet, not missing.
+    pub fn partial(agents: Vec<AgentInfo>) -> Self {
+        let mut catalog = Self {
+            agents: Vec::new(),
+            partial: true,
+        };
+        catalog.merge(agents);
+        catalog
     }
 
     /// Parse a JSON document of the shape `[AgentInfo, …]`. This is the
     /// format returned by `GET /api/runtime/agents`.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let agents: Vec<AgentInfo> = serde_json::from_str(json)?;
-        Ok(Self { agents })
+        Ok(Self::from_agents(agents))
+    }
+
+    /// True when the catalog holds only some agents and capabilities (see
+    /// [`partial`](Self::partial)).
+    pub fn is_partial(&self) -> bool {
+        self.partial
+    }
+
+    /// Adds `agents` and their capabilities: an agent already held (matched
+    /// canonically) takes the new one's description and connections, and
+    /// gains its capabilities, a capability of the same id replacing the one
+    /// held. Whether the catalog is partial does not change.
+    pub fn merge(&mut self, agents: Vec<AgentInfo>) {
+        for mut incoming in agents {
+            let key = canonical_agent_id(&incoming.id);
+            match self
+                .agents
+                .iter_mut()
+                .find(|held| canonical_agent_id(&held.id) == key)
+            {
+                Some(held) => {
+                    for capability in std::mem::take(&mut incoming.capabilities) {
+                        match held.capabilities.iter_mut().find(|c| c.id == capability.id) {
+                            Some(same) => *same = capability,
+                            None => held.capabilities.push(capability),
+                        }
+                    }
+                    held.name = incoming.name;
+                    held.description = incoming.description;
+                    held.has_side_effects = incoming.has_side_effects;
+                    held.supports_connections = incoming.supports_connections;
+                    held.integration_ids = incoming.integration_ids;
+                }
+                None => {
+                    let mut seen = std::collections::HashSet::new();
+                    incoming
+                        .capabilities
+                        .retain(|capability| seen.insert(capability.id.clone()));
+                    self.agents.push(incoming);
+                }
+            }
+        }
     }
 
     /// Walk a directory looking for `runtara_agent_*.meta.json` files. Pairs
@@ -2717,7 +2783,7 @@ impl AgentCatalog {
         }
         // Deterministic order — keeps APIs returning the catalog stable.
         agents.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(Self { agents })
+        Ok(Self::from_agents(agents))
     }
 
     /// Borrow every agent. Order matches the underlying storage.
@@ -3815,6 +3881,48 @@ mod workflow_agent_info_tests {
         // And the catalog folds it like any agent id.
         let catalog = AgentCatalog::from_agents(vec![parsed]);
         assert!(catalog.has_agent("echo"));
+    }
+
+    #[test]
+    fn a_partial_catalog_merges_agents_and_capabilities() {
+        let with = |id: &str, description: &str, capabilities: &[&str]| {
+            let mut info =
+                workflow_agent_info(id, id, description, &HashMap::new(), &HashMap::new());
+            let run = info.capabilities.remove(0);
+            info.capabilities = capabilities
+                .iter()
+                .map(|cap| CapabilityInfo {
+                    id: (*cap).to_string(),
+                    ..run.clone()
+                })
+                .collect();
+            info
+        };
+        let mut catalog = AgentCatalog::partial(vec![with("echo_agent", "old", &["a", "a"])]);
+        assert!(catalog.is_partial());
+        assert_eq!(catalog.agent("echo-agent").unwrap().capabilities.len(), 1);
+        catalog.merge(vec![
+            with("echo-agent", "new", &["a", "b"]),
+            with("other", "", &["c"]),
+        ]);
+        let echo = catalog.agent("echo-agent").unwrap();
+        assert_eq!(echo.description, "new");
+        let ids: Vec<&str> = echo.capabilities.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+        assert!(catalog.capability("other", "c").is_some());
+        assert!(catalog.is_partial());
+
+        // A complete catalog stays complete; partial is not serialized when
+        // false, so a complete catalog's JSON is as it was.
+        let mut complete = AgentCatalog::from_agents(vec![]);
+        complete.merge(vec![with("echo", "", &["a"])]);
+        assert!(!complete.is_partial());
+        let json = serde_json::to_value(&complete).unwrap();
+        assert!(json.get("partial").is_none());
+        let json = serde_json::to_value(&catalog).unwrap();
+        assert_eq!(json["partial"], true);
+        let back: AgentCatalog = serde_json::from_value(json).unwrap();
+        assert!(back.is_partial());
     }
 }
 
