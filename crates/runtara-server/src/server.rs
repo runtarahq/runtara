@@ -108,6 +108,9 @@ use runtime_client::RuntimeClient;
         api::handlers::operators::list_agents_handler,
         api::handlers::operators::get_agent_handler,
         api::handlers::operators::get_capability_handler,
+        api::handlers::operators::list_agent_capabilities_handler,
+        api::handlers::operators::search_capabilities_handler,
+        api::handlers::operators::capability_schemas_handler,
         api::handlers::operators::get_agent_connection_schema_handler,
         // Agent testing endpoint
         api::handlers::agent_testing::test_agent_handler,
@@ -343,6 +346,16 @@ use runtime_client::RuntimeClient;
             api::dto::operations::SaveOperationView,
             api::dto::operations::SavedOperationView,
             api::dto::operators::ListAgentsResponse,
+            api::dto::operators::ListAgentsAnswer,
+            api::dto::operators::AgentsPage,
+            api::dto::operators::CatalogAgentSummary,
+            api::dto::operators::CapabilitySummary,
+            api::dto::operators::AgentCapabilitiesPage,
+            api::dto::operators::CapabilitySearchGroup,
+            api::dto::operators::CapabilitySearchResponse,
+            api::dto::operators::CapabilityRef,
+            api::dto::operators::CapabilitySchemasRequest,
+            api::dto::operators::CapabilitySchemasResponse,
             // DSL types from runtara-dsl (with utoipa feature enabled)
             runtara_dsl::Workflow,
             runtara_dsl::MemoryTier,
@@ -1388,8 +1401,20 @@ fn api_app(parts: ApiParts) -> Router {
             get(api::handlers::operators::get_agent_handler),
         )
         .route(
+            "/api/runtime/agents/{name}/capabilities",
+            get(api::handlers::operators::list_agent_capabilities_handler),
+        )
+        .route(
             "/api/runtime/agents/{name}/capabilities/{capability_id}",
             get(api::handlers::operators::get_capability_handler),
+        )
+        .route(
+            "/api/runtime/capabilities/search",
+            get(api::handlers::operators::search_capabilities_handler),
+        )
+        .route(
+            "/api/runtime/capabilities/schemas",
+            post(api::handlers::operators::capability_schemas_handler),
         )
         .route(
             "/api/runtime/agents/{name}/connection-schema",
