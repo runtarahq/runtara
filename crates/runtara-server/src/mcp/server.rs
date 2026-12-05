@@ -1002,7 +1002,7 @@ impl ServerHandler for SmoMcpServer {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_protocol_version(ProtocolVersion::V_2025_06_18)
             .with_server_info(
-                Implementation::new("runtara-server", env!("BUILD_VERSION"))
+                Implementation::new("runtara-server", crate::release_version::version())
                     .with_title("Runtara Runtime")
                     .with_description(
                         "Workflow management, execution, object model, and agent discovery",

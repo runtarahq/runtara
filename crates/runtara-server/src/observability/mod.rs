@@ -504,8 +504,8 @@ pub fn init_telemetry() -> Result<(), Box<dyn std::error::Error>> {
         .or_else(|_| std::env::var("DD_SERVICE"))
         .unwrap_or_else(|_| "runtara-server".to_string());
 
-    let service_version =
-        std::env::var("DD_VERSION").unwrap_or_else(|_| env!("BUILD_VERSION").to_string());
+    let service_version = std::env::var("DD_VERSION")
+        .unwrap_or_else(|_| crate::release_version::version().to_string());
 
     let environment = std::env::var("DD_ENV").unwrap_or_else(|_| "development".to_string());
 

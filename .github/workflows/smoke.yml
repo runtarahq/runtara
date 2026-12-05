@@ -5,11 +5,11 @@ name: Smoke
 # it, through the console's smoke suite (npm run test:e2e:smoke).
 #
 # The bundle is this run's (release.yml's smoke-only check, the bundle job's
-# artifact) or a published release's (runtara_release). A pair released
-# together is checked this way before it is published: Runtara Cloud's
-# scripts/release-upstream.sh runs it on runtara vX.Y.Z and console vX.Y.Z,
-# both pre-releases, and publishes them only when it passes. Run it by hand
-# to check any release with any console.
+# artifact), a published release's (runtara_release vX.Y.Z or dev), or a
+# build's (runtara_release its commit, 12 characters: the build from main
+# kept on the `dev` pre-release). Runtara Cloud's Promote workflow runs it on
+# the builds it is about to release, with the console of the same moment.
+# Run it by hand to check any of them with any console.
 
 on:
   workflow_call:
@@ -19,7 +19,7 @@ on:
         type: string
         required: true
       runtara_release:
-        description: The runtara release (vX.Y.Z or dev) whose bundle to smoke; empty for this run's bundle-linux-x86_64 artifact.
+        description: The runtara release (vX.Y.Z or dev) or build (its commit, 12 characters) whose bundle to smoke; empty for this run's bundle-linux-x86_64 artifact. With a build, runtara_ref is its full commit.
         type: string
         default: ''
       frontend_ref:
@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       runtara_release:
-        description: The runtara release whose bundle to smoke (vX.Y.Z or dev)
+        description: The runtara release (vX.Y.Z or dev) or build (its commit, 12 characters) whose bundle to smoke
         type: string
         required: true
       frontend_ref:
@@ -129,9 +129,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.runtara_release }}
         run: |
-          gh release download "$RELEASE" -R runtarahq/runtara -D target/smoke-bundle \
-              -p 'runtara-*-x86_64-linux.tar.gz' -p SHA256SUMS
-          (cd target/smoke-bundle && sha256sum -c --ignore-missing SHA256SUMS)
+          if [[ "$RELEASE" =~ ^[0-9a-f]{12}$ ]]; then
+              # A build from main, under its commit on the dev pre-release.
+              bundle="runtara-${RELEASE}-x86_64-linux.tar.gz"
+              gh release download dev -R runtarahq/runtara -D target/smoke-bundle \
+                  -p "${bundle}" -p "${bundle}.sha256"
+              (cd target/smoke-bundle && sha256sum -c "${bundle}.sha256")
+          else
+              gh release download "$RELEASE" -R runtarahq/runtara -D target/smoke-bundle \
+                  -p 'runtara-*-x86_64-linux.tar.gz' -p SHA256SUMS
+              (cd target/smoke-bundle && sha256sum -c --ignore-missing SHA256SUMS)
+          fi
 
       - name: Extract linux bundle
         run: |

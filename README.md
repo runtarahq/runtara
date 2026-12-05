@@ -143,15 +143,17 @@ To give a tenant an object model, enter its PostgreSQL connection with
 ### Images And Releases
 
 Each release publishes a multi-arch server image, `ghcr.io/runtarahq/runtara`
-(tags `:X.Y.Z`, `:latest`, and a rolling `:dev`), and a native bundle:
+(tags `:X.Y.Z`, `:latest`, a rolling `:dev` and each build's `:<commit12>`), and a native bundle:
 
 ```bash
 curl -fsSL https://github.com/runtarahq/runtara/releases/latest/download/install.sh | sh
 ```
 
-The server and its console are released together, at one version: a release is
-a pre-release until the pair passes the smoke test, and is then published,
-which moves `:latest` of both.
+The server and its console are released together, at one version, by
+promoting a build of main unchanged: every push to main is built once and
+kept under its commit, and a release `vX.Y.Z` is such a build's files and
+image, tagged with the version. A build reports the version it was deployed
+as (`RUNTARA_VERSION`), and a build from main `build-<commit12>`.
 
 The image holds `runtara-server` with its toolchain and agent components;
 supply PostgreSQL, Valkey, and configuration through the environment, using

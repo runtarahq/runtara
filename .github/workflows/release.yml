@@ -1,17 +1,17 @@
 name: Release
 
+# Builds are made once, from main, and released by promotion: a release
+# vX.Y.Z is a build from main, published unchanged (the same files and image
+# digest) under the version runtarahq/runtara-cloud's Promote workflow gives
+# it. So a tag builds nothing here; every push to main builds everything a
+# release needs (both architectures, the image, the console's inputs).
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE*'
-      - '.github/**'
-  # Invoked by "Publish Dev Snapshot" (dev-release.yml) on every push to main.
-  # No tag ref is present on that path, so every job below takes its is_dev
-  # branch and (re)publishes the rolling `dev` pre-release + `:dev` image.
+  # Invoked by "Publish Dev Snapshot" (dev-release.yml) on every push to main,
+  # which publishes the build on the rolling `dev` pre-release: under its
+  # commit (runtara-<commit12>-<arch>-linux.tar.gz, kept for the newest 10
+  # commits and every one of the last 7 days) and under the fixed `dev` names
+  # (runtara-dev-<arch>-linux.tar.gz) that follow main, and the image as
+  # :<commit12> and :dev.
   workflow_call:
     inputs:
       dev_snapshot:
@@ -36,6 +36,9 @@ on:
 permissions:
   contents: write
   packages: write
+  # The build's provenance (actions/attest-build-provenance).
+  id-token: write
+  attestations: write
 
 # Serialise releases for a given ref. Deliberately NOT cancel-in-progress:
 # interrupting a run mid-publish can leave a partial GitHub Release or a GHCR
@@ -119,7 +122,7 @@ jobs:
       # x86_64. On a tag push there are no inputs, so a release takes both.
       # No macOS bundle: run on macOS from the Docker image.
       matrix:
-        include: ${{ fromJSON((inputs.dev_snapshot || inputs.smoke_only) && '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"}]' || '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"}]') }}
+        include: ${{ fromJSON(inputs.smoke_only && '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"}]' || '[{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-22.04","os":"linux","arch":"x86_64"},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-22.04-arm","os":"linux","arch":"aarch64"}]') }}
 
     steps:
       - name: Checkout code
@@ -256,22 +259,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Determine version and tag
+      - name: The build
         id: get_version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-              {
-                  echo "version=${GITHUB_REF#refs/tags/v}"
-                  echo "tag=${GITHUB_REF_NAME}"
-                  echo "is_dev=false"
-              } >> "$GITHUB_OUTPUT"
-          else
-              {
-                  echo "version=dev"
-                  echo "tag=dev"
-                  echo "is_dev=true"
-              } >> "$GITHUB_OUTPUT"
-          fi
+          {
+              echo "version=dev"
+              echo "tag=dev"
+              echo "is_dev=true"
+              echo "commit=${GITHUB_SHA::12}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Download all bundle artifacts
         uses: actions/download-artifact@v4
@@ -292,22 +288,14 @@ jobs:
           name: frontend-inputs
           path: artifacts
 
-      - name: List artifacts
-        run: ls -lh artifacts/
-
-      - name: Generate SHA256SUMS
+      # Each file twice: under the build's commit, which a release promotes
+      # (renamed to its version, unchanged), and under the fixed `dev` name
+      # that follows main (releases/download/dev/runtara-dev-x86_64-linux.tar.gz,
+      # runtara-validation-wasm-dev.tgz, openapi.json).
+      - name: Name the build's files by its commit
         working-directory: artifacts
-        run: |
-          sha256sum runtara-*.tar.gz > SHA256SUMS
-          cat SHA256SUMS
-
-      # The dev snapshot's validation package is versioned per build
-      # (<version>-dev.<commit12>, inside the package), which would change its file
-      # name every time. It is attached under a fixed name instead, one URL to
-      # follow dev by: releases/download/dev/runtara-validation-wasm-dev.tgz.
-      - name: Name the dev validation package for the rolling release
-        if: steps.get_version.outputs.is_dev == 'true'
-        working-directory: artifacts
+        env:
+          COMMIT: ${{ steps.get_version.outputs.commit }}
         run: |
           set -- runtara-validation-wasm-*.tgz
           if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
@@ -315,61 +303,73 @@ jobs:
               exit 1
           fi
           mv "$1" runtara-validation-wasm-dev.tgz
+          cp runtara-validation-wasm-dev.tgz "runtara-validation-wasm-${COMMIT}.tgz"
+          cp openapi.json "openapi-${COMMIT}.json"
+          for bundle in runtara-dev-*-linux.tar.gz; do
+              named="runtara-${COMMIT}-${bundle#runtara-dev-}"
+              cp "${bundle}" "${named}"
+              sha256sum "${named}" > "${named}.sha256"
+          done
+          sha256sum runtara-*.tar.gz runtara-validation-wasm-*.tgz openapi*.json > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh
 
-      - name: Delete existing dev release
-        if: steps.get_version.outputs.is_dev == 'true'
+      # Signed by this workflow's identity: what a release promotes is
+      # checked to be what was built here (gh attestation verify).
+      - name: Attest the build's files
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            artifacts/runtara-${{ steps.get_version.outputs.commit }}-*-linux.tar.gz
+            artifacts/runtara-validation-wasm-${{ steps.get_version.outputs.commit }}.tgz
+            artifacts/openapi-${{ steps.get_version.outputs.commit }}.json
+
+      # The rolling `dev` pre-release, updated in place: the build's files
+      # beside the earlier builds', the `dev` names replaced, and the tag
+      # moved to this commit once they are there. Builds beyond the newest 10
+      # commits and older than 7 days are removed (at most 100 kept: a
+      # release holds 1000 files): a release promotes a build dev ran, which
+      # is younger.
+      - name: Publish on the rolling dev pre-release
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release delete dev --yes --cleanup-tag 2>/dev/null || true
-
-      - name: Create GitHub Release
-        timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.get_version.outputs.version }}
-          TAG: ${{ steps.get_version.outputs.tag }}
-          IS_DEV: ${{ steps.get_version.outputs.is_dev }}
           COMMIT_SHA: ${{ github.sha }}
+          COMMIT: ${{ steps.get_version.outputs.commit }}
+          REPO: ${{ github.repository }}
         run: |
-          FLAGS=()
-          NOTES_ARGS=()
-          if [[ "$IS_DEV" == "true" ]]; then
-              FLAGS=(--prerelease --target "$COMMIT_SHA")
-              TITLE="Development Snapshot (${VERSION})"
-              NOTES="Automated development build from main at ${COMMIT_SHA}.
-
-          > **This is a rolling release** — it is replaced on every push to main.
-          > For stable releases, use a tagged version.
-
-          Install: \`curl -fsSL https://install.runtara.com | sh -s -- --version ${VERSION}\`"
-          else
-              # A pre-release until it is published, once it is checked with
-              # the console of its version; publishing it moves :latest
-              # (promote.yml).
-              TITLE="Release ${VERSION}"
-              NOTES=""
-              FLAGS=(--prerelease --latest=false)
-          fi
-
-          if [[ -n "$NOTES" ]]; then
-              NOTES_ARGS=(--notes "$NOTES")
-          fi
-
-          ASSETS=(
+          assets=(
               artifacts/runtara-*.tar.gz
               artifacts/runtara-*.tar.gz.sha256
               artifacts/SHA256SUMS
               artifacts/runtara-validation-wasm-*.tgz
-              artifacts/openapi.json
+              artifacts/openapi*.json
               scripts/install.sh
           )
+          notes="Builds of main, each under its commit (runtara-COMMIT-ARCH-linux.tar.gz, the newest 10 and every one of the last 7 days), and the newest under the dev names. Newest: ${COMMIT_SHA}. A release is one of these builds, promoted unchanged.
 
-          gh release create "$TAG" \
-              --title "$TITLE" \
-              "${FLAGS[@]}" \
-              "${NOTES_ARGS[@]}" \
-              "${ASSETS[@]}"
+          Install the newest: \`curl -fsSL https://install.runtara.com | sh -s -- --version dev\`"
+          if gh release view dev >/dev/null 2>&1; then
+              gh release upload dev --clobber "${assets[@]}"
+              gh api -X PATCH "repos/${REPO}/git/refs/tags/dev" -f sha="${COMMIT_SHA}" -F force=true >/dev/null
+              gh release edit dev --prerelease --latest=false --title "Builds of main (dev)" --notes "${notes}"
+          else
+              gh release create dev --prerelease --latest=false --target "${COMMIT_SHA}" \
+                  --title "Builds of main (dev)" --notes "${notes}" "${assets[@]}"
+          fi
+          # Older builds: the commits of the per-commit files, newest first.
+          release=$(gh api "repos/${REPO}/releases/tags/dev" --jq .id)
+          gh api --paginate "repos/${REPO}/releases/${release}/assets?per_page=100" --jq '.[] | [.id, .name, .created_at] | @tsv' > assets.tsv
+          cutoff=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          keep=$(sed -nE 's/^[0-9]+\t(runtara-|runtara-validation-wasm-|openapi-)([0-9a-f]{12})[-.][^\t]*\t(.*)$/\3 \2/p' assets.tsv \
+              | sort -r | awk -v cutoff="${cutoff}" '!seen[$2]++ { n++; if (n <= 10 || ($1 >= cutoff && n <= 100)) print $2 }')
+          while IFS=$'\t' read -r id name _; do
+              commit=$(sed -nE 's/^(runtara-|runtara-validation-wasm-|openapi-)([0-9a-f]{12})[-.].*$/\2/p' <<< "${name}")
+              [ -n "${commit}" ] || continue
+              grep -qx "${commit}" <<< "${keep}" && continue
+              echo "removing ${name}"
+              gh api -X DELETE "repos/${REPO}/releases/assets/${id}"
+          done < assets.tsv
 
       - name: Notify Slack — release published
         env:
@@ -417,9 +417,9 @@ jobs:
     if: ${{ !cancelled() && !failure() && !inputs.smoke_only }}
     strategy:
       fail-fast: false
-      # As the bundles: the dev snapshot's image is linux/amd64 only.
+      # As the bundles: both platforms, which a release promotes.
       matrix:
-        include: ${{ fromJSON(inputs.dev_snapshot && '[{"arch":"x86_64","platform":"linux/amd64","runner":"ubuntu-22.04"}]' || '[{"arch":"x86_64","platform":"linux/amd64","runner":"ubuntu-22.04"},{"arch":"aarch64","platform":"linux/arm64","runner":"ubuntu-22.04-arm"}]') }}
+        include: [{"arch":"x86_64","platform":"linux/amd64","runner":"ubuntu-22.04"},{"arch":"aarch64","platform":"linux/arm64","runner":"ubuntu-22.04-arm"}]
 
     steps:
       - name: Checkout code
@@ -508,18 +508,19 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      # Tag rules mirror the GitHub Release / bundle behaviour:
-      #   tag v1.2.3      -> :1.2.3 (:latest when the release is published: promote.yml)
-      #   tag v1.2.3-rc1  -> :1.2.3-rc1
-      #   push to main    -> :dev         (rolling snapshot)
+      # A build from main is :<commit12>, which a release tags :X.Y.Z (the
+      # same digest: runtara-cloud's Promote workflow) and publishing it
+      # :latest (promote.yml), and :dev, which follows main.
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
+        env:
+          DOCKER_METADATA_SHORT_SHA_LENGTH: 12
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
+            type=sha,prefix=,format=short
             type=raw,value=dev,enable={{is_default_branch}}
 
       - name: Create and push manifest list

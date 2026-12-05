@@ -841,7 +841,7 @@ struct HealthResponse {
 async fn health_handler() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "healthy".to_string(),
-        version: env!("BUILD_VERSION").to_string(),
+        version: crate::release_version::version().to_string(),
         commit: env!("BUILD_COMMIT").to_string(),
     })
 }
@@ -2171,7 +2171,7 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     );
 
     // Get version for logging context
-    let version = env!("BUILD_VERSION");
+    let version = crate::release_version::version();
     let commit = env!("BUILD_COMMIT");
 
     let tenant_id = server_config.tenant_id.clone();
@@ -2462,7 +2462,10 @@ async fn serve_public(
             host.as_str()
         };
         let origin = format!("http://{shown_host}:{port}");
-        println!("\n  Runtara {} is ready.\n", env!("BUILD_VERSION"));
+        println!(
+            "\n  Runtara {} is ready.\n",
+            crate::release_version::version()
+        );
         println!("    API:     {origin}");
         println!("    Health:  {origin}/health\n");
     }
@@ -2867,7 +2870,10 @@ async fn start_as_intake(
         });
         println!("✓ Intake listening for anyone on http://{address}");
     }
-    println!("\n  Runtara {} intake is ready.\n", env!("BUILD_VERSION"));
+    println!(
+        "\n  Runtara {} intake is ready.\n",
+        crate::release_version::version()
+    );
     shutdown_signal.clone().wait().await;
     signal_task.abort();
     shutdown_coordinator.drain_intake().await;
@@ -5045,7 +5051,10 @@ async fn start_as_platform(
                 });
                 println!("✓ Engine health on http://{address}/health");
             }
-            println!("\n  Runtara {} engine is ready.\n", env!("BUILD_VERSION"));
+            println!(
+                "\n  Runtara {} engine is ready.\n",
+                crate::release_version::version()
+            );
             shutdown_signal.clone().wait().await;
         }
     }
