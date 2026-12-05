@@ -1,0 +1,279 @@
+name: Smoke
+
+# The smoke test: a runtara linux x86_64 bundle, served with its database and
+# Valkey, and runtara-frontend's console (built from frontend_ref) in front of
+# it, through the console's smoke suite (npm run test:e2e:smoke).
+#
+# The bundle is this run's (release.yml's smoke-only check, the bundle job's
+# artifact), a published release's (runtara_release vX.Y.Z or dev), or a
+# build's (runtara_release its commit, 12 characters: the build from main
+# kept on the `dev` pre-release). Runtara Cloud's Promote workflow runs it on
+# the builds it is about to release, with the console of the same moment.
+# By hand: runtara's dev-release.yml with smoke_only (a branch's own bundle),
+# or runtara-cloud's Promote workflow (a build). It takes no dispatch of its
+# own: code from refs a dispatch names, run here, could fill caches main's
+# builds restore (CodeQL's cache-poisoning rule).
+
+on:
+  workflow_call:
+    inputs:
+      runtara_ref:
+        description: >-
+          The runtara commit (40 characters) whose dev/docker-compose.yml runs the dependencies,
+          when another repository calls this (runtara-cloud's Promote); empty for this run's own
+          commit.
+        type: string
+        default: ''
+
+      runtara_release:
+        description: The runtara release (vX.Y.Z or dev) or build (its commit, 12 characters) whose bundle to smoke; empty for this run's bundle-linux-x86_64 artifact. With a build, runtara_ref is its full commit.
+        type: string
+        default: ''
+      frontend_ref:
+        description: The runtara-frontend tag, branch or commit whose console and smoke suite to run.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke ${{ inputs.runtara_release || 'Bundle' }} with console ${{ inputs.frontend_ref }}
+    # Pinned: the console's Playwright supports the browsers of a given Ubuntu
+    # release only, and ubuntu-latest moved to 26.04, which the console's
+    # Playwright refuses ("does not support chromium on ubuntu26.04-x64").
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SMOKE_API_BASE_URL: http://127.0.0.1:7001
+      # The console runs in its own container (runtara-frontend's image) and
+      # calls the server across origins.
+      PLAYWRIGHT_BASE_URL: http://127.0.0.1:8080
+      CORS_ALLOWED_ORIGINS: http://127.0.0.1:8080
+      RUNTARA_UI_PUBLIC_URL: http://127.0.0.1:8080/
+      # The console image is statically hosted, where the first segment under
+      # its mount names the tenant (/ui/<tenant>/usage): without it the suite's
+      # /ui/usage opens tenant "usage" at its home page. TENANT_ID's value.
+      E2E_UI_BASE_PATH: /ui/Organity
+      E2E_SMOKE_AUTH_MODE: local
+      RUNTARA_SERVER_DATABASE_URL: postgresql://smo_worker:GueUkDKea0CjKP4Rn5Bk0FDV@127.0.0.1:5432/smo_object_model
+      # The smoke tenant's object model database is this job's own Postgres,
+      # on loopback and reached with no TLS.
+      RUNTARA_DATABASE_CONNECTION_GUARD: "off"
+      RUNTARA_PROXY_ALLOW_HTTP_HOSTS: 127.0.0.1
+      RUNTARA_SEAL_PRIVATE_CIDRS: 127.0.0.0/8
+      RUNTARA_DATABASE_URL: postgresql://smo_worker:GueUkDKea0CjKP4Rn5Bk0FDV@127.0.0.1:5432/runtara
+      AUTH_PROVIDER: local
+      TENANT_ID: Organity
+      SERVER_HOST: 127.0.0.1
+      SERVER_PORT: "7001"
+      VALKEY_HOST: 127.0.0.1
+      VALKEY_PORT: "6379"
+      DATA_DIR: ${{ github.workspace }}/.data/smoke
+      RUNTARA_DEV_MODE: "true"
+      RUNTARA_SDK_BACKEND: http
+      RUNTARA_COMPILE_TARGET: wasm32-wasip2
+      RUST_LOG: info
+      OTEL_SDK_DISABLED: "true"
+
+    steps:
+      # runtara's own run checks out its own commit. Another repository names
+      # one (runtara_ref): of it, only the dependencies' compose file and the
+      # database's init script are used, so those two files are fetched, as
+      # data, and no code of that commit is checked out here.
+      - name: Checkout runtara (this run's commit)
+        if: inputs.runtara_ref == ''
+        uses: actions/checkout@v4
+
+      - name: runtara's dependencies (${{ inputs.runtara_ref }})
+        if: inputs.runtara_ref != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.runtara_ref }}
+        run: |
+          [[ "$REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::runtara_ref is a commit (40 characters)"; exit 1; }
+          mkdir -p dev
+          for file in dev/docker-compose.yml dev/init-db.sql; do
+              gh api -H 'Accept: application/vnd.github.raw' "repos/runtarahq/runtara/contents/${file}?ref=${REF}" > "${file}"
+          done
+
+      # The smoke suite is runtara-frontend's, at frontend_ref.
+      - name: Checkout runtara-frontend
+        uses: actions/checkout@v4
+        with:
+          repository: runtarahq/runtara-frontend
+          ref: ${{ inputs.frontend_ref }}
+          path: frontend
+
+      # No cache: this runs code from any ref it is given (runtara_ref,
+      # frontend_ref), which must not write a cache main's builds restore.
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.node-version
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npx playwright install chromium --with-deps
+
+      - name: Download linux bundle (this run's)
+        if: inputs.runtara_release == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-linux-x86_64
+          path: target/smoke-bundle
+
+      # A published release's, checked against the SHA256SUMS published with it.
+      - name: Download linux bundle (${{ inputs.runtara_release }})
+        if: inputs.runtara_release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.runtara_release }}
+        run: |
+          if [[ "$RELEASE" =~ ^[0-9a-f]{12}$ ]]; then
+              # A build from main, under its commit on the dev pre-release.
+              bundle="runtara-${RELEASE}-x86_64-linux.tar.gz"
+              gh release download dev -R runtarahq/runtara -D target/smoke-bundle \
+                  -p "${bundle}" -p "${bundle}.sha256"
+              (cd target/smoke-bundle && sha256sum -c "${bundle}.sha256")
+          else
+              gh release download "$RELEASE" -R runtarahq/runtara -D target/smoke-bundle \
+                  -p 'runtara-*-x86_64-linux.tar.gz' -p SHA256SUMS
+              (cd target/smoke-bundle && sha256sum -c --ignore-missing SHA256SUMS)
+          fi
+
+      - name: Extract linux bundle
+        run: |
+          mkdir -p target/smoke-bundle/extracted
+          tarball="$(find target/smoke-bundle -maxdepth 1 -name 'runtara-*-x86_64-linux.tar.gz' | head -n 1)"
+          if [ -z "$tarball" ]; then
+              echo "::error::Linux x86_64 bundle artifact not found"
+              exit 1
+          fi
+
+          tar -xzf "$tarball" -C target/smoke-bundle/extracted
+          bundle_dir="$(find target/smoke-bundle/extracted -maxdepth 1 -type d -name 'runtara-*' | head -n 1)"
+          if [ -z "$bundle_dir" ]; then
+              echo "::error::Extracted bundle directory not found"
+              exit 1
+          fi
+
+          echo "RUNTARA_BUNDLE_DIR=${bundle_dir}" >> "$GITHUB_ENV"
+          echo "RUNTARA_SERVER_BIN=${bundle_dir}/bin/runtara-server" >> "$GITHUB_ENV"
+
+      - name: Start local dependencies
+        run: |
+          docker compose -f dev/docker-compose.yml up -d postgres valkey
+
+          for _ in {1..60}; do
+              postgres_status="$(docker inspect --format='{{.State.Health.Status}}' runtara-dev-postgres 2>/dev/null || true)"
+              valkey_status="$(docker inspect --format='{{.State.Health.Status}}' runtara-dev-valkey 2>/dev/null || true)"
+
+              if [ "$postgres_status" = "healthy" ] && [ "$valkey_status" = "healthy" ]; then
+                  exit 0
+              fi
+
+              sleep 2
+          done
+
+          docker compose -f dev/docker-compose.yml ps
+          docker compose -f dev/docker-compose.yml logs postgres valkey
+          exit 1
+
+      - name: Start release backend
+        run: |
+          mkdir -p "$DATA_DIR"
+          export PATH="${RUNTARA_BUNDLE_DIR}/bin:${PATH}"
+          # Without this the dispatcher silently falls through to the
+          # static-registry path and the smoke test never exercises the
+          # bundled .wasm + .meta.json pairs.
+          export RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_BUNDLE_DIR}/agents"
+          # The server refuses to start without the key connections are
+          # sealed under. A throwaway one per run, as the e2e scripts do;
+          # exported here so `object-model set` and the server share it.
+          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
+
+          # The tenant's object model database, entered as an operator
+          # enters one: once, on standard input, stored sealed.
+          printf '%s' "${RUNTARA_SERVER_DATABASE_URL}?sslmode=disable" \
+              | "$RUNTARA_SERVER_BIN" object-model set --tenant-id "$TENANT_ID" --if-unset
+
+          "$RUNTARA_SERVER_BIN" > "$DATA_DIR/runtara-server.log" 2>&1 &
+          echo "$!" > "$DATA_DIR/runtara-server.pid"
+
+          for _ in {1..90}; do
+              if curl -fsS "${SMOKE_API_BASE_URL}/health" >/dev/null; then
+                  exit 0
+              fi
+              sleep 2
+          done
+
+          tail -200 "$DATA_DIR/runtara-server.log"
+          exit 1
+
+      # The console image built from the same checkout as the suite, so the
+      # two always match.
+      - name: Start the console
+        run: |
+          docker build -t runtara-frontend:smoke \
+            --build-arg VERSION="$(node -p "require('./frontend/package.json').version")" frontend
+          docker run -d --name runtara-console -p 8080:8080 \
+            -e RUNTARA_UI_AUTH_MODE="${AUTH_PROVIDER}" \
+            -e RUNTARA_UI_API_BASE_URL="${SMOKE_API_BASE_URL}" \
+            -e RUNTARA_UI_TENANT_ID="${TENANT_ID}" \
+            -e RUNTARA_UI_STRIP_ORG_ID=true \
+            runtara-frontend:smoke
+
+          for _ in {1..30}; do
+              if curl -fsS http://127.0.0.1:8080/healthz >/dev/null; then
+                  exit 0
+              fi
+              sleep 1
+          done
+
+          docker logs runtara-console
+          exit 1
+
+      - name: Run smoke tests
+        working-directory: frontend
+        run: npm run test:e2e:smoke -- --max-failures=5
+        env:
+          CI: "true"
+
+      - name: Stop local stack
+        if: always()
+        run: |
+          if [ -f "$DATA_DIR/runtara-server.pid" ]; then
+              pid="$(cat "$DATA_DIR/runtara-server.pid")"
+              kill "$pid" 2>/dev/null || true
+
+              for _ in {1..15}; do
+                  if ! kill -0 "$pid" 2>/dev/null; then
+                      break
+                  fi
+                  sleep 1
+              done
+
+              kill -9 "$pid" 2>/dev/null || true
+          fi
+          docker logs runtara-console > "$DATA_DIR/runtara-console.log" 2>&1 || true
+          docker rm -f runtara-console 2>/dev/null || true
+          docker compose -f dev/docker-compose.yml down -v
+
+      - name: Upload smoke test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-results
+          path: |
+            frontend/e2e-results/
+            frontend/e2e-report/
+            .data/smoke/runtara-server.log
+            .data/smoke/runtara-console.log
+          retention-days: 7

@@ -101,7 +101,11 @@ resolve_versions() {
 
     if [ "$RUNTARA_VERSION" = "dev" ]; then
         _CARGO_WS_VERSION="$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')"
-        RUNTARA_STAMP_VERSION="${_CARGO_WS_VERSION}-dev"
+        # build-COMMIT: a build from main, named by its commit (12 characters),
+        # as every runtara repository names its builds. A release is such a
+        # build promoted unchanged; the version it reports is given when it
+        # starts (RUNTARA_VERSION, src/release_version.rs).
+        RUNTARA_STAMP_VERSION="build-${RUNTARA_COMMIT:0:12}"
     else
         RUNTARA_STAMP_VERSION="$RUNTARA_VERSION"
     fi

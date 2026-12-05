@@ -103,8 +103,14 @@ scoped README files, examples.
   [runtarahq/runtara-frontend](https://github.com/runtarahq/runtara-frontend)
   and is deployed on its own (its image `ghcr.io/runtarahq/runtara-frontend`,
   or a static host), calling the server's API across origins. Console changes
-  go to that repository. The release smoke test runs the console release named
-  by `RUNTARA_FRONTEND_VERSION` in `.github/workflows/release.yml`.
+  go to that repository. Every push to main is built once
+  (`dev-release.yml`: both architectures, the image, the console's inputs)
+  and kept under its commit; a release is such a build promoted unchanged,
+  with its console, by Runtara Cloud's Promote workflow: it tags the commit
+  `vX.Y.Z`, publishes the build's files as the release's, and tags the image
+  `:X.Y.Z` (publishing moves `:latest`, `promote.yml`). The version a build
+  reports is given when it starts (`RUNTARA_VERSION`); a build from main
+  reports `build-<commit12>`. A tag builds nothing.
 - `prototypes` and `spikes` are experimental and are not production code unless
   a task explicitly targets them.
 

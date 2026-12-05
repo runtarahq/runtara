@@ -1,16 +1,18 @@
 name: Publish Dev Snapshot
 
-# Rolling `dev` pre-release, rebuilt from every push to main: build the
-# linux x86_64 bundle, the components and the linux/amd64 image, then
-# (re)publish the `dev` release, retag `dev` at the new HEAD and push the
-# `:dev` image. No tests and no smoke run:
+# Every push to main is built once, as everything a release needs (linux
+# x86_64 and aarch64 bundles, the components, the multi-arch image, the
+# console's inputs), and published on the rolling `dev` pre-release under its
+# commit and under the `dev` names, the `dev` tag moved to it; the image as
+# :<commit12> and :dev. A release is such a build promoted unchanged
+# (runtarahq/runtara-cloud's Promote workflow). No tests and no smoke run:
 # CI tests the same push on its own. If any build fails nothing is published
 # and the previous `dev` stays. Slack hears of the release when it is published
 # (release.yml) and of a failure (below).
 #
-# It can also be run by hand from the Actions tab: on main, to publish again;
-# or with smoke_only, on any branch, to check a release before tagging it —
-# linux x86_64 built and smoke-tested, nothing published.
+# It can also be run by hand from the Actions tab, on main, to publish again.
+# The smoke test runs before a build is released, from Runtara Cloud's Promote
+# workflow (smoke.yml), not here.
 on:
   push:
     branches:
@@ -19,40 +21,37 @@ on:
       - '**.md'
       - 'LICENSE*'
   workflow_dispatch:
-    inputs:
-      smoke_only:
-        description: Build linux x86_64 and run the smoke test; publish nothing.
-        type: boolean
-        default: false
 
 permissions:
   contents: write
   packages: write
+  # The build's provenance (release.yml attests its files).
+  id-token: write
+  attestations: write
 
 # One publish at a time, never cancelled mid-publish (that can leave a partial
 # release or a manifest naming images never pushed). Pushes that land while one
-# runs wait, and only the newest of them is built. A smoke-only check publishes
-# nothing, so it runs on its own, outside that queue.
+# runs wait, and only the newest of them is built.
 concurrency:
-  group: ${{ inputs.smoke_only && format('dev-release-check-{0}', github.run_id) || 'dev-release' }}
+  group: dev-release
   cancel-in-progress: false
 
 jobs:
   dev-release:
     name: Build & publish dev snapshot
-    # The real release pipeline. With no tag ref, its jobs resolve version=dev
-    # and publish the dev snapshot; dev_snapshot builds linux x86_64 only
-    # and leaves out the smoke test.
+    # The real release pipeline: it builds everything a release needs (both
+    # architectures, the image, the console's inputs) and publishes it as
+    # this commit's build and as `dev`; a release promotes such a build
+    # unchanged. dev_snapshot leaves out the smoke test.
     uses: ./.github/workflows/release.yml
     with:
-      dev_snapshot: ${{ !inputs.smoke_only }}
-      smoke_only: ${{ inputs.smoke_only == true }}
+      dev_snapshot: true
     secrets: inherit
 
   notify-failure:
     name: Notify Slack — dev snapshot failed
     needs: dev-release
-    if: failure() && !inputs.smoke_only
+    if: failure()
     runs-on: ubuntu-latest
     permissions:
       contents: read

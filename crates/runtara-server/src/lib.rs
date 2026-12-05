@@ -42,6 +42,7 @@ pub mod prewarm;
 pub mod product_events;
 pub mod publish_release;
 pub mod reencrypt;
+pub mod release_version;
 pub mod repl_placed;
 pub mod roles;
 pub mod runtime_client;
