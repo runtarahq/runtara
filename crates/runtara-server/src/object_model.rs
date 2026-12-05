@@ -21,7 +21,6 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
-use std::sync::Arc;
 
 use runtara_connections::repository::connections::ConnectionRepository;
 use sqlx::PgPool;
@@ -97,11 +96,7 @@ fn read_url() -> Result<Zeroizing<String>, String> {
 }
 
 /// Read the URL and make it the tenant's default object model database.
-pub async fn run(
-    pool: PgPool,
-    args: SetArgs,
-    cipher: Option<Arc<dyn runtara_connections::CredentialCipher>>,
-) -> Result<(), String> {
+pub async fn run(pool: PgPool, args: SetArgs) -> Result<(), String> {
     if args.if_unset
         && let Some(connection_id) = default_of(&pool, &args.tenant_id).await?
     {
@@ -112,7 +107,7 @@ pub async fn run(
         return Ok(());
     }
     let url = read_url()?;
-    let connection_id = set(pool, &args.tenant_id, &url, cipher).await?;
+    let connection_id = set(pool, &args.tenant_id, &url).await?;
     println!(
         "Tenant '{}' uses connection {connection_id} as its object model database.",
         args.tenant_id
@@ -136,22 +131,13 @@ async fn default_of(pool: &PgPool, tenant_id: &str) -> Result<Option<String>, St
 /// in the tenant's default Postgres connection if it has one, else in a new
 /// one. Returns the connection's id. The
 /// error never includes the URL.
-pub async fn set(
-    pool: PgPool,
-    tenant_id: &str,
-    database_url: &str,
-    cipher: Option<Arc<dyn runtara_connections::CredentialCipher>>,
-) -> Result<String, String> {
+pub async fn set(pool: PgPool, tenant_id: &str, database_url: &str) -> Result<String, String> {
     if !["postgres://", "postgresql://"]
         .iter()
         .any(|scheme| database_url.starts_with(scheme))
     {
         return Err("the database URL must start with postgres:// or postgresql://".to_string());
     }
-    let cipher = match cipher {
-        Some(cipher) => cipher,
-        None => runtara_connections::cipher_from_env()?,
-    };
     // seal as the server builds it, so that the URL is sealed here as a
     // connection saved there would be: with the server's configuration.
     if crate::config::try_get().is_none() {
@@ -163,7 +149,7 @@ pub async fn set(
     let sealed =
         runtara_connections::sealed::ready_from_env(pool.clone(), crate::seal_allowances()).await?;
     runtara_connections::facade::set_default_connection(
-        &ConnectionRepository::new(pool, cipher),
+        &ConnectionRepository::new(pool),
         &sealed,
         tenant_id,
         crate::api::services::object_model::OBJECT_MODEL_DEFAULT_FOR,

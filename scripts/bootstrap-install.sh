@@ -106,14 +106,15 @@ volumes:
         vk_volume=""
     fi
 
-    # Credentials are always encrypted at rest. The key lives beside the
-    # compose file and is reused on every run, so re-running this installer
-    # doesn't lock the stored credentials away.
+    # Connection secrets are sealed by seal, in the server's process, whose
+    # keys are wrapped by this key. It lives beside the compose file and is
+    # reused on every run, so re-running this installer doesn't lock the
+    # sealed secrets away.
     if [ ! -s "${dir}/runtara.env" ]; then
-        (umask 077 && printf 'RUNTARA_CONNECTIONS_ENCRYPTION_KEY=%s\n' \
-            "${RUNTARA_CONNECTIONS_ENCRYPTION_KEY:-$(head -c 32 /dev/urandom | base64)}" \
+        (umask 077 && printf 'RUNTARA_SEAL_WRAPPING_KEY=%s\n' \
+            "${RUNTARA_SEAL_WRAPPING_KEY:-$(head -c 32 /dev/urandom | base64)}" \
             > "${dir}/runtara.env")
-        info "Wrote the credential encryption key to ${dir}/runtara.env (back it up)"
+        info "Wrote the key that wraps seal's keys to ${dir}/runtara.env (back it up)"
     fi
 
     # init SQL

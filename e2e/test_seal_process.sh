@@ -35,10 +35,12 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# runtara-server needs a credential encryption key; a throwaway one per run.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ensure_credential_key
+# seal in runtara-server's process needs a key to wrap seal keys with; a
+# throwaway one per run. Only a server with seal in its process is given it
+# (see server_env): one that uses a seal of its own is refused the key.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+SEAL_WRAPPING_KEY="$(generate_seal_wrapping_key)"
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -174,8 +176,10 @@ SERVER_DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOS
 # Runs a command in the server's environment, with where seal runs. `exec`,
 # so that what is started in the background is the server itself, and
 # stopping it stops the server; in the foreground it is run in a subshell.
+# With seal in the server's process (no SEAL_ENV), the server is given the key
+# that wraps seal keys.
 server_env() {
-    exec env \
+    exec env -u RUNTARA_SEAL_WRAPPING_KEY \
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
     RUNTARA_DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_RUNTIME}" \
     TENANT_ID="${TENANT}" \
@@ -198,7 +202,7 @@ server_env() {
     OTEL_SDK_DISABLED=true \
     RUNTARA_SDK_BACKEND=http \
     SQLX_OFFLINE="${SQLX_OFFLINE}" \
-    ${SEAL_ENV[@]+"${SEAL_ENV[@]}"} "$@"
+    "${SEAL_ENV[@]:-RUNTARA_SEAL_WRAPPING_KEY=${SEAL_WRAPPING_KEY}}" "$@"
 }
 
 start_server() {

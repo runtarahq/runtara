@@ -15,10 +15,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# runtara-server needs a credential encryption key; a throwaway one per run.
-# shellcheck source=../../scripts/credential-key.sh
-source "${SCRIPT_DIR}/../../scripts/credential-key.sh"
-ensure_credential_key
+# seal in runtara-server needs a key to wrap seal keys with; a throwaway one per run.
+# shellcheck source=../../scripts/seal-wrapping-key.sh
+source "${SCRIPT_DIR}/../../scripts/seal-wrapping-key.sh"
+ensure_seal_wrapping_key
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BOLD='\033[1m'; NC='\033[0m'
 info()  { printf "${GREEN}[+]${NC} %s\n" "$*"; }

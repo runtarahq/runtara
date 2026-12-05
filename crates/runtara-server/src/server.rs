@@ -838,102 +838,6 @@ async fn health_handler() -> Json<HealthResponse> {
     })
 }
 
-/// The cipher that seals connection credentials: the host's, else the AES-GCM
-/// keyring from `RUNTARA_CONNECTIONS_ENCRYPTION_KEY`. Credentials are always
-/// encrypted at rest, so a cipher that would store plaintext — a host's, or
-/// a per-tenant keyring with a tenant left unencrypted — is an error too.
-fn credential_cipher(
-    supplied: Option<Arc<dyn runtara_connections::CredentialCipher>>,
-) -> Result<Arc<dyn runtara_connections::CredentialCipher>, String> {
-    let cipher = match supplied {
-        Some(cipher) => cipher,
-        None => runtara_connections::cipher_from_env()?,
-    };
-    if !cipher.is_encrypting() {
-        return Err(
-            "The credential cipher does not encrypt. Connection credentials must be \
-             encrypted at rest; supply a cipher that encrypts for every tenant."
-                .to_string(),
-        );
-    }
-    Ok(cipher)
-}
-
-/// Encrypt connection credentials still stored as plaintext. A row that
-/// cannot be sealed is logged and left as it is (unreadable until fixed), so
-/// one bad row does not keep every tenant from starting.
-async fn encrypt_plaintext_credentials(
-    pool: &PgPool,
-    cipher: Arc<dyn runtara_connections::CredentialCipher>,
-) {
-    let repository = runtara_connections::repository::connections::ConnectionRepository::new(
-        pool.clone(),
-        cipher,
-    );
-    match repository.encrypt_plaintext().await {
-        Ok(stats) if stats.scanned == 0 => {}
-        Ok(stats) => {
-            tracing::info!(
-                encrypted = stats.reencrypted,
-                failed = stats.failed,
-                "Encrypted connection credentials stored as plaintext"
-            );
-            if stats.failed > 0 {
-                tracing::error!(
-                    failed = stats.failed,
-                    "Some plaintext connection credentials could not be encrypted; \
-                     those connections fail until `runtara-server reencrypt-connections` succeeds"
-                );
-            }
-        }
-        Err(e) => tracing::error!(
-            error = %e,
-            "Could not encrypt plaintext connection credentials; \
-             run `runtara-server reencrypt-connections`"
-        ),
-    }
-}
-
-/// Seal connection secrets an earlier release stored readable: nothing uses
-/// a readable secret any more. One seal cannot hold is logged and left as it
-/// is, unusable until it is entered again, so that one such row does not
-/// keep every tenant from starting.
-async fn seal_readable_credentials(
-    pool: &PgPool,
-    cipher: Arc<dyn runtara_connections::CredentialCipher>,
-    sealed: &runtara_connections::sealed::SealedCredentials,
-) {
-    let repository = runtara_connections::repository::connections::ConnectionRepository::new(
-        pool.clone(),
-        cipher,
-    );
-    match repository.seal_existing(sealed, None, false).await {
-        Ok(stats) if stats.sealed + stats.unsealable + stats.failed == 0 => {}
-        Ok(stats) => {
-            tracing::info!(
-                sealed = stats.sealed,
-                unsealable = stats.unsealable,
-                failed = stats.failed,
-                "Sealed connection credentials stored readable"
-            );
-            if stats.unsealable + stats.failed > 0 {
-                tracing::error!(
-                    unsealable = stats.unsealable,
-                    failed = stats.failed,
-                    "Some connection credentials could not be sealed; those connections \
-                     cannot be used until they are entered again \
-                     (`runtara-server seal-connections --dry-run` names them)"
-                );
-            }
-        }
-        Err(e) => tracing::error!(
-            error = %e,
-            "Could not seal readable connection credentials; \
-             run `runtara-server seal-connections`"
-        ),
-    }
-}
-
 /// Readiness, as distinct from liveness: can this process actually validate the tokens it is
 /// about to be presented?
 ///
@@ -2470,12 +2374,6 @@ pub struct ServerOptions {
     /// Where workflow artifacts are kept; `None` keeps them as files under
     /// `<DATA_DIR>/artifacts`.
     pub artifacts: Option<Arc<dyn runtara_environment::artifacts::ArtifactStore>>,
-    /// How connection credentials are sealed at rest; `None` builds the
-    /// AES-GCM keyring from `RUNTARA_CONNECTIONS_ENCRYPTION_KEY` and friends.
-    /// A host that keeps keys per tenant (for example unwrapped from a KMS)
-    /// supplies its own, such as a `runtara_connections::TenantKeyedCipher`;
-    /// every call names the tenant and connection it is for.
-    pub credential_cipher: Option<Arc<dyn runtara_connections::CredentialCipher>>,
 }
 
 pub async fn start(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
@@ -3442,18 +3340,6 @@ async fn start_as_platform(
         }
     }
 
-    // Credentials are always encrypted at rest: no key, no server.
-    let cipher = match credential_cipher(options.credential_cipher.clone()) {
-        Ok(cipher) => cipher,
-        Err(e) => {
-            eprintln!("❌ {}", e);
-            std::process::exit(1);
-        }
-    };
-    // Releases before encryption was mandatory could store credentials as
-    // plaintext, which the cipher now refuses to read: seal them first.
-    encrypt_plaintext_credentials(&pool, cipher.clone()).await;
-
     // Used to build the OAuth callback redirect_uri. Production sets this
     // explicitly; for local dev, default it to the port THIS server actually
     // binds (SERVER_PORT, default 7001) so the callback lands here instead of
@@ -3475,20 +3361,6 @@ async fn start_as_platform(
 
     // seal holds every connection's secrets, and sends their requests. The
     // proxy's development allowances are seal's too.
-    // Tenants' seal keys follow a rotation of the encryption key their
-    // wrapping key is derived from: without that, every sealed secret would
-    // be lost with the retired key.
-    match runtara_connections::sealed::follow_encryption_key_rotation(&pool).await {
-        Ok(0) => {}
-        Ok(rewrapped) => tracing::info!(
-            rewrapped,
-            "Seal keys wrapped under a retired encryption key are wrapped under the current one"
-        ),
-        Err(msg) => {
-            eprintln!("❌ Seal keys could not follow the encryption key's rotation: {msg}");
-            std::process::exit(1);
-        }
-    }
     // A seal of its own is asked before anything depends on it.
     let sealed_credentials =
         match runtara_connections::sealed::ready_from_env(pool.clone(), crate::seal_allowances())
@@ -3534,9 +3406,6 @@ async fn start_as_platform(
         mode = sealed_credentials.mode(),
         "Connection secrets are held by seal"
     );
-    // Releases before seal stored secrets readable, which nothing uses any
-    // more: seal them first.
-    seal_readable_credentials(&pool, cipher.clone(), &sealed_credentials).await;
     // The platform's OAuth apps, stored here, each with its client secret
     // sealed, and each tenant offered those its row allows.
     let stored =
@@ -3582,7 +3451,6 @@ async fn start_as_platform(
         // Hardened: no-redirect + DNS-guarded — this client performs the OAuth
         // refresh POSTs (token_cache) and other credentialed connection egress.
         http_client: runtara_connections::net::build_hardened_client(),
-        cipher,
         compatibility: integration_compatibility.clone(),
         agent_catalog: agent_catalog.clone(),
         // Connection lifecycle analytics → the product-events pipeline (dependency inversion;
@@ -5223,55 +5091,12 @@ mod ui_static_tests {
     }
 }
 
-#[cfg(test)]
-mod credential_cipher_tests {
-    use super::*;
-    use runtara_connections::crypto::aes_gcm::AesGcmCipher;
-    use runtara_connections::crypto::noop::NoOpCipher;
+/// [`runtara_connections::AgentAccess`] from each tenant's entitlements.
+struct EntitledAgents;
 
-    fn expect_err(
-        result: Result<Arc<dyn runtara_connections::CredentialCipher>, String>,
-    ) -> String {
-        match result {
-            Err(e) => e,
-            Ok(_) => panic!("a plaintext cipher must be refused"),
-        }
-    }
-
-    #[test]
-    fn refuses_a_supplied_plaintext_cipher() {
-        let err = expect_err(credential_cipher(Some(Arc::new(NoOpCipher))));
-        assert!(err.contains("does not encrypt"), "{err}");
-    }
-
-    #[test]
-    fn refuses_a_tenant_keyring_with_an_unencrypted_default() {
-        let keyring = runtara_connections::TenantKeyedCipher::new(Arc::new(NoOpCipher));
-        expect_err(credential_cipher(Some(Arc::new(keyring))));
-    }
-
-    #[test]
-    fn accepts_a_supplied_encrypting_cipher() {
-        // 32 zero bytes, base64.
-        let cipher =
-            AesGcmCipher::from_base64_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "host")
-                .expect("valid key");
-        let resolved =
-            credential_cipher(Some(Arc::new(cipher))).expect("encrypting cipher is accepted");
-        assert_eq!(resolved.key_id(), "host");
-    }
-
-    /// A host that keys every tenant it serves needs no default key of its
-    /// own (no RUNTARA_CONNECTIONS_ENCRYPTION_KEY): it boots, refusing any
-    /// tenant without keys.
-    #[test]
-    fn accepts_a_tenant_keyring_without_a_default() {
-        let acme =
-            AesGcmCipher::from_base64_key("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "acme-1")
-                .expect("valid key");
-        let keyring = runtara_connections::TenantKeyedCipher::without_default()
-            .with_tenant("acme", Arc::new(acme));
-        credential_cipher(Some(Arc::new(keyring))).expect("every tenant it seals is encrypted");
+impl runtara_connections::AgentAccess for EntitledAgents {
+    fn is_agent_enabled(&self, tenant: &str, agent_id: &str) -> bool {
+        config::entitlements_for(tenant).is_agent_enabled(agent_id)
     }
 }
 

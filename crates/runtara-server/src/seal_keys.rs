@@ -119,9 +119,6 @@ pub async fn run(pool: PgPool, args: KeysArgs) -> Result<(), String> {
             let wrapping_key = match &wrapping_key_out {
                 Some(_) => Some(sealed::wrapping_key(
                     std::env::var(sealed::WRAPPING_KEY_ENV).ok().as_deref(),
-                    std::env::var(runtara_connections::crypto::ENCRYPTION_KEY_ENV)
-                        .ok()
-                        .as_deref(),
                 )?),
                 None => None,
             };

@@ -14,7 +14,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use runtara_connections::IntegrationCompatibility;
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::service::connections::{ConnectionService, ServiceError};
 use serde_json::{Value, json};
@@ -81,10 +80,7 @@ impl PgFixture {
 
     fn service(&self) -> ConnectionService {
         ConnectionService::new(
-            Arc::new(ConnectionRepository::new(
-                self.pool.clone(),
-                Arc::new(NoOpCipher),
-            )),
+            Arc::new(ConnectionRepository::new(self.pool.clone())),
             Arc::new(IntegrationCompatibility::new(HashMap::new())),
             runtara_connections::sealed::SealedCredentials::for_tests(),
         )

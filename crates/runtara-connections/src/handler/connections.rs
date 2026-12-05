@@ -13,7 +13,6 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::config::ConnectionsState;
-use crate::crypto::CredentialCipher;
 use crate::error::ConnectionsError;
 use crate::facade::ConnectionsFacade;
 use crate::integration_compatibility::IntegrationCompatibility;
@@ -40,7 +39,6 @@ use crate::types::*;
 pub async fn create_connection_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(events): State<crate::events::ConnectionEvents>,
     State(oauth): State<crate::config::OAuthOptions>,
@@ -50,7 +48,7 @@ pub async fn create_connection_handler(
 ) -> Result<(StatusCode, Json<CreateConnectionResponse>), (StatusCode, Json<Value>)> {
     let Json(payload) = payload.map_err(json_rejection_error)?;
     // Create service with repository
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed)
         .with_oauth(&oauth)
         .with_host_hooks(host_hooks);
@@ -336,7 +334,6 @@ fn offer_error(error: ServiceError) -> (StatusCode, Json<Value>) {
 pub async fn offer_for_create_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(oauth): State<crate::config::OAuthOptions>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
@@ -350,7 +347,7 @@ pub async fn offer_for_create_handler(
                 .to_string(),
         )));
     }
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed)
         .with_oauth(&oauth)
         .with_host_hooks(host_hooks);
@@ -387,7 +384,6 @@ pub async fn offer_for_create_handler(
 pub async fn offer_for_update_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(oauth): State<crate::config::OAuthOptions>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
@@ -402,7 +398,7 @@ pub async fn offer_for_update_handler(
                 .to_string(),
         )));
     }
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed)
         .with_oauth(&oauth)
         .with_host_hooks(host_hooks);
@@ -436,7 +432,6 @@ pub async fn list_connections_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Query(params): Query<ListConnectionsQuery>,
@@ -481,7 +476,7 @@ pub async fn list_connections_handler(
     }
 
     // Create service with repository
-    let repository = Arc::new(ConnectionRepository::new(pool.clone(), cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool.clone()));
     let service = ConnectionService::new(repository.clone(), compatibility, sealed);
 
     match service
@@ -565,14 +560,13 @@ pub async fn get_connection_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(host_hooks): State<Arc<dyn crate::config::ConnectionHostHooks>>,
     Path(id): Path<String>,
     Query(_query): Query<GetConnectionQuery>,
 ) -> Result<Json<ConnectionResponse>, (StatusCode, Json<Value>)> {
     // Create service with repository
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed);
 
     match service.get_connection(&id, &tenant_id).await {
@@ -691,7 +685,6 @@ pub async fn resolve_connection_resource_handler(
 pub async fn update_connection_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(oauth): State<crate::config::OAuthOptions>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
@@ -701,7 +694,7 @@ pub async fn update_connection_handler(
 ) -> Result<Json<ConnectionResponse>, (StatusCode, Json<Value>)> {
     let Json(payload) = payload.map_err(json_rejection_error)?;
     // Create service with repository
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed)
         .with_oauth(&oauth)
         .with_host_hooks(host_hooks);
@@ -734,7 +727,6 @@ pub async fn delete_connection_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(events): State<crate::events::ConnectionEvents>,
     State(oauth): State<crate::config::OAuthOptions>,
@@ -742,7 +734,7 @@ pub async fn delete_connection_handler(
     Path(id): Path<String>,
 ) -> Result<Json<DeleteConnectionResponse>, (StatusCode, Json<Value>)> {
     // Create service with repository
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed)
         .with_oauth(&oauth)
         .with_host_hooks(host_hooks);
@@ -797,7 +789,6 @@ pub async fn get_connections_by_operator_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
     State(sealed): State<Arc<crate::sealed::SealedCredentials>>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     State(compatibility): State<Arc<IntegrationCompatibility>>,
     State(catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     Path(operator_name): Path<String>,
@@ -823,7 +814,7 @@ pub async fn get_connections_by_operator_handler(
     // service stays agent-agnostic.
     let integration_ids = catalog.integration_ids_for(&operator_name);
 
-    let repository = Arc::new(ConnectionRepository::new(pool, cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(repository, compatibility, sealed);
 
     match service
@@ -1092,7 +1083,6 @@ mod tests {
         ConnectionHostError, ConnectionHostHooks, ConnectionSummaryQuery, ConnectionsConfig,
         HostHookFuture, OAuthOptions,
     };
-    use crate::crypto::noop::NoOpCipher;
     use crate::integration_compatibility::IntegrationCompatibility;
     use crate::router::connections_router;
     use crate::sealed::mode::SealMode;
@@ -1163,7 +1153,6 @@ mod tests {
             public_base_url: "https://api.example.com".to_string(),
             oauth_complete_url: None,
             http_client: reqwest::Client::new(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: Arc::new(IntegrationCompatibility::new(
                 std::collections::HashMap::new(),
             )),

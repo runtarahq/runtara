@@ -1,7 +1,7 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The `runtara-server` process: the internal precompile worker, the
-//! `reencrypt-connections` maintenance command, or migrations and the server.
+//! The `runtara-server` process: the internal precompile worker, a
+//! maintenance command, or migrations and the server.
 //! A host binary that composes the server differently (its own workflow
 //! runner) calls [`run`] with its [`ServerOptions`].
 
@@ -89,24 +89,6 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
         }
         None => {}
     }
-
-    let reencrypt = match crate::reencrypt::parse_args(std::env::args_os()) {
-        Some(Ok(args)) => Some(args),
-        Some(Err(msg)) => {
-            eprintln!("{msg}");
-            std::process::exit(2);
-        }
-        None => None,
-    };
-
-    let seal_connections = match crate::seal_connections::parse_args(std::env::args_os()) {
-        Some(Ok(args)) => Some(args),
-        Some(Err(msg)) => {
-            eprintln!("{msg}");
-            std::process::exit(2);
-        }
-        None => None,
-    };
 
     let seal_keys = match crate::seal_keys::parse_args(std::env::args_os()) {
         Some(Ok(args)) => Some(args),
@@ -199,15 +181,6 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
 
     // Maintenance command: runs against the existing schema and exits without
     // migrating or starting the server.
-    if let Some(args) = reencrypt {
-        crate::observability::init_cli_logging();
-        if let Err(msg) = crate::reencrypt::run(pool, args, options.credential_cipher.clone()).await
-        {
-            eprintln!("❌ {msg}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
     if let Some(args) = seal_keys {
         crate::observability::init_cli_logging();
         if let Err(msg) = crate::seal_keys::run(pool, args).await {
@@ -224,17 +197,6 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
         }
         return Ok(());
     }
-    if let Some(args) = seal_connections {
-        crate::observability::init_cli_logging();
-        if let Err(msg) =
-            crate::seal_connections::run(pool, args, options.credential_cipher.clone()).await
-        {
-            eprintln!("❌ {msg}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
-
     // Run server-level migrations (workflows, connections, compilations, etc.)
     // ignore_missing(true) allows existing databases that have the old individual
     // smo-runtime migrations in _sqlx_migrations to work without errors.
@@ -271,9 +233,7 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
     // server is first started.
     if let Some(args) = object_model {
         crate::observability::init_cli_logging();
-        if let Err(msg) =
-            crate::object_model::run(pool, args, options.credential_cipher.clone()).await
-        {
+        if let Err(msg) = crate::object_model::run(pool, args).await {
             eprintln!("❌ {msg}");
             std::process::exit(1);
         }

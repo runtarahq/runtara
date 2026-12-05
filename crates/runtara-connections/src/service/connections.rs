@@ -1992,7 +1992,7 @@ impl ConnectionService {
 
     /// Get connection for runtara-workflows runtime
     ///
-    /// Returns connection with decrypted parameters and rate limit state.
+    /// Returns connection with its parameters (each secret seal's marker) and rate limit state.
     /// This is an internal endpoint used by runtara-workflows at runtime.
     /// Also tracks the credential request for rate limit analytics.
     pub async fn get_for_runtime(
@@ -2892,7 +2892,6 @@ mod tests {
             .unwrap();
         let repo = std::sync::Arc::new(crate::repository::connections::ConnectionRepository::new(
             pool,
-            std::sync::Arc::new(crate::crypto::noop::NoOpCipher),
         ));
         let compat = std::sync::Arc::new(
             crate::integration_compatibility::IntegrationCompatibility::new(HashMap::new()),

@@ -61,10 +61,10 @@ print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# runtara-server needs a credential encryption key; a throwaway one per run.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ensure_credential_key
+# seal in runtara-server needs a key to wrap seal keys with; a throwaway one per run.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+ensure_seal_wrapping_key
 
 # Long enough for the parked instance to outlive a server restart.
 PARK_DELAY_MS="${PARK_DELAY_MS:-45000}"

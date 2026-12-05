@@ -7,14 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use hmac::{Hmac, Mac};
 use seal_format::{KeyId, KeysetId};
-use seal_keys::{
-    DirKeySource, FileKeyWrap, KeyError, KeySource, KeyWrap, KeyWraps, RewrapOptions, WrappedKey,
-};
+use seal_keys::{DirKeySource, FileKeyWrap, KeyError, KeySource, KeyWrap, WrappedKey};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
-use zeroize::Zeroizing;
 
 /// The keyset of a tenant.
 ///
@@ -42,18 +38,6 @@ pub fn platform_keyset() -> KeysetId {
 /// The tenant the platform's keys are stored for. No tenant: an id of one
 /// is never empty.
 const PLATFORM_TENANT: &str = "";
-
-/// The key that wraps tenants' private keys, derived from the deployment's
-/// credential encryption key. The two keys differ, so a value made with one
-/// means nothing to the other.
-pub fn wrapping_key_from_encryption_key(encryption_key: &[u8]) -> Zeroizing<[u8; 32]> {
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(encryption_key).expect("HMAC accepts a key of any length");
-    mac.update(b"runtara/seal/wrapping-key/v1");
-    let mut key = Zeroizing::new([0_u8; 32]);
-    key.copy_from_slice(&mac.finalize().into_bytes());
-    key
-}
 
 /// What wraps tenants' private keys, from 32 bytes of key.
 pub fn key_wrap(wrapping_key: &[u8]) -> Result<Arc<dyn KeyWrap>, KeyError> {
@@ -280,81 +264,6 @@ async fn store_key(
     Ok(())
 }
 
-/// A key source that shows only the keys a set of wrapping keys can open.
-/// seal's re-wrapping refuses to start while any key is under a wrapping key
-/// it was not given; a key left under one that is long gone opens nothing
-/// either way, and is not a reason to stop the rest.
-struct Openable<'a> {
-    keys: &'a PgKeySource,
-    wraps: &'a KeyWraps,
-    left: std::sync::atomic::AtomicUsize,
-}
-
-#[async_trait]
-impl KeySource for Openable<'_> {
-    async fn wrapped_keys(&self, keyset: &KeysetId) -> Result<Vec<WrappedKey>, KeyError> {
-        let all = self.keys.wrapped_keys(keyset).await?;
-        let count = all.len();
-        let openable: Vec<WrappedKey> = all
-            .into_iter()
-            .filter(|key| self.wraps.by_id(&key.wrap_id).is_some())
-            .collect();
-        self.left
-            .fetch_add(count - openable.len(), std::sync::atomic::Ordering::Relaxed);
-        Ok(openable)
-    }
-
-    async fn keysets(&self) -> Result<Vec<KeysetId>, KeyError> {
-        self.keys.keysets().await
-    }
-
-    async fn replace(&self, old: &WrappedKey, new: &WrappedKey) -> Result<(), KeyError> {
-        self.keys.replace(old, new).await
-    }
-}
-
-/// Wraps again, under `current`, every seal key in the table that is still
-/// wrapped under one of `retired`. Returns how many were.
-///
-/// This is how the key that wraps tenants' seal keys follows a rotation of
-/// the key it is derived from: without it, every sealed secret would be lost
-/// with the retired key. The re-wrapping is seal's own: each key is unwrapped
-/// and compared with its public key, wrapped, and opened again from its new
-/// form before that replaces the old, and only the row that was read is
-/// replaced.
-pub async fn rewrap_retired(
-    pool: &PgPool,
-    current: Arc<dyn KeyWrap>,
-    retired: &[Arc<dyn KeyWrap>],
-) -> Result<usize, String> {
-    let mut older: Vec<Arc<dyn KeyWrap>> = Vec::new();
-    for wrap in retired {
-        let repeated = wrap.id() == current.id() || older.iter().any(|w| w.id() == wrap.id());
-        if !repeated {
-            older.push(Arc::clone(wrap));
-        }
-    }
-    let wraps = KeyWraps::new(current, older).map_err(|error| error.to_string())?;
-    let keys = PgKeySource::new(pool.clone());
-    let openable = Openable {
-        keys: &keys,
-        wraps: &wraps,
-        left: std::sync::atomic::AtomicUsize::new(0),
-    };
-    let done = seal_keys::rewrap(&openable, &wraps, RewrapOptions::default())
-        .await
-        .map_err(|error| format!("seal keys could not be wrapped again: {error}"))?;
-    let left = openable.left.load(std::sync::atomic::Ordering::Relaxed);
-    if left > 0 {
-        tracing::warn!(
-            left,
-            "seal keys are wrapped under a key that is neither the current nor a retired one, \
-             and were left: nothing sealed to them opens"
-        );
-    }
-    Ok(done.rewrapped)
-}
-
 /// Writes every seal key in the table into `dir`, as the key directory of a
 /// seal that runs as a process of its own holds them
 /// (`<dir>/<keyset>/<kid>.json`), still wrapped. Returns how many were
@@ -465,16 +374,6 @@ mod tests {
         for tenant in ["t-platform", "platform", "", "t-"] {
             assert_ne!(keyset_for_tenant(tenant), platform, "{tenant}");
         }
-    }
-
-    #[test]
-    fn the_wrapping_key_is_derived_and_differs_from_the_encryption_key() {
-        let encryption_key = [7_u8; 32];
-        let first = wrapping_key_from_encryption_key(&encryption_key);
-        assert_eq!(*first, *wrapping_key_from_encryption_key(&encryption_key));
-        assert_ne!(*first, encryption_key);
-        assert_ne!(*first, *wrapping_key_from_encryption_key(&[8_u8; 32]));
-        key_wrap(first.as_ref()).unwrap();
     }
 
     #[test]

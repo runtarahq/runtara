@@ -43,12 +43,11 @@ print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# The engine needs a credential encryption key; a throwaway one per run. It
-# is kept out of this script's own environment, so that only the engine is
-# given it.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ENGINE_KEY="$(generate_credential_key)"
+# The engine uses a seal of its own, which holds the key that wraps seal
+# keys. A throwaway key, only to check that the API refuses one.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+THROWAWAY_KEY="$(generate_seal_wrapping_key)"
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -165,7 +164,6 @@ engine_env() {
     RUNTARA_RUN_CHANNEL_ENDPOINT="https://127.0.0.1:${RUN_CHANNEL_PORT}" \
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
     RUNTARA_DATABASE_URL="${RUNTIME_DB_URL}" \
-    RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${ENGINE_KEY}" \
     RUNTARA_SEAL_MODE=unix \
     RUNTARA_SEAL_SOCKET="${SEAL_DIR}/seal.sock" \
     TENANT_ID="${TENANT}" \
@@ -436,9 +434,9 @@ SAID=$(refused_start env -i "${API_ENV[@]}" "SERVER_PORT=${API_PORT}" SKIP_MIGRA
 echo "${SAID}" | grep -q "RUNTARA_ROLE=api was given RUNTARA_DATABASE_URL" \
     || { print_error "an API given the runtime database did not refuse it: ${SAID}"; exit 1; }
 SAID=$(refused_start env -i "${API_ENV[@]}" "SERVER_PORT=${API_PORT}" \
-    "RUNTARA_CONNECTIONS_ENCRYPTION_KEY=${ENGINE_KEY}" "RUNTARA_SEAL_SOCKET=${SEAL_DIR}/seal.sock" \
+    "RUNTARA_SEAL_WRAPPING_KEY=${THROWAWAY_KEY}" "RUNTARA_SEAL_SOCKET=${SEAL_DIR}/seal.sock" \
     "${RUNTARA_SERVER_BIN}")
-echo "${SAID}" | grep -q "was given RUNTARA_CONNECTIONS_ENCRYPTION_KEY, RUNTARA_SEAL_SOCKET" \
+echo "${SAID}" | grep -q "was given RUNTARA_SEAL_WRAPPING_KEY, RUNTARA_SEAL_SOCKET" \
     || { print_error "an API given a key and the way to seal did not refuse them: ${SAID}"; exit 1; }
 SAID=$(refused_start env -i "${API_ENV[@]}" "SERVER_PORT=${API_PORT}" \
     "RUNTARA_ENGINE_HEALTH_LISTEN=127.0.0.1:${ENGINE_HEALTH_PORT}" "${RUNTARA_SERVER_BIN}")

@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn other_invocations_fall_through_to_the_server() {
         assert_eq!(parse(&["runtara-server"]), None);
-        assert_eq!(parse(&["runtara-server", "seal-connections"]), None);
+        assert_eq!(parse(&["runtara-server", "object-model"]), None);
     }
 
     #[test]

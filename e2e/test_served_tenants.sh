@@ -77,10 +77,10 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# runtara-server needs a credential encryption key; a throwaway one per run.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ensure_credential_key
+# seal in runtara-server needs a key to wrap seal keys with; a throwaway one per run.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+ensure_seal_wrapping_key
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -456,6 +456,7 @@ start_server() {
             RUNTARA_COMPILER_WASM="${COMPILER_WASM}" \
             RUNTARA_ENGINE_LISTEN="127.0.0.1:${TEST_ENGINE_PORT}" \
             RUNTARA_ENGINE_TLS_DIR="${TEST_DATA_DIR}/pki-engine" \
+            RUNTARA_SEAL_WRAPPING_KEY= \
             RUNTARA_SEAL_MODE=unix \
             RUNTARA_SEAL_SOCKET="${SEAL_DIR}/seal.sock" \
                 start_one_server

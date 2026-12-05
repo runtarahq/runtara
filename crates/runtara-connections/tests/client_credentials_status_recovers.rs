@@ -10,8 +10,7 @@
 //! consent, and a refresh does not stand in for one.
 //!
 //! Drives `ConnectionsFacade::resolve_connection_auth`, and an edit through
-//! `ConnectionService`, against a real Postgres with encrypted parameters,
-//! seal, and a wiremock token endpoint.
+//! `ConnectionService`, against a real Postgres, seal, and a wiremock token endpoint.
 //!
 //! Own binary: sets the loopback egress allowlist (read-once env).
 
@@ -20,8 +19,6 @@ use std::sync::Arc;
 
 use runtara_connections::auth::provider_auth::ResolvedConnectionAuth;
 use runtara_connections::config::OAuthOptions;
-use runtara_connections::crypto::aes_gcm::AesGcmCipher;
-use runtara_connections::crypto::{CipherContext, CredentialCipher};
 use runtara_connections::repository::connections::{ConnectionRepository, refresh_token_guard};
 use runtara_connections::sealed::{Allowances, MemoryKeySource, SealedCredentials};
 use runtara_connections::service::connections::ConnectionService;
@@ -39,7 +36,6 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-use zeroize::Zeroizing;
 
 const TENANT: &str = "acme";
 const CLIENT_CREDENTIALS: &str = "http_oauth2_client_credentials";
@@ -57,9 +53,6 @@ fn allow_loopback() {
 
 struct Fixture {
     pool: PgPool,
-    /// A real cipher: the stored parameters are encrypted, as in a
-    /// deployment, so they never equal the parameters a request reads.
-    cipher: Arc<dyn CredentialCipher>,
     sealed: Arc<SealedCredentials>,
     _pg: ContainerAsync<Postgres>,
 }
@@ -132,14 +125,13 @@ impl Fixture {
         );
         Self {
             pool,
-            cipher: Arc::new(AesGcmCipher::new(Zeroizing::new(vec![9_u8; 32]), "k1").unwrap()),
             sealed,
             _pg: pg,
         }
     }
 
     fn repo(&self) -> ConnectionRepository {
-        ConnectionRepository::new(self.pool.clone(), self.cipher.clone())
+        ConnectionRepository::new(self.pool.clone())
     }
 
     fn service(&self) -> ConnectionService {
@@ -182,7 +174,6 @@ impl Fixture {
             public_base_url: "https://platform.example.com".to_string(),
             oauth_complete_url: None,
             http_client: reqwest::Client::new(),
-            cipher: self.cipher.clone(),
             compatibility: Arc::new(IntegrationCompatibility::from_catalog(&catalog)),
             agent_catalog: catalog,
             connection_events: None,
@@ -191,8 +182,7 @@ impl Fixture {
         }))
     }
 
-    /// Save a connection as create does: its secrets sealed, its parameters
-    /// encrypted. Returns the parameters as a request reads them.
+    /// Save a connection as create does: its secrets sealed. Returns the parameters as a request reads them.
     async fn create(
         &self,
         id: &str,
@@ -219,23 +209,13 @@ impl Fixture {
     /// parameters as a request reads them.
     async fn edit(&self, id: &str, integration_id: &str, plain: Value) -> Value {
         let parameters = self.seal(id, integration_id, &plain).await;
-        let encrypted = self
-            .cipher
-            .encrypt(
-                &parameters,
-                &CipherContext {
-                    tenant_id: TENANT,
-                    connection_id: id,
-                },
-            )
-            .unwrap();
         sqlx::query(
             "UPDATE connection_data_entity \
              SET connection_parameters = $2, credential_format = 'seal', updated_at = NOW() \
              WHERE id = $1",
         )
         .bind(id)
-        .bind(encrypted)
+        .bind(parameters)
         .execute(&self.pool)
         .await
         .expect("edit the connection");

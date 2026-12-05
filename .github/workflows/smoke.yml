@@ -193,11 +193,11 @@ jobs:
           # static-registry path and the smoke test never exercises the
           # bundled .wasm + .meta.json pairs.
           export RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_BUNDLE_DIR}/agents"
-          # The server refuses to start without the key connections are
-          # sealed under. A throwaway one per run, as the e2e scripts do;
+          # seal in the server refuses to start without the key that wraps
+          # its keys. A throwaway one per run, as the e2e scripts do;
           # exported here so `object-model set` and the server share it.
-          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
+          RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
+          export RUNTARA_SEAL_WRAPPING_KEY
 
           # The tenant's object model database, entered as an operator
           # enters one: once, on standard input, stored sealed.

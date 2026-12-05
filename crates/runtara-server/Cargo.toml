@@ -352,7 +352,7 @@ zeroize = "1.8"
 runtara-dsl = { path = "../runtara-dsl" }
 serde_json = { workspace = true }
 [dev-dependencies]
-# Tests store connections with the plaintext `NoOpCipher`.
+# Tests use seal in this process, with a key in memory (`test-util`).
 runtara-connections = { path = "../runtara-connections", features = ["utoipa", "test-util"] }
 opentelemetry-proto = { version = "0.32", features = ["gen-tonic", "with-serde", "metrics", "trace", "logs"] }
 tonic = { version = "0.14", features = ["transport"] }

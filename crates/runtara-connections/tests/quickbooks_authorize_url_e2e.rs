@@ -4,10 +4,7 @@
 //! authorize endpoint, scopes, and tenant-scoped callback all come from the
 //! `quickbooks_online` OAuthConfig, with no QuickBooks-specific code in the flow.
 
-use std::sync::Arc;
-
 use redis::AsyncCommands;
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::service::oauth::{OAuthService, StartBinding};
 use sqlx::PgPool;
 use testcontainers::ContainerAsync;
@@ -79,7 +76,6 @@ async fn quickbooks_authorize_url_is_descriptor_driven() {
 
     let service = OAuthService::new(
         fixture.pool.clone(),
-        Arc::new(NoOpCipher),
         "https://platform.example.com".to_string(),
         runtara_connections::sealed::SealedCredentials::for_tests(),
     )

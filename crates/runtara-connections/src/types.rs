@@ -1112,7 +1112,7 @@ pub struct RuntimeRateLimitState {
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub struct RuntimeConnectionResponse {
-    /// Connection credentials/configuration (decrypted)
+    /// Connection configuration, each secret seal's marker
     pub parameters: serde_json::Value,
     /// Connection type identifier (e.g., "mcp", "bearer", "api_key")
     pub integration_id: String,

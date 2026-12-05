@@ -16,7 +16,6 @@ use rcgen::{
 use runtara_component_host::outbound_http::{
     ConnectionDestination, Destination, OutboundContext, OutboundHttpHost, RequestOptions,
 };
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::sealed::testing::without_sealed;
 use runtara_connections::service::connections::{ConnectionService, ServiceError};
@@ -100,7 +99,6 @@ fn facade_with_redis(
         public_base_url: "http://localhost".to_string(),
         oauth_complete_url: None,
         http_client: runtara_connections::net::build_hardened_client(),
-        cipher: Arc::new(NoOpCipher),
         compatibility,
         agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
             Vec::new(),
@@ -205,10 +203,7 @@ async fn an_mtls_connections_certificates_are_checked_at_save_and_its_key_is_sea
     } = mtls_fixture().await;
     let compatibility = compatibility();
     let service = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility.clone(),
         runtara_connections::sealed::SealedCredentials::for_tests(),
     );
@@ -336,10 +331,7 @@ async fn real_http_component_uses_stored_credentials_without_internal_listener()
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let compatibility = compatibility();
     let connections = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility.clone(),
         runtara_connections::sealed::SealedCredentials::for_tests(),
     );
@@ -547,10 +539,7 @@ async fn synthetic_connection(
     parameters: serde_json::Value,
 ) -> anyhow::Result<String> {
     ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility(),
         runtara_connections::sealed::SealedCredentials::for_tests(),
     )
@@ -734,36 +723,43 @@ async fn native_outbound_refreshes_oauth_and_persists_rotation_before_reuse() ->
         .mount(&provider)
         .await;
     let tenant = format!("oauth-outbound-{}", Uuid::new_v4());
-    // A connection as an earlier release stored it, authorized: readable.
+    // A connection as an authorization leaves it: its secrets and tokens
+    // sealed, with the guard of the refresh token.
     let connection = Uuid::new_v4().to_string();
+    let parameters = runtara_connections::sealed::SealedCredentials::for_tests()
+        .seal_parameters(
+            &tenant,
+            &connection,
+            "http_oauth2_authorization_code",
+            &json!({
+                "base_url":format!("{}/api", provider.uri()),
+                "auth_url":format!("{}/oauth/authorize", provider.uri()),
+                "token_url":format!("{}/oauth/token", provider.uri()),
+                "client_id":"synthetic-client", "client_secret":"synthetic-client-secret",
+                "token_auth":"basic",
+                "access_token":"synthetic-expired-access", "refresh_token":"synthetic-old-refresh",
+                "token_expires_at":"2020-01-01T00:00:00Z"
+            }),
+            None,
+        )
+        .await?
+        .expect("the connection has secrets to seal");
     sqlx::query(
         "INSERT INTO connection_data_entity \
-         (id, tenant_id, title, integration_id, connection_parameters, status) \
-         VALUES ($1, $2, $1, 'http_oauth2_authorization_code', $3, 'ACTIVE')",
+         (id, tenant_id, title, integration_id, connection_parameters, status, \
+          credential_format, refresh_token_hash) \
+         VALUES ($1, $2, $1, 'http_oauth2_authorization_code', $3, 'ACTIVE', 'seal', $4)",
     )
     .bind(&connection)
     .bind(&tenant)
-    .bind(json!({
-        "base_url":format!("{}/api", provider.uri()),
-        "auth_url":format!("{}/oauth/authorize", provider.uri()),
-        "token_url":format!("{}/oauth/token", provider.uri()),
-        "client_id":"synthetic-client", "client_secret":"synthetic-client-secret",
-        "token_auth":"basic",
-        "access_token":"synthetic-expired-access", "refresh_token":"synthetic-old-refresh",
-        "token_expires_at":"2020-01-01T00:00:00Z"
-    }))
+    .bind(&parameters)
+    .bind(
+        runtara_connections::repository::connections::refresh_token_guard(
+            &parameters["refresh_token"],
+        ),
+    )
     .execute(&pool)
     .await?;
-    // Sealed in place, as the server does on start: the tokens are then as
-    // an authorization leaves them, with the guard of the refresh token.
-    let sealing = ConnectionRepository::new(pool.clone(), Arc::new(NoOpCipher))
-        .seal_existing(
-            &runtara_connections::sealed::SealedCredentials::for_tests(),
-            Some(&tenant),
-            false,
-        )
-        .await?;
-    assert_eq!((sealing.sealed, sealing.failed), (1, 0));
     let before: serde_json::Value =
         sqlx::query_scalar("SELECT connection_parameters FROM connection_data_entity WHERE id=$1")
             .bind(&connection)
@@ -1073,10 +1069,7 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
     );
     let tenant = format!("sealed-outbound-{}", Uuid::new_v4());
     let connection = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility(),
         sealed.clone(),
     )
@@ -1103,7 +1096,7 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
     .await
     .map_err(|_| anyhow::anyhow!("sealed connection creation failed"))?;
 
-    // The row is sealed, and holds no secret (the cipher here stores as is).
+    // The row is sealed, and holds no secret readable.
     let (format, stored): (String, serde_json::Value) = sqlx::query_as(
         "SELECT credential_format, connection_parameters FROM connection_data_entity WHERE id = $1",
     )
@@ -1126,7 +1119,6 @@ async fn native_outbound_sends_a_sealed_connections_request_through_seal() -> an
             public_base_url: "http://localhost".to_string(),
             oauth_complete_url: None,
             http_client: runtara_connections::net::build_hardened_client(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: compatibility(),
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                 Vec::new(),
@@ -1209,10 +1201,7 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
     );
     let tenant = format!("sealed-storage-{}", Uuid::new_v4());
     let connection = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility(),
         sealed.clone(),
     )
@@ -1259,7 +1248,6 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
                 public_base_url: "http://localhost".to_string(),
                 oauth_complete_url: None,
                 http_client: runtara_connections::net::build_hardened_client(),
-                cipher: Arc::new(NoOpCipher),
                 compatibility: compatibility(),
                 agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                     Vec::new(),
@@ -1341,7 +1329,7 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
         let (pool, tenant, parameters) = (pool.clone(), tenant.clone(), parameters.clone());
         async move {
             ConnectionService::new(
-                Arc::new(ConnectionRepository::new(pool, Arc::new(NoOpCipher))),
+                Arc::new(ConnectionRepository::new(pool)),
                 compatibility(),
                 sealed.unwrap_or_else(runtara_connections::sealed::SealedCredentials::for_tests),
             )
@@ -1376,7 +1364,6 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
             public_base_url: "http://localhost".to_string(),
             oauth_complete_url: None,
             http_client: runtara_connections::net::build_hardened_client(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: compatibility(),
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                 Vec::new(),
@@ -1513,10 +1500,7 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
         .map_err(|error| anyhow::anyhow!(error))?,
     );
     let service = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility(),
         sealed.clone(),
     );
@@ -1588,7 +1572,6 @@ async fn native_outbound_has_seal_present_a_sealed_client_certificate() -> anyho
                 public_base_url: "http://localhost".to_string(),
                 oauth_complete_url: None,
                 http_client: runtara_connections::net::build_hardened_client(),
-                cipher: Arc::new(NoOpCipher),
                 compatibility: compatibility(),
                 agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                     Vec::new(),
@@ -1668,10 +1651,7 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
     );
     let tenant = format!("sealed-client-{}", Uuid::new_v4());
     let connection = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility(),
         sealed.clone(),
     )
@@ -1719,7 +1699,6 @@ async fn native_outbound_presents_a_token_got_with_a_sealed_client_secret() -> a
                 public_base_url: "http://localhost".to_string(),
                 oauth_complete_url: None,
                 http_client: runtara_connections::net::build_hardened_client(),
-                cipher: Arc::new(NoOpCipher),
                 compatibility: compatibility(),
                 agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                     Vec::new(),
@@ -1834,10 +1813,7 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
     );
     let tenant = format!("streamed-outbound-{}", Uuid::new_v4());
     let connection = ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(pool.clone())),
         compatibility(),
         sealed.clone(),
     )
@@ -1872,7 +1848,6 @@ async fn native_outbound_hands_on_a_streamed_answer_as_it_arrives() -> anyhow::R
                 public_base_url: "http://localhost".to_string(),
                 oauth_complete_url: None,
                 http_client: runtara_connections::net::build_hardened_client(),
-                cipher: Arc::new(NoOpCipher),
                 compatibility: compatibility(),
                 agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                     Vec::new(),

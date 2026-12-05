@@ -1750,7 +1750,6 @@ mod tests {
                     public_base_url: "http://localhost".to_string(),
                     oauth_complete_url: None,
                     http_client: reqwest::Client::new(),
-                    cipher: Arc::new(runtara_connections::crypto::noop::NoOpCipher),
                     compatibility: Arc::new(runtara_connections::IntegrationCompatibility::new(
                         Default::default(),
                     )),

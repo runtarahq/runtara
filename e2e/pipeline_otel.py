@@ -16,8 +16,8 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = Path(tempfile.mkdtemp(prefix="runtara-otel-e2e-"))
 ENV = os.environ.copy()
-# runtara-server refuses to start without a credential encryption key.
-ENV.setdefault("RUNTARA_CONNECTIONS_ENCRYPTION_KEY", base64.b64encode(os.urandom(32)).decode())
+# seal in runtara-server refuses to start without a key to wrap seal keys with.
+ENV.setdefault("RUNTARA_SEAL_WRAPPING_KEY", base64.b64encode(os.urandom(32)).decode())
 ENV.setdefault("PGHOST", "127.0.0.1")
 ENV.setdefault("PGPORT", "5432")
 ENV.setdefault("PGUSER", "postgres")

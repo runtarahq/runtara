@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::sealed::Allowances;
 use runtara_connections::{
     ConnectionsConfig, ConnectionsFacade, ConnectionsState, IntegrationCompatibility,
@@ -64,10 +63,9 @@ async fn a_tenants_object_model_database_is_entered_once_and_stored_sealed() {
         .await
         .expect("required server migrations must succeed");
     let tenant = format!("om_set_{}", Uuid::new_v4().simple());
-    let cipher = || Some(Arc::new(NoOpCipher) as Arc<dyn runtara_connections::CredentialCipher>);
     let set = |url: String| {
         let (pool, tenant) = (pool.clone(), tenant.clone());
-        async move { runtara_server::object_model::set(pool, &tenant, &url, cipher()).await }
+        async move { runtara_server::object_model::set(pool, &tenant, &url).await }
     };
 
     // A URL must say how its session is protected, and be a Postgres one.
@@ -137,7 +135,6 @@ async fn a_tenants_object_model_database_is_entered_once_and_stored_sealed() {
             public_base_url: "http://localhost".to_string(),
             oauth_complete_url: None,
             http_client: reqwest::Client::new(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: Arc::new(IntegrationCompatibility::new(Default::default())),
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                 Vec::new(),

@@ -127,8 +127,9 @@ with its secrets readable.
 
 - **Most e2e scripts are converted and not run.** Each script that created a
   connection with a secret now goes through `e2e/sealed_connection.py`. Two were run
-  and pass: `test_optional_platform_db.sh` and `test_credential_binding.sh`, which
-  create Postgres connections and run workflows on them. The rest were only checked
+  and pass: `test_optional_platform_db.sh` and `test_credential_binding.sh` (since
+  removed with the credential cipher), which create Postgres connections and run
+  workflows on them. The rest were only checked
   for syntax.
 - **A seal that is a process of its own** was not tried: everything here ran with
   seal in the server's process. The configurations in this repository should need no

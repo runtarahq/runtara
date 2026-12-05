@@ -5,9 +5,6 @@
 //! isolates the concurrency semantics from the hashing. A reauthorization computes
 //! the hash itself, so the tests that store one use the real hash.
 
-use std::sync::Arc;
-
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::{ConnectionRepository, refresh_token_guard};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -36,12 +33,14 @@ impl PgFixture {
         let pool = PgPool::connect(&url)
             .await
             .expect("required Postgres connection");
-        // Minimal schema: only the columns the OAuth token writes touch.
+        // Minimal schema: only the columns the OAuth token writes touch, and
+        // the type the parameters written are checked against.
         sqlx::query(
             r#"
             CREATE TABLE connection_data_entity (
                 id VARCHAR(255) PRIMARY KEY,
                 tenant_id VARCHAR(255) NOT NULL,
+                integration_id VARCHAR(255) DEFAULT 'http_oauth2_authorization_code',
                 connection_parameters JSONB DEFAULT NULL,
                 credential_format TEXT NOT NULL DEFAULT 'cipher',
                 refresh_token_hash TEXT DEFAULT NULL,
@@ -86,9 +85,14 @@ async fn read_back(pool: &PgPool, id: &str) -> (Value, Option<String>) {
     (params, hash)
 }
 
+/// A stand-in for a token sealed by seal: the repository stores a token only
+/// sealed. `tag` tells one from another.
+fn sealed(tag: &str) -> Value {
+    json!({ "$sealed": { "envelope": { "ct": tag }, "policy": "p" } })
+}
+
 fn repo(pool: PgPool) -> ConnectionRepository {
-    // NoOpCipher → params are stored as plaintext JSON, so assertions can read them back.
-    ConnectionRepository::new(pool, Arc::new(NoOpCipher))
+    ConnectionRepository::new(pool)
 }
 
 #[tokio::test]
@@ -102,7 +106,7 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
         &fixture.pool,
         id,
         tenant,
-        &json!({ "refresh_token": "T0", "access_token": "A0" }),
+        &json!({ "refresh_token": sealed("T0"), "access_token": sealed("A0") }),
     )
     .await;
 
@@ -111,7 +115,7 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
         .persist_refreshed_oauth(
             id,
             tenant,
-            &json!({ "refresh_token": "T1", "access_token": "A1" }),
+            &json!({ "refresh_token": sealed("T1"), "access_token": sealed("A1") }),
             Some("g0"),
             Some("g1"),
         )
@@ -119,8 +123,8 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
         .expect("bootstrap persist");
     assert_eq!(rows, 1, "NULL hash must bootstrap");
     let (params, hash) = read_back(&fixture.pool, id).await;
-    assert_eq!(params["refresh_token"], "T1");
-    assert_eq!(params["access_token"], "A1");
+    assert_eq!(params["refresh_token"], sealed("T1"));
+    assert_eq!(params["access_token"], sealed("A1"));
     assert_eq!(hash.as_deref(), Some("g1"));
 
     // 2) Matching generation: expected == stored → the write lands.
@@ -128,7 +132,7 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
         .persist_refreshed_oauth(
             id,
             tenant,
-            &json!({ "refresh_token": "T2", "access_token": "A2" }),
+            &json!({ "refresh_token": sealed("T2"), "access_token": sealed("A2") }),
             Some("g1"),
             Some("g2"),
         )
@@ -136,7 +140,7 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
         .expect("matching persist");
     assert_eq!(rows, 1, "matching hash must update");
     let (params, hash) = read_back(&fixture.pool, id).await;
-    assert_eq!(params["refresh_token"], "T2");
+    assert_eq!(params["refresh_token"], sealed("T2"));
     assert_eq!(hash.as_deref(), Some("g2"));
 
     // 3) Stale generation (concurrent rotation already advanced the row): expected
@@ -145,7 +149,7 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
         .persist_refreshed_oauth(
             id,
             tenant,
-            &json!({ "refresh_token": "T3", "access_token": "A3" }),
+            &json!({ "refresh_token": sealed("T3"), "access_token": sealed("A3") }),
             Some("g1"),
             Some("g3"),
         )
@@ -154,7 +158,7 @@ async fn rotation_persist_bootstraps_on_null_then_guards_on_generation() {
     assert_eq!(rows, 0, "stale hash must lose the optimistic guard");
     let (params, hash) = read_back(&fixture.pool, id).await;
     // Row is unchanged — the winner's token is preserved, not clobbered.
-    assert_eq!(params["refresh_token"], "T2");
+    assert_eq!(params["refresh_token"], sealed("T2"));
     assert_eq!(hash.as_deref(), Some("g2"));
 }
 
@@ -165,12 +169,18 @@ async fn a_reauthorization_starts_a_new_rotation_chain() {
     let tenant = "t_reauth";
     let id = "conn_reauth";
 
-    insert_conn(&fixture.pool, id, tenant, &json!({ "refresh_token": "T0" })).await;
+    insert_conn(
+        &fixture.pool,
+        id,
+        tenant,
+        &json!({ "refresh_token": sealed("T0") }),
+    )
+    .await;
     let rows = repo
         .persist_refreshed_oauth(
             id,
             tenant,
-            &json!({ "refresh_token": "T1" }),
+            &json!({ "refresh_token": sealed("T1") }),
             Some("g0"),
             Some("g1"),
         )
@@ -205,7 +215,7 @@ async fn a_reauthorization_starts_a_new_rotation_chain() {
         .persist_refreshed_oauth(
             id,
             tenant,
-            &json!({ "refresh_token": "T2" }),
+            &json!({ "refresh_token": sealed("T2") }),
             Some("g1"),
             Some("g2"),
         )
@@ -220,7 +230,7 @@ async fn a_reauthorization_starts_a_new_rotation_chain() {
         .persist_refreshed_oauth(
             id,
             tenant,
-            &json!({ "refresh_token": "R1" }),
+            &json!({ "refresh_token": sealed("R1") }),
             Some(r0.as_str()),
             Some("r1"),
         )
@@ -228,6 +238,6 @@ async fn a_reauthorization_starts_a_new_rotation_chain() {
         .expect("new chain rotates");
     assert_eq!(rows, 1, "a rotation after reconnecting must be persisted");
     let (params, hash) = read_back(&fixture.pool, id).await;
-    assert_eq!(params["refresh_token"], "R1");
+    assert_eq!(params["refresh_token"], sealed("R1"));
     assert_eq!(hash.as_deref(), Some("r1"));
 }

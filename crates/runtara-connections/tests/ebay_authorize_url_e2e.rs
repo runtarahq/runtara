@@ -5,9 +5,6 @@
 //! callback, the URL registered under that RuName. No eBay-specific code is in
 //! the flow: the descriptor names the field (`redirect_uri_param`).
 
-use std::sync::Arc;
-
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::service::oauth::{OAuthError, OAuthService, StartBinding};
 use runtara_connections::service::oauth_flow::FlowStore;
 use sqlx::PgPool;
@@ -84,7 +81,6 @@ async fn ebay_sends_its_runame_as_the_redirect_uri_and_comes_back_to_runtara() {
     let valkey = valkey_support::ValkeyFixture::start().await;
     let service = OAuthService::new(
         fixture.pool.clone(),
-        Arc::new(NoOpCipher),
         "https://platform.example.com".to_string(),
         runtara_connections::sealed::SealedCredentials::for_tests(),
     )

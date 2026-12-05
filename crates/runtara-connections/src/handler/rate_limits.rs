@@ -12,7 +12,6 @@ use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::config::ConnectionsState;
-use crate::crypto::CredentialCipher;
 use crate::repository::connections::ConnectionRepository;
 use crate::service::rate_limits::{RateLimitService, ServiceError};
 use crate::types::*;
@@ -57,10 +56,7 @@ pub async fn list_rate_limits_handler(
     Query(query): Query<ListRateLimitsQuery>,
 ) -> Result<Json<ListRateLimitsResponse>, (StatusCode, Json<Value>)> {
     // Create service with Redis for live state and db pool for period stats queries
-    let repository = Arc::new(ConnectionRepository::new(
-        state.db_pool.clone(),
-        state.cipher.clone(),
-    ));
+    let repository = Arc::new(ConnectionRepository::new(state.db_pool.clone()));
     let service = RateLimitService::with_redis_manager_and_db_pool(
         repository,
         state.redis_manager.clone(),
@@ -141,10 +137,7 @@ pub async fn get_connection_rate_limit_status_handler(
     Path(id): Path<String>,
 ) -> Result<Json<GetRateLimitStatusResponse>, (StatusCode, Json<Value>)> {
     // Create service with Redis for live state
-    let repository = Arc::new(ConnectionRepository::new(
-        state.db_pool.clone(),
-        state.cipher.clone(),
-    ));
+    let repository = Arc::new(ConnectionRepository::new(state.db_pool.clone()));
     let service = RateLimitService::with_redis_manager_and_db_pool(
         repository,
         state.redis_manager.clone(),
@@ -201,11 +194,10 @@ pub async fn get_connection_rate_limit_status_handler(
 pub async fn get_connection_rate_limit_timeline_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     Path(id): Path<String>,
     Query(query): Query<RateLimitTimelineQuery>,
 ) -> Result<Json<RateLimitTimelineResponse>, (StatusCode, Json<Value>)> {
-    let repository = Arc::new(ConnectionRepository::new(pool.clone(), cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool.clone()));
     let service = RateLimitService::with_db_pool(repository, pool);
 
     match service
@@ -265,12 +257,11 @@ pub async fn get_connection_rate_limit_timeline_handler(
 pub async fn get_connection_rate_limit_history_handler(
     crate::tenant::TenantId(tenant_id): crate::tenant::TenantId,
     State(pool): State<PgPool>,
-    State(cipher): State<Arc<dyn CredentialCipher>>,
     Path(id): Path<String>,
     Query(query): Query<RateLimitHistoryQuery>,
 ) -> Result<Json<RateLimitHistoryResponse>, (StatusCode, Json<Value>)> {
     // Create service with db pool for timeline queries
-    let repository = Arc::new(ConnectionRepository::new(pool.clone(), cipher.clone()));
+    let repository = Arc::new(ConnectionRepository::new(pool.clone()));
     let service = RateLimitService::with_db_pool(repository, pool);
 
     match service
@@ -305,7 +296,6 @@ mod tests {
 
     use crate::config::{ConnectionsConfig, NoOpConnectionHostHooks, OAuthOptions};
     use crate::connections_router;
-    use crate::crypto::noop::NoOpCipher;
     use crate::integration_compatibility::IntegrationCompatibility;
 
     fn test_router() -> axum::Router {
@@ -320,7 +310,6 @@ mod tests {
             public_base_url: "https://api.example.com".to_string(),
             oauth_complete_url: None,
             http_client: reqwest::Client::new(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: Arc::new(IntegrationCompatibility::new(
                 std::collections::HashMap::new(),
             )),

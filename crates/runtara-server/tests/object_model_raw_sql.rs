@@ -20,7 +20,6 @@ use axum::http::{Request as HttpRequest, StatusCode};
 use axum::middleware::{Next, from_fn};
 use axum::response::Response;
 use axum::routing::post;
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::{
     ConnectionsConfig, ConnectionsFacade, ConnectionsState, IntegrationCompatibility,
 };
@@ -108,7 +107,6 @@ impl Fixture {
                 public_base_url: "http://localhost".to_string(),
                 oauth_complete_url: None,
                 http_client: reqwest::Client::new(),
-                cipher: Arc::new(NoOpCipher),
                 compatibility: Arc::new(IntegrationCompatibility::new(Default::default())),
                 agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                     Vec::new(),

@@ -1336,50 +1336,37 @@ async fn bounded(response: SealedResponse, limit: usize) -> Result<BoundedRespon
     }
 }
 
-/// The key that wraps tenants' seal keys: 32 bytes in base64. If unset, the key
-/// is derived from the credential encryption key.
+/// The key that wraps tenants' seal keys when seal is in this process: 32
+/// bytes in base64 (`openssl rand -base64 32`).
 pub const WRAPPING_KEY_ENV: &str = "RUNTARA_SEAL_WRAPPING_KEY";
 
-/// The wrapping key: `wrapping_key` (base64, 32 bytes) if set, else one
-/// derived from `encryption_key` (base64, as the credential cipher takes it).
-pub fn wrapping_key(
-    wrapping_key: Option<&str>,
-    encryption_key: Option<&str>,
-) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+/// The wrapping key, from `wrapping_key` (base64, 32 bytes): required.
+pub fn wrapping_key(wrapping_key: Option<&str>) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
     use base64::Engine;
-    let decode = |name: &str, value: &str| {
-        base64::engine::general_purpose::STANDARD
-            .decode(value.trim())
-            .map(zeroize::Zeroizing::new)
-            .map_err(|_| format!("{name} is not valid base64"))
-    };
-    fn set(value: Option<&str>) -> Option<&str> {
-        value.map(str::trim).filter(|value| !value.is_empty())
-    }
-    if let Some(value) = set(wrapping_key) {
-        let bytes = decode(WRAPPING_KEY_ENV, value)?;
-        let key: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .map_err(|_| format!("{WRAPPING_KEY_ENV} must be 32 bytes in base64"))?;
-        return Ok(zeroize::Zeroizing::new(key));
-    }
-    let Some(value) = set(encryption_key) else {
+    let Some(value) = wrapping_key
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
         return Err(format!(
             "there is no key to wrap tenants' seal keys with: \
-             set {WRAPPING_KEY_ENV} (openssl rand -base64 32), or {}",
-            crate::crypto::ENCRYPTION_KEY_ENV
+             set {WRAPPING_KEY_ENV} (openssl rand -base64 32)"
         ));
     };
-    let bytes = decode(crate::crypto::ENCRYPTION_KEY_ENV, value)?;
-    Ok(keys::wrapping_key_from_encryption_key(&bytes))
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .map(zeroize::Zeroizing::new)
+        .map_err(|_| format!("{WRAPPING_KEY_ENV} is not valid base64"))?;
+    let key: [u8; 32] = bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{WRAPPING_KEY_ENV} must be 32 bytes in base64"))?;
+    Ok(zeroize::Zeroizing::new(key))
 }
 
 /// seal for this deployment, from its environment ([`mode::SealMode`]).
 ///
 /// In this process, tenants' keys are kept in `pool`, wrapped by
-/// [`WRAPPING_KEY_ENV`] or, without it, a key derived from the credential
-/// encryption key. As a process of its own, seal keeps the keys and the key
+/// [`WRAPPING_KEY_ENV`]. As a process of its own, seal keeps the keys and the key
 /// that wraps them: this process is then refused one, since holding it would
 /// undo what a separate seal is for. Needs a Tokio runtime.
 pub fn from_env(
@@ -1398,12 +1385,7 @@ pub fn from_env(
         }
         return Ok(Arc::new(SealedCredentials::remote(client, allowances)));
     }
-    let key = wrapping_key(
-        std::env::var(WRAPPING_KEY_ENV).ok().as_deref(),
-        std::env::var(crate::crypto::ENCRYPTION_KEY_ENV)
-            .ok()
-            .as_deref(),
-    )?;
+    let key = wrapping_key(std::env::var(WRAPPING_KEY_ENV).ok().as_deref())?;
     let sealed = SealedCredentials::in_process(
         Arc::new(keys::PgKeySource::new(pool)),
         key.as_ref(),
@@ -1532,69 +1514,6 @@ pub async fn forget_keys_seal_holds(
         .await
         .map_err(|error| format!("the keys could not be deleted: {error}"))?;
     Ok(usize::try_from(deleted.rows_affected()).unwrap_or(0))
-}
-
-/// Has tenants' seal keys follow a rotation of the credential encryption key.
-///
-/// Without [`WRAPPING_KEY_ENV`], the key that wraps them is derived from the
-/// encryption key, so it changes when that key is rotated. The keys still
-/// wrapped under one derived from a retired encryption key
-/// ([`crate::crypto::factory::RETIRED_KEYS_ENV`]) are wrapped again under the current
-/// one, so that the retired key can then be dropped as the rotation says.
-/// Returns how many were. A deployment with its own wrapping key has nothing
-/// to do here.
-pub async fn follow_encryption_key_rotation(pool: &sqlx::PgPool) -> Result<usize, String> {
-    use base64::Engine;
-    // A seal of its own holds the keys and the key that wraps them, which
-    // the encryption key has nothing to do with.
-    if mode::SealMode::from_env()?.is_remote() {
-        return Ok(0);
-    }
-    let set = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| zeroize::Zeroizing::new(value.trim().to_owned()))
-            .filter(|value| !value.is_empty())
-    };
-    if set(WRAPPING_KEY_ENV).is_some() {
-        return Ok(0);
-    }
-    let Some(retired) = set(crate::crypto::factory::RETIRED_KEYS_ENV) else {
-        return Ok(0);
-    };
-    let current = wrapping_key(
-        None,
-        set(crate::crypto::ENCRYPTION_KEY_ENV)
-            .as_ref()
-            .map(|key| key.as_str()),
-    )?;
-    let current = keys::key_wrap(current.as_ref()).map_err(|error| error.to_string())?;
-    let mut wraps = Vec::new();
-    for entry in retired
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-    {
-        let (_, key) = entry.split_once(':').ok_or_else(|| {
-            format!(
-                "{} entries are kid:base64",
-                crate::crypto::factory::RETIRED_KEYS_ENV
-            )
-        })?;
-        let bytes = zeroize::Zeroizing::new(
-            base64::engine::general_purpose::STANDARD
-                .decode(key.trim())
-                .map_err(|_| {
-                    format!(
-                        "{} holds a key that is not base64",
-                        crate::crypto::factory::RETIRED_KEYS_ENV
-                    )
-                })?,
-        );
-        let derived = keys::wrapping_key_from_encryption_key(&bytes);
-        wraps.push(keys::key_wrap(derived.as_ref()).map_err(|error| error.to_string())?);
-    }
-    keys::rewrap_retired(pool, current, &wraps).await
 }
 
 #[cfg(any(test, feature = "test-util"))]

@@ -196,7 +196,7 @@ impl ConnectionsFacade {
     // ── Repository helpers (cheap to construct per call) ─────────────────
 
     fn repo(&self) -> ConnectionRepository {
-        ConnectionRepository::new(self.state.db_pool.clone(), self.state.cipher.clone())
+        ConnectionRepository::new(self.state.db_pool.clone())
     }
 
     /// seal, which holds every connection's secrets and uses them.
@@ -425,7 +425,7 @@ impl ConnectionsFacade {
     }
 
     /// Trusted execution: verify the integration on the stored row before
-    /// decrypting credentials, without a metadata/decrypt check-use race.
+    /// reading credentials, without a metadata/read check-use race.
     pub async fn get_with_parameters_for_types(
         &self,
         id: &str,
@@ -996,9 +996,8 @@ end
 "#;
 
 /// A connection to use, only if seal holds every secret it has. One stored
-/// readable by an earlier release is sealed when the server starts, or by
-/// `runtara-server seal-connections`; what seal cannot hold must be entered
-/// again.
+/// readable by an earlier release cannot be used: its credentials are
+/// entered again.
 fn sealed_only(
     connection: Option<ConnectionWithParameters>,
 ) -> Result<Option<ConnectionWithParameters>, ConnectionsError> {
@@ -1172,7 +1171,6 @@ mod signature_tests {
             public_base_url: String::new(),
             oauth_complete_url: None,
             http_client: reqwest::Client::new(),
-            cipher: Arc::new(crate::crypto::noop::NoOpCipher),
             compatibility: Arc::new(
                 crate::integration_compatibility::IntegrationCompatibility::from_catalog(&catalog),
             ),

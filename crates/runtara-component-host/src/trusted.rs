@@ -53,7 +53,7 @@ pub fn artifact_pins(wasm: &[u8]) -> Result<std::collections::HashSet<String>> {
 }
 
 /// Implementations must check tenant ownership and the exact type
-/// before decrypting; returned credentials must come from that same record.
+/// before reading credentials; returned credentials must come from that same record.
 #[async_trait::async_trait]
 pub trait TrustedCredentials: Send + Sync {
     async fn resolve(

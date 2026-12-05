@@ -11,7 +11,6 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use runtara_connections::config::EveryTenant;
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::sealed::testing::without_sealed;
 use runtara_connections::sealed::{Allowances, MemoryKeySource, SealedCredentials, is_sealed};
@@ -266,10 +265,7 @@ async fn a_flow_never_holds_a_readable_secret() {
     // Disconnecting revokes the refresh token the connection now holds.
     let catalog = Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(vec![]));
     ConnectionService::new(
-        Arc::new(ConnectionRepository::new(
-            fixture.pool.clone(),
-            Arc::new(NoOpCipher),
-        )),
+        Arc::new(ConnectionRepository::new(fixture.pool.clone())),
         Arc::new(IntegrationCompatibility::from_catalog(&catalog)),
         fixture.sealed.clone(),
     )
