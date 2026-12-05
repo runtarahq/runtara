@@ -17,9 +17,11 @@
 //! `--oauth-apps '*'` (or `null`) every one.
 //!
 //! Each prints the tenants afterwards, one per line with the settings its row
-//! holds (`TENANT key=value ...`). A tenant added or removed is served, or no
-//! longer, from the server's next start; a setting applies to a running
-//! server within seconds. Removing a tenant keeps its data.
+//! holds (`TENANT key=value ...`). A running server follows within seconds:
+//! a tenant added is served, one removed is no longer, and a setting applies.
+//! Removing a tenant keeps its data. The primary tenant (`TENANT_ID`, which
+//! `remove` reads as the server does) cannot be removed: the server answers
+//! for it wherever a request names no tenant.
 
 use std::ffi::OsString;
 
@@ -163,7 +165,7 @@ pub async fn run(pool: PgPool, command: TenantsCommand) -> Result<(), String> {
         TenantsCommand::List { json: false } => {}
         TenantsCommand::Add(tenant, changes) => {
             if crate::tenants::add(&pool, &tenant).await? {
-                eprintln!("added tenant '{tenant}'; it is served from the server's next start");
+                eprintln!("added tenant '{tenant}'; a running server serves it within seconds");
             } else {
                 eprintln!("tenant '{tenant}' was there already");
             }
@@ -180,10 +182,11 @@ pub async fn run(pool: PgPool, command: TenantsCommand) -> Result<(), String> {
             eprintln!("set tenant '{tenant}'; a running server applies it within seconds");
         }
         TenantsCommand::Remove(tenant) => {
-            if crate::tenants::remove(&pool, &tenant).await? {
+            let primary = primary_tenant()?;
+            if crate::tenants::remove(&pool, &tenant, &primary).await? {
                 eprintln!(
-                    "removed tenant '{tenant}', keeping its data; it is not served from the \
-                     server's next start"
+                    "removed tenant '{tenant}', keeping its data; a running server stops \
+                     serving it within seconds"
                 );
             } else {
                 eprintln!("there was no tenant '{tenant}'");
@@ -198,6 +201,18 @@ pub async fn run(pool: PgPool, command: TenantsCommand) -> Result<(), String> {
         println!("{line}");
     }
     Ok(())
+}
+
+/// The server's primary tenant, `TENANT_ID`, as the server reads it.
+fn primary_tenant() -> Result<String, String> {
+    match std::env::var("TENANT_ID") {
+        Ok(primary) if !primary.is_empty() => Ok(primary),
+        _ => Err(
+            "TENANT_ID is not set: it names the server's primary tenant, which cannot be \
+             removed; set it as the server has it"
+                .to_owned(),
+        ),
+    }
 }
 
 #[cfg(test)]

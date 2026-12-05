@@ -36,7 +36,9 @@ authoritative list. Once the server is up, the OpenAPI spec is exposed by the
 router and the MCP transport is mounted under the `mcp` module's routes.
 
 The tenants a server serves are rows of its database's `tenants` table, kept with
-`runtara-server tenants list|add|set|remove`. Each row may also hold the tenant's
+`runtara-server tenants list|add|set|remove`; a running server serves a tenant
+added, and stops serving one removed, within seconds, without a restart (the
+primary, `TENANT_ID`, cannot be removed). Each row may also hold the tenant's
 limits: `max-concurrent-executions`, `api-requests-per-minute`,
 `compilations-per-hour`, `workflow-calls-per-minute`,
 `object-model-bulk-request-limit`, `max-workflows`, `max-object-schemas` and

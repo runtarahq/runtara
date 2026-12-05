@@ -125,7 +125,7 @@ async fn run_sync_for(
             "SELECT tenant_id FROM workflows WHERE workflow_id = $1 AND tenant_id = ANY($2) LIMIT 2",
         )
         .bind(&workflow_id)
-        .bind(crate::config::served_tenants())
+        .bind(crate::config::served_tenants().to_vec())
         .fetch_all(&pool),
     )
     .await;

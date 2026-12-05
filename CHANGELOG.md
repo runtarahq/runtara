@@ -21,14 +21,28 @@ again any connection stored before this release.
 
 - **The tenants a server serves are kept in its database.** The server
   database's `tenants` table lists them, and `runtara-server tenants
-  list|add|remove` keeps it. They are read when the server starts, so a
-  tenant added or removed is served, or no longer, from the next start;
-  removing one keeps its data. On an empty table the first start adds
-  `TENANT_ID`, which stays the primary tenant and must be among them.
+  list|add|remove` keeps it. A running server follows the table (see
+  below); removing a tenant keeps its data. On an empty table the first
+  start adds `TENANT_ID`, which stays the primary tenant and must be among
+  them.
   `RUNTARA_SERVED_TENANTS` is no longer read. One server database is one
   set of tenants: every process on it serves them all. `migrate-tenant`
   adds the tenant it copies to the target's. The API and intake database
   roles (`scripts/roles/`) may read `tenants`.
+
+- **The served tenants follow the table while the server runs.** A tenant
+  added with `runtara-server tenants add` is served within seconds, without a
+  restart: its requests, webhooks, triggers, cron, compilations and live
+  events are taken up as they are for a tenant served from the start. A
+  tenant removed is no longer served within seconds: its requests are
+  refused as any unserved tenant's, and the work kept for it (trigger
+  consumers, cron, admission-counter leases, live-event subscriptions) stops;
+  its data stays. Every process hears the change on the table's channel
+  (`runtara_tenants`) and reads the table again each minute in case it missed
+  one. `tenants remove` refuses the primary tenant (`TENANT_ID`, which it
+  reads as the server does): the server answers for it wherever a request
+  names no tenant. `runtara_environment::claim_scope::set_claim_tenants` may
+  be called again, and `claim_tenants` returns an `Arc<[String]>`.
 
 - **A tenant's limits are on its row in `tenants`.** `runtara-server tenants
   set TENANT --max-workflows 5 --api-requests-per-minute null ...` sets
