@@ -126,6 +126,8 @@ mod tests {
                     items: None,
                     fields: None,
                     nullable: false,
+                    type_ref: None,
+                    definitions: None,
                 },
                 has_side_effects: true,
                 is_idempotent: false,

@@ -481,7 +481,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Get a specific capability's full input fields, output fields, and examples."
+        description = "Get a specific capability's full input fields, output fields, and examples. A nested object in the output names its type in `typeRef`; when it has no `fields` of its own, they are those of `output.definitions[typeRef]`."
     )]
     async fn get_capability(
         &self,

@@ -518,7 +518,9 @@ fn example_for(effect: &Effect) -> Option<Value> {
                 .output_schema
                 .as_ref()
                 .and_then(|s| serde_json::from_value::<FieldTypeInfo>(s.clone()).ok())
-                .map(|info| example_from_type(&info, 0))
+                // A compact output names its nested types; the example
+                // writes them out.
+                .map(|info| example_from_type(&info.expanded(), 0))
                 .unwrap_or_else(|| json!({})),
         ),
         // A turn of the model, for a run compiled to a module: the answer
@@ -664,6 +666,46 @@ mod tests {
         let mut sorted = lines.clone();
         sorted.sort();
         assert_eq!(lines, sorted, "source order");
+    }
+
+    /// An agent's compact output (nested types named, defined once) gives
+    /// the same example as written out inline.
+    #[test]
+    fn an_agent_example_writes_out_a_compact_output() {
+        let output = json!({
+            "type": "object",
+            "typeRef": "Order",
+            "fields": [
+                {"name": "id", "type": "string"},
+                {"name": "customer", "type": "object", "typeRef": "Customer"},
+                {"name": "lines", "type": "array", "items": {"type": "object", "typeRef": "Line"}}
+            ],
+            "definitions": {
+                "Customer": {"type": "object", "fields": [{"name": "name", "type": "string"}]},
+                "Line": {"type": "object", "fields": [{"name": "qty", "type": "integer"}]},
+                "Order": {"type": "object", "fields": []}
+            }
+        });
+        let effect = Effect {
+            key: "get".into(),
+            kind: "agent".into(),
+            line: 1,
+            col: 1,
+            capability: None,
+            has_side_effects: None,
+            is_idempotent: None,
+            connection: None,
+            input_schema: None,
+            arguments: Map::new(),
+            output_schema: Some(output),
+            in_loop: vec![],
+            in_child: None,
+            note: None,
+        };
+        assert_eq!(
+            example_for(&effect),
+            Some(json!({"id": "", "customer": {"name": ""}, "lines": [{"qty": 0}]}))
+        );
     }
 
     #[test]
