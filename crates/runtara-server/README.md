@@ -94,6 +94,38 @@ The server needs two settings for it:
 The console's own settings (auth mode, OIDC client, API URL) are the
 `RUNTARA_UI_*` variables of its image; see runtara-frontend's README.
 
+## Agent catalog
+
+The agents a tenant may use (the server's own and the workflows it published as
+agents) are served as summaries to browse and search, and a capability's input
+and output schema only when asked for:
+
+| Route | Answers |
+|---|---|
+| `GET /api/runtime/agents?q=&limit=&cursor=` | `{ agents: CatalogAgentSummary[], nextCursor }`. Without any of the three, the full list as before (`{ agents: AgentSummary[] }`). |
+| `GET /api/runtime/agents/{name}/capabilities?q=&limit=&cursor=` | `{ agent, capabilities: CapabilitySummary[], nextCursor }` |
+| `GET /api/runtime/capabilities/search?q=&limit=&cursor=&per_agent=` | `{ groups: [{ agent, capabilities, nextCursor }], nextCursor }`: the agents that match, best first, each with its `per_agent` (default 5, at most 50) best capabilities; a group's `nextCursor` continues on the agent's `capabilities` route with the same `q`. |
+| `POST /api/runtime/capabilities/schemas` | Given `{ capabilities: [{ agentId, capabilityId }] }` (at most 100): `{ agents: AgentInfo[], notFound: [{ agentId, capabilityId }] }`, each agent with only the capabilities asked for, schemas included. |
+| `GET /api/runtime/agents/{name}` and `.../capabilities/{capability_id}` | The full agent, and one capability's schema, as before. |
+
+A summary carries no schema: an agent's id, name, description,
+`supportsConnections`, `integrationIds`, `hasSideEffects`, `capabilityCount` and
+`published`; a capability's id, name, `displayName`, description, tags and
+`hasSideEffects`. Pages are cut by an opaque cursor over a stable order (best
+match, then id), so a tenant publishing an agent while a client pages neither
+repeats nor skips one; `limit` defaults to 50, at most 200. `q` (at most 200
+characters) matches ids, names and descriptions, ignoring case and diacritics,
+ranked: an exact id or name, a prefix, a word prefix, within a name, within a
+description. An agent that matches by itself answers its capabilities as
+matches.
+
+The listing, search, capabilities and capability routes carry a weak `ETag`
+(the catalog's version: the server's build and a digest of every agent's
+metadata, schemas included) and `Cache-Control: private, max-age=60`; a
+matching `If-None-Match` answers `304`. The MCP tools follow: `list_agents`
+answers pages of summaries (`q`, `limit`, `cursor`), `search_capabilities`
+the grouped search, `get_capability` one schema.
+
 ## Inside Runtara
 
 - Depends on `runtara-workflows`, `runtara-core`, and `runtara-environment` for

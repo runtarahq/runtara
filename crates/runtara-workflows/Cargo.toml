@@ -45,13 +45,13 @@ path = "src/bin/compile.rs"
 required-features = ["compiler"]
 
 [dependencies]
-runtara-dsl = { path = "../runtara-dsl", version = "15.0" }
+runtara-dsl = { path = "../runtara-dsl", version = "15.1" }
 # The Runtara Lisp compiler.
 runtara-lisp = { workspace = true }
 runtara-lisp-forms = { workspace = true, optional = true }
 runtara-lisp-analysis = { workspace = true }
 runtara-compiler = { workspace = true, optional = true }
-runtara-wit = { path = "../runtara-wit", version = "15.0", features = ["resolve"], optional = true }
+runtara-wit = { path = "../runtara-wit", version = "15.1", features = ["resolve"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { workspace = true }
 serde_ignored = "0.1"
