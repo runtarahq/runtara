@@ -58,10 +58,10 @@ zeroize = "1.8"
 
 # Sealed credentials: seal stores each secret with the rules for using it, and
 # sends requests itself. `in-process` links seal into this process (library mode).
-seal-broker = { git = "https://github.com/runtarahq/seal", rev = "2153bf766eab17fd9043d2cfdda3cd1e1e40bc9b" }
-seal-client = { git = "https://github.com/runtarahq/seal", rev = "2153bf766eab17fd9043d2cfdda3cd1e1e40bc9b", features = ["in-process"] }
-seal-format = { git = "https://github.com/runtarahq/seal", rev = "2153bf766eab17fd9043d2cfdda3cd1e1e40bc9b" }
-seal-keys = { git = "https://github.com/runtarahq/seal", rev = "2153bf766eab17fd9043d2cfdda3cd1e1e40bc9b" }
+seal-broker = { git = "https://github.com/runtarahq/seal", rev = "825efe61920926f9b4affd0ac2735e61a9cc55b4" }
+seal-client = { git = "https://github.com/runtarahq/seal", rev = "825efe61920926f9b4affd0ac2735e61a9cc55b4", features = ["in-process"] }
+seal-format = { git = "https://github.com/runtarahq/seal", rev = "825efe61920926f9b4affd0ac2735e61a9cc55b4" }
+seal-keys = { git = "https://github.com/runtarahq/seal", rev = "825efe61920926f9b4affd0ac2735e61a9cc55b4" }
 # Certificates a deployment has seal trust besides the public roots.
 rustls-pki-types = { version = "1", features = ["std"] }
 # The request and response types seal's client takes and returns.
@@ -94,5 +94,5 @@ testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
 tower = { version = "0.5", features = ["util"] }
 # seal's service, run inside a test as the process a deployment would run.
-seal = { git = "https://github.com/runtarahq/seal", rev = "2153bf766eab17fd9043d2cfdda3cd1e1e40bc9b" }
+seal = { git = "https://github.com/runtarahq/seal", rev = "825efe61920926f9b4affd0ac2735e61a9cc55b4" }
 tempfile = "3"
