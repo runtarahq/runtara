@@ -10,7 +10,7 @@
 # Auth note (`AUTH_PROVIDER=local`):
 #   In local auth mode, every `rt_*` API key is bound to `Role::Owner` while still
 #   enforcing `ApiKeyScope` (`read_only` -> 403 API_KEY_SCOPE_DENIED on mutations,
-#   `full` -> allowed) and multi-tenant isolation (`RUNTARA_SERVED_TENANTS`).
+#   `full` -> allowed) and multi-tenant isolation (two tenants, `runtara-server tenants add`).
 #   Optional OIDC/RBAC tokens (`RUNTARA_E2E_MEMBER_TOKEN`,
 #   `RUNTARA_E2E_VIEWER_TOKEN`, `RUNTARA_E2E_ADMIN_TOKEN`) are passed through
 #   unchanged when provided.
@@ -411,7 +411,6 @@ set_object_model_db() {
             PATH="${PATH}" \
             HOME="${HOME}" \
             TENANT_ID="${TENANT}" \
-            RUNTARA_SERVED_TENANTS="${SECOND_TENANT}" \
             RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
             RUNTARA_REQUIRE_ROW_SECURITY="true" \
             RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" \
@@ -426,6 +425,16 @@ set_object_model_db() {
             "${RUNTARA_SERVER_BIN}" object-model set --tenant-id "${tenant_id}" --if-unset
     ) <<<"${obm_db_url}" >>"${TEST_LOG}" 2>&1
 }
+
+print_step "Adding tenants ${TENANT} and ${SECOND_TENANT} to the server's..."
+for tenant in "${TENANT}" "${SECOND_TENANT}"; do
+    (
+        cd "${TEST_DATA_DIR}"
+        exec env -i PATH="${PATH}" HOME="${HOME}" \
+            RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
+            "${RUNTARA_SERVER_BIN}" tenants add "${tenant}"
+    ) >>"${TEST_LOG}" 2>&1
+done
 
 print_step "Provisioning per-tenant object-model databases for ${TENANT} and ${SECOND_TENANT}..."
 set_object_model_db "${TENANT}" "${OBM_PRIMARY_DB_URL}" "false"
@@ -445,7 +454,6 @@ print_step "Starting isolated runtara-server on 127.0.0.1:${SERVER_PORT}..."
         RUNTARA_CORE_HTTP_PORT="${CORE_HTTP_PORT}" \
         RUNTARA_ENV_HTTP_PORT="${ENV_HTTP_PORT}" \
         TENANT_ID="${TENANT}" \
-        RUNTARA_SERVED_TENANTS="${SECOND_TENANT}" \
         RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
         RUNTARA_DATABASE_URL="${RUNTIME_DB_URL}" \
         RUNTARA_REQUIRE_ROW_SECURITY="true" \

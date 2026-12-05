@@ -285,6 +285,7 @@ pub async fn run(
     .await?;
     if shared {
         let artifacts = copy_artifacts(tenant, &from_runtime, &*from_store, &*target_store).await?;
+        crate::tenants::add(&to_server, tenant).await?;
         return Ok(json!({"tenant": tenant, "rows": {}, "artifacts": artifacts, "shared": true}));
     }
 
@@ -311,6 +312,13 @@ pub async fn run(
         .await
         .map_err(|error| format!("admission count: {error}"))?;
     }
+
+    // The target serves the tenant from its next start.
+    sqlx::query("INSERT INTO tenants (id) VALUES ($1) ON CONFLICT (id) DO NOTHING")
+        .bind(tenant)
+        .execute(&mut *server_tx)
+        .await
+        .map_err(|error| format!("adding the tenant to the target's tenants: {error}"))?;
 
     // The artifacts the copied images name, before the rows that name them
     // are committed.

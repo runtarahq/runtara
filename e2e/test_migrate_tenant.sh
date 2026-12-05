@@ -93,13 +93,19 @@ connection_post() {
 http_status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 
 # start SIDE TENANT_ID [SERVED]: a server on SIDE's databases (DB_SIDE's,
-# when set) and data dir.
+# when set) and data dir, serving TENANT_ID and SERVED (comma-separated)
+# besides the tenants its server database has already.
 start() {
+    local tenant
+    for tenant in "$2" ${3//,/ }; do
+        RUNTARA_SERVER_DATABASE_URL="$(url "${DB_SIDE:-$1}_server")" SQLX_OFFLINE="${SQLX_OFFLINE}" \
+            "${RUNTARA_SERVER_BIN}" tenants add "${tenant}" >/dev/null 2>>"${TEST_DATA_DIR}/$1.log"
+    done
     RUNTARA_SERVER_DATABASE_URL="$(url "${DB_SIDE:-$1}_server")" \
     RUNTARA_DATABASE_CONNECTION_GUARD="${3:+off}" \
     RUNTARA_SEAL_PRIVATE_CIDRS="${RUNTARA_SEAL_PRIVATE_CIDRS:-127.0.0.0/8,::1/128}" \
     RUNTARA_DATABASE_URL="$(url "${DB_SIDE:-$1}_runtime")" \
-    TENANT_ID="$2" RUNTARA_SERVED_TENANTS="${3:-}" \
+    TENANT_ID="$2" \
     SERVER_HOST=127.0.0.1 SERVER_PORT="${TEST_PORT_PUBLIC}" \
     RUNTARA_CORE_PORT="${TEST_CORE_PORT}" RUNTARA_ENVIRONMENT_PORT=$((TEST_CORE_PORT + 1)) \
     RUNTARA_CORE_HTTP_PORT=$((TEST_CORE_PORT + 2)) RUNTARA_ENV_HTTP_PORT=$((TEST_CORE_PORT + 3)) \

@@ -14,9 +14,15 @@ use uuid::Uuid;
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Tables with no tenant: the migration record, the process's own
-/// plan-check record, and the platform's OAuth apps (which tenants may use
-/// one is the host's to say, and each holds its secret sealed). Anything else must be policed.
-const GLOBAL: &[&str] = &["_sqlx_migrations", "metadata", "platform_oauth_app"];
+/// plan-check record, the platform's OAuth apps (which tenants may use
+/// one is the host's to say, and each holds its secret sealed), and the list
+/// of tenants itself. Anything else must be policed.
+const GLOBAL: &[&str] = &[
+    "_sqlx_migrations",
+    "metadata",
+    "platform_oauth_app",
+    "tenants",
+];
 
 fn url() -> String {
     std::env::var("TEST_RUNTARA_SERVER_DATABASE_URL")

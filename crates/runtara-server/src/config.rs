@@ -27,8 +27,8 @@ const RUNTARA_MAX_EXECUTION_TIMEOUT_SECS_ENV: &str = "RUNTARA_MAX_EXECUTION_TIME
 pub struct Config {
     /// Tenant ID for all API operations (required).
     pub tenant_id: String,
-    /// Every tenant this process serves: `tenant_id` first, then those
-    /// `RUNTARA_SERVED_TENANTS` adds (comma-separated). One by default.
+    /// Every tenant this process serves, `tenant_id` first: the server
+    /// database's tenants as the server started ([`crate::tenants::served`]).
     pub served_tenants: Vec<String>,
     /// Maximum number of concurrent workflow executions.
     pub max_concurrent_executions: usize,
@@ -144,16 +144,18 @@ impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         let tenant_id =
             std::env::var("TENANT_ID").map_err(|_| ConfigError::Missing("TENANT_ID"))?;
-        let served_tenants =
-            served_tenants_from_raw(&tenant_id, std::env::var("RUNTARA_SERVED_TENANTS").ok());
         // Valkey keys are `{tenant}:…`; a tenant naming a separator could
-        // spell another tenant's key.
-        if let Some(tenant) = served_tenants.iter().find(|t| t.contains(':')) {
+        // spell another tenant's key. Every tenant's id is checked the same
+        // way when it is added ([`crate::tenants::valid_id`]).
+        if !crate::tenants::valid_id(&tenant_id) {
             return Err(ConfigError::InvalidValue(
-                "TENANT_ID / RUNTARA_SERVED_TENANTS",
-                format!("tenant '{tenant}' contains ':'"),
+                "TENANT_ID",
+                format!("'{tenant_id}' is not 1 to 128 letters, digits, '-' or '_'"),
             ));
         }
+        // The primary alone until the server reads its tenants
+        // ([`crate::tenants::served`]).
+        let served_tenants = vec![tenant_id.clone()];
 
         let max_concurrent_executions: usize = parse_usize_or(
             "MAX_CONCURRENT_EXECUTIONS",
@@ -714,17 +716,6 @@ pub fn is_served_tenant(tenant: &str) -> bool {
     try_get().is_some_and(|config| config.served_tenants.iter().any(|served| served == tenant))
 }
 
-fn served_tenants_from_raw(primary: &str, extra: Option<String>) -> Vec<String> {
-    let mut tenants = vec![primary.to_owned()];
-    for tenant in extra.iter().flat_map(|raw| raw.split(',')) {
-        let tenant = tenant.trim();
-        if !tenant.is_empty() && !tenants.iter().any(|served| served == tenant) {
-            tenants.push(tenant.to_owned());
-        }
-    }
-    tenants
-}
-
 /// Get the tenant ID, or `None` when the global config hasn't been
 /// initialised yet. Use this from code paths that may run before
 /// [`init`] — for example, structured-log call sites that want to
@@ -1204,15 +1195,6 @@ mod tests {
         for entry in invalid {
             assert!(entitlements_from_entry("t2", &entry).is_err(), "{entry}");
         }
-    }
-
-    #[test]
-    fn served_tenants_start_with_the_primary_and_add_the_listed_ones_once() {
-        assert_eq!(served_tenants_from_raw("a", None), ["a"]);
-        assert_eq!(
-            served_tenants_from_raw("a", Some(" b, a ,,c,b ".into())),
-            ["a", "b", "c"]
-        );
     }
 
     #[test]

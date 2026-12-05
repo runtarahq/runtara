@@ -55,6 +55,8 @@ pub mod step_events;
 pub mod tenant_concurrency;
 pub mod tenant_quota;
 pub mod tenant_status;
+pub mod tenants;
+pub mod tenants_command;
 #[cfg(test)]
 pub(crate) mod test_env;
 pub mod types;
