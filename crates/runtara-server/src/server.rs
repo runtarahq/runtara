@@ -3034,7 +3034,11 @@ async fn start_as_api(
     if redis_manager.is_some()
         && let Some(redis_url) = crate::valkey::build_redis_url()
     {
-        live_bus.spawn_valkey_subscriber(redis_url, shutdown_signal.clone());
+        live_bus.spawn_valkey_subscriber(
+            redis_url,
+            crate::config::served_tenants().to_vec(),
+            shutdown_signal.clone(),
+        );
     }
     let public_app = api_app(ApiParts {
         pool: pool.clone(),
@@ -4989,7 +4993,11 @@ async fn start_as_platform(
         && valkey_conn.is_some()
         && let Some(redis_url) = crate::valkey::build_redis_url()
     {
-        live_bus.spawn_valkey_subscriber(redis_url, shutdown_signal.clone());
+        live_bus.spawn_valkey_subscriber(
+            redis_url,
+            crate::config::served_tenants().to_vec(),
+            shutdown_signal.clone(),
+        );
     }
     let public_app = roles.runs(crate::roles::Role::Api).then(|| {
         api_app(ApiParts {

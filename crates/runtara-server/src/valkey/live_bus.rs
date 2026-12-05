@@ -2,10 +2,16 @@
 //! replay buffer, 60-second client grace retention, and monotonic per-tenant
 //! `Live-Cursor` sequence counter.
 //!
-//! Blocking Valkey `PSUBSCRIBE` always runs on an independent RESP3 connection
-//! opened via [`crate::valkey::open_resp3_client`]
+//! Blocking Valkey `SUBSCRIBE` (or `PSUBSCRIBE`) always runs on an independent
+//! RESP3 connection opened via [`crate::valkey::open_resp3_client`]
 //! (`get_multiplexed_async_connection_with_config` with a push sender), never
 //! on [`crate::valkey::SHARED_MANAGER`].
+//!
+//! A process subscribes to the live channels of the tenants it serves, each by
+//! name (`{tenant}:live:events`), so a Valkey user may be allowed exactly those
+//! channels: a platform serving tenants from several processes keeps each
+//! process to its own tenants' events. Given no tenants, it subscribes to every
+//! tenant's (`PSUBSCRIBE *:live:events`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -413,19 +419,29 @@ impl LiveEventBus {
     /// Spawn the background Valkey Pub/Sub subscriber on a dedicated RESP3
     /// connection (`valkey::open_resp3_client` + `MultiplexedConnection` push
     /// sender, never `SHARED_MANAGER`).
-    pub fn spawn_valkey_subscriber(self: &Arc<Self>, redis_url: String, shutdown: ShutdownSignal) {
+    /// `tenants` are those whose events it receives (the served tenants); none
+    /// is every tenant's.
+    pub fn spawn_valkey_subscriber(
+        self: &Arc<Self>,
+        redis_url: String,
+        tenants: Vec<String>,
+        shutdown: ShutdownSignal,
+    ) {
         let bus = Arc::clone(self);
         runtara_store_postgres::tenant_scope::spawn(async move {
-            bus.run_valkey_subscriber(redis_url, shutdown).await;
+            bus.run_valkey_subscriber(redis_url, tenants, shutdown)
+                .await;
         });
     }
 
-    /// Run a single RESP3 `PSUBSCRIBE *:live:events` subscriber session until
-    /// `PSUBSCRIBE` returns an error (such as `NOPERM`), the connection
-    /// disconnects, or the push stream terminates.
+    /// Run a single RESP3 subscriber session, to `tenants`' live channels
+    /// (`SUBSCRIBE {tenant}:live:events ...`), or with none to every tenant's
+    /// (`PSUBSCRIBE *:live:events`), until subscribing returns an error (such
+    /// as `NOPERM`), the connection disconnects, or the push stream terminates.
     pub async fn run_valkey_subscriber_once(
         &self,
         redis_url: &str,
+        tenants: &[String],
     ) -> Result<(), redis::RedisError> {
         let origin_str = self.local.origin_id.to_string();
         let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<redis::PushInfo>();
@@ -434,7 +450,12 @@ impl LiveEventBus {
         let mut conn = client
             .get_multiplexed_async_connection_with_config(&config)
             .await?;
-        conn.psubscribe("*:live:events").await?;
+        if tenants.is_empty() {
+            conn.psubscribe("*:live:events").await?;
+        } else {
+            let channels: Vec<String> = tenants.iter().map(|t| Self::channel_key(t)).collect();
+            conn.subscribe(channels).await?;
+        }
         while let Some(push) = push_rx.recv().await {
             if push.kind == redis::PushKind::Disconnection {
                 return Err(redis::RedisError::from((
@@ -513,12 +534,17 @@ impl LiveEventBus {
         )))
     }
 
-    async fn run_valkey_subscriber(&self, redis_url: String, shutdown: ShutdownSignal) {
+    async fn run_valkey_subscriber(
+        &self,
+        redis_url: String,
+        tenants: Vec<String>,
+        shutdown: ShutdownSignal,
+    ) {
         loop {
             tokio::select! {
                 biased;
                 _ = shutdown.clone().wait() => return,
-                res = self.run_valkey_subscriber_once(&redis_url) => {
+                res = self.run_valkey_subscriber_once(&redis_url, &tenants) => {
                     if let Err(err) = res {
                         tracing::warn!(error = %err, "LiveEventBus Valkey Pub/Sub disconnected; reconnecting");
                     }
