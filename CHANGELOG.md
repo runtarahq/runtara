@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**15.0.0: breaking.** Tenants are rows of the server database (`runtara-server
+tenants`), with their operational limits; entitlements (tiers, feature gates,
+agent allow-lists) are gone; connection credentials are protected by seal
+alone. Nothing migrates: see Removed for what is no longer read, and enter
+again any connection stored before this release.
+
 ### Changed
 
 - **The tenants a server serves are kept in its database.** The server
