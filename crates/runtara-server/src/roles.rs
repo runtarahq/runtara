@@ -155,16 +155,13 @@ pub fn engine_at() -> Result<EngineAt, String> {
     })
 }
 
-/// What the API role is not to be given: the way to the runtime database, a
-/// key that opens or wraps connections' secrets, the way to seal, an
+/// What the API role is not to be given: the way to the runtime database, the
+/// key that wraps seal's keys, the way to seal, an
 /// executor's side of the run channel, and the store of compiled workflows.
 /// It needs none of them, and a process that takes requests from outside is
 /// not where they are kept.
 const NOT_FOR_THE_API: &[&str] = &[
     "RUNTARA_DATABASE_URL",
-    "RUNTARA_CONNECTIONS_ENCRYPTION_KEY",
-    "RUNTARA_CONNECTIONS_RETIRED_KEYS",
-    "RUNTARA_CONNECTIONS_TENANT_KEYS_FILE",
     "RUNTARA_SEAL_WRAPPING_KEY",
     "RUNTARA_SEAL_SOCKET",
     "RUNTARA_SEAL_ADDRESS",
@@ -178,15 +175,12 @@ const NOT_FOR_THE_API: &[&str] = &[
     "RUNTARA_INTAKE_HEALTH_LISTEN",
 ];
 
-/// What the intake role is not to be given: the runtime database, the keys
-/// that open connections' parameters or seal's keys, an executor's
+/// What the intake role is not to be given: the runtime database, the key
+/// that wraps seal's keys, an executor's
 /// certificate, the artifact store, or the engine's own settings. It
 /// receives what anyone may send, and holds nothing a run is made of.
 const NOT_FOR_INTAKE: &[&str] = &[
     "RUNTARA_DATABASE_URL",
-    "RUNTARA_CONNECTIONS_ENCRYPTION_KEY",
-    "RUNTARA_CONNECTIONS_RETIRED_KEYS",
-    "RUNTARA_CONNECTIONS_TENANT_KEYS_FILE",
     "RUNTARA_SEAL_WRAPPING_KEY",
     "RUNTARA_EXECUTOR_TLS_DIR",
     "RUNTARA_ARTIFACT_STORE_URL",

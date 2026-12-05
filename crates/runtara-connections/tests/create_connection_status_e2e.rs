@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::integration_compatibility::IntegrationCompatibility;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::sealed::testing::without_sealed;
@@ -94,10 +93,7 @@ impl PgFixture {
 }
 
 fn service(pool: &PgPool) -> ConnectionService {
-    let repo = Arc::new(ConnectionRepository::new(
-        pool.clone(),
-        Arc::new(NoOpCipher),
-    ));
+    let repo = Arc::new(ConnectionRepository::new(pool.clone()));
     let compat = Arc::new(IntegrationCompatibility::new(HashMap::new()));
     ConnectionService::new(
         repo,
@@ -121,7 +117,7 @@ async fn status_of(pool: &PgPool, id: &str) -> String {
         .expect("fetch status")
 }
 
-/// Raw stored connection_parameters JSON (NoOpCipher = stored as plaintext JSONB).
+/// Raw stored connection_parameters JSON, as the repository stores it.
 async fn params_of(pool: &PgPool, id: &str) -> serde_json::Value {
     sqlx::query_scalar::<_, serde_json::Value>(
         "SELECT connection_parameters FROM connection_data_entity WHERE id = $1",
@@ -132,16 +128,27 @@ async fn params_of(pool: &PgPool, id: &str) -> serde_json::Value {
     .expect("fetch params")
 }
 
+/// Store `parameters` as an earlier release left a connection holding them
+/// after its authorization: readable. The repository refuses to store a
+/// secret readable now, so they are written directly; the service seals
+/// what such a connection holds readable when it is next saved.
 async fn seed_provider_state(
     pool: &PgPool,
     id: &str,
     tenant: &str,
     parameters: &serde_json::Value,
 ) {
-    ConnectionRepository::new(pool.clone(), Arc::new(NoOpCipher))
-        .update_parameters_and_status(id, tenant, parameters, "ACTIVE")
-        .await
-        .expect("internal OAuth persistence must succeed");
+    let updated = sqlx::query(
+        "UPDATE connection_data_entity SET connection_parameters = $3, status = 'ACTIVE', \
+         credential_format = 'cipher', updated_at = NOW() WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant)
+    .bind(parameters)
+    .execute(pool)
+    .await
+    .expect("the provider state is stored");
+    assert_eq!(updated.rows_affected(), 1);
 }
 
 async fn update(svc: &ConnectionService, id: &str, tenant: &str, mut body: serde_json::Value) {

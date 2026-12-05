@@ -3,8 +3,9 @@
 //!
 //! A policy is sealed with its secret, so it is made from the connection's
 //! parameters when the secret is entered and cannot be changed afterwards
-//! without the secret. Only connection types listed here are sealed; every
-//! other type stays with the credential cipher.
+//! without the secret. Only connection types listed here can hold a secret:
+//! a secret of any other type is refused, as one is stored sealed or not at
+//! all.
 
 use std::collections::BTreeMap;
 
@@ -1807,6 +1808,71 @@ pub fn readable_secrets(integration_id: &str, params: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The secrets a connection's parameters hold in any form but a sealed
+/// value's marker, by parameter name: what may not be stored. Stricter than
+/// [`readable_secrets`], which a request's parameters are checked with: a
+/// secret parameter holding anything but nothing (absent, `null`, or empty
+/// text) or a marker is one, whatever its type.
+///
+/// The secrets are those of [`readable_secrets`] (what the type marks secret,
+/// what a provider gave it, each extra header of an MCP connection), and the
+/// OAuth tokens held in a pending OAuth confirmation
+/// ([`crate::service::oauth::PENDING_OAUTH_PARAM`]), at its top level or
+/// among the fields it holds.
+pub fn unsealed_secrets(integration_id: &str, params: &Value) -> Vec<String> {
+    let Some(fields) = params.as_object() else {
+        return Vec::new();
+    };
+    let held = |value: &Value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        other => !super::is_sealed(other),
+    };
+    let mut found = match find_connection_type(integration_id) {
+        // Every parameter of a type this build does not know may be a secret.
+        None => readable_secrets(integration_id, params),
+        Some(meta) => {
+            let mut names: Vec<String> = sealed_fields(meta)
+                .into_iter()
+                .filter(|name| name != EXTRA_HEADERS_FIELD)
+                .collect();
+            names.extend(
+                [
+                    ACCESS_TOKEN_FIELD,
+                    REFRESH_TOKEN_FIELD,
+                    CLIENT_SECRET_FIELD,
+                    WEBHOOK_SECRET_FIELD,
+                ]
+                .map(str::to_owned),
+            );
+            names.sort_unstable();
+            names.dedup();
+            names
+                .into_iter()
+                .filter(|name| fields.get(name).is_some_and(held))
+                .chain(
+                    extra_headers(integration_id, params)
+                        .filter(|(_, value)| held(value))
+                        .map(|(header, _)| extra_header_parameter(header)),
+                )
+                .collect()
+        }
+    };
+    if let Some(pending) = fields.get(crate::service::oauth::PENDING_OAUTH_PARAM) {
+        for (place, holder) in [("", pending), ("fields.", &pending["fields"])] {
+            for token in [ACCESS_TOKEN_FIELD, REFRESH_TOKEN_FIELD] {
+                if holder.get(token).is_some_and(held) {
+                    found.push(format!(
+                        "{}.{place}{token}",
+                        crate::service::oauth::PENDING_OAUTH_PARAM
+                    ));
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Why seal cannot hold the secrets of a connection [`policies`] makes no
 /// policy for, in words for whoever entered its parameters. Never includes a
 /// value.
@@ -2003,8 +2069,8 @@ fn rule_for(
 ///
 /// `None` means the connection is not sealed: its type is not one seal handles
 /// yet, its parameters name no destination, or the destination is one seal
-/// cannot express. Such a connection stays with the credential cipher, and
-/// behaves as it always has.
+/// cannot express. Such a connection can hold no secret: one entered for it
+/// is refused.
 pub fn policies(
     integration_id: &str,
     params: &Value,

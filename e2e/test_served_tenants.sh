@@ -62,9 +62,6 @@
 #      run begins a new record with nothing carried. The second tenant cannot
 #      remove the primary's records.
 #
-# With SERVED_TENANTS_KEY_ID_PER_TENANT, a host that seals each tenant's
-# credentials under its own keys (key id `{tenant}-k1`) is checked to.
-#
 # Prerequisites: Postgres (POSTGRES_PASSWORD or PGPASSWORD in the
 # environment) + docker (isolated Valkey) and the shared workflow components
 # in target/wasm32-wasip2/release (scripts/build-agent-components.sh).
@@ -77,10 +74,10 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# runtara-server needs a credential encryption key; a throwaway one per run.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ensure_credential_key
+# seal in runtara-server needs a key to wrap seal keys with; a throwaway one per run.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+ensure_seal_wrapping_key
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -456,6 +453,7 @@ start_server() {
             RUNTARA_COMPILER_WASM="${COMPILER_WASM}" \
             RUNTARA_ENGINE_LISTEN="127.0.0.1:${TEST_ENGINE_PORT}" \
             RUNTARA_ENGINE_TLS_DIR="${TEST_DATA_DIR}/pki-engine" \
+            RUNTARA_SEAL_WRAPPING_KEY= \
             RUNTARA_SEAL_MODE=unix \
             RUNTARA_SEAL_SOCKET="${SEAL_DIR}/seal.sock" \
                 start_one_server
@@ -692,14 +690,6 @@ RESP=$(connection_post '{"title":"B OAuth","integrationId":"http_oauth2_authoriz
 AUTH=()
 B_CONN=$(echo "${RESP}" | jq -r '.connection_id // .connectionId // empty')
 [ -n "${B_CONN}" ] || { print_error "the second tenant could not create an OAuth connection: ${RESP}"; exit 1; }
-# A host that seals each tenant under its own keys names them by tenant
-# (SERVED_TENANTS_KEY_ID_PER_TENANT): the connection is under the second's.
-if [ -n "${SERVED_TENANTS_KEY_ID_PER_TENANT:-}" ]; then
-    KID=$(server_sql "SELECT connection_parameters::jsonb->>'kid' FROM connection_data_entity WHERE id = '${B_CONN}'")
-    [ "${KID}" = "${SECOND_TENANT}-k1" ] \
-        || { print_error "the second tenant's connection is sealed under '${KID}', not its own key"; exit 1; }
-    echo "  the second tenant's connection is sealed under its own key (${KID}) ✓"
-fi
 AUTHORIZE=$(curl -sS -H "Authorization: Bearer ${SECOND_KEY}" "${API}/connections/${B_CONN}/oauth/authorize" | jq -r '.authorization_url // .authorizationUrl // empty')
 case "${AUTHORIZE}" in
     *"%2Fapi%2Foauth%2F${SECOND_TENANT}%2Fcallback"*) ;;

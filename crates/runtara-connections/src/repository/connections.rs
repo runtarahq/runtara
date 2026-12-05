@@ -3,16 +3,16 @@
 //! Handles all database operations for connection management.
 //!
 //! SECURITY: This is the only layer that reads or writes `connection_parameters`
-//! directly. Encryption at rest is applied here — writes encrypt via
-//! [`CredentialCipher::encrypt`], reads decrypt via [`CredentialCipher::decrypt`].
-//! Consumers of the facade always see plaintext.
+//! directly. Secrets are protected by seal alone: every secret among the
+//! parameters is a sealed value's marker (see [`crate::sealed`]), and the
+//! rest of the parameters, which are not secret, are stored as they are. A
+//! write that would store a secret readable is refused here
+//! ([`refuse_readable_secrets`]).
 //!
 //! SECURITY: Provides methods to explicitly exclude connection_parameters from queries
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use crate::crypto::{CipherContext, CredentialCipher, is_envelope};
 use crate::types::*;
 use sqlx::PgPool;
 
@@ -29,10 +29,78 @@ pub fn refresh_token_guard(stored: &serde_json::Value) -> Option<String> {
     })
 }
 
-/// How a connection's secrets are held, as `credential_format` records it.
+/// What `credential_format` records for parameters that hold no sealed
+/// value. The name is the column's, from when such parameters were
+/// encrypted as a whole; they are now stored as they are, and hold no
+/// secret.
 pub const FORMAT_CIPHER: &str = "cipher";
 /// See [`FORMAT_CIPHER`]: each secret inside the parameters is sealed by seal.
 pub const FORMAT_SEAL: &str = "seal";
+
+/// Refuses parameters that would store a secret readable: a secret is stored
+/// sealed or not at all. Each parameter the connection type treats as a
+/// secret, the OAuth tokens, and the tokens held in a pending OAuth
+/// confirmation must be absent, empty, or a sealed value's marker. The error
+/// names the parameter, never its value.
+pub fn refuse_readable_secrets(
+    integration_id: &str,
+    parameters: &serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    match crate::sealed::policy::unsealed_secrets(integration_id, parameters)
+        .into_iter()
+        .next()
+    {
+        None => Ok(()),
+        Some(field) => {
+            tracing::error!(
+                %integration_id, %field,
+                "Refused to store connection parameters holding a secret that is not sealed"
+            );
+            Err(sqlx::Error::Encode(
+                format!(
+                    "`{field}` is a secret that is not sealed: a secret is stored sealed or not at all"
+                )
+                .into(),
+            ))
+        }
+    }
+}
+
+/// Whether stored parameters are an envelope of the credential cipher
+/// that releases before seal-only stored them in: `{"v", "alg", "kid", "nonce", "ct"}`.
+/// Such a connection cannot be read; it is entered again.
+fn is_cipher_envelope(stored: &serde_json::Value) -> bool {
+    stored.as_object().is_some_and(|fields| {
+        fields.get("v").is_some_and(serde_json::Value::is_number)
+            && fields.get("alg").is_some_and(serde_json::Value::is_string)
+            && fields.get("ct").is_some_and(serde_json::Value::is_string)
+    })
+}
+
+/// The stored parameters of connection `id`, as they are read: refused if
+/// they are a cipher envelope from before seal-only (see
+/// [`is_cipher_envelope`]).
+fn stored_parameters(
+    id: &str,
+    stored: Option<serde_json::Value>,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    match stored {
+        Some(value) if is_cipher_envelope(&value) => {
+            tracing::error!(
+                connection_id = %id,
+                "The connection's credentials were stored before seal-only and cannot be read"
+            );
+            Err(sqlx::Error::Decode(
+                format!(
+                    "connection {id} was stored before credentials were protected by seal \
+                     alone, and cannot be read: enter its credentials again"
+                )
+                .into(),
+            ))
+        }
+        other => Ok(other),
+    }
+}
 
 /// The format of the parameters about to be stored: sealed if any secret in
 /// them is a sealed value's marker (see [`crate::sealed`]).
@@ -55,7 +123,6 @@ fn parse_tags(value: serde_json::Value) -> Vec<String> {
 
 pub struct ConnectionRepository {
     pool: PgPool,
-    cipher: Arc<dyn CredentialCipher>,
 }
 
 /// Server-derived values that may accompany a public versioned update but are
@@ -67,59 +134,36 @@ pub struct ConnectionUpdateValues<'a> {
 }
 
 impl ConnectionRepository {
-    /// Construct a repository with a cipher for at-rest encryption.
-    pub fn new(pool: PgPool, cipher: Arc<dyn CredentialCipher>) -> Self {
-        Self { pool, cipher }
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 
-    /// Encrypt connection parameters for storage. `None` in → `None` out.
-    ///
-    /// Treats cipher failure as a database error so callers can propagate it
-    /// without introducing a new error variant. Logs the underlying cause.
-    fn seal(
-        &self,
-        tenant_id: &str,
-        connection_id: &str,
-        plaintext: Option<&serde_json::Value>,
-    ) -> Result<Option<serde_json::Value>, sqlx::Error> {
-        let Some(value) = plaintext else {
-            return Ok(None);
-        };
-        let context = CipherContext {
-            tenant_id,
-            connection_id,
-        };
-        match self.cipher.encrypt(value, &context) {
-            Ok(envelope) => Ok(Some(envelope)),
-            Err(e) => {
-                tracing::error!(error = %e, "Failed to encrypt connection parameters");
-                Err(sqlx::Error::Encode(format!("cipher encrypt: {}", e).into()))
-            }
-        }
+    /// The type of connection `id`, to check parameters about to be written
+    /// to it against. A type is set when a connection is created and never
+    /// changes. `None` if there is no such connection: a write to it changes
+    /// nothing.
+    async fn stored_type(&self, id: &str, tenant_id: &str) -> Result<Option<String>, sqlx::Error> {
+        let row: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT integration_id FROM connection_data_entity WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(integration_id,)| integration_id.unwrap_or_default()))
     }
 
-    /// Decrypt connection parameters after retrieval. `None` in → `None` out.
-    ///
-    /// A plaintext value is an error: see [`Self::encrypt_plaintext`].
-    fn unseal(
+    /// [`refuse_readable_secrets`] for parameters about to be written to
+    /// connection `id`, which exists already.
+    async fn refuse_readable_secrets_of(
         &self,
+        id: &str,
         tenant_id: &str,
-        connection_id: &str,
-        stored: Option<serde_json::Value>,
-    ) -> Result<Option<serde_json::Value>, sqlx::Error> {
-        let Some(value) = stored else {
-            return Ok(None);
-        };
-        let context = CipherContext {
-            tenant_id,
-            connection_id,
-        };
-        match self.cipher.decrypt(&value, &context) {
-            Ok(plaintext) => Ok(Some(plaintext)),
-            Err(e) => {
-                tracing::error!(error = %e, "Failed to decrypt connection parameters");
-                Err(sqlx::Error::Decode(format!("cipher decrypt: {}", e).into()))
-            }
+        parameters: &serde_json::Value,
+    ) -> Result<(), sqlx::Error> {
+        match self.stored_type(id, tenant_id).await? {
+            Some(integration_id) => refuse_readable_secrets(&integration_id, parameters),
+            None => Ok(()),
         }
     }
 
@@ -179,12 +223,12 @@ impl ConnectionRepository {
             .as_ref()
             .and_then(|c| serde_json::to_value(c).ok());
 
-        // Encrypt connection_parameters at rest (no-op if cipher is NoOp).
-        let sealed_parameters = self.seal(
-            tenant_id,
-            connection_id,
-            request.connection_parameters.as_ref(),
-        )?;
+        if let Some(parameters) = &request.connection_parameters {
+            refuse_readable_secrets(
+                request.integration_id.as_deref().unwrap_or_default(),
+                parameters,
+            )?;
+        }
 
         let mut tx = self.pool.begin().await?;
         if request.is_default_file_storage == Some(true) {
@@ -217,7 +261,7 @@ impl ConnectionRepository {
         .bind(tenant_id)
         .bind(&request.title)
         .bind(&request.connection_subtype)
-        .bind(&sealed_parameters)
+        .bind(&request.connection_parameters)
         .bind(&request.integration_id)
         .bind(request.valid_until.as_ref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.with_timezone(&chrono::Utc))))
         .bind(status.as_str())
@@ -536,15 +580,10 @@ impl ConnectionRepository {
             version_clause
         );
 
-        // Pre-encrypt parameters (if any) before binding — must live long
-        // enough for the bind to reference it.
-        let sealed_parameters = match values.parameters {
-            Some(plain) => Some(
-                self.seal(tenant_id, id, Some(plain))?
-                    .unwrap_or(serde_json::Value::Null),
-            ),
-            None => None,
-        };
+        if let Some(parameters) = values.parameters {
+            self.refuse_readable_secrets_of(id, tenant_id, parameters)
+                .await?;
+        }
 
         // Execute update with dynamic bindings
         let mut query = sqlx::query(&query_str).bind(id).bind(tenant_id);
@@ -552,7 +591,7 @@ impl ConnectionRepository {
         if let Some(ref title) = request.title {
             query = query.bind(title);
         }
-        if let Some(ref connection_parameters) = sealed_parameters {
+        if let Some(connection_parameters) = values.parameters {
             query = query
                 .bind(connection_parameters)
                 .bind(credential_format(values.parameters));
@@ -869,7 +908,7 @@ impl ConnectionRepository {
                     rate_limit_config,
                     credential_format,
                 )| {
-                    let connection_parameters = self.unseal(&tid, &id, connection_parameters)?;
+                    let connection_parameters = stored_parameters(&id, connection_parameters)?;
                     Ok::<_, sqlx::Error>(ConnectionWithParameters {
                         id,
                         tenant_id: Some(tid),
@@ -1001,9 +1040,8 @@ impl ConnectionRepository {
         parameters: &serde_json::Value,
         status: &str,
     ) -> Result<u64, sqlx::Error> {
-        let sealed = self
-            .seal(tenant_id, id, Some(parameters))?
-            .unwrap_or(serde_json::Value::Null);
+        self.refuse_readable_secrets_of(id, tenant_id, parameters)
+            .await?;
         let result = sqlx::query(
             r#"
             UPDATE connection_data_entity
@@ -1017,7 +1055,7 @@ impl ConnectionRepository {
         )
         .bind(id)
         .bind(tenant_id)
-        .bind(&sealed)
+        .bind(parameters)
         .bind(status)
         .bind(
             parameters
@@ -1070,7 +1108,7 @@ impl ConnectionRepository {
     }
 
     /// Move a connection from `REQUIRES_RECONNECTION` back to `ACTIVE`, only
-    /// while it still holds `parameters` (as read, decrypted): the ones whose
+    /// while it still holds `parameters` (as read): the ones whose
     /// credentials were just accepted. A row whose parameters were edited
     /// since stays as it is, and so does a row in any other status.
     ///
@@ -1092,7 +1130,7 @@ impl ConnectionRepository {
     }
 
     /// Flip a connection to `REQUIRES_RECONNECTION`, only while it still
-    /// holds `parameters` (as read, decrypted): the ones just refused. A
+    /// holds `parameters` (as read): the ones just refused. A
     /// refusal of parameters the connection no longer holds says nothing
     /// about the ones it holds now.
     ///
@@ -1116,10 +1154,8 @@ impl ConnectionRepository {
     /// Set `status` while the row holds `parameters`, and is in `from` when
     /// one is given.
     ///
-    /// The stored parameters are encrypted, and an encryption of the same
-    /// parameters differs each time, so the row is read and compared first;
-    /// the update then lands only on the row as it was read, so an edit or
-    /// another status write meanwhile wins.
+    /// The row is read and compared first; the update then lands only on the
+    /// row as it was read, so an edit or another status write meanwhile wins.
     async fn set_status_while_holding(
         &self,
         id: &str,
@@ -1143,7 +1179,7 @@ impl ConnectionRepository {
         let Some((Some(stored), version)) = row else {
             return Ok(0);
         };
-        if self.unseal(tenant_id, id, Some(stored.clone()))?.as_ref() != Some(parameters) {
+        if stored_parameters(id, Some(stored.clone()))?.as_ref() != Some(parameters) {
             return Ok(0);
         }
         let result = sqlx::query(
@@ -1184,9 +1220,8 @@ impl ConnectionRepository {
         expected_hash: Option<&str>,
         new_hash: Option<&str>,
     ) -> Result<u64, sqlx::Error> {
-        let sealed = self
-            .seal(tenant_id, id, Some(parameters))?
-            .unwrap_or(serde_json::Value::Null);
+        self.refuse_readable_secrets_of(id, tenant_id, parameters)
+            .await?;
         let result = sqlx::query(
             r#"
             UPDATE connection_data_entity
@@ -1200,7 +1235,7 @@ impl ConnectionRepository {
         )
         .bind(id)
         .bind(tenant_id)
-        .bind(&sealed)
+        .bind(parameters)
         .bind(new_hash)
         .bind(expected_hash)
         .bind(credential_format(Some(parameters)))
@@ -1208,308 +1243,6 @@ impl ConnectionRepository {
         .await?;
         Ok(result.rows_affected())
     }
-
-    /// Seal the secrets of connections an earlier release stored readable,
-    /// for one tenant or for all: each is sealed as it would be on its next
-    /// save.
-    ///
-    /// A connection whose secret seal cannot hold (its type is not one this
-    /// build knows, or its secret goes somewhere seal cannot express) is
-    /// counted as unsealable and left as it is: it cannot be used until it is
-    /// entered again. One written meanwhile is left to that write. With
-    /// `dry_run`, nothing is written, and the count is of what would be
-    /// sealed. Sealing is one-way: a sealed secret is not stored readable
-    /// again.
-    pub async fn seal_existing(
-        &self,
-        sealed: &crate::sealed::SealedCredentials,
-        tenant_id: Option<&str>,
-        dry_run: bool,
-    ) -> Result<SealingStats, sqlx::Error> {
-        const UNSEALED: &str = "SELECT id, tenant_id, integration_id, connection_parameters \
-             FROM connection_data_entity \
-             WHERE credential_format = 'cipher' AND connection_parameters IS NOT NULL \
-               AND integration_id IS NOT NULL";
-        let rows: Vec<(String, String, String, serde_json::Value)> = match tenant_id {
-            Some(tenant_id) => {
-                sqlx::query_as(&format!("{UNSEALED} AND tenant_id = $1 ORDER BY id"))
-                    .bind(tenant_id)
-                    .fetch_all(&self.pool)
-                    .await?
-            }
-            None => {
-                sqlx::query_as(&format!("{UNSEALED} ORDER BY tenant_id, id"))
-                    .fetch_all(&self.pool)
-                    .await?
-            }
-        };
-
-        let mut stats = SealingStats {
-            scanned: rows.len(),
-            ..SealingStats::default()
-        };
-        for (id, tenant, integration_id, stored) in rows {
-            let context = CipherContext {
-                tenant_id: &tenant,
-                connection_id: &id,
-            };
-            let parameters = if is_envelope(&stored) {
-                match self.cipher.decrypt(&stored, &context) {
-                    Ok(parameters) => parameters,
-                    Err(error) => {
-                        stats.failed += 1;
-                        tracing::error!(
-                            connection_id = %id, tenant_id = %tenant, %error,
-                            "seal: the connection could not be read, skipping it"
-                        );
-                        continue;
-                    }
-                }
-            } else {
-                stored.clone()
-            };
-            let sealed_parameters = match sealed
-                .seal_parameters(&tenant, &id, &integration_id, &parameters, None)
-                .await
-            {
-                Ok(Some(sealed_parameters))
-                    if crate::sealed::has_sealed_values(&sealed_parameters) =>
-                {
-                    sealed_parameters
-                }
-                // Nothing entered to seal.
-                Ok(_) => {
-                    stats.unchanged += 1;
-                    continue;
-                }
-                // A secret seal cannot hold: the connection is left as it
-                // is, and cannot be used until it is entered again in a form
-                // seal can hold.
-                Err(crate::sealed::SealingError::CannotSeal { reason }) => {
-                    stats.unsealable += 1;
-                    tracing::warn!(
-                        connection_id = %id, tenant_id = %tenant, %integration_id, %reason,
-                        "seal: the connection's credentials cannot be sealed"
-                    );
-                    continue;
-                }
-                Err(error) => {
-                    stats.failed += 1;
-                    tracing::error!(
-                        connection_id = %id, tenant_id = %tenant, %error,
-                        "seal: the connection could not be sealed, skipping it"
-                    );
-                    continue;
-                }
-            };
-            if dry_run {
-                stats.sealed += 1;
-                continue;
-            }
-            let encrypted = match self.cipher.encrypt(&sealed_parameters, &context) {
-                Ok(encrypted) => encrypted,
-                Err(error) => {
-                    stats.failed += 1;
-                    tracing::error!(
-                        connection_id = %id, tenant_id = %tenant, %error,
-                        "seal: the sealed connection could not be stored, skipping it"
-                    );
-                    continue;
-                }
-            };
-            // Only the value that was read is replaced: a save or a token
-            // refresh meanwhile wins. A refresh token that is now sealed
-            // takes the rotation guard of its sealed form.
-            let updated = sqlx::query(
-                "UPDATE connection_data_entity \
-                 SET connection_parameters = $3, credential_format = $5, \
-                     refresh_token_hash = COALESCE($6, refresh_token_hash) \
-                 WHERE id = $1 AND tenant_id = $2 AND connection_parameters = $4",
-            )
-            .bind(&id)
-            .bind(&tenant)
-            .bind(&encrypted)
-            .bind(&stored)
-            .bind(FORMAT_SEAL)
-            .bind(
-                sealed_parameters
-                    .get("refresh_token")
-                    .filter(|token| crate::sealed::is_sealed(token))
-                    .and_then(refresh_token_guard),
-            )
-            .execute(&self.pool)
-            .await?;
-            if updated.rows_affected() == 0 {
-                stats.unchanged += 1;
-            } else {
-                stats.sealed += 1;
-            }
-        }
-        Ok(stats)
-    }
-
-    /// Re-encrypt all rows for a given tenant (or all tenants if `tenant_id`
-    /// is `None`) using the current cipher.
-    ///
-    /// Idempotent: plaintext rows get encrypted; already-encrypted rows are
-    /// decrypted and re-encrypted (possibly with a new key ID, if the cipher
-    /// has been rotated). Rows with `NULL` parameters are skipped.
-    ///
-    /// Returns statistics about the migration.
-    pub async fn reencrypt_all(
-        &self,
-        tenant_id: Option<&str>,
-    ) -> Result<ReencryptionStats, sqlx::Error> {
-        self.reencrypt_rows(tenant_id, false).await
-    }
-
-    /// Encrypt every row still stored as plaintext, across all tenants,
-    /// leaving envelopes untouched. Run at server start: releases before
-    /// encryption was mandatory could store credentials as plaintext, and
-    /// [`CredentialCipher::decrypt`] refuses to read them. Cheap when there
-    /// is nothing to do, because the database picks out the plaintext rows.
-    pub async fn encrypt_plaintext(&self) -> Result<ReencryptionStats, sqlx::Error> {
-        self.reencrypt_rows(None, true).await
-    }
-
-    async fn reencrypt_rows(
-        &self,
-        tenant_id: Option<&str>,
-        plaintext_only: bool,
-    ) -> Result<ReencryptionStats, sqlx::Error> {
-        // The same shape test as `is_envelope`, so only plaintext rows are
-        // loaded. COALESCE because a missing key makes the test NULL, not false.
-        const PLAINTEXT_ONLY: &str = " AND NOT COALESCE(\
-             jsonb_typeof(connection_parameters) = 'object' \
-             AND jsonb_typeof(connection_parameters->'v') = 'number' \
-             AND jsonb_typeof(connection_parameters->'alg') = 'string' \
-             AND jsonb_typeof(connection_parameters->'nonce') = 'string' \
-             AND jsonb_typeof(connection_parameters->'ct') = 'string', false)";
-        let filter = if plaintext_only { PLAINTEXT_ONLY } else { "" };
-        let rows: Vec<(String, String, Option<serde_json::Value>)> = if let Some(tid) = tenant_id {
-            sqlx::query_as(&format!(
-                "SELECT id, tenant_id, connection_parameters FROM connection_data_entity \
-                 WHERE tenant_id = $1 AND connection_parameters IS NOT NULL{filter}"
-            ))
-            .bind(tid)
-            .fetch_all(&self.pool)
-            .await?
-        } else {
-            sqlx::query_as(&format!(
-                "SELECT id, tenant_id, connection_parameters FROM connection_data_entity \
-                 WHERE connection_parameters IS NOT NULL{filter}"
-            ))
-            .fetch_all(&self.pool)
-            .await?
-        };
-
-        let mut stats = ReencryptionStats {
-            scanned: rows.len(),
-            reencrypted: 0,
-            unchanged: 0,
-            failed: 0,
-        };
-
-        for (id, tid, stored) in rows {
-            let Some(stored_value) = stored else {
-                stats.unchanged += 1;
-                continue;
-            };
-            let stored_plaintext = !is_envelope(&stored_value);
-            if plaintext_only && !stored_plaintext {
-                stats.unchanged += 1;
-                continue;
-            }
-            let context = CipherContext {
-                tenant_id: &tid,
-                connection_id: &id,
-            };
-            // Plaintext is the one thing `decrypt` refuses; this is where it
-            // gets converted.
-            let plaintext = if stored_plaintext {
-                stored_value.clone()
-            } else {
-                match self.cipher.decrypt(&stored_value, &context) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        stats.failed += 1;
-                        tracing::error!(
-                            connection_id = %id,
-                            tenant_id = %tid,
-                            error = %e,
-                            "reencrypt: decrypt failed, skipping row"
-                        );
-                        continue;
-                    }
-                }
-            };
-            let new_envelope = match self.cipher.encrypt(&plaintext, &context) {
-                Ok(v) => v,
-                Err(e) => {
-                    stats.failed += 1;
-                    tracing::error!(
-                        connection_id = %id,
-                        tenant_id = %tid,
-                        error = %e,
-                        "reencrypt: encrypt failed, skipping row"
-                    );
-                    continue;
-                }
-            };
-            // Only overwrite the value that was read: a concurrent writer (or
-            // another replica doing the same at boot) wins, and its row is
-            // already sealed.
-            let updated = sqlx::query(
-                "UPDATE connection_data_entity SET connection_parameters = $3 \
-                 WHERE id = $1 AND tenant_id = $2 AND connection_parameters = $4",
-            )
-            .bind(&id)
-            .bind(&tid)
-            .bind(&new_envelope)
-            .bind(&stored_value)
-            .execute(&self.pool)
-            .await?;
-            if updated.rows_affected() == 0 {
-                stats.unchanged += 1;
-            } else {
-                stats.reencrypted += 1;
-            }
-        }
-
-        Ok(stats)
-    }
-}
-
-/// Summary returned by [`ConnectionRepository::seal_existing`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SealingStats {
-    /// Connections not sealed yet that were looked at.
-    pub scanned: usize,
-    /// Connections whose secrets were sealed (or would be, in a dry run).
-    pub sealed: usize,
-    /// Connections left as they are: they hold no secret.
-    pub unchanged: usize,
-    /// Connections left as they are though they hold a secret: seal cannot
-    /// hold it (the type is not one it handles, or the destination is one it
-    /// cannot express). They cannot be used until entered again.
-    pub unsealable: usize,
-    /// Connections that could not be read or sealed, and were left alone.
-    pub failed: usize,
-}
-
-/// Summary returned by [`ConnectionRepository::reencrypt_all`].
-#[derive(Debug, Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReencryptionStats {
-    /// Number of rows inspected.
-    pub scanned: usize,
-    /// Rows successfully re-encrypted (decrypt + encrypt + write).
-    pub reencrypted: usize,
-    /// Rows that had `NULL` parameters and were skipped.
-    pub unchanged: usize,
-    /// Rows that failed to decrypt or encrypt and were skipped.
-    pub failed: usize,
 }
 
 /// Internal struct for connection data including parameters

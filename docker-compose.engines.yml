@@ -33,14 +33,16 @@ services:
         # so two starting together do not make two keys.
         until mkdir /data/.first-start 2>/dev/null; do sleep 1; done
         trap 'rmdir /data/.first-start 2>/dev/null || true' EXIT
-        if [ -z "$${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" ]; then
-          key_file=/data/credential-encryption.key
+        # seal in this process wraps tenants' seal keys with a key of its
+        # own; a seal of its own (RUNTARA_SEAL_MODE) holds that key itself.
+        if [ -z "$${RUNTARA_SEAL_WRAPPING_KEY}" ] && [ "$${RUNTARA_SEAL_MODE:-in_process}" = in_process ]; then
+          key_file=/data/seal-wrapping.key
           if [ ! -s "$$key_file" ]; then
             (umask 077 && head -c 32 /dev/urandom | base64 > "$$key_file")
-            echo "Generated a credential encryption key at $$key_file"
+            echo "Generated the key that wraps tenants' seal keys at $$key_file"
           fi
-          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$$(cat "$$key_file")"
-          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
+          RUNTARA_SEAL_WRAPPING_KEY="$$(cat "$$key_file")"
+          export RUNTARA_SEAL_WRAPPING_KEY
         fi
         printf '%s' 'postgres://runtara_objects:runtara_objects@postgres/runtara_objects?sslmode=disable' \
           | runtara-server object-model set --tenant-id "$${TENANT_ID}" --if-unset || exit 1

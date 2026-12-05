@@ -30,10 +30,10 @@ NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# runtara-server needs a credential encryption key; a throwaway one per run.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ensure_credential_key
+# seal in runtara-server needs a key to wrap seal keys with; a throwaway one per run.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+ensure_seal_wrapping_key
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -110,7 +110,7 @@ start() {
     RUNTARA_CORE_PORT="${TEST_CORE_PORT}" RUNTARA_ENVIRONMENT_PORT=$((TEST_CORE_PORT + 1)) \
     RUNTARA_CORE_HTTP_PORT=$((TEST_CORE_PORT + 2)) RUNTARA_ENV_HTTP_PORT=$((TEST_CORE_PORT + 3)) \
     RUNTARA_AGENT_COMPONENTS_DIR="${AGENTS_DIR-${COMPONENTS_DIR}}" \
-    RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${KEY}" RUNTARA_CONNECTIONS_ENCRYPTION_KEY_ID=k1 \
+    RUNTARA_SEAL_WRAPPING_KEY="${KEY}" \
     DATA_DIR="${TEST_DATA_DIR}/$1" \
     RUST_LOG="warn,runtara_server=info" AUTH_PROVIDER=local \
     RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS=127.0.0.1 \

@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use runtara_connections::IntegrationCompatibility;
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::sealed::keys::PgKeySource;
 use runtara_connections::sealed::testing::without_sealed;
@@ -100,10 +99,7 @@ impl Fixture {
     }
 
     fn service(&self, sealed: Option<Arc<SealedCredentials>>) -> ConnectionService {
-        let repository = Arc::new(ConnectionRepository::new(
-            self.pool.clone(),
-            Arc::new(NoOpCipher),
-        ));
+        let repository = Arc::new(ConnectionRepository::new(self.pool.clone()));
         ConnectionService::new(
             repository,
             Arc::new(IntegrationCompatibility::new(HashMap::new())),
@@ -111,31 +107,11 @@ impl Fixture {
         )
     }
 
-    /// What uses connections, over this database.
-    fn facade(&self, sealed: Arc<SealedCredentials>) -> runtara_connections::ConnectionsFacade {
-        let catalog = Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(vec![]));
-        runtara_connections::ConnectionsFacade::new(runtara_connections::ConnectionsState {
-            db_pool: self.pool.clone(),
-            redis_manager: None,
-            public_base_url: String::new(),
-            oauth_complete_url: None,
-            http_client: reqwest::Client::new(),
-            cipher: Arc::new(NoOpCipher),
-            compatibility: Arc::new(IntegrationCompatibility::new(HashMap::new())),
-            agent_catalog: catalog,
-            connection_events: None,
-            oauth: Default::default(),
-            sealed,
-            host_hooks: Arc::new(runtara_connections::NoOpConnectionHostHooks),
-        })
-    }
-
     fn repository(&self) -> ConnectionRepository {
-        ConnectionRepository::new(self.pool.clone(), Arc::new(NoOpCipher))
+        ConnectionRepository::new(self.pool.clone())
     }
 
-    /// The row as stored: its format and its parameters (the cipher here
-    /// stores them as they are).
+    /// The row as stored: its format and its parameters.
     async fn row(&self, id: &str) -> (String, Value) {
         sqlx::query_as(
             "SELECT credential_format, connection_parameters FROM connection_data_entity WHERE id = $1",
@@ -543,201 +519,6 @@ async fn two_instances_seal_a_tenants_connections_to_the_same_key() {
     );
 }
 
-/// Connections an earlier release stored readable are sealed in place: each as it
-/// would be on its next save, one tenant at a time or all. What seal cannot
-/// hold is counted and left as it is. A dry run writes nothing.
-#[tokio::test]
-async fn existing_connections_are_sealed_in_place() {
-    use runtara_connections::repository::connections::SealingStats;
-    let fixture = Fixture::new().await;
-    // Rows as they were stored before the seal: readable.
-    let sealable = "api-1".to_owned();
-    let unexpressible = "odd-1".to_owned();
-    let elsewhere = "theirs-1".to_owned();
-    for (id, tenant, base_url) in [
-        (&sealable, TENANT, "https://api.example.com/v1"),
-        // A destination seal cannot express: left as it is.
-        (
-            &unexpressible,
-            TENANT,
-            "https://api.example.com/v1?tenant=1",
-        ),
-        (&elsewhere, "other-tenant", "https://api.example.com/v1"),
-    ] {
-        sqlx::query(
-            "INSERT INTO connection_data_entity \
-             (id, tenant_id, title, integration_id, connection_parameters) \
-             VALUES ($1, $2, $1, 'http_bearer', $3)",
-        )
-        .bind(id)
-        .bind(tenant)
-        .bind(json!({"token": SECRET, "base_url": base_url}))
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-    }
-    // An authorized OAuth connection, with the rotation guard of its
-    // readable refresh token, and a type seal does not handle.
-    for (id, integration_id, parameters, guard) in [
-        (
-            "oauth-1",
-            "http_oauth2_authorization_code",
-            json!({
-                "auth_url": "https://auth.example.com/authorize",
-                "token_url": "https://auth.example.com/token",
-                "base_url": "https://api.example.com",
-                "client_id": "cid", "client_secret": "csec",
-                "access_token": "at-CANARY", "refresh_token": "rt-CANARY",
-            }),
-            Some("guard-of-the-readable-token"),
-        ),
-        (
-            "sftp-1",
-            "sftp",
-            json!({"host": "files.example.com", "password": SECRET}),
-            None,
-        ),
-    ] {
-        sqlx::query(
-            "INSERT INTO connection_data_entity \
-             (id, tenant_id, title, integration_id, connection_parameters, refresh_token_hash) \
-             VALUES ($1, $2, $1, $3, $4, $5)",
-        )
-        .bind(id)
-        .bind(TENANT)
-        .bind(integration_id)
-        .bind(parameters)
-        .bind(guard)
-        .execute(&fixture.pool)
-        .await
-        .unwrap();
-    }
-    let sealed = fixture.sealed();
-    let repository = fixture.repository();
-
-    // Nothing uses a readable secret: until it is sealed, a connection
-    // holding one is given to no one.
-    let facade = fixture.facade(sealed.clone());
-    for id in [sealable.as_str(), "oauth-1", "sftp-1"] {
-        let refused = facade
-            .get_with_parameters(id, TENANT)
-            .await
-            .expect_err("a readable secret is not given out");
-        let message = refused.to_string();
-        assert!(message.contains("not sealed"), "{message}");
-        assert!(!message.contains(SECRET) && !message.contains("CANARY"));
-    }
-
-    // A dry run counts, and writes nothing.
-    let would = repository
-        .seal_existing(&sealed, Some(TENANT), true)
-        .await
-        .unwrap();
-    assert_eq!(
-        would,
-        SealingStats {
-            scanned: 4,
-            sealed: 2,
-            unchanged: 0,
-            unsealable: 2,
-            failed: 0
-        }
-    );
-    for id in [sealable.as_str(), "oauth-1"] {
-        assert_eq!(fixture.row(id).await.0, "cipher", "{id}");
-    }
-
-    // One tenant's connections.
-    let stats = repository
-        .seal_existing(&sealed, Some(TENANT), false)
-        .await
-        .unwrap();
-    assert_eq!(stats, would);
-    let (format, stored) = fixture.row(&sealable).await;
-    assert_eq!(format, "seal");
-    assert!(is_sealed(&stored["token"]));
-    assert_eq!(stored["base_url"], "https://api.example.com/v1");
-    let (format, oauth) = fixture.row("oauth-1").await;
-    assert_eq!(format, "seal");
-    for token in ["access_token", "refresh_token"] {
-        assert!(is_sealed(&oauth[token]), "{token}");
-    }
-    assert!(!without_sealed(&oauth).to_string().contains("CANARY"));
-    // The rotation guard is now the sealed refresh token's, so that the next
-    // rotation is stored.
-    let guard: Option<String> = sqlx::query_scalar(
-        "SELECT refresh_token_hash FROM connection_data_entity WHERE id = 'oauth-1'",
-    )
-    .fetch_one(&fixture.pool)
-    .await
-    .unwrap();
-    // What that guard is, of which envelope, `oauth_rotation_persist_e2e`
-    // asserts; here, that sealing replaced the readable token's.
-    assert!(guard.is_some());
-    assert_ne!(guard.as_deref(), Some("guard-of-the-readable-token"));
-    // Sealed, a connection is given out; what seal cannot hold never is.
-    let given = facade
-        .get_with_parameters(&sealable, TENANT)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(given.sealed);
-    for id in [unexpressible.as_str(), "sftp-1"] {
-        assert!(
-            facade.get_with_parameters(id, TENANT).await.is_err(),
-            "{id}"
-        );
-    }
-    // What seal cannot hold is left as it was, to be entered again.
-    for (id, field) in [(unexpressible.as_str(), "token"), ("sftp-1", "password")] {
-        let (format, stored) = fixture.row(id).await;
-        assert_eq!(format, "cipher", "{id}");
-        assert_eq!(stored[field], SECRET, "{id}");
-    }
-    // Another tenant's connection was not touched.
-    assert_eq!(fixture.row(&elsewhere).await.0, "cipher");
-    assert!(
-        fixture
-            .repository()
-            .get_with_parameters(&sealable, TENANT)
-            .await
-            .unwrap()
-            .unwrap()
-            .sealed
-    );
-
-    // Every tenant: only what is left to seal.
-    let rest = repository
-        .seal_existing(&sealed, None, false)
-        .await
-        .unwrap();
-    assert_eq!(
-        rest,
-        SealingStats {
-            scanned: 3,
-            sealed: 1,
-            unchanged: 0,
-            unsealable: 2,
-            failed: 0
-        }
-    );
-    assert_eq!(fixture.row(&elsewhere).await.0, "seal");
-    // Run again, nothing changes: the secrets already sealed are not looked at.
-    let again = repository
-        .seal_existing(&sealed, None, false)
-        .await
-        .unwrap();
-    assert_eq!((again.scanned, again.sealed), (2, 0));
-    // Each tenant's secrets are sealed to its own key.
-    assert_eq!(
-        fixture.keys().await,
-        [
-            (TENANT.to_owned(), TENANT.to_owned()),
-            ("other-tenant".to_owned(), "other-tenant".to_owned()),
-        ]
-    );
-}
-
 /// A tenant that leaves has its seal keys destroyed: what was sealed for it
 /// can no longer be opened, here or from any copy of its rows, and no other
 /// tenant is touched.
@@ -828,91 +609,6 @@ async fn a_leaving_tenants_keys_are_destroyed_and_its_secrets_with_them() {
     );
     // Destroying what is already gone is not an error.
     sealed.destroy_tenant_keys(TENANT).await.unwrap();
-}
-
-/// The key that wraps tenants' seal keys is derived from the credential
-/// encryption key, so it changes when that key is rotated. The seal keys are
-/// wrapped again under the new one: what was sealed before still opens, and
-/// the retired key is then no longer needed.
-#[tokio::test]
-async fn sealed_secrets_survive_a_rotation_of_the_key_their_keys_are_wrapped_with() {
-    use runtara_connections::sealed::keys::{
-        key_wrap, rewrap_retired, wrapping_key_from_encryption_key,
-    };
-    let fixture = Fixture::new().await;
-    let seal_wrapped_by = |encryption_key: &[u8]| {
-        SealedCredentials::in_process(
-            Arc::new(PgKeySource::new(fixture.pool.clone())),
-            wrapping_key_from_encryption_key(encryption_key).as_ref(),
-            Allowances::default(),
-        )
-        .unwrap()
-    };
-    let (old_key, new_key) = ([1_u8; 32], [2_u8; 32]);
-
-    // A webhook token sealed while the old key was current, checked by seal.
-    let before = seal_wrapped_by(&old_key);
-    let marker = before
-        .seal_webhook_secret(TENANT, "c-1", None, SECRET)
-        .await
-        .unwrap();
-    assert_eq!(
-        before
-            .verify_webhook_secret(TENANT, "c-1", &marker, SECRET)
-            .await,
-        Ok(true)
-    );
-
-    // With the new key current and nothing done, it opens no more.
-    assert!(
-        seal_wrapped_by(&new_key)
-            .verify_webhook_secret(TENANT, "c-1", &marker, SECRET)
-            .await
-            .is_err()
-    );
-
-    let wrap = |key: &[u8]| key_wrap(wrapping_key_from_encryption_key(key).as_ref()).unwrap();
-    // A key that is not the one the seal keys are wrapped under moves nothing.
-    assert_eq!(
-        rewrap_retired(&fixture.pool, wrap(&new_key), &[wrap(&[9_u8; 32])])
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        rewrap_retired(&fixture.pool, wrap(&new_key), &[wrap(&old_key)])
-            .await
-            .unwrap(),
-        1
-    );
-    // Done once: nothing is left under the retired key.
-    assert_eq!(
-        rewrap_retired(&fixture.pool, wrap(&new_key), &[wrap(&old_key)])
-            .await
-            .unwrap(),
-        0
-    );
-
-    let after = seal_wrapped_by(&new_key);
-    assert_eq!(
-        after
-            .verify_webhook_secret(TENANT, "c-1", &marker, SECRET)
-            .await,
-        Ok(true)
-    );
-    assert_eq!(
-        after
-            .verify_webhook_secret(TENANT, "c-1", &marker, "another-token")
-            .await,
-        Ok(false)
-    );
-    // And the retired key opens it no more.
-    assert!(
-        seal_wrapped_by(&old_key)
-            .verify_webhook_secret(TENANT, "c-1", &marker, SECRET)
-            .await
-            .is_err()
-    );
 }
 
 /// Any extra header of an MCP connection may carry a credential, so each
@@ -1080,4 +776,176 @@ async fn a_platform_oauth_app_is_stored_sealed_and_read_back() {
 
     assert!(oauth_apps::remove(&fixture.pool, "zoho-eu").await.unwrap());
     assert!(!oauth_apps::remove(&fixture.pool, "zoho-eu").await.unwrap());
+}
+
+/// The repository stores a secret sealed or not at all: whatever writes the
+/// parameters, a secret among them that is not seal's marker is refused, the
+/// error names the parameter and never its value, and the row stays as it
+/// was. Sealed, the same parameters are stored as they are: the secret as
+/// its marker, the rest readable.
+#[tokio::test]
+async fn the_repository_refuses_a_readable_secret_and_stores_a_sealed_one() {
+    use runtara_connections::repository::connections::ConnectionUpdateValues;
+    use runtara_connections::types::ConnectionStatus;
+    let fixture = Fixture::new().await;
+    let repository = fixture.repository();
+    let sealed = fixture.sealed();
+    let create = |id: &str, parameters: Value| -> CreateConnectionRequest {
+        serde_json::from_value(json!({
+            "title": id,
+            "integrationId": "http_bearer",
+            "connectionParameters": parameters,
+        }))
+        .unwrap()
+    };
+    let refused = |error: sqlx::Error, field: &str| {
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("`{field}`")) && message.contains("not sealed"),
+            "{message}"
+        );
+        assert!(!message.contains(SECRET), "{message}");
+    };
+    let readable = json!({"token": SECRET, "base_url": "https://api.example.com/v1"});
+
+    // Created readable: refused, and nothing is stored.
+    let error = repository
+        .create(
+            &create("readable", readable.clone()),
+            TENANT,
+            "readable",
+            &ConnectionStatus::Active,
+            &[],
+        )
+        .await
+        .expect_err("a readable secret is not stored");
+    refused(error, "token");
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM connection_data_entity")
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    // Created sealed: stored as it is.
+    let parameters = sealed
+        .seal_parameters(TENANT, "api", "http_bearer", &readable, None)
+        .await
+        .unwrap()
+        .expect("the connection has a secret to seal");
+    assert!(is_sealed(&parameters["token"]));
+    repository
+        .create(
+            &create("api", parameters.clone()),
+            TENANT,
+            "api",
+            &ConnectionStatus::Active,
+            &[],
+        )
+        .await
+        .expect("a sealed secret is stored");
+    let before = fixture.row("api").await;
+    assert_eq!(before, ("seal".to_owned(), parameters.clone()));
+
+    // Every other write of the parameters refuses a readable secret too, the
+    // OAuth tokens and those a pending confirmation holds among them.
+    let edit: UpdateConnectionRequest = serde_json::from_value(json!({"version": "v"})).unwrap();
+    let version: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM connection_data_entity WHERE id = 'api'")
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+    let error = repository
+        .update(
+            "api",
+            TENANT,
+            &edit,
+            ConnectionUpdateValues {
+                parameters: Some(&readable),
+                status: None,
+                default_for: None,
+            },
+            &version.to_rfc3339(),
+        )
+        .await
+        .expect_err("an edit to a readable secret is refused");
+    refused(error, "token");
+    let mut with_token = parameters.clone();
+    with_token["access_token"] = json!(SECRET);
+    let error = repository
+        .update_parameters_and_status("api", TENANT, &with_token, "ACTIVE")
+        .await
+        .expect_err("a readable access token is refused");
+    refused(error, "access_token");
+    let mut with_token = parameters.clone();
+    with_token["refresh_token"] = json!(SECRET);
+    let error = repository
+        .persist_refreshed_oauth("api", TENANT, &with_token, None, None)
+        .await
+        .expect_err("a readable refresh token is refused");
+    refused(error, "refresh_token");
+    let mut pending = parameters.clone();
+    pending["pending_oauth"] = json!({"id": "p-1", "fields": {"access_token": SECRET}});
+    let error = repository
+        .update_parameters_and_status("api", TENANT, &pending, "PENDING_CONFIRMATION")
+        .await
+        .expect_err("a readable token awaiting confirmation is refused");
+    refused(error, "pending_oauth.fields.access_token");
+    assert_eq!(fixture.row("api").await, before);
+
+    // Absent, null, empty or sealed, a secret is stored.
+    let mut cleared = parameters.clone();
+    cleared["access_token"] = Value::Null;
+    cleared["refresh_token"] = json!("");
+    cleared["pending_oauth"] =
+        json!({"id": "p-1", "fields": {"access_token": parameters["token"]}});
+    assert_eq!(
+        repository
+            .update_parameters_and_status("api", TENANT, &cleared, "ACTIVE")
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(fixture.row("api").await.1, cleared);
+}
+
+/// A connection stored before credentials were protected by seal alone holds
+/// an envelope of the cipher that was removed. It is not read as parameters
+/// and not opened: reading it fails, saying it is to be entered again.
+#[tokio::test]
+async fn a_connection_stored_before_seal_only_fails_to_open() {
+    let fixture = Fixture::new().await;
+    sqlx::query(
+        "INSERT INTO connection_data_entity \
+         (id, tenant_id, title, integration_id, connection_parameters, status) \
+         VALUES ('old', $1, 'old', 'http_bearer', $2, 'ACTIVE')",
+    )
+    .bind(TENANT)
+    .bind(json!({
+        "v": 2, "alg": "aes-256-gcm", "kid": "env",
+        "nonce": "AAAAAAAAAAAAAAAA", "ct": "c3ludGhldGlj",
+    }))
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let error = fixture
+        .repository()
+        .get_with_parameters("old", TENANT)
+        .await
+        .expect_err("an envelope from before seal-only is not read");
+    let message = error.to_string();
+    assert!(
+        message.contains("connection old was stored before")
+            && message.contains("enter its credentials again"),
+        "{message}"
+    );
+
+    // Its status writes, which compare the parameters held, fail the same way.
+    assert!(
+        fixture
+            .repository()
+            .flag_reconnection_status("old", TENANT, &json!({}))
+            .await
+            .is_err()
+    );
 }

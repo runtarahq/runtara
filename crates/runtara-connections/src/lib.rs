@@ -1,6 +1,5 @@
 pub mod auth;
 pub mod config;
-pub mod crypto;
 pub mod error;
 pub mod events;
 pub mod facade;
@@ -28,10 +27,6 @@ pub use config::{
     ConnectionsConfig, ConnectionsState, EveryTenant, HostFuture, HostHookFuture,
     NoOpConnectionHostHooks, OAuthOptions, TenantHost, connection_type_offered,
 };
-pub use crypto::{
-    CipherError, CredentialCipher, ENCRYPTION_KEY_ENV, ENVELOPE_ALG, ENVELOPE_VERSION,
-    TenantKeyedCipher, cipher_from_env,
-};
 pub use error::ConnectionsError;
 pub use events::{ConnectionEventSink, ConnectionEvents, ConnectionLifecycleEvent};
 pub use facade::{ConnectionsFacade, SignatureCheck};
@@ -39,7 +34,7 @@ pub use integration_compatibility::{IntegrationCompatibility, OBJECT_STORAGE_DEF
 pub use oauth_apps::{
     NewOAuthApp, OAuthAppCredentials, OAuthAppSummary, OAuthApps, StoredOAuthApps,
 };
-pub use repository::connections::{ConnectionWithParameters, ReencryptionStats};
+pub use repository::connections::ConnectionWithParameters;
 pub use resolution::{
     ConnectionDescriptor, ConnectionResourceDefinition, ConnectionResourceItem,
     ConnectionResourcePage, ConnectionResourceRequest,

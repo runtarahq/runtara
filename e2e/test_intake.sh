@@ -46,9 +46,11 @@ print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ENGINE_KEY="$(generate_credential_key)"
+# The engine uses a seal of its own, which holds the key that wraps seal
+# keys. A throwaway key, only to check that intake refuses one.
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+THROWAWAY_KEY="$(generate_seal_wrapping_key)"
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -206,7 +208,6 @@ start_engine() {
         RUNTARA_SERVER_DATABASE_URL="$(db_url "${ENGINE_ROLE}" "${TEST_DB_SERVER}")" \
         RUNTARA_DATABASE_URL="$(db_url "${ENGINE_ROLE}" "${TEST_DB_RUNTIME}")" \
         RUNTARA_REQUIRE_ROW_SECURITY=true \
-        RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${ENGINE_KEY}" \
         RUNTARA_SEAL_MODE=unix \
         RUNTARA_SEAL_SOCKET="${SEAL_DIR}/seal.sock" \
         TENANT_ID="${TENANT}" \
@@ -384,9 +385,9 @@ print_step "1. Intake refuses what a run is made of..."
 SAID=$(refused_start env -i "${INTAKE_ENV[@]}" "RUNTARA_DATABASE_URL=$(db_url "${ENGINE_ROLE}" "${TEST_DB_RUNTIME}")" "${RUNTARA_SERVER_BIN}")
 echo "${SAID}" | grep -q "RUNTARA_ROLE=intake was given RUNTARA_DATABASE_URL" \
     || { print_error "an intake given the runtime database did not refuse it: ${SAID}"; exit 1; }
-SAID=$(refused_start env -i "${INTAKE_ENV[@]}" "RUNTARA_CONNECTIONS_ENCRYPTION_KEY=${ENGINE_KEY}" "${RUNTARA_SERVER_BIN}")
-echo "${SAID}" | grep -q "was given RUNTARA_CONNECTIONS_ENCRYPTION_KEY" \
-    || { print_error "an intake given the key that opens connections did not refuse it: ${SAID}"; exit 1; }
+SAID=$(refused_start env -i "${INTAKE_ENV[@]}" "RUNTARA_SEAL_WRAPPING_KEY=${THROWAWAY_KEY}" "${RUNTARA_SERVER_BIN}")
+echo "${SAID}" | grep -q "was given RUNTARA_SEAL_WRAPPING_KEY" \
+    || { print_error "an intake given the key that wraps seal keys did not refuse it: ${SAID}"; exit 1; }
 SAID=$(refused_start env -i "${INTAKE_ENV[@]}" RUNTARA_SEAL_MODE=in_process "${RUNTARA_SERVER_BIN}")
 echo "${SAID}" | grep -q "RUNTARA_ROLE=intake needs a seal of its own" \
     || { print_error "an intake with seal in itself did not refuse to start: ${SAID}"; exit 1; }
@@ -558,7 +559,7 @@ print_success "intake checked a Slack-signed webhook from the trigger's row, ran
 print_step "5. Intake holds nothing a run is made of..."
 for name in "${INTAKE_ENV[@]}"; do
     case "${name%%=*}" in
-        RUNTARA_DATABASE_URL|RUNTARA_CONNECTIONS_*|RUNTARA_SEAL_WRAPPING_KEY|RUNTARA_EXECUTOR_*|RUNTARA_ARTIFACT_*|RUNTARA_COMPILER_*)
+        RUNTARA_DATABASE_URL|RUNTARA_SEAL_WRAPPING_KEY|RUNTARA_EXECUTOR_*|RUNTARA_ARTIFACT_*|RUNTARA_COMPILER_*)
             print_error "intake is given ${name%%=*}"; exit 1 ;;
     esac
 done

@@ -2217,6 +2217,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **BREAKING: the credential cipher. Connection credentials are protected by
+  seal alone.** Every secret of a connection was already sealed; the
+  AES-GCM layer that also encrypted the parameters around them is gone, and
+  the parameters are stored as they are: the fields that are not secret
+  readable, each secret as seal's marker. The repository refuses to store
+  parameters holding a secret in any other form (a type's secret fields,
+  the OAuth tokens, and the tokens a pending OAuth confirmation holds). Gone
+  with it: `RUNTARA_CONNECTIONS_ENCRYPTION_KEY`,
+  `RUNTARA_CONNECTIONS_ENCRYPTION_KEY_ID`, `RUNTARA_CONNECTIONS_RETIRED_KEYS`
+  and `RUNTARA_CONNECTIONS_TENANT_KEYS_FILE`; `CredentialCipher`,
+  `AesGcmCipher`, `TenantKeyedCipher`, `NoOpCipher`, `cipher_from_env` and
+  `ServerOptions::credential_cipher` (`ConnectionRepository::new` and
+  `OAuthService::new` lose their cipher argument); the start-up steps that
+  encrypted plaintext credentials and sealed readable ones; and the commands
+  `runtara-server reencrypt-connections` and `runtara-server
+  seal-connections`. With seal in the server's process (`RUNTARA_SEAL_MODE`
+  unset or `in_process`), `RUNTARA_SEAL_WRAPPING_KEY` is now required: the
+  wrapping key is no longer derived from the encryption key.
+  `scripts/credential-key.sh` is `scripts/seal-wrapping-key.sh`, and the
+  compose files and installers make that key instead. **No migration:** a
+  connection stored before this release, in the cipher's envelope, fails to
+  open with an error saying so, and its credentials are entered again; seal
+  keys wrapped under the derived key do not open under a new wrapping key,
+  so what was sealed under them is entered again too. The object model's
+  database URL was already sealed in its connection, and is entered again
+  the same way (`runtara-server object-model set`).
 - **BREAKING: the `chat` and `sessions` routes.** `POST
   /api/runtime/workflows/{id}/chat`, `…/chat/start`, `…/sessions`, and
   everything under `/api/runtime/sessions/{sessionId}` (events, pending

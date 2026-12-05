@@ -13,8 +13,9 @@ categories = ["web-programming"]
 [features]
 default = []
 utoipa = ["dep:utoipa"]
-# Exposes `crypto::noop::NoOpCipher`, a plaintext passthrough, to dependents'
-# tests. Enable it only from `[dev-dependencies]`, never for a production build.
+# Exposes test helpers (seal for tests, in this process with a key in memory)
+# to dependents' tests. Enable it only from `[dev-dependencies]`, never for a
+# production build.
 test-util = []
 
 [dependencies]
@@ -52,8 +53,7 @@ hmac = { workspace = true }
 # for the hardened egress client (host-only crate)
 tokio = { version = "1", features = ["sync", "net"] }
 
-# At-rest encryption for connection parameters
-aes-gcm = "0.10"
+# Wipes key material from memory once it is dropped.
 zeroize = "1.8"
 
 # Sealed credentials: seal stores each secret with the rules for using it, and

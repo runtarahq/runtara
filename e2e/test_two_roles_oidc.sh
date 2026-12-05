@@ -37,11 +37,6 @@ print_success() { echo -e "${GREEN}[SUCCESS]${NC} $1"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-# The engine needs a credential encryption key; a throwaway one per run,
-# kept out of this script's own environment so only the engine is given it.
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ENGINE_KEY="$(generate_credential_key)"
 
 POSTGRES_HOST="${POSTGRES_HOST:-localhost}"
 POSTGRES_PORT="${POSTGRES_PORT:-5432}"
@@ -294,7 +289,6 @@ print_step "Starting the engine and the API..."
     RUNTARA_COMPILER_WASM="${COMPILER_WASM}" \
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
     RUNTARA_DATABASE_URL="${RUNTIME_DB_URL}" \
-    RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${ENGINE_KEY}" \
     RUNTARA_SEAL_MODE=unix \
     RUNTARA_SEAL_SOCKET="${SEAL_DIR}/seal.sock" \
     SERVER_HOST=127.0.0.1 \

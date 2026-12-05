@@ -13,7 +13,6 @@
 use std::sync::Arc;
 
 use futures::FutureExt;
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::{
     ConnectionsConfig, ConnectionsFacade, ConnectionsState, IntegrationCompatibility,
 };
@@ -169,7 +168,6 @@ async fn service(admin: &PgPool, objects_url: &str) -> InstanceService {
             public_base_url: "http://localhost".to_string(),
             oauth_complete_url: None,
             http_client: reqwest::Client::new(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: Arc::new(IntegrationCompatibility::new(Default::default())),
             agent_catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
                 Vec::new(),

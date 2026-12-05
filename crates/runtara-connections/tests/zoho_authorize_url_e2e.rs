@@ -4,9 +4,6 @@
 //! descriptor's `hosts` function and the extra parameters from its
 //! `authorize_params`, with no Zoho-specific code in the flow.
 
-use std::sync::Arc;
-
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::service::oauth::{OAuthService, StartBinding};
 use sqlx::PgPool;
 use testcontainers::ContainerAsync;
@@ -95,7 +92,6 @@ async fn zoho_authorizes_at_its_data_centre_and_asks_for_a_refresh_token() {
 
         let service = OAuthService::new(
             fixture.pool.clone(),
-            Arc::new(NoOpCipher),
             "https://platform.example.com".to_string(),
             runtara_connections::sealed::SealedCredentials::for_tests(),
         )

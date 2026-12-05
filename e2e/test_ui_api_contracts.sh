@@ -262,9 +262,9 @@ else
     export SEAL_SEALER_BIN="${SEAL_SEALER_RESOLVED}"
 fi
 
-# shellcheck source=../scripts/credential-key.sh
-source "${PROJECT_ROOT}/scripts/credential-key.sh"
-ensure_credential_key
+# shellcheck source=../scripts/seal-wrapping-key.sh
+source "${PROJECT_ROOT}/scripts/seal-wrapping-key.sh"
+ensure_seal_wrapping_key
 
 TEST_DATA_DIR="$(mktemp -d -t runtara_ui_contracts_XXXXXX)"
 TEST_LOG="${TEST_DATA_DIR}/server.log"
@@ -413,7 +413,7 @@ set_object_model_db() {
             TENANT_ID="${TENANT}" \
             RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
             RUNTARA_REQUIRE_ROW_SECURITY="true" \
-            RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" \
+            RUNTARA_SEAL_WRAPPING_KEY="${RUNTARA_SEAL_WRAPPING_KEY}" \
             RUNTARA_MCP_SESSION_STORE="local" \
             RUNTARA_DATABASE_CONNECTION_GUARD="off" \
             RUNTARA_PROXY_ALLOW_HTTP_HOSTS="127.0.0.1" \
@@ -459,7 +459,7 @@ print_step "Starting isolated runtara-server on 127.0.0.1:${SERVER_PORT}..."
         RUNTARA_REQUIRE_ROW_SECURITY="true" \
         VALKEY_HOST="127.0.0.1" \
         VALKEY_PORT="${VALKEY_PORT}" \
-        RUNTARA_CONNECTIONS_ENCRYPTION_KEY="${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" \
+        RUNTARA_SEAL_WRAPPING_KEY="${RUNTARA_SEAL_WRAPPING_KEY}" \
         ENABLE_OPENAPI_DOCS="1" \
         CORS_ALLOWED_ORIGINS="http://localhost:3000,http://127.0.0.1:3000,http://localhost:8081,http://127.0.0.1:8081" \
         RUNTARA_AGENT_COMPONENTS_DIR="${COMPONENTS_DIR}" \

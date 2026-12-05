@@ -788,37 +788,24 @@ async fn an_mcp_connections_extra_headers_are_sent_by_seal() {
 }
 
 #[test]
-fn the_wrapping_key_is_its_own_setting_or_derived_from_the_encryption_key() {
+fn the_wrapping_key_is_its_own_setting_and_required() {
     use base64::Engine;
     let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let own = encode(&[1_u8; 32]);
-    let encryption = encode(&[2_u8; 32]);
 
-    // Its own setting is used as it is.
+    assert_eq!(*wrapping_key(Some(&own)).unwrap(), [1_u8; 32]);
     assert_eq!(
-        *wrapping_key(Some(&own), Some(&encryption)).unwrap(),
+        *wrapping_key(Some(&format!(" {own}\n"))).unwrap(),
         [1_u8; 32]
     );
-    // Otherwise it is derived, and is not the encryption key itself.
-    let derived = wrapping_key(None, Some(&encryption)).unwrap();
-    assert_eq!(
-        *derived,
-        *keys::wrapping_key_from_encryption_key(&[2_u8; 32])
-    );
-    assert_ne!(*derived, [2_u8; 32]);
-    assert_eq!(
-        *wrapping_key(Some("  "), Some(&encryption)).unwrap(),
-        *derived
-    );
-
-    for (own, encryption) in [
-        (None, None),
-        (Some("not base64!"), None),
-        (Some(encode(&[1_u8; 16]).as_str()), None),
-        (None, Some("not base64!")),
+    for own in [
+        None,
+        Some("  "),
+        Some("not base64!"),
+        Some(encode(&[1_u8; 16]).as_str()),
     ] {
-        let error = wrapping_key(own, encryption).unwrap_err();
-        assert!(error.contains("RUNTARA_"), "{error}");
+        let error = wrapping_key(own).unwrap_err();
+        assert!(error.contains("RUNTARA_SEAL_WRAPPING_KEY"), "{error}");
     }
 }
 
@@ -2285,4 +2272,70 @@ async fn a_twilio_credential_is_allowed_only_on_its_scoped_subpaths() {
     }
 
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+/// What the repository refuses to store: a secret in any form but seal's
+/// marker, by parameter name.
+#[test]
+fn unsealed_secrets_are_every_secret_that_is_not_a_marker() {
+    use policy::unsealed_secrets;
+    let marker = json!({ SEALED_MARKER: { "envelope": {}, "policy": "p" } });
+
+    // A type's own secret, readable or in any other form.
+    for token in [json!("s3cr3t"), json!(42), json!({"value": "s3cr3t"})] {
+        assert_eq!(
+            unsealed_secrets(
+                "http_bearer",
+                &json!({"token": token, "base_url": "https://a.example"})
+            ),
+            ["token"]
+        );
+    }
+    // Absent, null, empty or sealed: none. What is not secret is never one.
+    for token in [Value::Null, json!(""), json!("  "), marker.clone()] {
+        assert!(
+            unsealed_secrets(
+                "http_bearer",
+                &json!({"token": token, "base_url": "https://a.example"})
+            )
+            .is_empty()
+        );
+    }
+    assert!(unsealed_secrets("http_bearer", &json!({"base_url": "https://a.example"})).is_empty());
+    // The marker of an entered secret is not a sealed one.
+    assert_eq!(
+        unsealed_secrets("http_bearer", &json!({"token": entered()})),
+        ["token"]
+    );
+
+    // The OAuth tokens, at the top and held for a confirmation.
+    let oauth = json!({
+        "client_id": "public",
+        "access_token": "a",
+        "refresh_token": marker,
+        "pending_oauth": {"refresh_token": "r", "fields": {"access_token": "a", "refresh_token": marker}},
+    });
+    assert_eq!(
+        unsealed_secrets("http_oauth2_authorization_code", &oauth),
+        [
+            "access_token",
+            "pending_oauth.refresh_token",
+            "pending_oauth.fields.access_token"
+        ]
+    );
+
+    // Each extra header of an MCP connection.
+    assert_eq!(
+        unsealed_secrets(
+            "mcp",
+            &json!({"url": "https://m.example", "extra_headers": {"X-Key": "k", "X-Sealed": marker}}),
+        ),
+        ["extra_headers.X-Key"]
+    );
+
+    // A type this build does not know: every readable parameter.
+    assert_eq!(
+        unsealed_secrets("no_such_type", &json!({"anything": "x", "empty": ""})),
+        ["anything"]
+    );
 }

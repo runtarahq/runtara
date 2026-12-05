@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use sqlx::PgPool;
 use testcontainers::ContainerAsync;
@@ -129,7 +128,7 @@ async fn seed(pool: &PgPool) {
 }
 
 fn repository(pool: PgPool) -> ConnectionRepository {
-    ConnectionRepository::new(pool, Arc::new(NoOpCipher))
+    ConnectionRepository::new(pool)
 }
 
 fn ids(connections: &[runtara_connections::ConnectionDto]) -> Vec<String> {
@@ -212,42 +211,15 @@ async fn unmatched_integration_ids_return_nothing() {
     assert!(found.is_empty(), "got: {:?}", ids(&found));
 }
 
-/// Decryption is deliberately counted independently of the selected output:
-/// returning None after decrypting would still violate the trusted boundary.
+/// The trusted read returns a connection only for its own tenant and one of
+/// the exact types asked for.
 #[tokio::test]
-async fn trusted_resolution_checks_tenant_and_exact_type_before_decryption() {
-    use runtara_connections::crypto::{CipherContext, CipherError, CredentialCipher};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    struct CountingCipher(AtomicUsize);
-    impl CredentialCipher for CountingCipher {
-        fn encrypt(
-            &self,
-            value: &serde_json::Value,
-            _: &CipherContext,
-        ) -> Result<serde_json::Value, CipherError> {
-            Ok(value.clone())
-        }
-        fn decrypt(
-            &self,
-            value: &serde_json::Value,
-            _: &CipherContext,
-        ) -> Result<serde_json::Value, CipherError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(value.clone())
-        }
-        fn key_id(&self) -> &str {
-            "test"
-        }
-        fn is_encrypting(&self) -> bool {
-            true
-        }
-    }
+async fn trusted_resolution_checks_tenant_and_exact_type() {
     let fixture = PgFixture::start().await;
     sqlx::query("INSERT INTO connection_data_entity (id, tenant_id, title, integration_id, status, connection_parameters) VALUES ($1, $2, $1, $3, 'ACTIVE', '{}'::jsonb)")
         .bind("trusted-s3").bind(TENANT).bind("s3_compatible")
         .execute(&fixture.pool).await.unwrap();
-    let cipher = Arc::new(CountingCipher(AtomicUsize::new(0)));
-    let repo = ConnectionRepository::new(fixture.pool.clone(), cipher.clone());
+    let repo = ConnectionRepository::new(fixture.pool.clone());
     for (tenant, types) in [
         ("other-tenant", vec!["s3_compatible".to_owned()]),
         (TENANT, vec!["azure_blob_storage".to_owned()]),
@@ -262,7 +234,6 @@ async fn trusted_resolution_checks_tenant_and_exact_type_before_decryption() {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(cipher.0.load(Ordering::SeqCst), 0);
     }
     assert!(
         repo.get_with_parameters_for_types("trusted-s3", TENANT, &["s3_compatible".to_owned()])
@@ -270,7 +241,6 @@ async fn trusted_resolution_checks_tenant_and_exact_type_before_decryption() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(cipher.0.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -310,7 +280,6 @@ async fn native_descriptions_and_resources_enforce_tenant_and_safe_metadata() {
         public_base_url: String::new(),
         oauth_complete_url: None,
         http_client: reqwest::Client::new(),
-        cipher: Arc::new(NoOpCipher),
         compatibility: Arc::new(IntegrationCompatibility::from_catalog(&catalog)),
         agent_catalog: catalog,
         connection_events: None,

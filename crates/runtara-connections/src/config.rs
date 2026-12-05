@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
-use crate::crypto::CredentialCipher;
 use crate::integration_compatibility::IntegrationCompatibility;
 
 /// Configuration for the connections crate.
@@ -33,13 +32,6 @@ pub struct ConnectionsConfig {
 
     /// Shared HTTP client for outbound requests (OAuth token exchange, etc.).
     pub http_client: reqwest::Client,
-
-    /// Cipher for at-rest encryption of `connection_parameters`.
-    ///
-    /// Typically constructed via [`crate::crypto::cipher_from_env`]. Must
-    /// encrypt: the server refuses to start with a cipher whose
-    /// [`CredentialCipher::is_encrypting`] is false.
-    pub cipher: Arc<dyn CredentialCipher>,
 
     /// Maps each `default_for` bucket (agent id, or virtual platform
     /// bucket like `object_storage`) to the integration ids that satisfy
@@ -265,7 +257,6 @@ pub struct ConnectionsState {
     pub public_base_url: String,
     pub oauth_complete_url: Option<url::Url>,
     pub http_client: reqwest::Client,
-    pub cipher: Arc<dyn CredentialCipher>,
     pub compatibility: Arc<IntegrationCompatibility>,
     pub agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
     pub connection_events: crate::events::ConnectionEvents,
@@ -284,7 +275,6 @@ impl ConnectionsState {
             public_base_url: config.public_base_url,
             oauth_complete_url: config.oauth_complete_url,
             http_client: config.http_client,
-            cipher: config.cipher,
             compatibility: config.compatibility,
             agent_catalog: config.agent_catalog,
             connection_events: config.connection_events,
@@ -312,12 +302,6 @@ impl axum::extract::FromRef<ConnectionsState> for Arc<crate::sealed::SealedCrede
 impl axum::extract::FromRef<ConnectionsState> for PgPool {
     fn from_ref(state: &ConnectionsState) -> PgPool {
         state.db_pool.clone()
-    }
-}
-
-impl axum::extract::FromRef<ConnectionsState> for Arc<dyn CredentialCipher> {
-    fn from_ref(state: &ConnectionsState) -> Arc<dyn CredentialCipher> {
-        state.cipher.clone()
     }
 }
 

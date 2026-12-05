@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::service::connections::ConnectionService;
 use runtara_connections::{
@@ -169,7 +168,6 @@ fn facade(pool: PgPool) -> ConnectionsFacade {
         public_base_url: "http://localhost".to_string(),
         oauth_complete_url: None,
         http_client: reqwest::Client::new(),
-        cipher: Arc::new(NoOpCipher),
         compatibility: test_compatibility(),
         agent_catalog: test_agent_catalog(),
         connection_events: None,
@@ -221,10 +219,7 @@ async fn object_model_routes_schemas_to_selected_connection_database() {
         .await
         .expect("seed default object_model connection");
 
-    let repo = Arc::new(ConnectionRepository::new(
-        fixture.server_pool.clone(),
-        Arc::new(NoOpCipher),
-    ));
+    let repo = Arc::new(ConnectionRepository::new(fixture.server_pool.clone()));
     let connection_service = ConnectionService::new(
         repo,
         test_compatibility(),

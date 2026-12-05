@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::service::oauth::{OAuthError, OAuthService, StartBinding};
 use serde_json::json;
 use sqlx::PgPool;
@@ -182,7 +181,6 @@ async fn generic_authcode_full_flow_from_params() {
     let valkey = valkey_support::ValkeyFixture::start().await;
     let service = OAuthService::new(
         fixture.pool.clone(),
-        Arc::new(NoOpCipher),
         "https://platform.example.com".to_string(),
         sealed,
     )
@@ -288,7 +286,6 @@ async fn generic_authcode_pkce_can_be_disabled() {
     let valkey = valkey_support::ValkeyFixture::start().await;
     let service = OAuthService::new(
         fixture.pool.clone(),
-        Arc::new(NoOpCipher),
         "https://platform.example.com".to_string(),
         runtara_connections::sealed::SealedCredentials::for_tests(),
     )
@@ -377,7 +374,6 @@ async fn rule_e_endpoint_edit_clears_tokens_and_evicts_cache() {
     let repo = Arc::new(
         runtara_connections::repository::connections::ConnectionRepository::new(
             fixture.pool.clone(),
-            Arc::new(NoOpCipher),
         ),
     );
     let compatibility = Arc::new(

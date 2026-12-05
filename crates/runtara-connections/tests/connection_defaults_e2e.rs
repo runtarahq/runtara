@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::repository::connections::ConnectionRepository;
 use runtara_connections::service::connections::ConnectionService;
 use runtara_connections::{CreateConnectionRequest, IntegrationCompatibility, RateLimitConfigDto};
@@ -117,7 +116,7 @@ fn test_compatibility() -> Arc<IntegrationCompatibility> {
 }
 
 fn service(pool: PgPool) -> (Arc<ConnectionRepository>, ConnectionService) {
-    let repo = Arc::new(ConnectionRepository::new(pool, Arc::new(NoOpCipher)));
+    let repo = Arc::new(ConnectionRepository::new(pool));
     let service = ConnectionService::new(
         repo.clone(),
         test_compatibility(),

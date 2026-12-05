@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use crate::crypto::CredentialCipher;
 use crate::oauth_apps::{self, OAuthApps};
 use crate::repository::connections::ConnectionRepository;
 use crate::repository::oauth::OAuthRepository;
@@ -184,13 +183,12 @@ impl OAuthService {
     /// A service that seals the tokens flows bring with `sealed`.
     pub fn new(
         pool: PgPool,
-        cipher: Arc<dyn CredentialCipher>,
         public_base_url: String,
         sealed: Arc<crate::sealed::SealedCredentials>,
     ) -> Self {
         Self {
             oauth_repo: OAuthRepository::new(pool.clone()),
-            connection_repo: ConnectionRepository::new(pool, cipher),
+            connection_repo: ConnectionRepository::new(pool),
             public_base_url,
             flows: None,
             tenantless_callback: true,
@@ -269,7 +267,6 @@ impl OAuthService {
     pub fn from_state(state: &crate::config::ConnectionsState) -> Self {
         let service = Self::new(
             state.db_pool.clone(),
-            state.cipher.clone(),
             state.public_base_url.clone(),
             state.sealed.clone(),
         )

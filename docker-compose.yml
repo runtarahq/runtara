@@ -140,11 +140,12 @@ services:
       RUNTARA_SEAL_PRIVATE_CIDRS: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
       VALKEY_HOST: valkey
       VALKEY_PORT: "6379"
-      # Connection credentials are always encrypted at rest. Pass your own
-      # key (openssl rand -base64 32) or leave it unset: the entrypoint below
-      # then generates one into the runtara_data volume on first start and
-      # reuses it after. Deleting that volume loses the key along with the data.
-      RUNTARA_CONNECTIONS_ENCRYPTION_KEY: "${RUNTARA_CONNECTIONS_ENCRYPTION_KEY:-}"
+      # Connection secrets are sealed by seal, which in this process wraps
+      # tenants' seal keys with this key. Pass your own (openssl rand -base64
+      # 32) or leave it unset: the entrypoint below then generates one into
+      # the runtara_data volume on first start and reuses it after. Deleting
+      # that volume loses the key along with the data.
+      RUNTARA_SEAL_WRAPPING_KEY: "${RUNTARA_SEAL_WRAPPING_KEY:-}"
       # On stop, give running workflows time to reach a checkpoint and suspend
       # (clean recovery) instead of being killed mid-step. `stop_grace_period`
       # below must stay >= this, or `docker compose down/stop` SIGKILLs the
@@ -180,14 +181,16 @@ services:
       - sh
       - -c
       - |
-        if [ -z "$${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" ]; then
-          key_file=/data/credential-encryption.key
+        # seal in this process wraps tenants' seal keys with a key of its
+        # own; a seal of its own (RUNTARA_SEAL_MODE) holds that key itself.
+        if [ -z "$${RUNTARA_SEAL_WRAPPING_KEY}" ] && [ "$${RUNTARA_SEAL_MODE:-in_process}" = in_process ]; then
+          key_file=/data/seal-wrapping.key
           if [ ! -s "$$key_file" ]; then
             (umask 077 && head -c 32 /dev/urandom | base64 > "$$key_file")
-            echo "Generated a credential encryption key at $$key_file"
+            echo "Generated the key that wraps tenants' seal keys at $$key_file"
           fi
-          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$$(cat "$$key_file")"
-          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
+          RUNTARA_SEAL_WRAPPING_KEY="$$(cat "$$key_file")"
+          export RUNTARA_SEAL_WRAPPING_KEY
         fi
         printf '%s' 'postgres://runtara_objects:runtara_objects@postgres/runtara_objects?sslmode=disable' \
           | runtara-server object-model set --tenant-id "$${TENANT_ID}" --if-unset || exit 1

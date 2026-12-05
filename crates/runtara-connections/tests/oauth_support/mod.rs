@@ -8,7 +8,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use runtara_connections::config::{EveryTenant, HostFuture, OAuthOptions, TenantHost};
-use runtara_connections::crypto::noop::NoOpCipher;
 use runtara_connections::service::oauth::OAuthService;
 use runtara_connections::{
     Caller, CallerChannel, ConnectionsConfig, IntegrationCompatibility, TenantId,
@@ -179,13 +178,8 @@ impl Fixture {
     }
 
     pub fn service(&self) -> OAuthService {
-        OAuthService::new(
-            self.pool.clone(),
-            Arc::new(NoOpCipher),
-            BASE.to_string(),
-            self.sealed.clone(),
-        )
-        .with_flows(self.valkey.clone())
+        OAuthService::new(self.pool.clone(), BASE.to_string(), self.sealed.clone())
+            .with_flows(self.valkey.clone())
     }
 
     pub fn config(&self, tenants: Arc<dyn TenantHost>) -> ConnectionsConfig {
@@ -199,7 +193,6 @@ impl Fixture {
                 url::Url::parse("https://app.example.com/ui/oauth-complete.html").unwrap(),
             ),
             http_client: reqwest::Client::new(),
-            cipher: Arc::new(NoOpCipher),
             compatibility: Arc::new(IntegrationCompatibility::from_catalog(&catalog)),
             agent_catalog: catalog,
             connection_events: None,

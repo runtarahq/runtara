@@ -388,11 +388,12 @@ write_config() {
 
     if [ -f "$conf_file" ]; then
         info "Keeping existing config: ${conf_file}"
-        if ! grep -q '^RUNTARA_CONNECTIONS_ENCRYPTION_KEY=.' "$conf_file"; then
-            warn "${conf_file} sets no RUNTARA_CONNECTIONS_ENCRYPTION_KEY."
-            warn "runtara-server now refuses to start without one (credentials are always encrypted at rest)."
-            warn "Unless you supply it another way, add one (the server encrypts stored plaintext on start):"
-            warn "  echo \"RUNTARA_CONNECTIONS_ENCRYPTION_KEY=\$(openssl rand -base64 32)\" >> ${conf_file}"
+        if ! grep -q '^RUNTARA_SEAL_WRAPPING_KEY=.' "$conf_file"; then
+            warn "${conf_file} sets no RUNTARA_SEAL_WRAPPING_KEY."
+            warn "With seal in the server's process, runtara-server refuses to start without the key that wraps seal's keys."
+            warn "Unless you supply it another way (or run seal as a process of its own), add one:"
+            warn "  echo \"RUNTARA_SEAL_WRAPPING_KEY=\$(openssl rand -base64 32)\" >> ${conf_file}"
+            warn "Connections stored before seal-only cannot be opened: enter their credentials again."
         fi
         return
     fi
@@ -411,13 +412,14 @@ write_config() {
     local valkey_port="${VALKEY_PORT:-6379}"
     local valkey_pass="${VALKEY_PASSWORD:-}"
     local jwks_uri="${OAUTH2_JWKS_URI:-}"
-    # Credentials are always encrypted at rest; a fresh install gets its own key.
-    local credential_key="${RUNTARA_CONNECTIONS_ENCRYPTION_KEY:-}"
-    if [ -z "$credential_key" ]; then
+    # Connection secrets are sealed by seal, in the server's process: a
+    # fresh install gets its own key to wrap seal's keys with.
+    local wrapping_key="${RUNTARA_SEAL_WRAPPING_KEY:-}"
+    if [ -z "$wrapping_key" ]; then
         if command -v openssl >/dev/null 2>&1; then
-            credential_key="$(openssl rand -base64 32)"
+            wrapping_key="$(openssl rand -base64 32)"
         else
-            credential_key="$(head -c 32 /dev/urandom | base64)"
+            wrapping_key="$(head -c 32 /dev/urandom | base64)"
         fi
     fi
     local issuer="${OAUTH2_ISSUER:-}"
@@ -491,10 +493,9 @@ VALKEY_HOST=${valkey_host}
 VALKEY_PORT=${valkey_port}
 $([ -n "$valkey_pass" ] && echo "VALKEY_PASSWORD=${valkey_pass}" || echo "# VALKEY_PASSWORD=")
 
-# Encrypts connection credentials at rest (AES-256-GCM). Back it up: credentials
-# stored under a lost key cannot be recovered. To rotate, see
-# RUNTARA_CONNECTIONS_RETIRED_KEYS and \`runtara-server reencrypt-connections\`.
-RUNTARA_CONNECTIONS_ENCRYPTION_KEY=${credential_key}
+# Wraps the keys seal seals connection secrets to. Back it up: secrets sealed
+# under a lost key cannot be recovered. See docs/seal.md.
+RUNTARA_SEAL_WRAPPING_KEY=${wrapping_key}
 
 ${auth_lines}
 
@@ -509,7 +510,7 @@ CONFEOF
 
     chmod 640 "$conf_file"
     info "Wrote ${conf_file}"
-    info "It holds the credential encryption key: back it up."
+    info "It holds the key that wraps seal's keys: back it up."
     if [ "$auth_provider" != "oidc" ]; then
         info "AUTH_PROVIDER=${auth_provider}: see docs/deployment/auth-modes.md"
     fi

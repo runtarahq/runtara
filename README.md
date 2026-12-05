@@ -121,15 +121,16 @@ Each file's header comment gives the exact `docker compose -f ...` command.
 ./start.sh            # ./start.sh help lists the settings
 ```
 
-`start.sh` builds and runs `runtara-server`, generating a credential
-encryption key once into `.data/credential-encryption.key`. To run the server
-directly:
+`start.sh` builds and runs `runtara-server`, generating the key that wraps
+seal's keys once into `.data/seal-wrapping.key`. Connection secrets are held
+by seal alone (see `docs/seal.md`); with seal in the server's own process,
+that key is required. To run the server directly:
 
 ```bash
 export RUNTARA_DATABASE_URL=postgres://localhost/runtara
 export VALKEY_HOST=localhost
-# Keep this key: what is stored under a lost key cannot be recovered.
-export RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+# Keep this key: secrets sealed under a lost key cannot be recovered.
+export RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
 cargo run -p runtara-server --release
 ```
 

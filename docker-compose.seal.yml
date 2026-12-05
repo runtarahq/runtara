@@ -90,15 +90,15 @@ services:
       disable: true
     environment:
       RUNTARA_SERVER_DATABASE_URL: postgres://runtara_server:runtara_server@postgres/runtara_server
-      RUNTARA_CONNECTIONS_ENCRYPTION_KEY: "${RUNTARA_CONNECTIONS_ENCRYPTION_KEY:-}"
+      RUNTARA_SEAL_WRAPPING_KEY: "${RUNTARA_SEAL_WRAPPING_KEY:-}"
       SKIP_MIGRATIONS: "true"
     entrypoint:
       - sh
       - -ec
       - |
-        if [ -z "$${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" ]; then
-          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$$(cat /data/credential-encryption.key)"
-          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
+        if [ -z "$${RUNTARA_SEAL_WRAPPING_KEY}" ]; then
+          RUNTARA_SEAL_WRAPPING_KEY="$$(cat /data/seal-wrapping.key)"
+          export RUNTARA_SEAL_WRAPPING_KEY
         fi
         if [ -s /var/lib/seal/kek ]; then
           echo "seal's volume already has a wrapping key, which is not the one these keys are" >&2
@@ -125,7 +125,6 @@ services:
       disable: true
     environment:
       RUNTARA_SERVER_DATABASE_URL: postgres://runtara_server:runtara_server@postgres/runtara_server
-      RUNTARA_CONNECTIONS_ENCRYPTION_KEY: "${RUNTARA_CONNECTIONS_ENCRYPTION_KEY:-}"
       SKIP_MIGRATIONS: "true"
       RUNTARA_SEAL_MODE: unix
       RUNTARA_SEAL_SOCKET: /run/seal/seal.sock
@@ -135,10 +134,6 @@ services:
       - sh
       - -ec
       - |
-        if [ -z "$${RUNTARA_CONNECTIONS_ENCRYPTION_KEY}" ]; then
-          RUNTARA_CONNECTIONS_ENCRYPTION_KEY="$$(cat /data/credential-encryption.key)"
-          export RUNTARA_CONNECTIONS_ENCRYPTION_KEY
-        fi
         exec runtara-server seal-keys forget --confirm
     volumes:
       - runtara_data:/data

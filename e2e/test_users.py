@@ -162,7 +162,7 @@ class Run:
         self.ui = "https://console.example.test"
         self.env = {key: os.environ[key] for key in ["PATH", "HOME", "TMPDIR"] if key in os.environ}
         self.env.update({
-            "RUNTARA_CONNECTIONS_ENCRYPTION_KEY": base64.b64encode(os.urandom(32)).decode(),
+            "RUNTARA_SEAL_WRAPPING_KEY": base64.b64encode(os.urandom(32)).decode(),
             "RUNTARA_SERVER_DATABASE_URL": url("server"), "RUNTARA_DATABASE_URL": url("runtime"),
             "AUTH_PROVIDER": "oidc", "TENANT_ID": TENANT, "OAUTH2_ISSUER": self.issuer.url,
             "OAUTH2_JWKS_URI": self.issuer.url + "/jwks", "OAUTH2_AUDIENCE": "users-api",
