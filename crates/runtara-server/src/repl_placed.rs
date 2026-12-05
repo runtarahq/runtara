@@ -413,7 +413,8 @@ pub async fn eval_lisp_repl(
             .await
             .map_err(|e| ReplEvalError::ExecutionFailed(format!("read compiled REPL wasm: {e}"))),
         Ok(Err(e)) => Err(ReplEvalError::ExecutionFailed(format!(
-            "REPL compilation failed: {e}"
+            "REPL compilation failed: {}",
+            crate::compile_executor::told(&e)
         ))),
         Err(e) => Err(e),
     };

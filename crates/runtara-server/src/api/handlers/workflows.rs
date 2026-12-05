@@ -3290,7 +3290,7 @@ pub async fn validate_graph_handler(
                     None,
                 )
                 .await
-                .unwrap_or_else(crate::validation_sandbox::refused);
+                .unwrap_or_else(crate::validation_sandbox::unavailable);
 
             let attribute = |origin: Option<(&str, i32)>, text: String| match origin {
                 Some((child_id, _)) => format!("in child workflow '{}': {}", child_id, text),

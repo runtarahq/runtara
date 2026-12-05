@@ -38,6 +38,32 @@ const CONCURRENT: usize = 2;
 /// The report it may write.
 const REPORT_BYTES: usize = 16 * 1024 * 1024;
 
+/// What a caller is told when the validator is not there or failed: never
+/// the cause, which names this host's files and internals, and is logged.
+pub const UNAVAILABLE: &str = "the workflow could not be validated right now";
+/// What a caller is told when a closure could not be validated within the
+/// validator's bounds.
+pub const BEYOND_LIMITS: &str = "the workflow could not be validated within its limits";
+
+/// Why a closure was not validated in the sandbox. The cause is for the
+/// log only.
+#[derive(Debug)]
+enum Failure {
+    /// The validator ran out of fuel, memory or time, or failed itself.
+    Limits(String),
+    /// The sandbox is missing or broken.
+    Unavailable(String),
+}
+
+impl Failure {
+    fn report(self) -> ClosureValidationReport {
+        match self {
+            Failure::Limits(cause) => refused(cause),
+            Failure::Unavailable(cause) => unavailable(cause),
+        }
+    }
+}
+
 struct Sandbox {
     engine: Engine,
     component: Component,
@@ -102,7 +128,8 @@ fn load(path: &str) -> Result<Sandbox, String> {
 }
 
 impl Sandbox {
-    fn validate(&self, request: &[u8]) -> Result<ClosureValidationReport, String> {
+    fn validate(&self, request: &[u8]) -> Result<ClosureValidationReport, Failure> {
+        let unavailable = |error: String| Failure::Unavailable(error);
         let stdout = MemoryOutputPipe::new(REPORT_BYTES);
         let stderr = MemoryOutputPipe::new(64 * 1024);
         let wasi = WasiCtx::builder()
@@ -119,23 +146,27 @@ impl Sandbox {
             },
         );
         store.limiter(|state| &mut state.limits);
-        store.set_fuel(FUEL).map_err(|error| error.to_string())?;
+        store
+            .set_fuel(FUEL)
+            .map_err(|error| unavailable(error.to_string()))?;
         store.set_epoch_deadline(DEADLINE_TICKS);
         let command = wasmtime_wasi::p2::bindings::sync::Command::instantiate(
             &mut store,
             &self.component,
             &self.linker,
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| unavailable(error.to_string()))?;
         let ran = command
             .wasi_cli_run()
             .call_run(&mut store)
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| Failure::Limits(format!("{error:#}")))?;
         if ran.is_err() {
-            return Err(String::from_utf8_lossy(&stderr.contents()).into_owned());
+            return Err(Failure::Limits(
+                String::from_utf8_lossy(&stderr.contents()).into_owned(),
+            ));
         }
         serde_json::from_slice(&stdout.contents())
-            .map_err(|error| format!("the validator's report: {error}"))
+            .map_err(|error| unavailable(format!("the validator's report: {error}")))
     }
 }
 
@@ -158,9 +189,11 @@ pub fn validate_workflow_closure(
     };
     let validated = match sandbox {
         Ok(sandbox) => in_sandbox(sandbox, root_workflow_id, root, catalog, children),
-        Err(error) => Err(format!("the validator is not available: {error}")),
+        Err(error) => Err(Failure::Unavailable(format!(
+            "the validator is not available: {error}"
+        ))),
     };
-    validated.unwrap_or_else(refused)
+    validated.unwrap_or_else(Failure::report)
 }
 
 /// Validates the Lisp closure of `root_source`, as
@@ -192,9 +225,11 @@ pub fn validate_lisp_workflow_closure(
     };
     let validated = match sandbox {
         Ok(sandbox) => in_sandbox_request(sandbox, &req),
-        Err(error) => Err(format!("the validator is not available: {error}")),
+        Err(error) => Err(Failure::Unavailable(format!(
+            "the validator is not available: {error}"
+        ))),
     };
-    validated.unwrap_or_else(refused)
+    validated.unwrap_or_else(Failure::report)
 }
 
 fn in_sandbox(
@@ -203,7 +238,7 @@ fn in_sandbox(
     root: &ExecutionGraph,
     catalog: &AgentCatalog,
     children: &[ClosureChildGraph],
-) -> Result<ClosureValidationReport, String> {
+) -> Result<ClosureValidationReport, Failure> {
     let req = ClosureValidationRequest {
         root_workflow_id: root_workflow_id.to_owned(),
         root: root.clone(),
@@ -217,8 +252,9 @@ fn in_sandbox(
 fn in_sandbox_request(
     sandbox: &'static Sandbox,
     req: &ClosureValidationRequest,
-) -> Result<ClosureValidationReport, String> {
-    let request = serde_json::to_vec(req).map_err(|error| error.to_string())?;
+) -> Result<ClosureValidationReport, Failure> {
+    let request =
+        serde_json::to_vec(req).map_err(|error| Failure::Unavailable(error.to_string()))?;
     let run = || {
         let _turn = Turn::take();
         // A thread of its own: WASI's synchronous calls run their own
@@ -227,7 +263,7 @@ fn in_sandbox_request(
             scope
                 .spawn(|| sandbox.validate(&request))
                 .join()
-                .map_err(|_| "the validator panicked".to_owned())?
+                .map_err(|_| Failure::Unavailable("the validator panicked".to_owned()))?
         })
     };
     // Off the async worker while it waits, where the runtime allows.
@@ -266,15 +302,30 @@ impl Drop for Turn {
     }
 }
 
+/// A closure the sandbox could not validate within its bounds: refused, as a
+/// graph the compiler does not support. `cause` is logged, not told: it can
+/// name this host's files and internals.
+fn refused(cause: String) -> ClosureValidationReport {
+    tracing::warn!(cause = %cause, "A workflow could not be validated within its limits");
+    refusal(BEYOND_LIMITS)
+}
+
 /// A closure that could not be validated where it is to be (a sandbox, an
-/// executor): refused, as a graph the compiler does not support.
-pub fn refused(reason: String) -> ClosureValidationReport {
-    tracing::warn!(reason = %reason, "A workflow could not be validated");
+/// executor) because the validator is missing, failed or answered nothing:
+/// refused as a graph the compiler does not support, telling the caller only
+/// that it could not be validated now. `cause` is logged, not told: it can
+/// name this host's files and internals.
+pub fn unavailable(cause: String) -> ClosureValidationReport {
+    tracing::error!(cause = %cause, "A workflow could not be validated: the validator is not available");
+    refusal(UNAVAILABLE)
+}
+
+fn refusal(reason: &str) -> ClosureValidationReport {
     let mut root = ValidationResult::default();
     root.errors.push(ValidationError::UnsupportedGraphShape {
         step_id: None,
         feature: "validation".into(),
-        reason: format!("the workflow could not be validated within its limits: {reason}"),
+        reason: reason.to_owned(),
     });
     ClosureValidationReport {
         root,
@@ -305,7 +356,23 @@ mod tests {
             error,
             ValidationError::UnsupportedGraphShape { .. }
         ));
-        assert!(error.to_string().contains("all fuel consumed"), "{error}");
+        let told = error.to_string();
+        assert!(told.contains(BEYOND_LIMITS), "{told}");
+        assert!(!told.contains("all fuel consumed"), "{told}");
+    }
+
+    #[test]
+    fn a_missing_validator_is_refused_without_naming_its_file() {
+        let path = "/opt/runtara/guests/no-such-validator.wasm";
+        let error = load(path).err().expect("no validator there");
+        let report =
+            Failure::Unavailable(format!("the validator is not available: {error}")).report();
+        assert!(!report.is_ok());
+        let told = report.root.errors[0].to_string();
+        assert!(told.contains(UNAVAILABLE), "{told}");
+        assert!(!told.contains(path), "{told}");
+        assert!(!told.contains("no-such-validator"), "{told}");
+        assert!(!told.contains("failed to read"), "{told}");
     }
 
     /// Requires `RUNTARA_VALIDATOR_WASM`'s command, built with

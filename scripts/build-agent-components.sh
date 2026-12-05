@@ -162,11 +162,13 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
     # it the component files, and one that asks its host for them over the
     # workflow API, for a guest placed on an executor
     # (docs/compiler-on-an-executor.md).
-    # And the save-time validator, placed on an executor the same way.
-    echo "==> runtara-compile-sandboxed, runtara-compile-guest, runtara-validate-placed"
+    # And the save-time validator, two of it the same way: one for a sandbox
+    # in the server's own process (RUNTARA_VALIDATOR_WASM), which reads its
+    # request on stdin, and one placed on an executor.
+    echo "==> runtara-compile-sandboxed, runtara-compile-guest, runtara-validate-guest, runtara-validate-placed"
     cargo build --release --target wasm32-wasip2 -p runtara-compile-guest \
         --bin runtara-compile-sandboxed --bin runtara-compile-guest \
-        --bin runtara-validate-placed
+        --bin runtara-validate-guest --bin runtara-validate-placed
 fi
 
 # Runtara's runtime module for a workflow the Runtara Lisp compiler compiles

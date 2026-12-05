@@ -587,7 +587,11 @@ fn direct_compile_failure(
             message,
             trusted_pins: pins.clone(),
         },
-        _ => ServiceError::CompilationError(message),
+        // Only what the author can fix is told; the rest is logged.
+        _ => ServiceError::CompilationError(format!(
+            "Compilation failed: {}",
+            crate::compile_executor::told(&error)
+        )),
     }
 }
 
@@ -1617,7 +1621,7 @@ impl CompilationService {
                             &extra_dirs,
                             Some(source_checksum),
                         )
-                        .map_err(|error| error.to_string());
+                        .map_err(|error| crate::compile_executor::told(&error));
                 }
                 crate::compile_executor::compile_lisp_published_agent_in_process(
                     lisp_input,
@@ -1626,7 +1630,7 @@ impl CompilationService {
                     &extra_dirs,
                     Some(source_checksum),
                 )
-                .map_err(|error| error.to_string())
+                .map_err(|error| crate::compile_executor::told(&error))
             })
             .await
             .map_err(|e| ServiceError::CompilationError(format!("Publish task panicked: {e}")))?
@@ -1666,7 +1670,8 @@ impl CompilationService {
             })?;
 
         // 3. Stage the composed artifact + synthesized meta.
-        let (wasm_path, meta_path) =
+        // Where it is staged is this host's: logged, not answered.
+        let (wasm_path, _meta_path) =
             crate::workflow_agents::stage(tenant_id, &slug, &result.wasm_path, &info)
                 .await
                 .map_err(|e| match e.kind() {
@@ -1711,8 +1716,6 @@ impl CompilationService {
             "workflowId": workflow_id,
             "version": version,
             "wasmSizeBytes": result.wasm_size,
-            "stagedWasm": wasm_path.display().to_string(),
-            "stagedMeta": meta_path.display().to_string(),
             // The agent runs as a child run, and where it may suspend. Said
             // here, at publish, so its publisher knows before a caller
             // fails to compile.
@@ -2007,7 +2010,40 @@ mod tests {
             direct_compile_failure(std::io::Error::other("emission failed"), |_| {
                 unreachable!("only a stale dependency is re-read")
             }),
-            ServiceError::CompilationError(message) if message == "Compilation failed: emission failed"
+            ServiceError::CompilationError(message)
+                if message == format!("Compilation failed: {}", crate::compile_executor::COMPILE_UNAVAILABLE)
+        ));
+    }
+
+    #[test]
+    fn a_compile_that_failed_on_this_host_does_not_name_its_files() {
+        let missing = std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "direct agent component `http` missing — searched \
+             /opt/runtara-cloud/current/agents/runtara_agent_http.wasm",
+        );
+        let ServiceError::CompilationError(message) =
+            direct_compile_failure(missing, |_| unreachable!())
+        else {
+            panic!("a compilation error");
+        };
+        assert_eq!(
+            message,
+            format!(
+                "Compilation failed: {}",
+                crate::compile_executor::COMPILE_UNAVAILABLE
+            )
+        );
+        assert!(!message.contains("/opt/"), "{message}");
+        // What the author can fix is still said.
+        let authored = std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Lisp parse error: unbalanced parentheses",
+        );
+        assert!(matches!(
+            direct_compile_failure(authored, |_| unreachable!()),
+            ServiceError::CompilationError(message)
+                if message == "Compilation failed: Lisp parse error: unbalanced parentheses"
         ));
     }
 
