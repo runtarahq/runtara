@@ -264,7 +264,8 @@ pub async fn dry_run(
             .await
             .map_err(|e| ReplEvalError::ExecutionFailed(format!("read compiled dry run: {e}"))),
         Ok(Err(e)) => Err(ReplEvalError::ExecutionFailed(format!(
-            "dry-run compilation failed: {e}"
+            "dry-run compilation failed: {}",
+            crate::compile_executor::told(&e)
         ))),
         Err(e) => Err(e),
     };

@@ -2332,6 +2332,22 @@ again any connection stored before this release.
 
 ### Fixed
 
+- **An error a caller is shown no longer names the server's files.** A save
+  whose validator could not be loaded answered E138 with the validator's
+  path and the cause read from it; it now answers "the workflow could not be
+  validated right now", and a closure beyond the validator's bounds "the
+  workflow could not be validated within its limits", each with no cause.
+  A compile that failed for a reason not the workflow's (the compiler, its
+  sandbox, a missing component file) answers "the workflow could not be
+  compiled right now", in a compile, a publish as an agent, a capability's
+  test, a REPL evaluation and a dry run; what the author can fix is still
+  said as it is. Publishing a workflow as an agent no longer answers
+  `stagedWasm` and `stagedMeta`, the paths it was staged at. `GET /api/runtime/analytics/system`
+  no longer answers `disk.path`, the server's data directory. Each cause is
+  logged.
+- **The bundle carries `runtara-validate-guest.wasm`**, the save-time
+  validator `RUNTARA_VALIDATOR_WASM` names for a sandbox in the server's own
+  process, beside `runtara-validate-placed.wasm`.
 - **`connector_gen` fetches the Jira and Shippo agents again.** `fetch`
   counted a request body's read-only fields as inputs, so Jira's
   `updateComment`, whose comment `id` is read-only beside the `{id}` in its

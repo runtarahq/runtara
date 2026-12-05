@@ -46,11 +46,13 @@ def component_names(workspace: Path) -> list[str]:
 # What ships beside the components and is not one: the compiler as a WASI
 # command, which an engine compiles workflows in (RUNTARA_COMPILER_WASM), and
 # the one it places on an executor, which asks for its files over the
-# workflow API.
+# workflow API; and the save-time validator, both ways.
 TOOLS = [
     "runtara-compile-sandboxed.wasm",
     "runtara-compile-guest.wasm",
-    # The save-time validator, placed on an executor as the compiler is.
+    # The save-time validator: in a sandbox of the server's own process
+    # (RUNTARA_VALIDATOR_WASM), and placed on an executor as the compiler is.
+    "runtara-validate-guest.wasm",
     "runtara-validate-placed.wasm",
     # The runtime module of a workflow compiled to a bare core module, which
     # tests run against a host that answers its imports.

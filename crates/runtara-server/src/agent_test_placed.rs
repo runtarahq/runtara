@@ -161,7 +161,10 @@ pub async fn test(
         Ok(Ok(built)) => tokio::fs::read(&built.binary_path)
             .await
             .map_err(|error| format!("reading the compiled call: {error}")),
-        Ok(Err(error)) => Err(format!("compiling the call: {error}")),
+        Ok(Err(error)) => Err(format!(
+            "compiling the call: {}",
+            crate::compile_executor::told(&error)
+        )),
         Err(error) => Err(error),
     };
     let _ = tokio::fs::remove_dir_all(&output_dir).await;
