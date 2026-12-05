@@ -18,13 +18,6 @@ from ui_contracts.tests._helpers_m2 import (
 )
 
 
-def _mcp_enabled(ctx: TestContext) -> bool:
-    resp = ctx.client.get(ctx.client.runtime_path("/entitlements"))
-    resp.assert_status(200)
-    assert isinstance(resp.json_body, dict)
-    return bool(resp.json_body.get("features", {}).get("mcp", False))
-
-
 # ============================================================================
 # F08 — Workspace (`GET/PATCH /api/runtime/workspace`)
 # ============================================================================
@@ -1057,7 +1050,7 @@ def test_f11_t2_05_onboarding_scope_and_cross_tenant(ctx: TestContext) -> None:
 
 
 # ============================================================================
-# F12 — Onboarding AI Tool (`GET/PUT /api/onboarding/ai-tool`, entitlement, `/mcp`)
+# F12 — Onboarding AI Tool (`GET/PUT /api/onboarding/ai-tool`, `/mcp`)
 # ============================================================================
 
 
@@ -1081,29 +1074,19 @@ def test_f12_t1_01_get_ai_tool_initial(ctx: TestContext) -> None:
     id="F12-T1-02",
     tier=1,
     feature="F12",
-    description="PUT /api/onboarding/ai-tool selects tool when mcp entitled or returns 403 ENTITLEMENT_REQUIRED",
+    description="PUT /api/onboarding/ai-tool selects the tool",
 )
-def test_f12_t1_02_put_ai_tool_entitled_or_denied(ctx: TestContext) -> None:
-    mcp_on = _mcp_enabled(ctx)
+def test_f12_t1_02_put_ai_tool(ctx: TestContext) -> None:
     resp = ctx.client.put(
         ctx.client.onboarding_path("/ai-tool"),
         json_body={"tool": "claude"},
     )
-    if mcp_on:
-        data = resp.assert_envelope_ok(200)
-        resp.assert_live_cursor()
-        assert data["tool"] == "claude"
-        assert data["status"] in ("waiting", "connected")
-        got = ctx.client.get(ctx.client.onboarding_path("/ai-tool")).assert_envelope_ok(200)
-        assert got["tool"] == "claude"
-    else:
-        body = resp.assert_error_shape(
-            403,
-            expected_code="ENTITLEMENT_REQUIRED",
-            enveloped=False,
-            check_both_error_and_code=False,
-        )
-        assert body.get("feature") == "mcp"
+    data = resp.assert_envelope_ok(200)
+    resp.assert_live_cursor()
+    assert data["tool"] == "claude"
+    assert data["status"] in ("waiting", "connected")
+    got = ctx.client.get(ctx.client.onboarding_path("/ai-tool")).assert_envelope_ok(200)
+    assert got["tool"] == "claude"
 
 
 @test(
@@ -1113,8 +1096,6 @@ def test_f12_t1_02_put_ai_tool_entitled_or_denied(ctx: TestContext) -> None:
     description="Authenticated POST /mcp/{tenant} transitions ai-tool from waiting to connected with connectedAt",
 )
 def test_f12_t1_03_mcp_connect_flips_ai_tool_status(ctx: TestContext) -> None:
-    if not _mcp_enabled(ctx):
-        return
     ctx.client.put(
         ctx.client.onboarding_path("/ai-tool"),
         json_body={"tool": "chatgpt"},
@@ -1137,8 +1118,6 @@ def test_f12_t1_03_mcp_connect_flips_ai_tool_status(ctx: TestContext) -> None:
     description="PUT /api/onboarding/ai-tool keeps connected for same tool and resets to waiting on tool switch",
 )
 def test_f12_t1_04_put_ai_tool_same_vs_switch(ctx: TestContext) -> None:
-    if not _mcp_enabled(ctx):
-        return
     ctx.client.put(
         ctx.client.onboarding_path("/ai-tool"),
         json_body={"tool": "chatgpt"},
@@ -1170,8 +1149,6 @@ def test_f12_t1_04_put_ai_tool_same_vs_switch(ctx: TestContext) -> None:
     description="All 6 valid ai-tool enum values work with tenant prefix, CORS, and Live-Cursor",
 )
 def test_f12_t1_05_ai_tool_all_enum_values_and_cors(ctx: TestContext) -> None:
-    if not _mcp_enabled(ctx):
-        return
     for tool_name in ("claude", "chatgpt", "grok", "mistral", "gemini", "other"):
         put_resp = ctx.client.put(
             ctx.client.onboarding_path("/ai-tool", tenant_prefix=True),
@@ -1212,40 +1189,25 @@ def test_f12_t2_01_ai_tool_invalid_payloads(ctx: TestContext) -> None:
     id="F12-T2-02",
     tier=2,
     feature="F12",
-    description="Entitlement consistency and MCP Accept header negotiation",
+    description="MCP Accept header negotiation",
 )
-def test_f12_t2_02_entitlement_and_mcp_accept_contract(ctx: TestContext) -> None:
-    if not _mcp_enabled(ctx):
-        put_resp = ctx.client.put(
-            ctx.client.onboarding_path("/ai-tool"),
-            json_body={"tool": "claude"},
-        )
-        body = put_resp.assert_error_shape(
-            403,
-            expected_code="ENTITLEMENT_REQUIRED",
-            enveloped=False,
-            check_both_error_and_code=False,
-        )
-        assert body.get("feature") == "mcp"
-        mcp_resp = mcp_initialize(ctx.client, tenant_prefix=True)
-        mcp_resp.assert_status(403)
-    else:
-        # Missing text/event-stream in Accept header is rejected (406) by rmcp StreamableHttpService
-        bad_accept = ctx.client.post(
-            ctx.client.mcp_path("", tenant_prefix=True),
-            json_body={
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "ui-contracts-e2e", "version": "1.0"},
-                },
+def test_f12_t2_02_mcp_accept_contract(ctx: TestContext) -> None:
+    # Missing text/event-stream in Accept header is rejected (406) by rmcp StreamableHttpService
+    bad_accept = ctx.client.post(
+        ctx.client.mcp_path("", tenant_prefix=True),
+        json_body={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "ui-contracts-e2e", "version": "1.0"},
             },
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
-        )
-        bad_accept.assert_status(406)
+        },
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+    )
+    bad_accept.assert_status(406)
 
 
 @test(
@@ -1255,8 +1217,6 @@ def test_f12_t2_02_entitlement_and_mcp_accept_contract(ctx: TestContext) -> None
     description="Unauthenticated / invalid-bearer POST /mcp/{tenant} returns 401 and does not flip ai-tool status",
 )
 def test_f12_t2_03_unauthenticated_mcp_does_not_connect(ctx: TestContext) -> None:
-    if not _mcp_enabled(ctx):
-        return
     ctx.client.put(
         ctx.client.onboarding_path("/ai-tool"),
         json_body={"tool": "grok"},
@@ -1296,40 +1256,39 @@ def test_f12_t2_04_readonly_ai_tool_and_mcp_mutation_denied(ctx: TestContext) ->
         403, expected_code="API_KEY_SCOPE_DENIED", enveloped=False, check_both_error_and_code=False
     )
 
-    if _mcp_enabled(ctx):
-        init = mcp_initialize(ctx.readonly_client, tenant_prefix=True)
-        init.assert_status(200)
-        sess = init.header("mcp-session-id")
-        mcp_call(
-            ctx.readonly_client,
-            sess,
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        )
-        call_resp = mcp_call(
-            ctx.readonly_client,
-            sess,
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "create_workflow",
-                    "arguments": {"name": unique_name("ro-mcp"), "description": "denied"},
-                },
+    init = mcp_initialize(ctx.readonly_client, tenant_prefix=True)
+    init.assert_status(200)
+    sess = init.header("mcp-session-id")
+    mcp_call(
+        ctx.readonly_client,
+        sess,
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    )
+    call_resp = mcp_call(
+        ctx.readonly_client,
+        sess,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "create_workflow",
+                "arguments": {"name": unique_name("ro-mcp"), "description": "denied"},
             },
+        },
+    )
+    if call_resp.status == 403:
+        call_resp.assert_error_shape(
+            403,
+            expected_code="API_KEY_SCOPE_DENIED",
+            enveloped=False,
+            check_both_error_and_code=False,
         )
-        if call_resp.status == 403:
-            call_resp.assert_error_shape(
-                403,
-                expected_code="API_KEY_SCOPE_DENIED",
-                enveloped=False,
-                check_both_error_and_code=False,
-            )
-        else:
-            parsed = parse_mcp_payload(call_resp)
-            is_err = bool(parsed.get("error")) or bool(parsed.get("result", {}).get("isError"))
-            assert is_err, f"Expected readonly MCP create_workflow denial, got {parsed!r}"
-            assert "API_KEY_SCOPE_DENIED" in call_resp.text or "read_only" in call_resp.text
+    else:
+        parsed = parse_mcp_payload(call_resp)
+        is_err = bool(parsed.get("error")) or bool(parsed.get("result", {}).get("isError"))
+        assert is_err, f"Expected readonly MCP create_workflow denial, got {parsed!r}"
+        assert "API_KEY_SCOPE_DENIED" in call_resp.text or "read_only" in call_resp.text
 
 
 @test(
@@ -1339,11 +1298,10 @@ def test_f12_t2_04_readonly_ai_tool_and_mcp_mutation_denied(ctx: TestContext) ->
     description="AI tool state and /mcp endpoints are strictly isolated across tenants",
 )
 def test_f12_t2_05_ai_tool_cross_tenant_isolation(ctx: TestContext) -> None:
-    if _mcp_enabled(ctx):
-        ctx.client.put(
-            ctx.client.onboarding_path("/ai-tool"),
-            json_body={"tool": "mistral"},
-        ).assert_envelope_ok(200)
+    ctx.client.put(
+        ctx.client.onboarding_path("/ai-tool"),
+        json_body={"tool": "mistral"},
+    ).assert_envelope_ok(200)
 
     other_state = ctx.other_tenant_client.get(
         ctx.other_tenant_client.onboarding_path("/ai-tool")

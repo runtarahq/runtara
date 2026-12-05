@@ -36,7 +36,6 @@ from ui_contracts.tests._helpers_m4 import (
     execute_workflow,
     get_decision_for_run,
     get_workspace,
-    is_mcp_enabled,
     mcp_call,
     mcp_initialize,
     open_sse,
@@ -103,10 +102,9 @@ def test_t3_01_tenant_prefixed_cors_across_surfaces(ctx: TestContext) -> None:
     put_res.assert_live_cursor()
     put_res.assert_cors_exposed(expected_origin=origin, require_expose_headers=("live-cursor",))
 
-    if is_mcp_enabled(ctx.client):
-        mcp_res = mcp_initialize(ctx.client, tenant_prefix=True, headers={"Origin": origin})
-        mcp_res.assert_status(200)
-        assert mcp_res.header("access-control-allow-origin") == origin
+    mcp_res = mcp_initialize(ctx.client, tenant_prefix=True, headers={"Origin": origin})
+    mcp_res.assert_status(200)
+    assert mcp_res.header("access-control-allow-origin") == origin
 
 
 @test(
@@ -452,15 +450,6 @@ def test_t3_09_people_identity_assignee_queues_partition(ctx: TestContext) -> No
 def test_t3_10_ai_tool_mcp_sse_and_onboarding_suggestions(ctx: TestContext) -> None:
     sug = ctx.client.get(ctx.client.onboarding_path("/suggestions", tenant_prefix=True)).assert_envelope_ok(200)
     assert "suggestions" in sug and "aiTool" in sug
-
-    if not is_mcp_enabled(ctx.client):
-        ctx.client.put(
-            ctx.client.onboarding_path("/ai-tool", tenant_prefix=True),
-            json_body={"tool": "claude"},
-        ).assert_error_shape(
-            403, expected_code="ENTITLEMENT_REQUIRED", enveloped=False, check_both_error_and_code=False
-        )
-        return
 
     before = ctx.client.get(ctx.client.onboarding_path("/ai-tool", tenant_prefix=True)).assert_envelope_ok(200)
     target_tool = "mistral" if before.get("tool") == "claude" else "claude"
@@ -1464,15 +1453,6 @@ def test_t3_27_tenant_prefixed_cors_executions_lookup_and_retry(ctx: TestContext
     description="MCP create_workflow flips ai-tool to connected and registers workflow in GET /workflows?view=summary [F11, F12, F16]",
 )
 def test_t3_28_mcp_create_workflow_connects_ai_tool_and_lists_summary(ctx: TestContext) -> None:
-    if not is_mcp_enabled(ctx.client):
-        ctx.client.put(
-            ctx.client.onboarding_path("/ai-tool"),
-            json_body={"tool": "claude"},
-        ).assert_error_shape(
-            403, expected_code="ENTITLEMENT_REQUIRED", enveloped=False, check_both_error_and_code=False
-        )
-        return
-
     before = ctx.client.get(ctx.client.onboarding_path("/ai-tool")).assert_envelope_ok(200)
     target_tool = "gemini" if before.get("tool") == "claude" else "claude"
     ctx.client.put(ctx.client.onboarding_path("/ai-tool"), json_body={"tool": target_tool}).assert_envelope_ok(200)

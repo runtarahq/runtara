@@ -100,7 +100,6 @@ __all__ = [
     "execute_workflow",
     "get_decision_for_run",
     "get_workspace",
-    "is_mcp_enabled",
     "mcp_call",
     "mcp_initialize",
     "open_sse",
@@ -239,17 +238,6 @@ def snapshot_and_restore_setup(
 
     ctx.add_cleanup(_restore)
     return copy.deepcopy(orig)
-
-
-def is_mcp_enabled(client: ApiClient) -> bool:
-    """Return True if the tenant's `GET /api/runtime/entitlements` enables `features.mcp`."""
-    res = client.get(client.runtime_path("/entitlements"))
-    res.assert_status(200)
-    body = res.json_body
-    if not isinstance(body, dict):
-        return False
-    features = body.get("features") or {}
-    return bool(isinstance(features, dict) and features.get("mcp"))
 
 
 def create_child_space(

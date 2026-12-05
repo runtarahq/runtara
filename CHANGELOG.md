@@ -24,6 +24,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adds the tenant it copies to the target's. The API and intake database
   roles (`scripts/roles/`) may read `tenants`.
 
+- **A tenant's limits are on its row in `tenants`.** `runtara-server tenants
+  set TENANT --max-workflows 5 --api-requests-per-minute null ...` sets
+  `max-concurrent-executions`, `api-requests-per-minute`,
+  `compilations-per-hour`, `workflow-calls-per-minute`,
+  `object-model-bulk-request-limit`, `max-workflows`, `max-object-schemas`
+  and `max-api-keys`, and `--oauth-apps a,b` (or `'*'`) the platform OAuth
+  apps the tenant's connections may use; `tenants add` takes the same, and
+  `tenants list` prints each tenant's settings (`--json` for JSON). A limit a
+  row leaves NULL is the server's default, `RUNTARA_DEFAULT_<LIMIT>` (for
+  example `RUNTARA_DEFAULT_MAX_WORKFLOWS`), and without one there is no
+  limit. Every process keeps the served tenants' limits in memory and applies
+  a change within seconds, as the table announces it (`runtara_tenants`). A
+  request over a limit is refused with the one code `LIMIT_EXCEEDED`, naming
+  the limit and its value: `429` with `Retry-After` for a rate or the runs in
+  flight (the API rate limit's refusal was `TENANT_RATE_LIMITED`), `403` for a
+  count or a bulk request's size.
+
+### Removed
+
+- **Entitlements.** Pricing tiers, feature gates (database, API and MCP are
+  always on), the per-tenant agent allowlist (every installed agent is
+  available), `GET /api/runtime/entitlements`, the codes
+  `ENTITLEMENT_REQUIRED`, `ENTITLEMENT_LIMIT_EXCEEDED` and
+  `AGENT_NOT_ENABLED`, the product events `plan.changed` and
+  `quota.exceeded`, the plan-check record (the `metadata` table), and the
+  host hooks `ServerOptions::entitlements` and `ServerOptions::oauth_apps` are
+  gone, as is `runtara_connections::AgentAccess`. `RUNTARA_PRICING_TIER`,
+  `RUNTARA_ENTITLEMENTS_JSON`, `RUNTARA_ENTITLEMENT_OVERRIDES_JSON`,
+  `RUNTARA_TENANT_ENTITLEMENTS_JSON`, `RUNTARA_TENANT_ENTITLEMENTS_FILE` and
+  `RUNTARA_TENANT_ENTITLEMENTS_FILE_POLL_SECONDS` are no longer read: set
+  limits with `runtara-server tenants set` and `RUNTARA_DEFAULT_*` instead.
+  Nothing is migrated.
+
 ### Added
 
 - **An agent can declare a connection type for a service that takes OAuth2

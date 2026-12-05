@@ -32,7 +32,6 @@ from ui_contracts.tests._helpers_m4 import (
     ev_type,
     execute_workflow,
     get_decision_for_run,
-    is_mcp_enabled,
     mcp_call,
     mcp_initialize,
     open_sse,
@@ -149,17 +148,6 @@ def test_t4_01_full_first_time_onboarding_journey(ctx: TestContext) -> None:
     description="AI Tool Onboarding & Live MCP Connection: waiting -> /mcp/{tenant} initialize -> onboarding.ai_tool.connected SSE [F01, F03, F12, F25]",
 )
 def test_t4_02_ai_tool_onboarding_and_live_mcp_connection(ctx: TestContext) -> None:
-    if not is_mcp_enabled(ctx.client):
-        deny_res = ctx.client.put(
-            ctx.client.onboarding_path("/ai-tool"),
-            json_body={"tool": "claude"},
-        )
-        deny_body = deny_res.assert_error_shape(
-            403, expected_code="ENTITLEMENT_REQUIRED", enveloped=False, check_both_error_and_code=False
-        )
-        assert deny_body.get("feature") == "mcp"
-        return
-
     before_res = ctx.client.get(ctx.client.onboarding_path("/ai-tool"))
     before_res.assert_live_cursor()
     before = before_res.assert_envelope_ok(200)

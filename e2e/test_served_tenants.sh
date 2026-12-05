@@ -16,9 +16,9 @@
 #      sees none of them.
 #   4. NO CROSS-TENANT READS — neither tenant reads the other's workflow,
 #      versions or runs by id.
-#   5. OWN LIMITS — the second tenant is limited to one workflow
-#      (RUNTARA_TENANT_ENTITLEMENTS_JSON): its second is refused while the
-#      primary tenant still creates more, and each reads its own entitlements.
+#   5. OWN LIMITS — the second tenant is limited to one workflow (`runtara-server
+#      tenants set`): its second is refused with LIMIT_EXCEEDED while the
+#      primary tenant still creates more.
 #   6. OAUTH AND CONNECTION EVENTS — the second tenant's authorize URL
 #      redirects to its own callback path; that state is refused at the
 #      primary tenant's callback and left alone; its connection.created product
@@ -264,6 +264,14 @@ for tenant in "${TENANT}" "${SECOND_TENANT}"; do
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" SQLX_OFFLINE="${SQLX_OFFLINE}" \
         "${RUNTARA_SERVER_BIN}" tenants add "${tenant}" >/dev/null 2>>"${TEST_LOG}"
 done
+# The second tenant's own limits, on its row.
+TENANTS_LISTED=$(RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" SQLX_OFFLINE="${SQLX_OFFLINE}" \
+    "${RUNTARA_SERVER_BIN}" tenants set "${SECOND_TENANT}" --max-workflows 1 \
+    --workflow-calls-per-minute 12 2>>"${TEST_LOG}")
+echo "${TENANTS_LISTED}" | grep -qx "${SECOND_TENANT} workflow-calls-per-minute=12 max-workflows=1" \
+    || { print_error "the second tenant's limits were not set: ${TENANTS_LISTED}"; exit 1; }
+echo "${TENANTS_LISTED}" | grep -qx "${TENANT}" \
+    || { print_error "the primary tenant has limits of its own: ${TENANTS_LISTED}"; exit 1; }
 # The API in front of an engine is a role of its own, which owns nothing: it
 # is granted its own records once the engine has made the tables.
 API_DB_URL="${SERVER_DB_URL}"
@@ -412,7 +420,6 @@ start_api() {
     RUNTARA_SERVER_DATABASE_URL="${API_DB_URL}" \
     TENANT_ID="${TENANT}" \
     RUNTARA_REQUIRE_ROW_SECURITY=true \
-    RUNTARA_TENANT_ENTITLEMENTS_JSON="{\"${SECOND_TENANT}\": {\"overrides\": {\"limits\": {\"maxWorkflows\": 1, \"workflowCallsPerMinute\": 12}}}}" \
     SERVER_HOST=127.0.0.1 \
     SERVER_PORT="${TEST_PORT_PUBLIC}" \
     RUNTARA_AGENT_COMPONENTS_DIR="${TEST_DATA_DIR}/agent-descriptions" \
@@ -483,7 +490,6 @@ start_one_server() {
     RUNTARA_DATABASE_URL="postgresql://${RUNTIME_ROLE}:${RUNTIME_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_RUNTIME}" \
     TENANT_ID="${TENANT}" \
     RUNTARA_REQUIRE_ROW_SECURITY=true \
-    RUNTARA_TENANT_ENTITLEMENTS_JSON="{\"${SECOND_TENANT}\": {\"overrides\": {\"limits\": {\"maxWorkflows\": 1, \"workflowCallsPerMinute\": 12}}}}" \
     RUNTARA_PROXY_ALLOWED_HOSTS=127.0.0.1 \
     SERVER_HOST=127.0.0.1 \
     SERVER_PORT="${TEST_PORT_PUBLIC}" \
@@ -668,16 +674,16 @@ echo "  neither tenant reads the other's workflow, versions or runs by id ✓"
 
 #-------------------------------------------------------------------------
 print_step "5. Each tenant enforces its own limits..."
-curl -sS -H "Authorization: Bearer ${SECOND_KEY}" "${API}/entitlements" | jq -e '.. | objects | select(has("maxWorkflows")) | .maxWorkflows == 1' >/dev/null \
-    || { print_error "the second tenant does not read its own entitlements"; exit 1; }
-curl -sS "${API}/entitlements" | jq -e '[.. | objects | select(has("maxWorkflows")) | .maxWorkflows] | all(. != 1)' >/dev/null \
-    || { print_error "the primary tenant reads the second tenant's limits"; exit 1; }
-CODE=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer ${SECOND_KEY}" \
+REFUSED=$(mktemp)
+CODE=$(curl -sS -o "${REFUSED}" -w '%{http_code}' -X POST -H "Authorization: Bearer ${SECOND_KEY}" \
     -H "Content-Type: application/json" -d '{"name":"One too many","description":"limit"}' "${API}/workflows/create")
 [ "${CODE}" = "403" ] || { print_error "the second tenant's second workflow answered ${CODE}, not 403"; exit 1; }
+jq -e '.code == "LIMIT_EXCEEDED" and .limit == "maxWorkflows" and .maximum == 1' "${REFUSED}" >/dev/null \
+    || { print_error "the refusal does not name the limit: $(cat "${REFUSED}")"; exit 1; }
+rm -f "${REFUSED}"
 RESP=$(api_post /workflows/create '{"name":"Primary again","description":"limit"}')
 echo "${RESP}" | jq -e '.data.id' >/dev/null || { print_error "the primary tenant could not create another workflow: ${RESP}"; exit 1; }
-echo "  the second tenant is held to one workflow; the primary is not; each reads its own entitlements ✓"
+echo "  the second tenant is held to one workflow (LIMIT_EXCEEDED); the primary is not ✓"
 
 #-------------------------------------------------------------------------
 print_step "6. OAuth callbacks and connection events belong to the connection's tenant..."
