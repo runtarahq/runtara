@@ -18,9 +18,12 @@ on:
   workflow_call:
     inputs:
       runtara_ref:
-        description: The runtara commit or tag whose dev/docker-compose.yml runs the dependencies.
+        description: >-
+          The runtara commit whose dev/docker-compose.yml runs the dependencies, when another
+          repository calls this (runtara-cloud's Promote); empty for this run's own commit.
         type: string
-        required: true
+        default: ''
+
       runtara_release:
         description: The runtara release (vX.Y.Z or dev) or build (its commit, 12 characters) whose bundle to smoke; empty for this run's bundle-linux-x86_64 artifact. With a build, runtara_ref is its full commit.
         type: string
@@ -74,12 +77,18 @@ jobs:
       OTEL_SDK_DISABLED: "true"
 
     steps:
-      # runtara's, also when another repository calls this.
-      - name: Checkout runtara
+      # runtara's own run checks out its own commit; another repository names
+      # one (runtara_ref). A dispatch here never names a ref to run.
+      - name: Checkout runtara (this run's commit)
+        if: inputs.runtara_ref == ''
+        uses: actions/checkout@v4
+
+      - name: Checkout runtara (${{ inputs.runtara_ref }})
+        if: inputs.runtara_ref != ''
         uses: actions/checkout@v4
         with:
           repository: runtarahq/runtara
-          ref: ${{ inputs.runtara_ref || inputs.runtara_release }}
+          ref: ${{ inputs.runtara_ref }}
 
       # The smoke suite is runtara-frontend's, at frontend_ref.
       - name: Checkout runtara-frontend

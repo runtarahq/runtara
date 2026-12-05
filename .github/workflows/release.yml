@@ -207,7 +207,6 @@ jobs:
     if: ${{ inputs.smoke_only }}
     uses: ./.github/workflows/smoke.yml
     with:
-      runtara_ref: ${{ github.sha }}
       frontend_ref: ${{ inputs.frontend_ref || 'main' }}
 
   # Publish the release's agents, shared components and index to the artifact
