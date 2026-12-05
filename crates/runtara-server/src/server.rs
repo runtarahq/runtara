@@ -2006,9 +2006,10 @@ struct Common {
 
 async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error>> {
     // Load all env-derived configuration up front; fails fast on missing/invalid.
-    let mut server_config = config::Config::from_env()?;
-    // The tenants to serve, from the server database (`runtara-server tenants`).
-    server_config.served_tenants = crate::tenants::served(pool, &server_config.tenant_id).await?;
+    let server_config = config::Config::from_env()?;
+    // The tenants to serve, from the server database (`runtara-server
+    // tenants`): read now, and followed as they change once the limits are.
+    crate::tenants::install(pool, &server_config.tenant_id).await?;
 
     // Initialize OpenTelemetry with Datadog integration
     // Must be called BEFORE any tracing macros are used
@@ -2047,12 +2048,14 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     let _guard = root_span.clone().entered();
 
     // Each served tenant's limits, from its row (`runtara-server tenants
-    // set`) or the server's defaults (`RUNTARA_DEFAULT_*`), kept as they change.
-    if let Err(error) = crate::limits::install(pool, config::served_tenants()).await {
+    // set`) or the server's defaults (`RUNTARA_DEFAULT_*`), kept as they
+    // change, with the served tenants, by one listener on the table.
+    if let Err(error) = crate::limits::install(pool).await {
         eprintln!("❌ Configuration error: {error}");
         std::process::exit(1);
     }
-    for tenant in config::served_tenants() {
+    crate::tenants::follow(pool.clone());
+    for tenant in config::served_tenants().iter() {
         let limits = crate::limits::for_tenant(tenant);
         let settings: Vec<String> = limits
             .settings()
@@ -2872,11 +2875,7 @@ async fn start_as_api(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     if redis_manager.is_some()
         && let Some(redis_url) = crate::valkey::build_redis_url()
     {
-        live_bus.spawn_valkey_subscriber(
-            redis_url,
-            crate::config::served_tenants().to_vec(),
-            shutdown_signal.clone(),
-        );
+        live_bus.spawn_served_subscriber(redis_url, shutdown_signal.clone());
     }
     let public_app = api_app(ApiParts {
         pool: pool.clone(),
@@ -3207,9 +3206,15 @@ async fn start_as_platform(
             "1" | "true" | "yes"
         )
     }) {
-        runtara_environment::claim_scope::set_claim_tenants(
-            crate::config::served_tenants().to_vec(),
-        );
+        // As the served tenants change, so do whose runs are claimed.
+        let mut served = crate::tenants::watch();
+        runtara_environment::claim_scope::set_claim_tenants(served.borrow_and_update().to_vec());
+        runtara_store_postgres::tenant_scope::spawn(async move {
+            while served.changed().await.is_ok() {
+                let now = served.borrow_and_update().to_vec();
+                runtara_environment::claim_scope::set_claim_tenants(now);
+            }
+        });
     }
     // Runs' calls that start external work wait for their tenant's tokens.
     runtara_component_host::api_launches::set_default_call_limiter(Arc::new(
@@ -3747,11 +3752,21 @@ async fn start_as_platform(
         .with_direct_compilation(
             api::services::compilation::direct_compilation_settings_from_config(),
         );
-        workers.detached(
+        // For each tenant as it is served: at boot, and as one is added; one
+        // tenant at a time, as at boot before tenants were followed.
+        let service = Arc::new(service);
+        let one_at_a_time = Arc::new(tokio::sync::Semaphore::new(1));
+        workers.per_tenant_detached(
             crate::roles::Role::Engine,
             "artifact restaging",
-            async move {
-                for tenant_id in config::served_tenants() {
+            // Until the process ends, as before tenants were followed.
+            crate::shutdown::ShutdownSignal::new(),
+            move |tenant_id, _| {
+                let service = service.clone();
+                let one_at_a_time = one_at_a_time.clone();
+                async move {
+                    let _turn = one_at_a_time.acquire().await;
+                    let tenant_id = &tenant_id;
                     let (rebuilt, failed) = service.restage_missing_artifacts(tenant_id).await;
                     if rebuilt + failed > 0 {
                         tracing::info!(
@@ -3967,7 +3982,7 @@ async fn start_as_platform(
                     if !job.is_mine() {
                         continue;
                     }
-                    match service.expire_pending(config::served_tenants()).await {
+                    match service.expire_pending(&config::served_tenants()).await {
                         Ok(0) => {}
                         Ok(dropped) => tracing::info!(
                             dropped,
@@ -4062,47 +4077,52 @@ async fn start_as_platform(
         println!("  Trigger intake: {trigger_workers} worker(s), batch {trigger_batch_size}");
         // Keep per-worker bounds and export their aggregate capacity through OTEL.
         let trigger_permits = workers::trigger_worker::TriggerPermits::new(
-            trigger_workers * config::served_tenants().len(),
             workers::trigger_worker::trigger_concurrency(),
         );
-        // Each served tenant's trigger stream gets its own consumers.
-        let served = config::served_tenants();
-        for worker_index in 0..trigger_workers * served.len() {
-            let trigger_worker_tenant_id = served[worker_index / trigger_workers].clone();
-            let permits_for_worker = trigger_permits
-                .for_worker(worker_index)
-                .expect("a semaphore exists for every spawned trigger worker");
-            let trigger_shutdown = shutdown_signal.clone();
+        // Each served tenant's trigger stream gets its own consumers, started
+        // as the tenant is served and stopped as it is removed.
+        {
             let trigger_events = product_event_sink.clone();
-            let pool_for_worker = trigger_pool.clone();
-            let client_for_worker = trigger_runtime_client.clone();
-            let cfg_for_worker = trigger_worker_config.clone();
-            // A tenant's consumers act for it alone: row level security keeps
-            // their database work to its rows, as a request's is.
-            let scope = trigger_worker_tenant_id.clone();
-            workers.intake(
+            let pool_for_tenant = trigger_pool.clone();
+            let client_for_tenant = trigger_runtime_client.clone();
+            let cfg_for_tenant = trigger_worker_config.clone();
+            workers.per_tenant(
                 crate::roles::Role::Engine,
                 "trigger worker",
                 &shutdown_coordinator,
-                scoped(scope, async move {
-                    let worker_config = workers::trigger_worker::TriggerWorkerConfig {
-                        tenant_id: trigger_worker_tenant_id,
-                        batch_size: trigger_batch_size,
-                        block_timeout_ms: 5000,
-                        ..Default::default()
-                    };
-
-                    workers::trigger_worker::run(
-                        pool_for_worker,
-                        client_for_worker,
-                        cfg_for_worker,
-                        worker_config,
-                        trigger_shutdown,
-                        trigger_events,
-                        permits_for_worker,
-                    )
-                    .await;
-                }),
+                move |tenant_id, tenant_shutdown| {
+                    let consumers: Vec<_> = (0..trigger_workers)
+                        .map(|_| {
+                            let worker_config = workers::trigger_worker::TriggerWorkerConfig {
+                                tenant_id: tenant_id.clone(),
+                                batch_size: trigger_batch_size,
+                                block_timeout_ms: 5000,
+                                ..Default::default()
+                            };
+                            workers::trigger_worker::run(
+                                pool_for_tenant.clone(),
+                                client_for_tenant.clone(),
+                                cfg_for_tenant.clone(),
+                                worker_config,
+                                tenant_shutdown.clone(),
+                                trigger_events.clone(),
+                                trigger_permits.add(),
+                            )
+                        })
+                        .collect();
+                    // A tenant's consumers act for it alone: row level
+                    // security keeps their database work to its rows, as a
+                    // request's is. Each is a task of its own.
+                    scoped(tenant_id, async move {
+                        let running: Vec<_> = consumers
+                            .into_iter()
+                            .map(runtara_store_postgres::tenant_scope::spawn)
+                            .collect();
+                        for consumer in running {
+                            let _ = consumer.await;
+                        }
+                    })
+                },
             );
         }
 
@@ -4110,20 +4130,19 @@ async fn start_as_platform(
         // groups, by one engine at a time.
         if let (Some(manager), Some(valkey_config)) = (redis_manager.clone(), valkey_config.clone())
         {
-            let streams = served
-                .iter()
-                .map(|tenant| (tenant.clone(), valkey_config.trigger_stream_key(tenant)))
-                .collect();
-            workers.intake(
+            workers.per_tenant(
                 crate::roles::Role::Engine,
                 "trigger consumer cleanup",
                 &shutdown_coordinator,
-                workers::trigger_worker::keep_consumers_tidy(
-                    manager,
-                    streams,
-                    valkey_config.trigger_consumer_group.clone(),
-                    shutdown_signal.clone(),
-                ),
+                move |tenant, tenant_shutdown| {
+                    let stream = valkey_config.trigger_stream_key(&tenant);
+                    workers::trigger_worker::keep_consumers_tidy(
+                        manager.clone(),
+                        vec![(tenant, stream)],
+                        valkey_config.trigger_consumer_group.clone(),
+                        tenant_shutdown,
+                    )
+                },
             );
         }
 
@@ -4395,28 +4414,30 @@ async fn start_as_platform(
     // available during an outage, and the relay delivers it when connectivity
     // returns. Start after the shared engine exists so it uses the exact same
     // admission policy as HTTP, sessions, chat, and webhook sources.
-    for cron_tenant_id in config::served_tenants().iter().cloned() {
+    // One scheduler for each served tenant, started as it is served and
+    // stopped as it is removed.
+    {
         let cron_pool = pool.clone();
         let cron_engine = Arc::clone(&execution_engine);
-        let cron_shutdown = shutdown_signal.clone();
-        let scope = cron_tenant_id.clone();
-        workers.intake(
+        workers.per_tenant(
             crate::roles::Role::Engine,
             "cron scheduler",
             &shutdown_coordinator,
-            scoped(scope, async move {
+            move |cron_tenant_id, cron_shutdown| {
                 let scheduler_config = workers::cron_scheduler::CronSchedulerConfig {
-                    tenant_id: cron_tenant_id,
+                    tenant_id: cron_tenant_id.clone(),
                     check_interval_secs: 60,
                 };
-                workers::cron_scheduler::run(
-                    cron_pool,
-                    cron_engine,
-                    scheduler_config,
-                    cron_shutdown,
+                scoped(
+                    cron_tenant_id,
+                    workers::cron_scheduler::run(
+                        cron_pool.clone(),
+                        Arc::clone(&cron_engine),
+                        scheduler_config,
+                        cron_shutdown,
+                    ),
                 )
-                .await;
-            }),
+            },
         );
     }
     println!("✓ Cron scheduler started (durable outbox)");
@@ -4674,7 +4695,7 @@ async fn start_as_platform(
             "webhook verification material",
             async move {
                 loop {
-                    for tenant in config::served_tenants() {
+                    for tenant in config::served_tenants().iter() {
                         let kept = runtara_store_postgres::tenant_scope::scoped(
                             tenant.clone(),
                             api::services::webhook_verification::keep_material_current(
@@ -4749,11 +4770,7 @@ async fn start_as_platform(
         && valkey_conn.is_some()
         && let Some(redis_url) = crate::valkey::build_redis_url()
     {
-        live_bus.spawn_valkey_subscriber(
-            redis_url,
-            crate::config::served_tenants().to_vec(),
-            shutdown_signal.clone(),
-        );
+        live_bus.spawn_served_subscriber(redis_url, shutdown_signal.clone());
     }
     let public_app = roles.runs(crate::roles::Role::Api).then(|| {
         api_app(ApiParts {

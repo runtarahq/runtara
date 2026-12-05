@@ -84,8 +84,7 @@ async fn cleanup_old_messages(
     // scan would name every tenant's, which it may not touch. Otherwise, scan
     // for legacy event streams and every tenant's trigger stream.
     let stream_keys = if crate::config::valkey_tenant_scoped() {
-        crate::config::get()
-            .served_tenants
+        crate::config::served_tenants()
             .iter()
             .map(|tenant| format!("{trigger_stream_prefix}:{tenant}"))
             .collect()

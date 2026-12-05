@@ -28,8 +28,9 @@ use sqlx::PgPool;
 use tracing::{info, warn};
 
 static MANAGER: OnceLock<ConnectionManager> = OnceLock::new();
-/// The tenants whose counters this process owns. One Valkey may hold other
-/// processes' tenants; their counters are never read or corrected here.
+/// The tenants whose counters [`install`] seeded, kept where the process
+/// does not follow the served tenants ([`tenants`]). One Valkey may hold
+/// other processes' tenants; their counters are never read or corrected here.
 static TENANTS: OnceLock<Vec<String>> = OnceLock::new();
 /// The tenants whose counters [`install`] seeded as their keeper.
 static SEEDED_AS_KEEPER: OnceLock<Vec<String>> = OnceLock::new();
@@ -57,8 +58,13 @@ fn keeper_lease(tenant_id: &str) -> String {
 /// How long a keeper's lease stands unrenewed.
 const KEEPER_LEASE: Duration = Duration::from_secs(15);
 
-fn tenants() -> &'static [String] {
-    TENANTS.get().map(Vec::as_slice).unwrap_or_default()
+/// The tenants whose counters this process keeps now: the served tenants as
+/// they change, or, where it does not follow them, those [`install`] seeded.
+fn tenants() -> Vec<String> {
+    match crate::tenants::live() {
+        Some(live) => live.current().to_vec(),
+        None => TENANTS.get().cloned().unwrap_or_default(),
+    }
 }
 
 /// Counts admissions in Valkey from now on, without seeding the counters:
@@ -67,7 +73,6 @@ fn tenants() -> &'static [String] {
 /// them from a query across tenants would need to be the platform, and
 /// intake is not.
 pub fn install_without_seeding(manager: ConnectionManager) {
-    let _ = TENANTS.set(crate::config::served_tenants().to_vec());
     let _ = MANAGER.set(manager);
 }
 
@@ -324,28 +329,20 @@ async fn kept_now(
 
 /// Run [`reconcile_once`] on an interval until shutdown, for the tenants
 /// whose counters this engine keeps (one engine per tenant: E2 of
-/// docs/multiple-engines-plan.md).
+/// docs/multiple-engines-plan.md). It follows the served tenants: a tenant
+/// added is contended for from the next pass (and reseeded once kept), and a
+/// removed tenant's lease is given up.
 pub async fn run_reconciler(pool: PgPool, shutdown: crate::shutdown::ShutdownSignal) {
     let Some(manager) = MANAGER.get().cloned() else {
         return;
     };
     let interval = reconcile_interval();
     let mut previous: HashMap<String, i64> = HashMap::new();
-    let keepers: Vec<(String, crate::peers::singleton::Singleton)> = tenants()
-        .iter()
-        .map(|tenant_id| {
-            (
-                tenant_id.clone(),
-                crate::peers::singleton::Singleton::start(
-                    manager.clone(),
-                    keeper_lease(tenant_id),
-                    crate::peers::engine_id(),
-                    KEEPER_LEASE,
-                    shutdown.clone(),
-                ),
-            )
-        })
-        .collect();
+    // Each tenant's lease stops, and is given up, with its own signal: the
+    // tenant removed, or the reconciler stopping.
+    let mut leases = crate::tenants::PerTenant::default();
+    let mut keepers: Vec<(String, crate::peers::singleton::Singleton)> = Vec::new();
+    follow_tenants(&manager, &mut leases, &mut keepers);
     // What `install` seeded as the keeper needs no reseeding when the lease
     // it took is first seen held.
     let mut kept_before: std::collections::HashSet<String> = SEEDED_AS_KEEPER
@@ -370,13 +367,39 @@ pub async fn run_reconciler(pool: PgPool, shutdown: crate::shutdown::ShutdownSig
         }
         if shutdown.is_shutting_down() {
             info!("Valkey admission counter reconciler stopping on shutdown");
-            return;
+            break;
+        }
+        for tenant_id in follow_tenants(&manager, &mut leases, &mut keepers) {
+            kept_before.remove(&tenant_id);
+            previous.remove(&tenant_id);
         }
         let kept = kept_now(&pool, &keepers, &mut kept_before, &mut previous).await;
         if let Err(error) = reconcile_once(&pool, &kept, &mut previous).await {
             warn!(error = %error, "Valkey admission counter reconcile pass failed");
         }
     }
+    leases.stop_all();
+}
+
+/// Contends for the counters of the tenants served now: a lease is started
+/// for each added one, and given up for each removed, which are returned.
+fn follow_tenants(
+    manager: &ConnectionManager,
+    leases: &mut crate::tenants::PerTenant,
+    keepers: &mut Vec<(String, crate::peers::singleton::Singleton)>,
+) -> Vec<String> {
+    let changed = leases.follow(&tenants(), |tenant_id, stop| {
+        let lease = crate::peers::singleton::Singleton::start(
+            manager.clone(),
+            keeper_lease(&tenant_id),
+            crate::peers::engine_id(),
+            KEEPER_LEASE,
+            stop,
+        );
+        keepers.push((tenant_id, lease));
+    });
+    keepers.retain(|(tenant_id, _)| !changed.removed.contains(tenant_id));
+    changed.removed
 }
 
 #[cfg(test)]

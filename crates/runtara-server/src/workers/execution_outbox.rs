@@ -1631,7 +1631,7 @@ impl ExecutionOutbox {
         .bind(worker_id)
         .bind(batch_size)
         .bind(lease_ms)
-        .bind(runtara_environment::claim_scope::claim_tenants())
+        .bind(runtara_environment::claim_scope::claim_tenants().map(|tenants| tenants.to_vec()))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)

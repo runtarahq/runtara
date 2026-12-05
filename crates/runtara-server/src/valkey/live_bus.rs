@@ -356,6 +356,27 @@ pub enum LiveBusError {
     Valkey(String),
 }
 
+/// The tenants whose live events a subscriber receives.
+enum Subscribed {
+    /// These, or every tenant's where there are none.
+    Tenants(Vec<String>),
+    /// The served tenants, as they change.
+    Served(tokio::sync::watch::Receiver<Arc<[String]>>),
+}
+
+/// The served tenants once they change; never, where they are fixed or
+/// nothing changes them any more.
+async fn served_changed(
+    served: &mut Option<&mut tokio::sync::watch::Receiver<Arc<[String]>>>,
+) -> Option<Arc<[String]>> {
+    if let Some(served) = served
+        && served.changed().await.is_ok()
+    {
+        return Some(served.borrow_and_update().clone());
+    }
+    std::future::pending().await
+}
+
 /// Shared Live SSE Event Bus for both `Api` and `Engine`.
 #[derive(Clone)]
 pub struct LiveEventBus {
@@ -429,7 +450,20 @@ impl LiveEventBus {
     ) {
         let bus = Arc::clone(self);
         runtara_store_postgres::tenant_scope::spawn(async move {
-            bus.run_valkey_subscriber(redis_url, tenants, shutdown)
+            bus.run_valkey_subscriber(redis_url, Subscribed::Tenants(tenants), shutdown)
+                .await;
+        });
+    }
+
+    /// As [`Self::spawn_valkey_subscriber`], for the tenants this process
+    /// serves as they change ([`crate::tenants::watch`]): a tenant added is
+    /// subscribed to, and one removed unsubscribed from, on the same
+    /// connection.
+    pub fn spawn_served_subscriber(self: &Arc<Self>, redis_url: String, shutdown: ShutdownSignal) {
+        let bus = Arc::clone(self);
+        let served = crate::tenants::watch();
+        runtara_store_postgres::tenant_scope::spawn(async move {
+            bus.run_valkey_subscriber(redis_url, Subscribed::Served(served), shutdown)
                 .await;
         });
     }
@@ -443,6 +477,23 @@ impl LiveEventBus {
         redis_url: &str,
         tenants: &[String],
     ) -> Result<(), redis::RedisError> {
+        self.run_subscriber_session(redis_url, &mut Subscribed::Tenants(tenants.to_vec()))
+            .await
+    }
+
+    async fn run_subscriber_session(
+        &self,
+        redis_url: &str,
+        subscribed: &mut Subscribed,
+    ) -> Result<(), redis::RedisError> {
+        let (tenants, mut changes) = match subscribed {
+            Subscribed::Tenants(tenants) => (tenants.clone(), None),
+            Subscribed::Served(served) => {
+                let now = served.borrow_and_update().to_vec();
+                (now, Some(served))
+            }
+        };
+        let mut channels: Vec<String> = tenants.iter().map(|t| Self::channel_key(t)).collect();
         let origin_str = self.local.origin_id.to_string();
         let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<redis::PushInfo>();
         let client = crate::valkey::open_resp3_client(redis_url)?;
@@ -450,13 +501,33 @@ impl LiveEventBus {
         let mut conn = client
             .get_multiplexed_async_connection_with_config(&config)
             .await?;
-        if tenants.is_empty() {
+        if tenants.is_empty() && changes.is_none() {
             conn.psubscribe("*:live:events").await?;
-        } else {
-            let channels: Vec<String> = tenants.iter().map(|t| Self::channel_key(t)).collect();
-            conn.subscribe(channels).await?;
+        } else if !channels.is_empty() {
+            conn.subscribe(channels.clone()).await?;
         }
-        while let Some(push) = push_rx.recv().await {
+        loop {
+            let push = tokio::select! {
+                push = push_rx.recv() => match push {
+                    Some(push) => push,
+                    None => break,
+                },
+                Some(served) = served_changed(&mut changes) => {
+                    let next: Vec<String> = served.iter().map(|t| Self::channel_key(t)).collect();
+                    let added: Vec<&String> =
+                        next.iter().filter(|channel| !channels.contains(channel)).collect();
+                    let removed: Vec<&String> =
+                        channels.iter().filter(|channel| !next.contains(channel)).collect();
+                    if !added.is_empty() {
+                        conn.subscribe(added).await?;
+                    }
+                    if !removed.is_empty() {
+                        conn.unsubscribe(removed).await?;
+                    }
+                    channels = next;
+                    continue;
+                }
+            };
             if push.kind == redis::PushKind::Disconnection {
                 return Err(redis::RedisError::from((
                     redis::ErrorKind::IoError,
@@ -537,14 +608,14 @@ impl LiveEventBus {
     async fn run_valkey_subscriber(
         &self,
         redis_url: String,
-        tenants: Vec<String>,
+        mut subscribed: Subscribed,
         shutdown: ShutdownSignal,
     ) {
         loop {
             tokio::select! {
                 biased;
                 _ = shutdown.clone().wait() => return,
-                res = self.run_valkey_subscriber_once(&redis_url, &tenants) => {
+                res = self.run_subscriber_session(&redis_url, &mut subscribed) => {
                     if let Err(err) = res {
                         tracing::warn!(error = %err, "LiveEventBus Valkey Pub/Sub disconnected; reconnecting");
                     }

@@ -1,8 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The tenants a server serves, kept in its database: added, listed, set and
-//! removed, and read as the server starts; and their limits, which a running
-//! server's cache follows as they change. Each test works in a database of
+//! removed, read as the server starts and followed while it runs; and their
+//! limits, which a running server's cache follows as they change. Each test works in a database of
 //! its own, as the table is the whole server's.
 //!
 //! Requires `db-integration-tests` and `TEST_RUNTARA_SERVER_DATABASE_URL`.
@@ -58,8 +58,8 @@ async fn adding_twice_or_removing_what_is_not_there_changes_nothing() {
     let pool = fresh_pool().await;
     assert!(tenants::add(&pool, "t1").await.unwrap());
     assert!(!tenants::add(&pool, "t1").await.unwrap());
-    assert!(!tenants::remove(&pool, "t2").await.unwrap());
-    assert!(tenants::remove(&pool, "t1").await.unwrap());
+    assert!(!tenants::remove(&pool, "t2", "primary").await.unwrap());
+    assert!(tenants::remove(&pool, "t1", "primary").await.unwrap());
     assert!(tenants::list(&pool).await.unwrap().is_empty());
 }
 
@@ -191,6 +191,7 @@ async fn a_change_reaches_a_running_cache_within_seconds() {
     let cache = Arc::new(LimitsCache::new(defaults));
     let served = vec!["watched".to_string()];
     cache.load(&pool, &served).await.unwrap();
+    let live = tenants::LiveTenants::new("primary", served);
     assert_eq!(
         cache.get("watched").max_workflows,
         None,
@@ -201,7 +202,7 @@ async fn a_change_reaches_a_running_cache_within_seconds() {
         Some(3),
         "NULL: the default"
     );
-    let following = cache.follow(pool.clone(), served);
+    let following = live.follow(pool.clone(), cache.clone());
 
     // Whether it is heard, or made before the cache listens (which reads
     // every row as it starts listening), the change arrives.
@@ -228,7 +229,109 @@ async fn a_change_reaches_a_running_cache_within_seconds() {
     assert!(until(&cache, |limits| limits.max_api_keys == Some(3)).await);
 
     // Removed, it has the defaults alone.
-    tenants::remove(&pool, "watched").await.unwrap();
+    tenants::remove(&pool, "watched", "primary").await.unwrap();
     assert!(until(&cache, |limits| limits.max_workflows.is_none()).await);
     following.abort();
+}
+
+/// Whether `check` holds within seconds.
+async fn eventually(check: impl Fn() -> bool) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(5) {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// Whether `check` holds of what `live` serves within seconds.
+async fn until_served(live: &tenants::LiveTenants, check: impl Fn(&[String]) -> bool) -> bool {
+    eventually(|| check(&live.current())).await
+}
+
+/// A running server follows the table: a tenant added is served within
+/// seconds, with its limits, and one removed is no longer; the primary stays
+/// first throughout.
+#[tokio::test]
+async fn a_running_server_serves_a_tenant_added_and_stops_serving_one_removed() {
+    use runtara_server::limits::{Limit, LimitsCache, TenantLimits};
+    use runtara_server::tenants::Changes;
+    use std::sync::Arc;
+
+    let pool = fresh_pool().await;
+    tenants::add(&pool, "primary").await.unwrap();
+    let live =
+        tenants::LiveTenants::new("primary", tenants::served(&pool, "primary").await.unwrap());
+    assert_eq!(&*live.current(), ["primary"]);
+    let cache = Arc::new(LimitsCache::new(TenantLimits::default()));
+    let mut told = live.subscribe();
+    let following = live.follow(pool.clone(), cache.clone());
+
+    tenants::add(&pool, "joined").await.unwrap();
+    let set = Changes {
+        limits: vec![(Limit::MaxWorkflows, Some(3))],
+        ..Default::default()
+    };
+    tenants::set(&pool, "joined", &set).await.unwrap();
+    assert!(
+        until_served(&live, |served| served == ["primary", "joined"]).await,
+        "the tenant added was not served within seconds: {:?}",
+        live.current()
+    );
+    assert!(live.serves("joined"));
+    assert!(
+        eventually(|| cache.get("joined").max_workflows == Some(3)).await,
+        "its limits came with it"
+    );
+    // Whoever follows the set is told.
+    tokio::time::timeout(std::time::Duration::from_secs(5), told.changed())
+        .await
+        .expect("a change is told")
+        .unwrap();
+
+    tenants::add(&pool, "later").await.unwrap();
+    assert!(until_served(&live, |served| served == ["primary", "joined", "later"]).await);
+
+    assert!(tenants::remove(&pool, "joined", "primary").await.unwrap());
+    assert!(
+        until_served(&live, |served| served == ["primary", "later"]).await,
+        "the tenant removed was still served: {:?}",
+        live.current()
+    );
+    assert!(!live.serves("joined"));
+    assert_eq!(cache.get("joined").max_workflows, None, "its row is gone");
+
+    // Its data stays: added again, it is served again.
+    tenants::add(&pool, "joined").await.unwrap();
+    assert!(until_served(&live, |served| served.contains(&"joined".to_string())).await);
+    following.abort();
+}
+
+/// The primary tenant cannot be removed: the server's single-tenant
+/// surfaces answer for it. Were its row gone all the same, a running server
+/// would keep serving it, first.
+#[tokio::test]
+async fn the_primary_tenant_cannot_be_removed() {
+    use runtara_server::limits::{LimitsCache, TenantLimits};
+
+    let pool = fresh_pool().await;
+    tenants::add(&pool, "primary").await.unwrap();
+    tenants::add(&pool, "other").await.unwrap();
+    let error = tenants::remove(&pool, "primary", "primary")
+        .await
+        .unwrap_err();
+    assert!(error.contains("primary tenant"), "{error}");
+    assert_eq!(tenants::list(&pool).await.unwrap(), ["primary", "other"]);
+
+    let live =
+        tenants::LiveTenants::new("primary", tenants::served(&pool, "primary").await.unwrap());
+    sqlx::query("DELETE FROM tenants WHERE id = 'primary'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cache = LimitsCache::new(TenantLimits::default());
+    live.reload(&pool, &cache).await.unwrap();
+    assert_eq!(&*live.current(), ["primary", "other"]);
 }

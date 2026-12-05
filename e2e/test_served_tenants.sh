@@ -61,6 +61,11 @@
 #      runs is gone at once; the holder runs to its end, and the label's next
 #      run begins a new record with nothing carried. The second tenant cannot
 #      remove the primary's records.
+#  13. LIVE TENANTS — with the server running, a tenant added with
+#      `runtara-server tenants add` is served within seconds: its key works,
+#      its workflow compiles and its webhook runs it. Removed, its key is
+#      refused and its webhook not found, its data kept; the primary cannot
+#      be removed. No process restarts.
 #
 # Prerequisites: Postgres (POSTGRES_PASSWORD or PGPASSWORD in the
 # environment) + docker (isolated Valkey) and the shared workflow components
@@ -1575,5 +1580,69 @@ CODE=$(curl -sS -o "${TEST_DATA_DIR}/remove_body" -w '%{http_code}' -X POST -H '
     -H "Authorization: Bearer ${SECOND_KEY}" -d "{\"workflow\": \"${HELD_RECORDS_WF}\", \"labels\": [\"p-1\"]}" "${API}/runs/remove")
 [ "${CODE}" = "404" ] || { print_error "the second tenant's removal answered ${CODE}: $(head -c 300 "${TEST_DATA_DIR}/remove_body")"; exit 1; }
 echo "  a record removed while its holder ran: gone at once, the holder ran on, the next run began a new record; the second tenant's removal answered 404 ✓"
+
+#-------------------------------------------------------------------------
+print_step "13. A tenant added, then removed, while the server runs: served, then refused, with no restart..."
+THIRD_TENANT="served_tenants_e2e_c"
+RUNNING_PIDS="${SERVER_PID} ${ENGINE_PID} ${INTAKE_PID}"
+tenants_command() {
+    RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" TENANT_ID="${TENANT}" SQLX_OFFLINE="${SQLX_OFFLINE}" \
+        "${RUNTARA_SERVER_BIN}" tenants "$@" 2>>"${TEST_LOG}"
+}
+# status_within SECONDS STATUS [curl args]: whether the request answers STATUS within SECONDS.
+status_within() {
+    local seconds="$1" want="$2"; shift 2
+    for _ in $(seq 1 $((seconds * 2))); do
+        [ "$(http_status "$@")" = "${want}" ] && return 0
+        sleep 0.5
+    done
+    return 1
+}
+THIRD_KEY="rt_${THIRD_TENANT}_$(openssl rand -hex 24)"
+clone_key "${THIRD_TENANT}" "${THIRD_KEY}"
+CODE=$(http_status -H "Authorization: Bearer ${THIRD_KEY}" "${API}/workflows")
+[ "${CODE}" = "403" ] || { print_error "a tenant not yet added answered ${CODE}, not 403"; exit 1; }
+tenants_command add "${THIRD_TENANT}" >/dev/null
+status_within 15 200 -H "Authorization: Bearer ${THIRD_KEY}" "${API}/workflows" \
+    || { print_error "the tenant added was not served within seconds"; tail -30 "${TEST_LOG}"; exit 1; }
+# Its work runs: its compilation queue is consumed, its trigger stream has
+# consumers, and its webhook names it.
+AUTH=(-H "Authorization: Bearer ${THIRD_KEY}")
+C_WF=$(create_and_compile "Answer C" "$(answer_source "Answer C" 7)")
+RESP=$(api_post /triggers "{\"workflow_id\": \"${C_WF}\", \"trigger_type\": \"HTTP\", \"active\": true}")
+C_TRIGGER=$(echo "${RESP}" | jq -r '.data.id // .id // empty' 2>/dev/null || true)
+[ -n "${C_TRIGGER}" ] || { print_error "the added tenant's trigger create failed: ${RESP}"; exit 1; }
+AUTH=()
+CODE=$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${THIRD_TENANT}/events/http/${C_TRIGGER}/run")
+case "${CODE}" in 2??) ;; *) print_error "the added tenant's webhook answered ${CODE}"; exit 1 ;; esac
+c_runs() {
+    curl -sS -H "Authorization: Bearer ${THIRD_KEY}" "${API}/workflows/${C_WF}/instances?size=50" \
+        | jq '[(.data.content // .data // [])[] | select((.status // "") == "completed")] | length'
+}
+for _ in {1..60}; do [ "$(c_runs)" -ge 1 ] && break; sleep 1; done
+[ "$(c_runs)" -ge 1 ] || { print_error "the added tenant's webhook run did not complete"; tail -30 "${TEST_LOG}"; exit 1; }
+RESP=$(curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${THIRD_TENANT}/events/http-sync/${C_WF}")
+echo "${RESP}" | jq -e '.success == true and .outputs.answer == 7' >/dev/null \
+    || { print_error "the added tenant's sync webhook did not run its workflow: ${RESP}"; exit 1; }
+echo "  added while running: its key works, its workflow compiled, its webhook and sync endpoint ran it ✓"
+# The primary tenant cannot be removed.
+if tenants_command remove "${TENANT}" >/dev/null; then
+    print_error "removing the primary tenant was not refused"; exit 1
+fi
+[ "$(server_sql "SELECT count(*) FROM tenants WHERE id = '${TENANT}'")" = "1" ] \
+    || { print_error "the primary tenant's row is gone"; exit 1; }
+tenants_command remove "${THIRD_TENANT}" >/dev/null
+status_within 15 403 -H "Authorization: Bearer ${THIRD_KEY}" "${API}/workflows" \
+    || { print_error "the tenant removed was still served"; exit 1; }
+CODE=$(http_status -X POST -H 'Content-Type: application/json' -d '{}' "${API}/${THIRD_TENANT}/events/http/${C_TRIGGER}/run")
+[ "${CODE}" = "404" ] || { print_error "the removed tenant's webhook answered ${CODE}, not 404"; exit 1; }
+[ "$(server_sql "SELECT count(*) FROM workflows WHERE tenant_id = '${THIRD_TENANT}'")" = "1" ] \
+    || { print_error "the removed tenant's workflow is gone"; exit 1; }
+[ "$(http_status -H "Authorization: Bearer ${SECOND_KEY}" "${API}/workflows")" = "200" ] \
+    || { print_error "the second tenant was no longer served"; exit 1; }
+for pid in ${RUNNING_PIDS}; do
+    kill -0 "${pid}" 2>/dev/null || { print_error "a server process (${pid}) did not keep running"; exit 1; }
+done
+echo "  removed while running: its key is refused (403), its webhook is not found (404), its data stays; the primary cannot be removed; nothing restarted ✓"
 
 print_success "served tenants: webhooks, API keys, triggers, cron, OAuth callbacks and connection events reach exactly the tenants this server serves, each its own, under its own limits"

@@ -307,6 +307,45 @@ impl Workers {
         }
     }
 
+    /// Starts work for each served tenant: for each served now, and for each
+    /// added while the server runs ([`crate::tenants::supervise`]). Each
+    /// piece is given a signal of its own, which stops it when its tenant is
+    /// removed or the server stops, and is waited for when the server stops.
+    pub fn per_tenant<F>(
+        &self,
+        role: Role,
+        name: &'static str,
+        shutdown: &std::sync::Arc<ShutdownCoordinator>,
+        mut start: impl FnMut(String, crate::shutdown::ShutdownSignal) -> F + Send + 'static,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if self.starts(role, name) {
+            let coordinator = shutdown.clone();
+            crate::tenants::supervise(name, shutdown.signal(), move |tenant, signal| {
+                coordinator.spawn_intake(start(tenant, signal));
+            });
+        }
+    }
+
+    /// As [`Self::per_tenant`], for work that is not waited for when the
+    /// server stops.
+    pub fn per_tenant_detached<F>(
+        &self,
+        role: Role,
+        name: &'static str,
+        shutdown: crate::shutdown::ShutdownSignal,
+        mut start: impl FnMut(String, crate::shutdown::ShutdownSignal) -> F + Send + 'static,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if self.starts(role, name) {
+            crate::tenants::supervise(name, shutdown, move |tenant, signal| {
+                runtara_store_postgres::tenant_scope::spawn(start(tenant, signal));
+            });
+        }
+    }
+
     /// Starts work that runs until the process ends, in the scope it is
     /// started from.
     pub fn detached<F>(&self, role: Role, name: &'static str, work: F)

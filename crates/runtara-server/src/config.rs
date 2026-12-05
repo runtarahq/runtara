@@ -25,9 +25,6 @@ const RUNTARA_MAX_EXECUTION_TIMEOUT_SECS_ENV: &str = "RUNTARA_MAX_EXECUTION_TIME
 pub struct Config {
     /// Tenant ID for all API operations (required).
     pub tenant_id: String,
-    /// Every tenant this process serves, `tenant_id` first: the server
-    /// database's tenants as the server started ([`crate::tenants::served`]).
-    pub served_tenants: Vec<String>,
     /// Maximum number of concurrent workflow executions.
     pub max_concurrent_executions: usize,
     /// One bounded policy shared by workflow validation, the runtime client,
@@ -146,10 +143,6 @@ impl Config {
                 format!("'{tenant_id}' is not 1 to 128 letters, digits, '-' or '_'"),
             ));
         }
-        // The primary alone until the server reads its tenants
-        // ([`crate::tenants::served`]).
-        let served_tenants = vec![tenant_id.clone()];
-
         let max_concurrent_executions: usize = parse_usize_or(
             "MAX_CONCURRENT_EXECUTIONS",
             default_max_concurrent_executions(),
@@ -299,7 +292,6 @@ impl Config {
 
         Ok(Self {
             tenant_id,
-            served_tenants,
             max_concurrent_executions,
             execution_timeout_policy,
             checkpoint_ttl_hours,
@@ -614,15 +606,31 @@ pub fn tenant_id() -> &'static str {
     &get().tenant_id
 }
 
-/// Every tenant this process serves, the primary ([`tenant_id`]) first.
-pub fn served_tenants() -> &'static [String] {
-    &get().served_tenants
+/// Every tenant this process serves now, the primary ([`tenant_id`]) first:
+/// the server database's tenants as they are, which change while it runs
+/// ([`crate::tenants::LiveTenants`]). The primary alone until they are read.
+pub fn served_tenants() -> std::sync::Arc<[String]> {
+    match crate::tenants::live() {
+        Some(live) => live.current(),
+        None => std::sync::Arc::from([get().tenant_id.clone()]),
+    }
 }
 
-/// Whether this process serves `tenant`. Requests and work for any other
+/// Whether this process serves `tenant` now. Requests and work for any other
 /// tenant are refused.
 pub fn is_served_tenant(tenant: &str) -> bool {
-    try_get().is_some_and(|config| config.served_tenants.iter().any(|served| served == tenant))
+    match crate::tenants::live() {
+        Some(live) => live.serves(tenant),
+        None => try_get().is_some_and(|config| config.tenant_id == tenant),
+    }
+}
+
+/// Whether this process serves more than one tenant now.
+pub fn serves_several_tenants() -> bool {
+    match crate::tenants::live() {
+        Some(live) => live.current().len() > 1,
+        None => false,
+    }
 }
 
 /// Get the tenant ID, or `None` when the global config hasn't been

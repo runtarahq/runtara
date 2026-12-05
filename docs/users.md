@@ -28,9 +28,11 @@ configured. A token never carries a tenant or a role. `email`, `name` and
 A request names its tenant in its path (`/api/runtime/{tenant}/…`). If it
 names none, it acts for the primary tenant (`TENANT_ID`). A tenant this
 process does not serve is refused. The served tenants are the server
-database's `tenants`, kept with `runtara-server tenants list|add|remove` and
-read when the server starts; on an empty table the first start adds
-`TENANT_ID`, which must stay among them.
+database's `tenants`, kept with `runtara-server tenants list|add|remove`; a
+running server follows the table within seconds, so a tenant added is served
+and one removed is refused, with no restart. On an empty table the first
+start adds `TENANT_ID`, which must stay among them: `tenants remove` refuses
+it.
 
 ## Who belongs
 
