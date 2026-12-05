@@ -10,7 +10,7 @@
 //! 3. Load any embedded Lisp child workflows and verify each against
 //!    [`crate::engine::approvals`] so tampered/unapproved children never run.
 //! 4. Run full closure validation (through `validation_placed` / `validation_sandbox`).
-//! 5. Enforce tenant agent allowlist entitlements and static connection ownership.
+//! 5. Enforce static connection ownership.
 //! 6. Compile via [`crate::compile_executor::compile_lisp`] in the existing compile sandbox.
 //! 7. Execute inside the workflow runner via [`Runner::test_elsewhere`] under tight
 //!    REPL memory/timeout bounds, with sealed host credentials and in-memory state.
@@ -336,26 +336,7 @@ pub async fn eval_lisp_repl(
         return Ok(failed_diagnostics_response(diags, summary));
     }
 
-    // 5. Tenant per-agent entitlement allowlist check.
-    let snapshot = crate::config::entitlements_for(tenant_id);
-    let exempt_agents = crate::workflow_agents::published_agent_ids(tenant_id);
-    if let Err(denial) = crate::middleware::entitlement::walk_lisp_closure_for_agents(
-        &snapshot,
-        &parsed_root,
-        parsed_children.iter(),
-        &exempt_agents,
-    ) {
-        return Err(ReplEvalError::EntitlementDenied(
-            denial
-                .json_body()
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("agent is not enabled for this tenant")
-                .to_owned(),
-        ));
-    }
-
-    // 6. Static connection tenant-ownership check across root + children.
+    // 5. Static connection tenant-ownership check across root + children.
     let mut conn_issues =
         validate_lisp_connections_with_candidates(&parsed_root, tenant_connections, &catalog);
     for cwf in &parsed_children {

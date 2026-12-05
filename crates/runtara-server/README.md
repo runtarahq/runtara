@@ -35,6 +35,19 @@ plain environment variables read by `config.rs`; see that module for the
 authoritative list. Once the server is up, the OpenAPI spec is exposed by the
 router and the MCP transport is mounted under the `mcp` module's routes.
 
+The tenants a server serves are rows of its database's `tenants` table, kept with
+`runtara-server tenants list|add|set|remove`. Each row may also hold the tenant's
+limits: `max-concurrent-executions`, `api-requests-per-minute`,
+`compilations-per-hour`, `workflow-calls-per-minute`,
+`object-model-bulk-request-limit`, `max-workflows`, `max-object-schemas` and
+`max-api-keys` (`runtara-server tenants set acme --max-workflows 50`), and
+`oauth-apps`, the platform OAuth apps its connections may use (every one unless
+named). A limit the row leaves unset is the server's default,
+`RUNTARA_DEFAULT_<LIMIT>` (`RUNTARA_DEFAULT_MAX_WORKFLOWS=50`), and without one
+there is no such limit. A running server applies a change within seconds. A
+request over a limit is refused with code `LIMIT_EXCEEDED`: `429` for a rate or
+the runs in flight, `403` for a count or a bulk request's size.
+
 `RUNTARA_DEFAULT_EXECUTION_TIMEOUT_SECS` (default `300`) is the execution timeout
 applied to a workflow instance whose definition names no `executionTimeoutSeconds`
 of its own. It is a kill deadline, not a patience setting: runtara-environment's

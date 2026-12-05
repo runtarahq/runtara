@@ -377,7 +377,7 @@ pub async fn capture_http_event(
                 });
                 Ok((StatusCode::OK, Json(response)).into_response())
             }
-            Err(crate::workers::execution_engine::ExecutionError::EntitlementDenied(denial)) => {
+            Err(crate::workers::execution_engine::ExecutionError::Refused(denial)) => {
                 Err((denial.status(), Json(denial.json_body())))
             }
             Err(error) => {

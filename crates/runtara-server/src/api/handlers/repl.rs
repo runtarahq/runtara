@@ -31,7 +31,7 @@ use crate::middleware::tenant_auth::OrgId;
     responses(
         (status = 200, description = "REPL expression evaluated", body = ReplEvalResponse),
         (status = 400, description = "Invalid REPL input or validation error"),
-        (status = 403, description = "Agent entitlement denied or child workflow unapproved"),
+        (status = 403, description = "Child workflow unapproved"),
         (status = 429, description = "REPL rate limit exceeded"),
         (status = 500, description = "Execution error"),
         (status = 503, description = "REPL runner unavailable"),
@@ -81,9 +81,7 @@ pub async fn evaluate_expression_handler(
 fn refused(err: ReplEvalError) -> Response {
     let (status, code) = match &err {
         ReplEvalError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "invalid_input"),
-        ReplEvalError::EntitlementDenied(_) | ReplEvalError::NotApproved(_) => {
-            (StatusCode::FORBIDDEN, "forbidden")
-        }
+        ReplEvalError::NotApproved(_) => (StatusCode::FORBIDDEN, "forbidden"),
         ReplEvalError::RateLimitExceeded(_) => {
             (StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded")
         }

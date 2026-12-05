@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use redis::aio::ConnectionManager;
 
-use crate::entitlement_error::EntitlementDenial;
+use crate::limit_error::Refusal;
 
 static MANAGER: OnceLock<ConnectionManager> = OnceLock::new();
 static CACHE: OnceLock<DashMap<String, (Instant, bool)>> = OnceLock::new();
@@ -40,7 +40,7 @@ impl runtara_environment::wake_scheduler::WakeGate for TenantWakeGate {
 }
 
 /// Admit new work for `tenant`, or say why not.
-pub async fn admit(tenant: &str) -> Result<(), EntitlementDenial> {
+pub async fn admit(tenant: &str) -> Result<(), Refusal> {
     if !crate::config::tenant_status_required() {
         return Ok(());
     }
@@ -51,12 +51,12 @@ pub async fn admit(tenant: &str) -> Result<(), EntitlementDenial> {
         return if entry.1 {
             Ok(())
         } else {
-            Err(EntitlementDenial::TenantNotReady)
+            Err(Refusal::TenantNotReady)
         };
     }
     let Some(manager) = MANAGER.get() else {
         tracing::error!(tenant_id = %tenant, "tenant status required but Valkey is not configured");
-        return Err(EntitlementDenial::TenantStatusUnavailable);
+        return Err(Refusal::TenantStatusUnavailable);
     };
     match crate::valkey::auth::tenant_is_ready(manager, tenant).await {
         Ok(ready) => {
@@ -64,12 +64,12 @@ pub async fn admit(tenant: &str) -> Result<(), EntitlementDenial> {
             if ready {
                 Ok(())
             } else {
-                Err(EntitlementDenial::TenantNotReady)
+                Err(Refusal::TenantNotReady)
             }
         }
         Err(error) => {
             tracing::error!(tenant_id = %tenant, detail = %error, "tenant status lookup failed");
-            Err(EntitlementDenial::TenantStatusUnavailable)
+            Err(Refusal::TenantStatusUnavailable)
         }
     }
 }

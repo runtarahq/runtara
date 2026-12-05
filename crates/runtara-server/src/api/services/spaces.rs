@@ -32,14 +32,7 @@ pub enum SpaceError {
     Validation { code: &'static str, message: String },
     Conflict { code: &'static str, message: String },
     Forbidden { code: &'static str, message: String },
-    Entitlement(crate::entitlement_error::EntitlementDenial),
     Internal(String),
-}
-
-impl From<crate::entitlement_error::EntitlementDenial> for SpaceError {
-    fn from(denial: crate::entitlement_error::EntitlementDenial) -> Self {
-        Self::Entitlement(denial)
-    }
 }
 
 impl SpaceError {
@@ -75,7 +68,6 @@ impl SpaceError {
                     .map(Json)
                     .unwrap_or_else(|_| Json(serde_json::json!({}))),
             ),
-            Self::Entitlement(denial) => (denial.status(), Json(denial.json_body())),
             Self::Internal(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 serde_json::to_value(ErrorResponse::with_code("internal_error", msg))
@@ -1952,10 +1944,6 @@ impl SpaceService {
         engine: &dyn Engine,
         space_id: &str,
     ) -> Result<Option<GroupingSuggestion>, SpaceError> {
-        if let Some(snap) = crate::config::try_entitlements_for(tenant_id) {
-            snap.require_feature(crate::entitlements::FeatureKey::Database)
-                .map_err(crate::entitlement_error::EntitlementDenial::from)?;
-        }
         let tree = self.load_tree(tenant_id).await?;
         if tree.get(space_id).is_none() {
             return Err(SpaceError::NotFound("No such space.".to_string()));
@@ -6055,10 +6043,6 @@ async fn apply_grouping_with_store(
     space_id: &str,
     req: ApplyGroupingRequest,
 ) -> Result<ApplyGroupingResponse, SpaceError> {
-    if let Some(snap) = crate::config::try_entitlements_for(tenant_id) {
-        snap.require_feature(crate::entitlements::FeatureKey::Database)
-            .map_err(crate::entitlement_error::EntitlementDenial::from)?;
-    }
     let mut tree = store.load_tree(tenant_id).await?;
     let parent = tree
         .get(space_id)

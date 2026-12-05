@@ -66,7 +66,7 @@ fn err(msg: impl Into<String>) -> rmcp::ErrorData {
 ///
 /// When a 4xx (client-error) response body carries either a stable
 /// application-level `code` string or a `validationErrors` array — the two
-/// structured-error shapes this API emits (entitlement denials and workflow
+/// structured-error shapes this API emits (refusals and workflow
 /// validation failures, respectively) — surface the body verbatim in `data`
 /// so MCP clients see the same E0xx codes, `step_id`/`field_name` context,
 /// and stable codes a human caller would. `400` maps to `INVALID_PARAMS`
@@ -94,7 +94,7 @@ fn translate_api_error_response(
             .get("message")
             .or(body.get("error"))
             .and_then(|v| v.as_str())
-            .unwrap_or("Entitlement denied")
+            .unwrap_or("Refused")
             .to_string();
         return rmcp::ErrorData::new(error_code, message, Some(body));
     }
@@ -621,17 +621,14 @@ mod tests {
         );
     }
 
-    // ── 403 entitlement-shape preservation ─────────────────────────────
+    // ── 403 refusal-shape preservation ─────────────────────────────────
 
     #[test]
-    fn translate_preserves_entitlement_required_body_on_403() {
-        // Body shape mirrors what EntitlementDenial::FeatureRequired emits.
-        let body = json!({
-            "error": "Entitlement required",
-            "code": "ENTITLEMENT_REQUIRED",
-            "feature": "database",
-            "message": "Database is not enabled for this tenant."
-        });
+    fn translate_preserves_limit_exceeded_body_on_403() {
+        // Body shape mirrors what a count limit's refusal emits.
+        let body =
+            crate::limit_error::Refusal::limit_exceeded(crate::limits::Limit::MaxWorkflows, 3)
+                .json_body();
         let err = translate_api_error_response(StatusCode::FORBIDDEN, body.clone());
 
         // JSON-RPC code is INVALID_REQUEST (the rmcp envelope shape);
@@ -639,31 +636,14 @@ mod tests {
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_REQUEST);
         assert_eq!(err.message.as_ref(), body["message"].as_str().unwrap());
         let data = err.data.expect("data populated");
-        assert_eq!(data["code"], json!("ENTITLEMENT_REQUIRED"));
-        assert_eq!(data["feature"], json!("database"));
-    }
-
-    #[test]
-    fn translate_preserves_agent_not_enabled_body_on_403() {
-        let body = json!({
-            "error": "Agent not enabled",
-            "code": "AGENT_NOT_ENABLED",
-            "agent": "openai",
-            "message": "Agent 'openai' is not enabled for this tenant."
-        });
-        let err = translate_api_error_response(StatusCode::FORBIDDEN, body.clone());
-        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_REQUEST);
-        let data = err.data.expect("data populated");
-        assert_eq!(data["code"], json!("AGENT_NOT_ENABLED"));
-        assert_eq!(data["agent"], json!("openai"));
+        assert_eq!(data["code"], json!("LIMIT_EXCEEDED"));
+        assert_eq!(data["limit"], json!("maxWorkflows"));
     }
 
     #[test]
     fn translate_falls_back_for_403_without_stable_code() {
-        // A 403 whose body lacks a `code` string is a non-entitlement 403
-        // (e.g. a route-level auth rejection). Fall back to the legacy
-        // "API error" wrapping so we don't accidentally claim it's an
-        // entitlement denial.
+        // A 403 whose body lacks a `code` string (e.g. a route-level auth
+        // rejection) falls back to the legacy "API error" wrapping.
         let body = json!({
             "error": "Forbidden",
             "message": "You shall not pass"
@@ -676,8 +656,8 @@ mod tests {
 
     #[test]
     fn translate_falls_back_for_non_403_status_with_code_field() {
-        // A 500 that happens to include a `code` field in its body is NOT
-        // an entitlement denial — only 403 triggers the preservation path.
+        // A 500 that happens to include a `code` field in its body is not
+        // a refusal — only 4xx triggers the preservation path.
         let body = json!({
             "code": "UNEXPECTED_ERROR",
             "message": "Database timeout"
@@ -689,15 +669,15 @@ mod tests {
 
     #[test]
     fn translate_handles_missing_message_field_gracefully() {
-        // Defensive: an entitlement-looking 403 without a `message` field
+        // Defensive: a refusal-looking 403 without a `message` field
         // shouldn't panic. Default to a generic fallback string.
         let body = json!({
-            "code": "ENTITLEMENT_REQUIRED",
-            "feature": "database"
+            "code": "LIMIT_EXCEEDED",
+            "limit": "maxWorkflows"
         });
         let err = translate_api_error_response(StatusCode::FORBIDDEN, body);
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_REQUEST);
-        assert_eq!(err.message.as_ref(), "Entitlement denied");
+        assert_eq!(err.message.as_ref(), "Refused");
     }
 
     #[test]

@@ -354,26 +354,8 @@ impl WorkflowService {
         let path = path.unwrap_or_else(|| "/".to_string());
         validate_path(&path)?;
 
-        // Count-before-create against `maxWorkflows`. Counts non-deleted
-        // workflow rows for this tenant.
-        let snapshot = crate::config::entitlements_for(tenant_id);
-        if let Some(cap) = snapshot.limits.max_workflows {
-            let current: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM workflows WHERE tenant_id = $1 AND deleted_at IS NULL",
-            )
-            .bind(tenant_id)
-            .fetch_one(self.repository.pool())
-            .await
-            .map_err(|e| {
-                ServiceError::DatabaseError(format!("Failed to enforce workflow limit: {}", e))
-            })?;
-            crate::middleware::entitlement::limit_decision(
-                current as u64,
-                Some(cap),
-                "maxWorkflows",
-            )
-            .map_err(ServiceError::EntitlementDenied)?;
-        }
+        // Count-before-create against the tenant's `max_workflows`.
+        self.check_workflow_count(tenant_id).await?;
 
         // Generate new workflow ID
         let workflow_id = Uuid::new_v4().to_string();
@@ -759,8 +741,7 @@ impl WorkflowService {
     }
 
     /// The validation gate every Lisp write goes through: parse, metadata checks,
-    /// entitlements over the embed closure, closure validation in the
-    /// validation sandbox, and the connection checks. Any error refuses;
+    /// closure validation in the validation sandbox, and the connection checks. Any error refuses;
     /// warnings come back with the parsed workflow.
     pub async fn validate_lisp_source(
         &self,
@@ -810,26 +791,14 @@ impl WorkflowService {
                 ServiceError::DatabaseError(format!("Failed to load child workflows: {e}"))
             })?;
 
-        let mut parsed_children = Vec::with_capacity(child_infos.len());
         let mut closure_children = Vec::with_capacity(child_infos.len());
         for info in child_infos {
-            if let Ok(cwf) = runtara_dsl::lisp_steps::parse_workflow(&info.lisp_source) {
-                parsed_children.push(cwf);
-            }
             closure_children.push(runtara_workflows::LispClosureChild {
                 workflow_id: info.workflow_ref.workflow_id,
                 version: info.workflow_ref.version,
                 lisp_source: info.lisp_source,
             });
         }
-
-        crate::middleware::entitlement::walk_lisp_closure_for_agents(
-            &crate::config::entitlements_for(tenant_id),
-            &wf,
-            &parsed_children,
-            &crate::workflow_agents::published_agent_ids(tenant_id),
-        )
-        .map_err(ServiceError::EntitlementDenied)?;
 
         let effective_catalog =
             crate::workflow_agents::catalog_with_workflow_agents(&self.agent_catalog, tenant_id);
@@ -1346,6 +1315,26 @@ impl WorkflowService {
         Ok(deleted.definitions_deleted)
     }
 
+    /// Refuses one more workflow once the tenant holds its `max_workflows`
+    /// (non-deleted rows).
+    async fn check_workflow_count(&self, tenant_id: &str) -> Result<(), ServiceError> {
+        let limits = crate::limits::for_tenant(tenant_id);
+        if limits.max_workflows.is_none() {
+            return Ok(());
+        }
+        let current: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM workflows WHERE tenant_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(tenant_id)
+        .fetch_one(self.repository.pool())
+        .await
+        .map_err(|e| {
+            ServiceError::DatabaseError(format!("Failed to enforce workflow limit: {}", e))
+        })?;
+        crate::limits::count_decision(&limits, crate::limits::Limit::MaxWorkflows, current as u64)
+            .map_err(ServiceError::Refused)
+    }
+
     /// Clone a workflow with a new name
     ///
     /// Generates a new UUID for the cloned workflow, validates source exists,
@@ -1358,25 +1347,8 @@ impl WorkflowService {
         new_name: &str,
         created_by: &str,
     ) -> Result<(String, i32), ServiceError> {
-        // Clones count toward `maxWorkflows` like fresh creates.
-        let snapshot = crate::config::entitlements_for(tenant_id);
-        if let Some(cap) = snapshot.limits.max_workflows {
-            let current: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM workflows WHERE tenant_id = $1 AND deleted_at IS NULL",
-            )
-            .bind(tenant_id)
-            .fetch_one(self.repository.pool())
-            .await
-            .map_err(|e| {
-                ServiceError::DatabaseError(format!("Failed to enforce workflow limit: {}", e))
-            })?;
-            crate::middleware::entitlement::limit_decision(
-                current as u64,
-                Some(cap),
-                "maxWorkflows",
-            )
-            .map_err(ServiceError::EntitlementDenied)?;
-        }
+        // Clones count toward `max_workflows` like fresh creates.
+        self.check_workflow_count(tenant_id).await?;
 
         // Generate new workflow ID
         let new_workflow_id = Uuid::new_v4().to_string();
@@ -1764,11 +1736,8 @@ pub enum ServiceError {
     ExecutionError(String),
     /// Compilation timed out while waiting
     CompilationTimeout(String),
-    /// Workflow graph references an agent module that this tenant's
-    /// `enabled_agents` allowlist doesn't permit. Carries the
-    /// `AGENT_NOT_ENABLED` denial so the handler surfaces the same stable
-    /// `code` as the per-handler agent gates.
-    EntitlementDenied(crate::entitlement_error::EntitlementDenial),
+    /// Over one of the tenant's limits (`max_workflows`): `LIMIT_EXCEEDED`.
+    Refused(crate::limit_error::Refusal),
 }
 
 impl std::fmt::Display for ServiceError {
@@ -1788,9 +1757,7 @@ impl std::fmt::Display for ServiceError {
             ServiceError::DatabaseError(msg) => write!(f, "Database error: {}", msg),
             ServiceError::ExecutionError(msg) => write!(f, "Execution error: {}", msg),
             ServiceError::CompilationTimeout(msg) => write!(f, "Compilation timeout: {}", msg),
-            ServiceError::EntitlementDenied(denial) => {
-                write!(f, "Entitlement denied: {}", denial.message())
-            }
+            ServiceError::Refused(refusal) => write!(f, "{}", refusal.message()),
         }
     }
 }

@@ -50,7 +50,6 @@ fn space_error_response(err: SpaceError) -> (StatusCode, Json<Value>) {
         }
         SpaceError::Conflict { code, message } => api_error(StatusCode::CONFLICT, code, message),
         SpaceError::Forbidden { code, message } => api_error(StatusCode::FORBIDDEN, code, message),
-        SpaceError::Entitlement(denial) => (StatusCode::FORBIDDEN, Json(denial.json_body())),
         SpaceError::Internal(msg) => {
             tracing::error!("Space service error in executions handler: {msg}");
             api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg)

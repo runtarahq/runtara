@@ -14,4 +14,4 @@ reads and its reply workflow is started with. A run that never calls
 carries, `reply` leaves an event on the run and nothing reads it.
 
 `reply` leaves an event on the run and holds no credential, connection or
-network access. It is available on every pricing tier.
+network access. It is available to every tenant.

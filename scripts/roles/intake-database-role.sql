@@ -32,7 +32,8 @@ REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"intake_role";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"intake_role";
 GRANT USAGE ON SCHEMA public TO :"intake_role";
 
--- The tenants served, which every role reads as it starts.
+-- The tenants served, and their limits, which every role reads as it starts
+-- and follows as they change.
 GRANT SELECT ON tenants TO :"intake_role";
 
 -- The trigger a webhook names, with what checks it.

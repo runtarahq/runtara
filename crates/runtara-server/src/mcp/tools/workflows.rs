@@ -43,39 +43,16 @@ async fn compile_workflow_for_mcp(
 ) -> Result<McpCompileResult, rmcp::ErrorData> {
     validate_path_param("workflow_id", workflow_id)?;
 
-    // The REST compile's allowlist check, before the cached image below can
-    // answer: the allowlist may have changed since the version was saved.
-    let closure = crate::api::services::compilation::check_compile_agent_allowlist(
-        &server.pool,
-        &server.tenant(),
-        workflow_id,
-        version,
-    )
-    .await
-    .map_err(|e| match e {
-        crate::api::services::compilation::CompileAgentGateError::Denied(denial) => {
-            denial.to_rmcp_error()
-        }
-        crate::api::services::compilation::CompileAgentGateError::Unchecked(message)
-        | crate::api::services::compilation::CompileAgentGateError::Invalid(message) => {
-            err(message)
-        }
-    })?;
-
     let repository = WorkflowRepository::new(server.pool.clone());
 
-    // The cached image of a version that embeds workflows answers only when
-    // it was built from the children just checked, such as a rebuild that
-    // finished after an earlier call timed out. Otherwise a stale row is
-    // invalidated and rebuilt below, and a compile already queued is reused.
+    // A fresh compiled image answers, such as a rebuild that finished after
+    // an earlier call timed out. Otherwise a stale row is invalidated and
+    // rebuilt below, and a compile already queued is reused.
     if !force_recompile
         && let Some(image_id) = repository
             .get_fresh_registered_image_id(&server.tenant(), workflow_id, version)
             .await
             .map_err(|e| err(format!("Failed to check compilation freshness: {}", e)))?
-        && closure
-            .may_reuse_cached_image(server.engine.as_ref(), &server.tenant(), &image_id)
-            .await
     {
         return Ok(McpCompileResult {
             completed: true,
@@ -128,10 +105,12 @@ async fn compile_workflow_for_mcp(
     if let Err(retry_after_ms) =
         crate::tenant_quota::take(&server.tenant(), crate::tenant_quota::Quota::Compile).await
     {
-        return Err(err(format!(
-            "TENANT_RATE_LIMITED: this tenant's compile rate limit is reached; retry in {} s",
-            retry_after_ms.div_ceil(1000).max(1)
-        )));
+        return Err(crate::tenant_quota::refusal(
+            &server.tenant(),
+            crate::tenant_quota::Quota::Compile,
+            retry_after_ms,
+        )
+        .to_rmcp_error());
     }
     let queued = server
         .engine
@@ -449,7 +428,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
     let mib = |bytes: usize| bytes / (1024 * 1024);
     serde_json::json!({
         "agentId": runtara_dsl::agent_meta::CONTROL_AGENT_ID,
-        "availability": "Every pricing tier, whatever the agent allowlist says. Mutations only run as steps of a workflow run: test_capability answers CONTROL_REQUIRES_INSTANCE for capabilities tagged runtime:requires-run.",
+        "availability": "Every tenant. Mutations only run as steps of a workflow run: test_capability answers CONTROL_REQUIRES_INSTANCE for capabilities tagged runtime:requires-run.",
         "capabilities": {
             "start": "Durably admit a child run of another workflow and return {instanceId, workflowId, version, runLabel, replayed} once it is accepted, without waiting for it.",
             "get": "Read this run or one of its child runs: status, suspensionReason, parentInstanceId, output or error.",
@@ -477,7 +456,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
             "parentLink": "The child records the calling run as parentInstanceId, reported by get, query, the executions API and the invocation history."
         },
         "capacity": {
-            "rule": "Children count against the tenant concurrency limit (MAX_CONCURRENT_EXECUTIONS, or the maxConcurrentExecutions entitlement if lower), which counts only starting and running runs: a parked run gives its slot back.",
+            "rule": "Children count against the tenant concurrency limit (MAX_CONCURRENT_EXECUTIONS, or the tenant's max_concurrent_executions limit if lower), which counts only starting and running runs: a parked run gives its slot back.",
             "controlShare": format!("Control-started children may hold at most max(1, floor(0.8 x limit)) slots (limit 10 -> {}, limit 5 -> {}), so outside triggers keep headroom.", c::control_share(10), c::control_share(5)),
             "atTheShare": format!("start fails with retryable {} carrying a retry hint of {}-{} s; set maxRetries on the step to try again.", c::CONTROL_CAPACITY_RATE_LIMITED, c::CAPACITY_RETRY_MIN_MS / 1000, c::CAPACITY_RETRY_MAX_MS / 1000),
             "unsatisfiable": format!("With a limit of at most 1 the calling run holds the only slot, so start fails permanently with {} (the server warns at boot).", c::CONTROL_CAPACITY_UNSATISFIABLE)

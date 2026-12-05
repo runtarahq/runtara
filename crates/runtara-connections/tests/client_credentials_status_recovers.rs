@@ -29,7 +29,7 @@ use runtara_connections::types::{
     ConnectionStatus, CreateConnectionRequest, UpdateConnectionRequest,
 };
 use runtara_connections::{
-    ConnectionsConfig, ConnectionsError, ConnectionsFacade, ConnectionsState, EveryAgent,
+    ConnectionsConfig, ConnectionsError, ConnectionsFacade, ConnectionsState,
     IntegrationCompatibility,
 };
 use serde_json::{Value, json};
@@ -177,7 +177,6 @@ impl Fixture {
         let catalog = Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(vec![]));
         ConnectionsFacade::new(ConnectionsState::from_config(ConnectionsConfig {
             sealed: self.sealed.clone(),
-            agent_access: Arc::new(EveryAgent),
             db_pool: self.pool.clone(),
             redis_manager: None,
             public_base_url: "https://platform.example.com".to_string(),

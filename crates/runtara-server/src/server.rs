@@ -22,7 +22,6 @@ use crate::mcp;
 use crate::metrics;
 use crate::middleware;
 use crate::observability;
-use crate::plan_check;
 use crate::product_events;
 use crate::runtime_client;
 use crate::valkey;
@@ -202,8 +201,6 @@ use runtime_client::RuntimeClient;
         api::handlers::api_keys::list_api_keys,
         api::handlers::api_keys::revoke_api_key,
         api::handlers::api_keys::revoke_user_keys,
-        // Entitlements endpoint
-        api::handlers::entitlements::get_entitlements_handler,
         // Event Capture endpoints
         api::handlers::events::capture_http_event,
         // Specification endpoints
@@ -269,11 +266,6 @@ use runtime_client::RuntimeClient;
             api::handlers::api_keys::CreateApiKeyRequest,
             api::handlers::api_keys::CreateApiKeyResponse,
             crate::authz::ApiKeyScope,
-            // Entitlement DTOs
-            api::dto::entitlements::EntitlementsDto,
-            crate::entitlements::FeatureKey,
-            crate::entitlements::EntitlementLimits,
-            crate::entitlements::Tier,
             // Workflow DTOs (refactored)
             api::dto::workflows::WorkflowDto,
             api::dto::workflows::WorkflowVersionInfoDto,
@@ -1144,11 +1136,8 @@ fn api_app(parts: ApiParts) -> Router {
     // Supports: "*" (any origin), comma-separated origins, or defaults to localhost for dev.
     let cors = middleware::cors::build_cors_layer();
 
-    // Entitlement-gated sub-routers: each one is mounted with a route-layer
-    // that short-circuits with 403 ENTITLEMENT_REQUIRED when the corresponding
-    // feature is disabled for the running tenant. Built separately so the gate
-    // is colocated with the routes it protects; merged into tenant_routes
-    // below so they pick up the same JWT auth layer and AppState.
+    // API key management, merged into tenant_routes below so it picks up
+    // the same JWT auth layer and AppState.
     let api_keys_router: Router<AppState> = Router::new()
         .route(
             "/api/runtime/api-keys",
@@ -1162,8 +1151,7 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/api-keys/users/{user_id}/revoke",
             post(api::handlers::api_keys::revoke_user_keys),
-        )
-        .route_layer(from_fn(middleware::entitlement::require_api));
+        );
 
     // Create router for tenant-scoped endpoints (requires JWT authentication)
     let tenant_routes = Router::new()
@@ -1485,11 +1473,6 @@ fn api_app(parts: ApiParts) -> Router {
         // Rate limit analytics are served by runtara-connections.
         // Triggers are served by the engine: see `triggers_served` below.
         // API Key management endpoints — defined in `api_keys_router` above and merged below.
-        // Entitlements snapshot endpoint
-        .route(
-            "/api/runtime/entitlements",
-            get(api::handlers::entitlements::get_entitlements_handler),
-        )
         // Agents: what there are and what each can do is asked of the engine,
         // which loaded them, and so is running one on request.
         .route(
@@ -1630,9 +1613,6 @@ fn api_app(parts: ApiParts) -> Router {
             patch(api::handlers::people::set_member_role)
                 .delete(api::handlers::people::remove_member),
         )
-        // Entitlement-gated sub-router: carries its own ENTITLEMENT_REQUIRED
-        // layer (see `api_keys_router` above) so disabling `api`
-        // short-circuits before the inner handlers run.
         .merge(api_keys_router)
         .with_state(AppState {
             pool: pool.clone(),
@@ -1648,13 +1628,6 @@ fn api_app(parts: ApiParts) -> Router {
             live_bus.clone(),
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
-        // Reject API-key-authenticated requests when the `api` feature is
-        // off. Sits *between* auth (outermost) and the per-feature gates
-        // (innermost), so the AuthContext is already populated when this
-        // runs but feature gates haven't yet decided whether the route
-        // itself is open. Session/JWT users on the same routes are
-        // unaffected.
-        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         // Enforce the per-route role permission map (no-op unless membership is Required).
         // Inside auth so AuthContext (role) and the matched route are populated when it runs.
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
@@ -1713,7 +1686,6 @@ fn api_app(parts: ApiParts) -> Router {
             live_bus.clone(),
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
-        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
@@ -1742,7 +1714,6 @@ fn api_app(parts: ApiParts) -> Router {
             live_bus.clone(),
             crate::middleware::live_cursor::live_cursor_middleware_with_bus,
         ))
-        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
@@ -1870,7 +1841,6 @@ fn api_app(parts: ApiParts) -> Router {
             events: product_event_sink.clone(),
             live_bus: live_bus.clone(),
         })
-        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         .route_layer(from_fn_with_state(
             auth_state.clone(),
@@ -1907,24 +1877,6 @@ fn api_app(parts: ApiParts) -> Router {
     // Innermost, after auth: MCP session state is kept under the caller's
     // tenant (see `mcp::scope_session_tenant`).
     .layer(from_fn(crate::mcp::scope_session_tenant))
-    // Apply the `mcp` entitlement gate at the transport entry. Disabling
-    // the feature short-circuits with 403 ENTITLEMENT_REQUIRED before any
-    // MCP tool handler is reached. Per-tool gates also exist as a second
-    // line of defense — see `mcp::entitlement`. Uses .layer() (not
-    // .route_layer()) for the same reason as auth above: the MCP transport
-    // is a fallback_service that route_layer would skip.
-    .layer(from_fn(crate::middleware::entitlement::require_mcp))
-    // Entitlement invariant: MCP requires the `api` feature (SYN-523).
-    // Without this gate, `mcp=true, api=false` behaved asymmetrically —
-    // API-key MCP clients were rejected by `api_key_auth_guard` below while
-    // JWT MCP clients sailed through. Gating the transport on `api` makes
-    // the invariant uniform for every auth method. Uses .layer() (not
-    // .route_layer()) for the same fallback_service reason as `require_mcp`.
-    .layer(from_fn(crate::middleware::entitlement::require_api))
-    // Reject API-key-authenticated MCP requests when `api` is off. Between
-    // `mcp` gate (inner) and auth (outer); same shape as on tenant and
-    // object-model routes.
-    .layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
     .layer(from_fn_with_state(
         mcp_auth_state,
         crate::middleware::auth::authenticate,
@@ -2190,13 +2142,21 @@ async fn common_start(pool: &PgPool) -> Result<Common, Box<dyn std::error::Error
     );
     let _guard = root_span.clone().entered();
 
-    // Operator-visible summary of the resolved entitlement snapshot — what
-    // this process will actually enforce. Logged once at boot so an operator
-    // never has to re-derive it from env vars and JSON layers.
-    config::entitlements().log_summary();
-    // Warn on valid-but-surprising entitlement combinations (e.g. mcp=true
-    // with api=false silently breaks hosted MCP-over-HTTP — SYN-433 Finding 5).
-    config::entitlements().warn_risky_combinations();
+    // Each served tenant's limits, from its row (`runtara-server tenants
+    // set`) or the server's defaults (`RUNTARA_DEFAULT_*`), kept as they change.
+    if let Err(error) = crate::limits::install(pool, config::served_tenants()).await {
+        eprintln!("❌ Configuration error: {error}");
+        std::process::exit(1);
+    }
+    for tenant in config::served_tenants() {
+        let limits = crate::limits::for_tenant(tenant);
+        let settings: Vec<String> = limits
+            .settings()
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        tracing::info!(tenant_id = %tenant, limits = %settings.join(" "), "tenant limits");
+    }
 
     // Validate Redis configuration (required for checkpoints)
     if let Err(e) = config::validate_checkpoint_config() {
@@ -2510,20 +2470,12 @@ pub struct ServerOptions {
     /// Where workflow artifacts are kept; `None` keeps them as files under
     /// `<DATA_DIR>/artifacts`.
     pub artifacts: Option<Arc<dyn runtara_environment::artifacts::ArtifactStore>>,
-    /// Where each tenant's entitlements come from; `None` reads them from the
-    /// environment (`RUNTARA_PRICING_TIER` and friends for the primary
-    /// tenant, `RUNTARA_TENANT_ENTITLEMENTS_JSON` for the others).
-    pub entitlements: Option<Arc<dyn config::EntitlementSource>>,
     /// How connection credentials are sealed at rest; `None` builds the
     /// AES-GCM keyring from `RUNTARA_CONNECTIONS_ENCRYPTION_KEY` and friends.
     /// A host that keeps keys per tenant (for example unwrapped from a KMS)
     /// supplies its own, such as a `runtara_connections::TenantKeyedCipher`;
     /// every call names the tenant and connection it is for.
     pub credential_cipher: Option<Arc<dyn runtara_connections::CredentialCipher>>,
-    /// OAuth apps the platform registered with providers, which tenants'
-    /// connections may use in place of their own client credentials; `None`
-    /// keeps them in its database (`runtara-server oauth-apps`).
-    pub oauth_apps: Option<Arc<dyn runtara_connections::OAuthApps>>,
 }
 
 pub async fn start(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
@@ -2572,9 +2524,9 @@ pub async fn start_with(
     } else if roles.runs(crate::roles::Role::Intake) {
         // Intake is not the platform: it looks across no tenants, and each
         // request it receives enters the scope of the tenant it is for.
-        start_as_intake(pool, options).await
+        start_as_intake(pool).await
     } else {
-        runtara_store_postgres::tenant_scope::system(start_as_api(pool, options)).await
+        runtara_store_postgres::tenant_scope::system(start_as_api(pool)).await
     }
 }
 
@@ -2634,10 +2586,7 @@ where
 /// it, and queues the run it asks for. It holds no runtime database and no
 /// key, is given the way to neither, and asks seal only whether a signature
 /// is good. See docs/splitting-the-engine.md.
-async fn start_as_intake(
-    pool: PgPool,
-    options: ServerOptions,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn start_as_intake(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     use crate::roles::Role;
     let workers = crate::roles::Workers::new(crate::roles::Roles::only(Role::Intake));
     let given = crate::roles::given_to_the_intake_role();
@@ -2664,9 +2613,6 @@ async fn start_as_intake(
             std::process::exit(1);
         }
     };
-    if let Some(source) = crate::entitlements_file::installed(options.entitlements.clone()) {
-        config::install_entitlement_source(source);
-    }
 
     let Common {
         root_span,
@@ -2887,10 +2833,7 @@ async fn start_as_intake(
 /// another process for everything that is the engine's. It holds no runtime
 /// database, no key, no way to seal and no component, and is given the way
 /// to none of them.
-async fn start_as_api(
-    pool: PgPool,
-    options: ServerOptions,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn start_as_api(pool: PgPool) -> Result<(), Box<dyn std::error::Error>> {
     use crate::roles::Role;
     let workers = crate::roles::Workers::new(crate::roles::Roles::only(Role::Api));
     let given = crate::roles::given_to_the_api_role();
@@ -2910,9 +2853,6 @@ async fn start_as_api(
             std::process::exit(1);
         }
     };
-    if let Some(source) = crate::entitlements_file::installed(options.entitlements.clone()) {
-        config::install_entitlement_source(source);
-    }
 
     // What agents there are, read from their descriptions alone. The engine
     // loads the components; this process describes them to whoever edits a
@@ -2941,14 +2881,6 @@ async fn start_as_api(
             std::process::exit(1);
         }
     };
-    config::install_release_agents(
-        described
-            .catalog
-            .agents()
-            .iter()
-            .map(|agent| agent.id.clone()),
-    );
-
     let Common {
         tenant_id,
         execution_timeout_policy: _,
@@ -3216,14 +3148,10 @@ async fn start_as_platform(
             std::process::exit(1);
         }
     };
-    if let Some(source) = crate::entitlements_file::installed(options.entitlements.clone()) {
-        config::install_entitlement_source(source);
-    }
 
     // Every artifact lives in one store, shared with Environment and its
     // runner. The platform components this server runs are a release in it:
-    // published from the components directory when one is set, and the
-    // agent allowlist is that release's agents.
+    // published from the components directory when one is set.
     // Whether every engine reads the same artifacts: a store the host
     // supplied, or one named by URL, and not this engine's own disk.
     let artifacts_shared = options.artifacts.is_some() || artifact_store_url().is_some();
@@ -3288,7 +3216,6 @@ async fn start_as_platform(
             }
         };
     if let Some(release) = &release {
-        config::install_release_agents(release.agents.iter().map(|agent| agent.id.clone()));
         // Compilation composes from files: the release, materialized under
         // the digest of its index, holds exactly the bytes the release pins.
         let index = release.digest();
@@ -3340,7 +3267,7 @@ async fn start_as_platform(
     // into 403s that clients wait on. Say so at boot rather than leaving it to
     // be inferred from a saturated pipeline.
     let run_capacity = runtara_environment::runner::embedded::max_concurrent_runs();
-    let admission_cap = config::raw_max_concurrent_executions();
+    let admission_cap = config::max_concurrent_executions();
     if admission_cap > run_capacity.saturating_mul(4) {
         eprintln!(
             "⚠ MAX_CONCURRENT_EXECUTIONS={admission_cap} is {ratio}x this process's execution \
@@ -3494,17 +3421,6 @@ async fn start_as_platform(
         tokio::sync::mpsc::channel(product_events_config.channel_capacity());
     let product_event_sink = product_events::ProductEventSink::new(product_event_tx);
 
-    // Boot-time plan-change detection: `RUNTARA_PRICING_TIER` is frozen into `config::entitlements()`
-    // for the life of the process, so this is the only point a plan change (via restart with a
-    // different env var) can be observed. See `plan_check` module doc. Fast (one or two queries)
-    // and best-effort, so it runs inline rather than as a spawned task.
-    plan_check::check_and_record(
-        &pool,
-        &product_event_sink,
-        &config::entitlements().pricing_tier,
-    )
-    .await;
-
     // Triggers from before every trigger named its tenant ran as the primary
     // tenant; they become its own, so row-level security covers them too.
     // Only where the process serves that tenant alone: in a shared store
@@ -3621,52 +3537,35 @@ async fn start_as_platform(
     // Releases before seal stored secrets readable, which nothing uses any
     // more: seal them first.
     seal_readable_credentials(&pool, cipher.clone(), &sealed_credentials).await;
-    // The platform's OAuth apps: the host's, or those stored here, each
-    // with its client secret sealed.
-    let oauth_apps: Option<Arc<dyn runtara_connections::OAuthApps>> = match options
-        .oauth_apps
-        .clone()
-    {
-        Some(apps) => Some(apps),
-        None => {
-            let stored =
-                match runtara_connections::StoredOAuthApps::load(pool.clone(), &sealed_credentials)
-                    .await
-                {
-                    Ok(stored) => Arc::new(stored),
-                    Err(msg) => {
-                        eprintln!("❌ {msg}");
-                        std::process::exit(1);
-                    }
-                };
-            // An app entered, changed or removed (`runtara-server oauth-apps`)
-            // is seen by every instance within a minute.
-            let (apps, sealed) = (stored.clone(), sealed_credentials.clone());
-            workers.detached(
-                crate::roles::Role::Engine,
-                "platform OAuth apps reload",
-                async move {
-                    let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
-                    every.tick().await;
-                    loop {
-                        every.tick().await;
-                        if let Err(error) = apps.reload(&sealed).await {
-                            tracing::warn!(%error, "The platform's OAuth apps were not read again");
-                        }
-                    }
-                },
-            );
-            // Each tenant offered the apps its entitlements entry grants,
-            // when they come from a file that says.
-            match crate::entitlements_file::in_use() {
-                Some(grants) => Some(Arc::new(crate::entitlements_file::GrantedOAuthApps::new(
-                    stored, grants,
-                ))
-                    as Arc<dyn runtara_connections::OAuthApps>),
-                None => Some(stored),
+    // The platform's OAuth apps, stored here, each with its client secret
+    // sealed, and each tenant offered those its row allows.
+    let stored =
+        match runtara_connections::StoredOAuthApps::load(pool.clone(), &sealed_credentials).await {
+            Ok(stored) => Arc::new(stored),
+            Err(msg) => {
+                eprintln!("❌ {msg}");
+                std::process::exit(1);
             }
-        }
-    };
+        };
+    // An app entered, changed or removed (`runtara-server oauth-apps`)
+    // is seen by every instance within a minute.
+    let (apps, sealed) = (stored.clone(), sealed_credentials.clone());
+    workers.detached(
+        crate::roles::Role::Engine,
+        "platform OAuth apps reload",
+        async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(60));
+            every.tick().await;
+            loop {
+                every.tick().await;
+                if let Err(error) = apps.reload(&sealed).await {
+                    tracing::warn!(%error, "The platform's OAuth apps were not read again");
+                }
+            }
+        },
+    );
+    let oauth_apps: Option<Arc<dyn runtara_connections::OAuthApps>> =
+        Some(Arc::new(crate::oauth_apps::TenantOAuthApps::new(stored)));
 
     let live_bus = crate::valkey::live_bus::LiveEventBus::new(redis_manager.clone());
     let connection_host_hooks =
@@ -3691,9 +3590,6 @@ async fn start_as_platform(
         connection_events: Some(Arc::new(product_events::ConnectionEventBridge::new(
             product_event_sink.clone(),
         ))),
-        // A connection type an agent declared is offered only to the tenants
-        // entitled to one of the agents declaring it.
-        agent_access: Arc::new(EntitledAgents),
         oauth: runtara_connections::OAuthOptions {
             tenantless_callback: config::get().oauth_tenantless_callback,
             browser_binding: config::get().oauth_browser_binding,
@@ -4559,10 +4455,7 @@ async fn start_as_platform(
     native_control.install_engine(execution_engine.clone());
     native_control.install_conversations(local_engine.conversations());
     {
-        let limit = crate::middleware::entitlement::effective_limit(
-            config::raw_max_concurrent_executions(),
-            config::entitlements().limits.max_concurrent_executions,
-        );
+        let limit = config::max_concurrent_executions();
         if !runtara_control_contract::capacity_satisfiable(u32::try_from(limit).unwrap_or(u32::MAX))
         {
             tracing::warn!(
@@ -4701,7 +4594,6 @@ async fn start_as_platform(
                 events: product_event_sink.clone(),
                 live_bus: live_bus.clone(),
             })
-            .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
             .route_layer(from_fn(crate::middleware::authorization::authorize()))
             .layer(DefaultBodyLimit::max(TENANT_REQUEST_BODY_LIMIT_BYTES)),
     );
@@ -4710,11 +4602,7 @@ async fn start_as_platform(
     // Mounted as a separate router with tenant bridge middleware.
     //
     // Layer order matters — the last `.layer` is the outermost / first to run.
-    // Execution per request: authenticate → api_key_auth_guard → inject_tenant → handler.
-    // The api_key_auth_guard belongs *between* auth and tenant injection so that
-    // (a) AuthContext is populated when the guard inspects auth_method, and
-    // (b) Connections handlers see the same denial shape as every other tenant
-    //     route when `api` is off and the caller used an API key.
+    // Execution per request: authenticate → authorize → inject_tenant → handler.
     //
     // The engine serves these routes, because a connection's secrets are
     // sealed and used there. The API authenticates the caller and hands the
@@ -4728,7 +4616,6 @@ async fn start_as_platform(
                 .layer(axum::middleware::from_fn(
                     crate::middleware::tenant_auth::inject_connections_tenant_id,
                 ))
-                .layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
                 // Enforce the per-route role permission map (no-op unless membership is Required).
                 .layer(from_fn(crate::middleware::authorization::authorize())),
         ),
@@ -4849,13 +4736,6 @@ async fn start_as_platform(
             post(api::handlers::csv_import_export::import_csv),
         )
         .with_state(object_model_state)
-        // Apply the `database` entitlement gate (innermost). Disabling the
-        // feature short-circuits with 403 ENTITLEMENT_REQUIRED before any
-        // object-model / SQL / CSV handler runs. JWT auth wraps around this.
-        .route_layer(from_fn(crate::middleware::entitlement::require_database))
-        // Reject API-key-authenticated requests when `api` is off. Lives
-        // between the `database` gate (inner) and auth (outer).
-        .route_layer(from_fn(crate::middleware::entitlement::api_key_auth_guard))
         // Enforce the per-route role permission map (no-op unless membership is Required).
         .route_layer(from_fn(crate::middleware::authorization::authorize()))
         // CSV import accepts multipart / base64-JSON bodies up to ~50 MB; the
@@ -5392,15 +5272,6 @@ mod credential_cipher_tests {
         let keyring = runtara_connections::TenantKeyedCipher::without_default()
             .with_tenant("acme", Arc::new(acme));
         credential_cipher(Some(Arc::new(keyring))).expect("every tenant it seals is encrypted");
-    }
-}
-
-/// [`runtara_connections::AgentAccess`] from each tenant's entitlements.
-struct EntitledAgents;
-
-impl runtara_connections::AgentAccess for EntitledAgents {
-    fn is_agent_enabled(&self, tenant: &str, agent_id: &str) -> bool {
-        config::entitlements_for(tenant).is_agent_enabled(agent_id)
     }
 }
 

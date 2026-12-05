@@ -197,7 +197,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Evaluate a Runtara Lisp (DSL 4.0) expression, `(def name expr)`, `(defn- helper [...] ...)`, or inline `(ns ...)` workflow inside the tenant's isolated WASM sandbox (identical compilation, entitlements, connection checks, seal proxy, and runtime isolation as production workflows; zero durable run or approval persisted)."
+        description = "Evaluate a Runtara Lisp (DSL 4.0) expression, `(def name expr)`, `(defn- helper [...] ...)`, or inline `(ns ...)` workflow inside the tenant's isolated WASM sandbox (identical compilation, connection checks, seal proxy, and runtime isolation as production workflows; zero durable run or approval persisted)."
     )]
     async fn eval_repl(
         &self,

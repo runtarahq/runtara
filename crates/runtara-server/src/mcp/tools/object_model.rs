@@ -3,9 +3,6 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::entitlements::FeatureKey;
-use crate::mcp::entitlement::require_feature;
-
 use super::super::server::SmoMcpServer;
 use super::internal_api::{
     api_delete, api_delete_with_body, api_get, api_patch, api_post, api_put, encode_path_param,
@@ -802,7 +799,6 @@ pub async fn list_object_schemas(
     server: &SmoMcpServer,
     params: ListObjectSchemasParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let path = with_connection_id_query(
         "/api/runtime/object-model/schemas",
         params.connection_id.as_deref(),
@@ -815,7 +811,6 @@ pub async fn get_object_schema(
     server: &SmoMcpServer,
     params: GetObjectSchemaParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     validate_path_param("name", &params.name)?;
     let path = with_connection_id_query(
         &format!("/api/runtime/object-model/schemas/name/{}", params.name),
@@ -829,7 +824,6 @@ pub async fn create_object_schema(
     server: &SmoMcpServer,
     params: CreateObjectSchemaParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     // Derive tableName from name: "ShopifyProduct" → "shopify_product"
     let table_name = params
         .table_name
@@ -901,7 +895,6 @@ pub async fn update_object_schema(
     server: &SmoMcpServer,
     params: UpdateObjectSchemaParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let id =
         resolve_schema_id_by_name(server, &params.name, params.connection_id.as_deref()).await?;
     let mut body = serde_json::json!({});
@@ -939,7 +932,6 @@ pub async fn delete_object_schema(
     server: &SmoMcpServer,
     params: DeleteObjectSchemaParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let id =
         resolve_schema_id_by_name(server, &params.name, params.connection_id.as_deref()).await?;
     let path = with_connection_id_query(
@@ -954,7 +946,6 @@ pub async fn list_object_instances(
     server: &SmoMcpServer,
     params: ListObjectInstancesParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     validate_path_param("schema_name", &params.schema_name)?;
     let mut path = format!(
         "/api/runtime/object-model/instances/schema/name/{}",
@@ -992,7 +983,6 @@ pub async fn query_object_instances(
     server: &SmoMcpServer,
     params: QueryObjectInstancesParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     validate_path_param("schema_name", &params.schema_name)?;
     let body = build_query_object_instances_body(&params)?;
     let path = with_connection_id_query(
@@ -1044,7 +1034,6 @@ pub async fn query_aggregate(
     server: &SmoMcpServer,
     params: QueryAggregateParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     validate_path_param("schema_name", &params.schema_name)?;
     let aggregates = normalize_json_arg(params.aggregates, "aggregates")?;
     let mut body = serde_json::json!({ "aggregates": aggregates });
@@ -1193,7 +1182,6 @@ pub async fn query_sql(
     server: &SmoMcpServer,
     params: QuerySqlParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let path = with_connection_id_query(
         "/api/runtime/object-model/sql/query",
         params.connection_id.as_deref(),
@@ -1217,7 +1205,6 @@ pub async fn query_sql_one(
     server: &SmoMcpServer,
     params: QuerySqlParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let path = with_connection_id_query(
         "/api/runtime/object-model/sql/query-one",
         params.connection_id.as_deref(),
@@ -1236,7 +1223,6 @@ pub async fn query_sql_raw(
     server: &SmoMcpServer,
     params: QuerySqlRawParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let path = with_connection_id_query(
         "/api/runtime/object-model/sql/query-raw",
         params.connection_id.as_deref(),
@@ -1261,7 +1247,6 @@ pub async fn execute_sql(
     server: &SmoMcpServer,
     params: ExecuteSqlParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let path = with_connection_id_query(
         "/api/runtime/object-model/sql/execute",
         params.connection_id.as_deref(),
@@ -1277,7 +1262,6 @@ pub async fn create_object_instance(
     server: &SmoMcpServer,
     params: CreateObjectInstanceParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let properties = normalize_json_arg(params.properties, "properties")?;
     let body = serde_json::json!({
         "schemaName": params.schema_name,
@@ -1299,7 +1283,6 @@ pub async fn update_object_instance(
     server: &SmoMcpServer,
     params: UpdateObjectInstanceParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     validate_path_param("schema_id", &params.schema_id)?;
     validate_path_param("instance_id", &params.instance_id)?;
     let properties = normalize_json_arg(params.properties, "properties")?;
@@ -1325,7 +1308,6 @@ pub async fn bulk_create_instances(
     server: &SmoMcpServer,
     params: BulkCreateInstancesParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let schema_id =
         resolve_schema_id_by_name(server, &params.schema_name, params.connection_id.as_deref())
             .await?;
@@ -1379,7 +1361,6 @@ pub async fn bulk_update_instances(
     server: &SmoMcpServer,
     params: BulkUpdateInstancesParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let schema_id =
         resolve_schema_id_by_name(server, &params.schema_name, params.connection_id.as_deref())
             .await?;
@@ -1439,7 +1420,6 @@ pub async fn bulk_delete_instances(
     server: &SmoMcpServer,
     params: BulkDeleteInstancesParams,
 ) -> Result<CallToolResult, rmcp::ErrorData> {
-    require_feature(server, FeatureKey::Database)?;
     let schema_id =
         resolve_schema_id_by_name(server, &params.schema_name, params.connection_id.as_deref())
             .await?;

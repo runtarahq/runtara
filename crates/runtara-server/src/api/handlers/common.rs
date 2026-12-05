@@ -16,11 +16,11 @@ use crate::workers::execution_engine::ExecutionError;
 ///
 /// Status comes from `ExecutionError::http_status()`; body follows the
 /// canonical `{success: false, message: <display>, data: null}` shape
-/// **except** for `EntitlementDenied`, which carries the documented
-/// entitlement body (`{error, code, limit, maximum, message}`) so callers
-/// can switch on the stable `code` field.
+/// **except** for `Refused`, which carries the documented refusal body
+/// (`{error, code, limit, maximum, message}`) so callers can switch on the
+/// stable `code` field.
 pub fn execution_error_response(err: &ExecutionError) -> (StatusCode, Json<Value>) {
-    if let ExecutionError::EntitlementDenied(denial) = err {
+    if let ExecutionError::Refused(denial) = err {
         return (err.http_status(), Json(denial.json_body()));
     }
     let code = err.code();
@@ -40,15 +40,15 @@ pub fn execution_error_response(err: &ExecutionError) -> (StatusCode, Json<Value
 /// (e.g. `instanceId`) into the body. Used by instance-scoped handlers
 /// (stop / pause / resume) that echo the target id in error responses.
 ///
-/// Same `EntitlementDenied` special-case as
-/// [`execution_error_response`]: the entitlement body is used as the base
+/// Same `Refused` special-case as
+/// [`execution_error_response`]: the refusal body is used as the base
 /// (so `code` / `limit` / `maximum` survive) and `extra` fields are still
 /// merged on top.
 pub fn execution_error_response_with(
     err: &ExecutionError,
     extra: Value,
 ) -> (StatusCode, Json<Value>) {
-    let mut body = if let ExecutionError::EntitlementDenied(denial) = err {
+    let mut body = if let ExecutionError::Refused(denial) = err {
         denial.json_body()
     } else {
         let code = err.code();
@@ -136,46 +136,41 @@ mod tests {
     }
 
     #[test]
-    fn execution_error_response_surfaces_entitlement_denial_body() {
-        // SYN-433 Finding 1: an EntitlementDenied execution error must
-        // produce the documented body shape (code / limit / maximum) so
-        // callers can switch on `code` — not the generic
-        // `{success, message, data}` envelope.
-        use crate::entitlement_error::{EntitlementDenial, codes};
+    fn execution_error_response_surfaces_the_refusal_body() {
+        // A refused execution produces the documented body shape (code /
+        // limit / maximum) so callers can switch on `code` — not the
+        // generic `{success, message, data}` envelope.
+        use crate::limit_error::{Refusal, codes};
+        use crate::limits::Limit;
 
-        let denial = EntitlementDenial::LimitExceeded {
-            limit: "maxConcurrentExecutions",
-            maximum: 2,
-        };
-        let err = ExecutionError::EntitlementDenied(denial);
+        let err =
+            ExecutionError::Refused(Refusal::limit_exceeded(Limit::MaxConcurrentExecutions, 2));
         let (status, Json(body)) = execution_error_response(&err);
 
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body["code"], codes::ENTITLEMENT_LIMIT_EXCEEDED);
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["code"], codes::LIMIT_EXCEEDED);
         assert_eq!(body["limit"], "maxConcurrentExecutions");
         assert_eq!(body["maximum"], 2);
         assert!(
             body.get("data").is_none(),
-            "entitlement bodies don't carry the generic `data` field"
+            "refusal bodies don't carry the generic `data` field"
         );
     }
 
     #[test]
-    fn execution_error_response_with_merges_extra_into_entitlement_body() {
-        // The instance-scoped variant must use the entitlement body as the
+    fn execution_error_response_with_merges_extra_into_the_refusal_body() {
+        // The instance-scoped variant must use the refusal body as the
         // base AND still merge extra fields like instanceId on top.
-        use crate::entitlement_error::{EntitlementDenial, codes};
+        use crate::limit_error::{Refusal, codes};
+        use crate::limits::Limit;
 
-        let denial = EntitlementDenial::LimitExceeded {
-            limit: "maxConcurrentExecutions",
-            maximum: 1,
-        };
-        let err = ExecutionError::EntitlementDenied(denial);
+        let err =
+            ExecutionError::Refused(Refusal::limit_exceeded(Limit::MaxConcurrentExecutions, 1));
         let (status, Json(body)) =
             execution_error_response_with(&err, json!({"instanceId": "abc-123"}));
 
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body["code"], codes::ENTITLEMENT_LIMIT_EXCEEDED);
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["code"], codes::LIMIT_EXCEEDED);
         assert_eq!(body["instanceId"], "abc-123");
         assert_eq!(body["maximum"], 1);
     }

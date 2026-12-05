@@ -18,7 +18,7 @@ impl NativeDatabase {
         tenant: &str,
         connection: &str,
     ) -> Result<Arc<ObjectStore>, DatabaseError> {
-        authorize(&crate::config::entitlements_for(tenant), tenant, connection)?;
+        authorize(tenant, connection)?;
         let unavailable = || DatabaseError {
             code: "DATABASE_CONNECTION_UNAVAILABLE".into(),
             message: "Database connection is unavailable".into(),
@@ -76,26 +76,10 @@ impl NativeDatabase {
     }
 }
 
-fn authorize(
-    snapshot: &crate::entitlements::EntitlementSnapshot,
-    tenant: &str,
-    connection: &str,
-) -> Result<(), DatabaseError> {
+fn authorize(tenant: &str, connection: &str) -> Result<(), DatabaseError> {
     if tenant.trim().is_empty() || connection.trim().is_empty() {
         return Err(DatabaseError::invalid("Tenant and connection are required"));
     }
-    crate::middleware::entitlement::gate_decision(
-        snapshot,
-        crate::entitlements::FeatureKey::Database,
-    )
-    .map_err(|_| DatabaseError {
-        code: "ENTITLEMENT_REQUIRED".into(),
-        message: "Database entitlement is required".into(),
-        outcome: Outcome::NotStarted,
-        retryable: false,
-        sqlstate: None,
-        statement_index: None,
-    })?;
     Ok(())
 }
 
@@ -173,22 +157,11 @@ impl DatabaseHost for NativeDatabase {
 mod tests {
     use super::*;
     #[test]
-    fn database_authority_and_entitlement_are_required_before_connection_lookup() {
-        let snapshot = crate::entitlements::EntitlementSnapshot::parse_entitlements(
-            "tenant",
-            None,
-            Some(r#"{"features":{"database":false}}"#),
-            None,
-            &std::collections::BTreeSet::new(),
-        )
-        .unwrap();
-        let error = authorize(&snapshot, "tenant", "connection").unwrap_err();
-        assert_eq!(error.code, "ENTITLEMENT_REQUIRED");
-        assert_eq!(error.outcome, Outcome::NotStarted);
-        assert!(!error.retryable);
+    fn a_tenant_and_a_connection_are_required_before_connection_lookup() {
+        assert!(authorize("tenant", "connection").is_ok());
         for (tenant, connection) in [("", "connection"), ("tenant", "")] {
             assert_eq!(
-                authorize(&snapshot, tenant, connection).unwrap_err().code,
+                authorize(tenant, connection).unwrap_err().code,
                 "DATABASE_INVALID_REQUEST"
             );
         }

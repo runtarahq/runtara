@@ -45,7 +45,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE
 GRANT SELECT ON workspace_members, workspace_invitations TO :"api_role";
 GRANT UPDATE (space_ids, updated_at) ON workspace_members TO :"api_role";
 GRANT SELECT, INSERT ON audit_events TO :"api_role";
--- The tenants served, which every role reads as it starts.
+-- The tenants served, and their limits, which every role reads as it starts
+-- and follows as they change.
 GRANT SELECT ON tenants TO :"api_role";
 
 -- A deleted workflow's triggers are switched off with it. Triggers are
@@ -64,6 +65,6 @@ GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"api_role";
 -- execution_admission_reservations, execution_admission_tenants,
 -- connection_data_entity, connection_defaults, oauth_state,
 -- rate_limit_events, platform_oauth_app, seal_wrapped_key, object_schema,
--- object_schema_placements, report_definitions, metadata, conversations,
+-- object_schema_placements, report_definitions, conversations,
 -- conversation_messages, conversation_events. Nothing is granted in the
 -- runtime database, which the API is given no address of.

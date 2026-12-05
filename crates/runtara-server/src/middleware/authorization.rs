@@ -30,8 +30,8 @@ use crate::authz::{Access, ApiKeyScope, Permission, Role, access_for};
 /// A route-level authorization denial: the caller's role does not grant `permission`.
 ///
 /// Renders as `403 Forbidden` with a stable `code` of `PERMISSION_DENIED` and the offending
-/// permission in colon-style wire form, matching the sibling gate shapes in
-/// [`crate::middleware::entitlement`] (`code` + a context field).
+/// permission in colon-style wire form, matching the sibling refusal shape in
+/// [`crate::limit_error`] (`code` + a context field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthzDenial {
     permission: Permission,
@@ -235,8 +235,8 @@ pub fn require(
 /// (e.g. `/api/runtime/workflows/{id}/delete`, with `{…}` placeholders, not a concrete path).
 ///
 /// This is the single place the route → permission map lives. `None` means the route is
-/// intentionally ungated: read-only metadata (specs, step types, agent listings/metadata, the
-/// entitlements snapshot) and health. A `None` here lets the request through — only routes with
+/// intentionally ungated: read-only metadata (specs, step types, agent listings/metadata) and
+/// health. A `None` here lets the request through — only routes with
 /// a permission can be denied. The ungated set is pinned by a coverage test, so a new mutating
 /// route that forgets a mapping fails CI rather than silently opening.
 ///
@@ -546,8 +546,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // the handlers enforce that ownership directly (list/revoke filter on `issuing_user_id`).
         // Role plays no part, so there is no permission to gate on — see `api/handlers/api_keys`.
         //
-        // Everything else (specs, metadata, agent listings, the entitlements snapshot, health)
-        // is intentionally ungated.
+        // Everything else (specs, metadata, agent listings, health) is intentionally ungated.
         _ => return None,
     })
 }
@@ -1171,14 +1170,13 @@ mod tests {
 
     #[test]
     fn permission_for_returns_none_for_ungated_routes() {
-        // Metadata, agent listings/metadata, the entitlements snapshot, health: deliberately
+        // Metadata, agent listings/metadata, health: deliberately
         // ungated (read-only, or not authz'd by runtara). API-key routes are ungated too — they
         // are personal credentials gated by ownership in the handler, not by role.
         for (method, path) in [
             (Method::GET, "/api/runtime/agents"),
             (Method::GET, "/api/runtime/agents/{name}"),
             (Method::GET, "/api/runtime/specs/dsl"),
-            (Method::GET, "/api/runtime/entitlements"),
             (Method::GET, "/health"),
             (Method::GET, "/api/runtime/nonexistent"),
             (Method::GET, "/api/runtime/api-keys"),

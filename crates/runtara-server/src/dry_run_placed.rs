@@ -3,7 +3,7 @@
 //! Dry runs, placed on the workflow runner as the ephemeral REPL's guests are.
 //!
 //! The source goes through the same checks as the REPL's (closure
-//! validation, entitlements, static connections), is compiled by the same
+//! validation, static connections), is compiled by the same
 //! compiler with every agent not run for real replaced by the dry-run mock,
 //! and runs on the runner with the mock table, a fixed clock and seed, and
 //! in-memory state. Nothing is stored: no workflow version, approval, run row
@@ -186,23 +186,6 @@ pub async fn dry_run(
         return Err(ReplEvalError::InvalidInput(format!(
             "the source does not validate: {summary}"
         )));
-    }
-    let snapshot = crate::config::entitlements_for(tenant_id);
-    let exempt_agents = crate::workflow_agents::published_agent_ids(tenant_id);
-    if let Err(denial) = crate::middleware::entitlement::walk_lisp_closure_for_agents(
-        &snapshot,
-        &root,
-        parsed_children.values().map(|(_, wf)| wf),
-        &exempt_agents,
-    ) {
-        return Err(ReplEvalError::EntitlementDenied(
-            denial
-                .json_body()
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("agent is not enabled for this tenant")
-                .to_owned(),
-        ));
     }
     // Connections are only used by agents run for real; check those.
     if !real_agents.is_empty() {

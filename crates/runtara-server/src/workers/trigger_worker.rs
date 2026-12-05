@@ -1062,12 +1062,12 @@ async fn process_trigger_event(
             );
             ProcessResult::NotRunnable(reason)
         }
-        Err(e @ ExecutionError::EntitlementDenied(_)) => {
+        Err(e @ ExecutionError::Refused(_)) => {
             if !terminalize_source_launch_claim(
                 outbox,
                 source_request_id,
                 handoff_owner,
-                "entitlement_denied",
+                "refused",
                 Some(&e.to_string()),
             )
             .await
@@ -1076,12 +1076,12 @@ async fn process_trigger_event(
                     "source terminalization is pending for a denied run".to_string(),
                 );
             }
-            // Permanent until the tenant's entitlements or the workflow
-            // change, and nothing is wrong with the system.
+            // The tenant is not served now, or is at its limit; nothing is
+            // wrong with the system.
             warn!(
                 instance_id = %event.instance_id,
                 error = %e,
-                "Run refused by the tenant's entitlements"
+                "Run refused for the tenant"
             );
             ProcessResult::NotRunnable(e.to_string())
         }

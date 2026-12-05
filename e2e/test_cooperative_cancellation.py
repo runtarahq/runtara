@@ -198,7 +198,7 @@ class TestServer:
             "RUNTARA_AGENT_COMPONENTS_DIR": str(self.args.components.resolve()),
             "DATA_DIR": str(self.directory / "data"), "OTEL_SDK_DISABLED": "true",
             "RUNTARA_PROXY_ALLOWED_HOSTS": "127.0.0.1", "MAX_CONCURRENT_EXECUTIONS": "2",
-            "RUNTARA_PRICING_TIER": "enterprise", "RUST_LOG": "warn",
+            "RUST_LOG": "warn",
         })
         self.server_env = env
         self.base, _ = self.launch_server("owner")

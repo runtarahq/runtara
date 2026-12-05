@@ -15,50 +15,28 @@ use crate::api::dto::object_model::*;
 use crate::api::repositories::object_model::ObjectStoreManager;
 use crate::api::services::object_model::{InstanceService, SchemaService, ServiceError};
 use crate::auth::AuthContext;
-use crate::middleware::tenant_auth::Source;
-use crate::product_events::{EventType, ProductEvent, ProductEventSink};
+use crate::product_events::ProductEventSink;
 
 // ============================================================================
-// Bulk size entitlement gate
+// Bulk size limit
 // ============================================================================
 
 /// Pre-flight check on a bulk request size against the tenant's
-/// `objectModelBulkRequestLimit` entitlement. Returns the documented
-/// `ENTITLEMENT_LIMIT_EXCEEDED` 403 (same wire contract as `create_workflow`
-/// / `create_object_schema` overflows) when the cap would be exceeded.
+/// `object_model_bulk_request_limit`: refused with `LIMIT_EXCEEDED` (403)
+/// when over it.
 ///
-/// SYN-433 Finding 2: the `runtara-object-store` crate has its own
-/// `bulk_request_limit` check, but it returns a generic `Validation` error
-/// that bubbles out as MCP `-32602 InvalidParams` with no `code` / `limit` /
-/// `maximum` structured fields. Pre-checking here at the handler edge gives
-/// callers the stable entitlement error shape; the store-side check remains
-/// as defense-in-depth for any non-handler caller (internal SQL paths, etc).
-///
-/// Only fires when the entitlement explicitly caps the limit. When
-/// `object_model_bulk_request_limit` is `None` (no tenant cap), the handler
-/// passes the request through and the infra cap inside the store crate is
-/// the only thing that can fire — and its current `-32602` shape is an
-/// acceptable fallback in that case because the overflow is infra, not
-/// entitlement.
-fn check_bulk_size_entitlement(
-    requested: usize,
-    events: &ProductEventSink,
-    ctx: &AuthContext,
-    source: crate::product_events::EventSource,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    let snapshot = crate::config::entitlements_for(&ctx.org_id);
-    match crate::middleware::entitlement::bulk_size_decision(&snapshot, requested) {
-        Ok(()) => Ok(()),
-        Err(denial) => {
-            denial.audit_log(snapshot.tenant_id.as_str());
-            crate::product_events::emit_quota_exceeded(
-                events,
-                ProductEvent::from_auth(EventType::QuotaExceeded, ctx).source(source),
-                &denial,
-            );
-            Err((StatusCode::FORBIDDEN, Json(denial.json_body())))
-        }
-    }
+/// The `runtara-object-store` crate has its own `bulk_request_limit` check
+/// (the server-wide `OBJECT_MODEL_BULK_REQUEST_LIMIT`), but it returns a
+/// generic validation error with no `limit` / `maximum`. Checking here gives
+/// callers the stable refusal; the store-side check remains for any other
+/// caller. Without a tenant limit only the store's can fire.
+fn check_bulk_size_limit(tenant: &str, requested: usize) -> Result<(), (StatusCode, Json<Value>)> {
+    crate::limits::bulk_size_decision(&crate::limits::for_tenant(tenant), requested).map_err(
+        |refusal| {
+            refusal.audit_log(tenant);
+            (refusal.status(), Json(refusal.json_body()))
+        },
+    )
 }
 
 /// Count the rows a `BulkCreateRequest` will attempt to insert.
@@ -92,7 +70,7 @@ pub struct ObjectModelState {
     pub pool: PgPool,
     /// Connections facade for resolving connection IDs
     pub connections: Arc<runtara_connections::ConnectionsFacade>,
-    /// Sink for product-analytics events (e.g. `quota.exceeded` on entitlement denial).
+    /// Sink for product-analytics events.
     pub events: ProductEventSink,
     /// Optional Engine handle for summary/overview queries (`LocalEngine` in Engine role).
     pub engine: Option<Arc<dyn crate::engine::Engine>>,
@@ -193,8 +171,6 @@ pub struct ObjectModelState {
 pub async fn create_schema(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(state): State<Arc<ObjectModelState>>,
-    Extension(ctx): Extension<AuthContext>,
-    Source(source): Source,
     Query(params): Query<ConnectionQueryParams>,
     Json(request): Json<CreateSchemaRequest>,
 ) -> Result<(StatusCode, Json<CreateSchemaResponse>), (StatusCode, Json<Value>)> {
@@ -213,28 +189,23 @@ pub async fn create_schema(
 
     let service = SchemaService::new(state.manager.clone(), state.connections.clone());
 
-    // Count-before-create against `maxObjectSchemas`. The check lives in the
-    // handler (not the service) so the new ENTITLEMENT_LIMIT_EXCEEDED outcome
-    // doesn't need a new ServiceError variant and the 19 unrelated match
-    // sites on object-model ServiceError don't move.
-    let snapshot = crate::config::entitlements_for(&tenant_id);
-    if let Some(cap) = snapshot.limits.max_object_schemas {
+    // Count-before-create against the tenant's `max_object_schemas`. The
+    // check lives in the handler (not the service) so the refusal doesn't
+    // need a new ServiceError variant.
+    let limits = crate::limits::for_tenant(&tenant_id);
+    if limits.max_object_schemas.is_some() {
         match service
             .list_schemas(&tenant_id, 0, 0, params.connection_id.as_deref())
             .await
         {
             Ok((_, total)) => {
-                if let Err(denial) = crate::middleware::entitlement::limit_decision(
+                if let Err(refusal) = crate::limits::count_decision(
+                    &limits,
+                    crate::limits::Limit::MaxObjectSchemas,
                     total as u64,
-                    Some(cap),
-                    "maxObjectSchemas",
                 ) {
-                    crate::product_events::emit_quota_exceeded(
-                        &state.events,
-                        ProductEvent::from_auth(EventType::QuotaExceeded, &ctx).source(source),
-                        &denial,
-                    );
-                    return Err((StatusCode::FORBIDDEN, Json(denial.json_body())));
+                    refusal.audit_log(&tenant_id);
+                    return Err((refusal.status(), Json(refusal.json_body())));
                 }
             }
             Err(e) => {
@@ -634,12 +605,11 @@ pub async fn bulk_delete_instances(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(state): State<Arc<ObjectModelState>>,
     Extension(ctx): Extension<AuthContext>,
-    Source(source): Source,
     Path(schema_id): Path<String>,
     Query(params): Query<ConnectionQueryParams>,
     Json(request): Json<BulkDeleteRequest>,
 ) -> Result<(StatusCode, Json<BulkDeleteResponse>), (StatusCode, Json<Value>)> {
-    check_bulk_size_entitlement(request.instance_ids.len(), &state.events, &ctx, source)?;
+    check_bulk_size_limit(&ctx.org_id, request.instance_ids.len())?;
 
     let service = InstanceService::new(state.manager.clone(), state.connections.clone());
 
@@ -705,12 +675,11 @@ pub async fn bulk_create_instances(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(state): State<Arc<ObjectModelState>>,
     Extension(ctx): Extension<AuthContext>,
-    Source(source): Source,
     Path(schema_id): Path<String>,
     Query(params): Query<ConnectionQueryParams>,
     Json(request): Json<BulkCreateRequest>,
 ) -> Result<(StatusCode, Json<BulkCreateResponse>), (StatusCode, Json<Value>)> {
-    check_bulk_size_entitlement(bulk_create_row_count(&request), &state.events, &ctx, source)?;
+    check_bulk_size_limit(&ctx.org_id, bulk_create_row_count(&request))?;
 
     let service = InstanceService::new(state.manager.clone(), state.connections.clone());
 
@@ -788,17 +757,16 @@ pub async fn bulk_update_instances(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
     State(state): State<Arc<ObjectModelState>>,
     Extension(ctx): Extension<AuthContext>,
-    Source(source): Source,
     Path(schema_id): Path<String>,
     Query(params): Query<ConnectionQueryParams>,
     Json(request): Json<BulkUpdateRequest>,
 ) -> Result<(StatusCode, Json<BulkUpdateResponse>), (StatusCode, Json<Value>)> {
-    // ByIds carries a discrete `updates` list whose size is the entitlement
+    // ByIds carries a discrete `updates` list whose size is the limit
     // unit. ByCondition is a single UPDATE statement matched against
     // arbitrary rows — there is no client-supplied count to gate, and the
     // store-side `bulk_request_limit` doesn't apply to that path either.
     if let BulkUpdateRequest::ByIds { updates } = &request {
-        check_bulk_size_entitlement(updates.len(), &state.events, &ctx, source)?;
+        check_bulk_size_limit(&ctx.org_id, updates.len())?;
     }
 
     let service = InstanceService::new(state.manager.clone(), state.connections.clone());
@@ -1777,7 +1745,6 @@ mod tests {
             runtara_connections::ConnectionsState::from_config(
                 runtara_connections::ConnectionsConfig {
                     sealed: runtara_connections::sealed::SealedCredentials::for_tests(),
-                    agent_access: Arc::new(runtara_connections::EveryAgent),
                     db_pool: pool.clone(),
                     redis_manager: None,
                     public_base_url: "http://localhost".to_string(),

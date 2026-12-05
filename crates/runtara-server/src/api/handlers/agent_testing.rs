@@ -17,7 +17,6 @@ use crate::api::dto::agent_testing::{
 use crate::api::services::agent_testing::ServiceError;
 use crate::auth::AuthContext;
 use crate::engine::Engine;
-use crate::entitlement_error::EntitlementDenial;
 use crate::middleware::tenant_auth::{OrgId, Source};
 use crate::product_events::{EventType, ProductEvent, ProductEventSink};
 use serde_json::json;
@@ -59,14 +58,9 @@ pub async fn test_agent_handler(
     Json(request): Json<TestAgentRequest>,
 ) -> Result<Json<TestAgentResponse>, Response> {
     // Fold the path segment to the canonical kebab id once, so snake_case or
-    // mixed-case spellings hit the same allowlist decision, rate-limit bucket,
-    // metric labels, and product events as the canonical form.
+    // mixed-case spellings hit the same rate-limit bucket, metric labels, and
+    // product events as the canonical form.
     let agent_name = runtara_dsl::agent_meta::canonical_agent_id(&agent_name);
-
-    // Per-agent allowlist check.
-    if let Err(err) = crate::config::entitlements_for(&tenant_id).require_agent(&agent_name) {
-        return Err(EntitlementDenial::from(err).into_response());
-    }
 
     if !service.tests_agents() {
         return Err((
