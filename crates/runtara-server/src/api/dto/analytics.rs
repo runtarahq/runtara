@@ -26,8 +26,6 @@ pub struct DiskInfo {
     pub total_bytes: u64,
     /// Available disk space in bytes
     pub available_bytes: u64,
-    /// Path to the data directory being measured
-    pub path: String,
 }
 
 /// CPU information for the runtime system

@@ -30,7 +30,8 @@ pub async fn get_system_analytics_handler(
     // Reserve 20% for runtime, workflows get 80%
     let available_for_workflows = (available_memory as f64 * 0.8) as u64;
 
-    // Get disk information for the data directory
+    // Get disk information for the data directory (its path is the
+    // server's, and not told)
     let data_dir = std::env::var("DATA_DIR").unwrap_or_else(|_| ".data".to_string());
     let data_path = PathBuf::from(&data_dir);
 
@@ -47,7 +48,6 @@ pub async fn get_system_analytics_handler(
         .map(|disk| DiskInfo {
             total_bytes: disk.total_space(),
             available_bytes: disk.available_space(),
-            path: canonical_path.display().to_string(),
         })
         .unwrap_or_else(|| {
             // Fallback: use the first disk if we can't find the specific one
@@ -57,12 +57,10 @@ pub async fn get_system_analytics_handler(
                 .map(|disk| DiskInfo {
                     total_bytes: disk.total_space(),
                     available_bytes: disk.available_space(),
-                    path: data_dir.clone(),
                 })
                 .unwrap_or(DiskInfo {
                     total_bytes: 0,
                     available_bytes: 0,
-                    path: data_dir,
                 })
         });
 

@@ -2342,7 +2342,8 @@ again any connection stored before this release.
   compiled right now", in a compile, a publish as an agent, a capability's
   test, a REPL evaluation and a dry run; what the author can fix is still
   said as it is. Publishing a workflow as an agent no longer answers
-  `stagedWasm` and `stagedMeta`, the paths it was staged at. Each cause is
+  `stagedWasm` and `stagedMeta`, the paths it was staged at. `GET /api/runtime/analytics/system`
+  no longer answers `disk.path`, the server's data directory. Each cause is
   logged.
 - **The bundle carries `runtara-validate-guest.wasm`**, the save-time
   validator `RUNTARA_VALIDATOR_WASM` names for a sandbox in the server's own
