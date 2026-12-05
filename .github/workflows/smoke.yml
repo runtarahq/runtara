@@ -100,12 +100,12 @@ jobs:
           ref: ${{ inputs.frontend_ref }}
           path: frontend
 
+      # No cache: this runs code from any ref it is given (runtara_ref,
+      # frontend_ref), which must not write a cache main's builds restore.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version-file: frontend/.node-version
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: frontend
