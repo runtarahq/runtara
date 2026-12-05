@@ -101,7 +101,9 @@ resolve_versions() {
 
     if [ "$RUNTARA_VERSION" = "dev" ]; then
         _CARGO_WS_VERSION="$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')"
-        RUNTARA_STAMP_VERSION="${_CARGO_WS_VERSION}-dev"
+        # X.Y.Z-dev.COMMIT: a dev build after X.Y.Z, named by its commit, as
+        # every runtara repository names its dev builds.
+        RUNTARA_STAMP_VERSION="${_CARGO_WS_VERSION}-dev.${RUNTARA_COMMIT:0:12}"
     else
         RUNTARA_STAMP_VERSION="$RUNTARA_VERSION"
     fi

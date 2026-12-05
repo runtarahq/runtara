@@ -302,7 +302,7 @@ jobs:
           cat SHA256SUMS
 
       # The dev snapshot's validation package is versioned per build
-      # (<version>-dev-<run>, inside the package), which would change its file
+      # (<version>-dev.<commit12>, inside the package), which would change its file
       # name every time. It is attached under a fixed name instead, one URL to
       # follow dev by: releases/download/dev/runtara-validation-wasm-dev.tgz.
       - name: Name the dev validation package for the rolling release
