@@ -1106,7 +1106,7 @@ async fn workflow_api_run_services_reach_persistence() {
 
     let checkpoint = h
         .persistence
-        .load_checkpoint(inst_id.as_str(), "probe/step:1")
+        .load_checkpoint(inst_id.as_str(), "probe~1.step")
         .await
         .unwrap()
         .expect("the probe's checkpoint is persisted");

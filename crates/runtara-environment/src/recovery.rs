@@ -728,7 +728,7 @@ mod persistence_tests {
         }
     }
 
-    /// Recording a composite step's result deletes the rows inside it, so a
+    /// Recording a step's result deletes the rows inside it, so a
     /// run can hold fewer checkpoints after moving forward. A restart after
     /// that is progress, not a step toward the crash-loop cap.
     #[tokio::test]
@@ -745,19 +745,9 @@ mod persistence_tests {
         .execute(&pool)
         .await
         .expect("create running instance");
-        let key = |kind: &str, loops: serde_json::Value, parts: serde_json::Value| {
-            format!(
-                "runtara:v2:{}",
-                serde_json::json!([kind, "wf", [], loops, parts])
-            )
-        };
-        // Killed mid-Split, with every finished iteration checkpointed.
+        // Killed mid-loop, with every finished pass checkpointed.
         for i in 0..20 {
-            let item = key(
-                "agent",
-                serde_json::json!([["Split", "s", i]]),
-                serde_json::json!([[], "x"]),
-            );
+            let item = format!("s~{i}.x");
             persistence.save_checkpoint(&id, &item, b"x").await.unwrap();
         }
         assert_eq!(
@@ -777,7 +767,7 @@ mod persistence_tests {
         .execute(&pool)
         .await
         .expect("relaunch");
-        let split = key("split", serde_json::json!([]), serde_json::json!([[], "s"]));
+        let split = "s".to_string();
         persistence
             .save_checkpoint(&id, &split, b"all")
             .await

@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use axum::body::to_bytes;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{FromRequestParts, Path, Query, RawPathParams, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
@@ -42,6 +43,29 @@ impl From<&LifecycleSignal> for LifecycleNotice {
     }
 }
 
+/// A durability key taken from the path: the route's one parameter, as the
+/// raw segment the guest sent. It is never decoded, as a key needs no
+/// encoding (`runtara_durable_keys`); a segment that is not a key, an encoded
+/// one among them, is refused as `invalid`, with the error envelope.
+pub(super) struct Key(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Key {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let refused = |why: String| Failure::from(ApiError::new(ErrorCode::Invalid, why));
+        let params = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(|e| refused(format!("the path names no key: {e}")))?;
+        let mut params = params.iter();
+        let (Some((_, raw)), None) = (params.next(), params.next()) else {
+            return Err(refused("the path names no one key".to_string()));
+        };
+        crate::validate_key(raw).map_err(|why| refused(format!("`{raw}`: {why}")))?;
+        Ok(Self(raw.to_string()))
+    }
+}
+
 fn json_header<T: Serialize>(value: &T) -> Result<HeaderValue, ApiError> {
     let json = serde_json::to_string(value)
         .map_err(|e| ApiError::new(ErrorCode::Unavailable, e.to_string()))?;
@@ -71,7 +95,7 @@ fn json<T: Serialize>(value: &T) -> Result<Response, ApiError> {
 
 pub(super) async fn get_checkpoint(
     State(state): State<WorkflowApiState>,
-    Path(id): Path<String>,
+    Key(id): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -103,7 +127,7 @@ pub(super) async fn tell_fresh(
 
 pub(super) async fn put_checkpoint(
     State(state): State<WorkflowApiState>,
-    Path(id): Path<String>,
+    Key(id): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -159,7 +183,7 @@ struct RetryAttempt {
 
 pub(super) async fn post_retry_attempt(
     State(state): State<WorkflowApiState>,
-    Path(id): Path<String>,
+    Key(id): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -251,7 +275,7 @@ const LONG_POLL_STEP: Duration = Duration::from_millis(200);
 
 pub(super) async fn get_custom_signal(
     State(state): State<WorkflowApiState>,
-    Path(checkpoint_id): Path<String>,
+    Key(checkpoint_id): Key,
     Query(wait): Query<Wait>,
     request: Request,
 ) -> Result<Response, Failure> {
@@ -383,7 +407,7 @@ pub(super) async fn post_events(
 
 pub(super) async fn patch_state(
     State(state): State<WorkflowApiState>,
-    Path(key): Path<String>,
+    Key(key): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -407,7 +431,7 @@ pub(super) async fn patch_state(
 
 pub(super) async fn get_state(
     State(state): State<WorkflowApiState>,
-    Path(key): Path<String>,
+    Key(key): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -425,7 +449,7 @@ struct InputRegistration {
 
 pub(super) async fn put_input(
     State(state): State<WorkflowApiState>,
-    Path(signal_id): Path<String>,
+    Key(signal_id): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -457,7 +481,7 @@ pub(super) async fn put_input(
 
 pub(super) async fn get_input(
     State(state): State<WorkflowApiState>,
-    Path(signal_id): Path<String>,
+    Key(signal_id): Key,
     Query(wait): Query<Wait>,
     request: Request,
 ) -> Result<Response, Failure> {
@@ -483,7 +507,7 @@ pub(super) async fn get_input(
 
 pub(super) async fn delete_input(
     State(state): State<WorkflowApiState>,
-    Path(signal_id): Path<String>,
+    Key(signal_id): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -493,7 +517,7 @@ pub(super) async fn delete_input(
 
 pub(super) async fn put_wait(
     State(state): State<WorkflowApiState>,
-    Path(key): Path<String>,
+    Key(key): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
@@ -519,7 +543,7 @@ fn wait_pending(read: &serde_json::Value) -> bool {
 
 pub(super) async fn get_wait(
     State(state): State<WorkflowApiState>,
-    Path(key): Path<String>,
+    Key(key): Key,
     Query(wait): Query<Wait>,
     request: Request,
 ) -> Result<Response, Failure> {
@@ -542,7 +566,7 @@ pub(super) async fn get_wait(
 
 pub(super) async fn delete_wait(
     State(state): State<WorkflowApiState>,
-    Path(key): Path<String>,
+    Key(key): Key,
     request: Request,
 ) -> Result<Response, Failure> {
     let binding = binding_of(&request)?;
