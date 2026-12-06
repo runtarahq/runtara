@@ -723,6 +723,12 @@ impl ValidationErrorDto {
                 Some("id".into()),
                 None,
             ),
+            ValidationError::InvalidStepId { step_id, .. } => (
+                error.to_string(),
+                Some(step_id.clone()),
+                Some("id".into()),
+                None,
+            ),
             ValidationError::ReservedVariableName { name, .. } => (
                 error.to_string(),
                 None,

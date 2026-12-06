@@ -1,11 +1,11 @@
 {
     "name": "Valid Workflow",
     "description": "A simple valid workflow for testing validation passes",
-    "entryPoint": "transform_data",
+    "entryPoint": "transform-data",
     "steps": {
-        "transform_data": {
+        "transform-data": {
             "stepType": "Agent",
-            "id": "transform_data",
+            "id": "transform-data",
             "agentId": "transform",
             "capabilityId": "extract",
             "inputMapping": {
@@ -25,14 +25,14 @@
             "inputMapping": {
                 "result": {
                     "valueType": "reference",
-                    "value": "steps.transform_data.outputs"
+                    "value": "steps.transform-data.outputs"
                 }
             }
         }
     },
     "executionPlan": [
         {
-            "fromStep": "transform_data",
+            "fromStep": "transform-data",
             "toStep": "finish"
         }
     ],

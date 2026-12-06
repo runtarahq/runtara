@@ -267,8 +267,11 @@ impl RuntaraForms<'_> {
             ))
         })?;
         let mut body = lower_workflow_with(&child, self.effects, self)?;
+        // The child's steps are the call's: `<call>-<step>`, each an ID of
+        // its own among the run's steps. Their records are kept inside the
+        // call's frame whatever their IDs.
         let prefix = call.step.id.clone();
-        body.rename_steps(&|step| format!("{prefix}/{step}"));
+        body.rename_steps(&|step| runtara_dsl::lisp_steps::inner_step_id(&prefix, step));
         body.replace_refs(&|path| (path == "data").then(|| local("__child_input")));
         Ok(call.as_step(GExpr::Let {
             bindings: vec![GBinding {

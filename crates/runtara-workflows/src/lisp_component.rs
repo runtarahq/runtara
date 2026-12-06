@@ -523,7 +523,7 @@ mod tests {
         for id in &unique {
             let inside_a_call = canvas.iter().any(|call| {
                 id.strip_prefix(call.as_str())
-                    .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('.'))
+                    .is_some_and(|rest| rest.starts_with('-'))
             });
             assert!(
                 canvas.contains(id) || inside_a_call,
@@ -548,7 +548,7 @@ mod tests {
       (wf/log :info "a")
       (wf/log :info "b"))
     (wf/set-state {:x 1})))"#,
-                &["Call:2", "Call:3", "Call:4"],
+                &["call-2", "call-3", "call-4"],
             ),
             (
                 "tail_if_pure_then",
@@ -557,7 +557,7 @@ mod tests {
   (if (:flag data)
     {:ok true}
     (wf/set-state {:branch "else"})))"#,
-                &["Call:2"],
+                &["call-2"],
             ),
             (
                 "tail_if_both",
@@ -566,7 +566,7 @@ mod tests {
   (if (:flag data)
     (wf/log :info "then")
     (wf/set-state {:branch "else"})))"#,
-                &["Call:2", "Call:3"],
+                &["call-2", "call-3"],
             ),
             (
                 "cond_multi",
@@ -576,7 +576,7 @@ mod tests {
     (= (:x data) 1) (wf/log :info "arm1")
     (= (:x data) 2) (wf/log :info "arm2")
     :else (wf/set-state {:branch "else"})))"#,
-                &["Call:2", "Call:3", "Call:4"],
+                &["call-2", "call-3", "call-4"],
             ),
             (
                 "case_multi",
@@ -586,7 +586,7 @@ mod tests {
     "a" (wf/log :info "arm1")
     "b" (wf/log :info "arm2")
     (wf/set-state {:branch "else"})))"#,
-                &["Call:2", "Call:3", "Call:4"],
+                &["call-2", "call-3", "call-4"],
             ),
             (
                 "try_fail",
@@ -597,7 +597,7 @@ mod tests {
       (wf/log :info "try"))
     (fn [err]
       (wf/log :error "caught"))))"#,
-                &["Call:2", "Call:3"],
+                &["call-2", "call-3"],
             ),
             (
                 "try_with_wf_fail",
@@ -610,7 +610,7 @@ mod tests {
         (fail {:category :permanent :code "BOOM" :message "boom"})))
     (fn [err]
       (wf/log :error "caught"))))"#,
-                &["Call:2", "Call:3"],
+                &["call-2", "call-3"],
             ),
             (
                 "try_handler_is_one_named_step",
@@ -628,7 +628,7 @@ mod tests {
   ^{:id "sp"} (mapv (fn [item] (if (:ok item)
         (wf/log :info "ok")
         (wf/set-state {:bad item}))) (:items data)))"#,
-                &["sp", "Call:2", "Call:3"],
+                &["sp", "call-2", "call-3"],
             ),
         ];
         for (label, source, expected) in cases {
@@ -734,18 +734,18 @@ mod tests {
             parent,
             [
                 "first",
-                "first/page",
-                "first/Call:1",
-                "Split:1",
+                "first-page",
+                "first-call-1",
+                "split-1",
                 "each-price",
-                "each-price/page",
-                "each-price/Call:1"
+                "each-price-page",
+                "each-price-call-1"
             ]
         );
         let wait = lowered_step_ids(cases[6].1, &children).unwrap();
-        assert_eq!(wait, ["answer", "Call:1", "others"]);
+        assert_eq!(wait, ["answer", "call-1", "others"]);
         let named_loop = lowered_step_ids(cases[5].1, &children).unwrap();
-        assert_eq!(named_loop, ["Call:1", "While:2", "Call:4"]);
+        assert_eq!(named_loop, ["call-1", "while-2", "call-4"]);
 
         // A call written inside a literal is a step with no node of its own:
         // the construct ids do not reach inside a literal, so the canvas
@@ -756,7 +756,7 @@ mod tests {
     {:at at :id (wf/random-uuid)}))"#;
         assert_eq!(
             lowered_step_ids(nested, &children).unwrap(),
-            ["at", "Call:1"]
+            ["at", "call-1"]
         );
         assert_eq!(canvas_step_ids(nested), ["at".to_string()].into());
     }

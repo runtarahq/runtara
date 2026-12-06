@@ -1,11 +1,11 @@
 {
     "name": "High Retry Configuration",
     "description": "Workflow with excessive retry count - triggers W030 warning",
-    "entryPoint": "api_call",
+    "entryPoint": "api-call",
     "steps": {
-        "api_call": {
+        "api-call": {
             "stepType": "Agent",
-            "id": "api_call",
+            "id": "api-call",
             "agentId": "http",
             "capabilityId": "http-request",
             "maxRetries": 100,
@@ -27,14 +27,14 @@
             "inputMapping": {
                 "result": {
                     "valueType": "reference",
-                    "value": "steps.api_call.outputs"
+                    "value": "steps.api-call.outputs"
                 }
             }
         }
     },
     "executionPlan": [
         {
-            "fromStep": "api_call",
+            "fromStep": "api-call",
             "toStep": "finish"
         }
     ],

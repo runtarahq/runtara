@@ -134,7 +134,10 @@ fn collect(
         ids,
         // The compiler's own ids: a step the canvas draws no node for (one
         // held inside a value) has one.
-        step_ids: runtara_lisp::node_ids::step_ids(wf),
+        step_ids: runtara_lisp::node_ids::step_ids(wf)
+            .into_iter()
+            .map(|(at, step)| (at, step.id))
+            .collect(),
         catalog,
         in_child,
         loops: Vec::new(),
@@ -163,7 +166,7 @@ fn collect(
                 for mut effect in nested {
                     // A child's steps are under the call that runs it, however
                     // deep.
-                    effect.key = format!("{embed_key}/{}", effect.key);
+                    effect.key = super::inner_step_id(&embed_key, &effect.key);
                     let mut in_loop = loops.clone();
                     in_loop.extend(effect.in_loop);
                     effect.in_loop = in_loop;
@@ -279,7 +282,7 @@ impl Walker<'_> {
                     let effect = &mut self.out[at];
                     // The agent is a loop of calls, and the one a dry run
                     // answers is a turn of its model.
-                    effect.key = format!("{}.turn", effect.key);
+                    effect.key = super::inner_step_id(&effect.key, "turn");
                     effect.capability = Some("ai-agent".to_string());
                     effect.arguments = arguments;
                     effect.connection = connection;
@@ -525,7 +528,7 @@ fn example_for(effect: &Effect) -> Option<Value> {
         ),
         // A turn of the model, for a run compiled to a module: the answer
         // that ends the agent's loop.
-        "ai-agent" if effect.key.ends_with(".turn") => Some(json!({
+        "ai-agent" if effect.key.ends_with("-turn") => Some(json!({
             "action": "complete",
             "response": effect
                 .output_schema
@@ -749,8 +752,8 @@ mod tests {
         let keys: Vec<&str> = plan.effects.iter().map(|e| e.key.as_str()).collect();
         assert!(keys.contains(&"res"), "{keys:?}");
         // Under the call that runs the child.
-        assert!(keys.contains(&"res/got"), "{keys:?}");
-        let got = plan.effects.iter().find(|e| e.key == "res/got").unwrap();
+        assert!(keys.contains(&"res-got"), "{keys:?}");
+        let got = plan.effects.iter().find(|e| e.key == "res-got").unwrap();
         assert_eq!(got.in_child.as_deref(), Some("child"));
     }
 
@@ -784,11 +787,12 @@ mod tests {
         // Every key is a step of the compiler's, by the compiler's own word.
         let steps: Vec<String> = runtara_lisp::node_ids::step_ids(&pwf)
             .into_values()
+            .map(|step| step.id)
             .collect();
-        for key in keys.iter().filter(|key| !key.contains('/')) {
+        for key in keys.iter().filter(|key| !key.ends_with("-got")) {
             assert!(steps.iter().any(|step| step == key), "{key} of {steps:?}");
         }
-        for key in ["res", "res/got", "second", "second/got", "answer"] {
+        for key in ["res", "res-got", "second", "second-got", "answer"] {
             assert!(keys.contains(&key), "{key} of {keys:?}");
         }
         // The wait is named by its binding: `:id` is a key of its map here.
@@ -807,6 +811,6 @@ mod tests {
             .expect("the call inside the value");
         assert!(steps.contains(&held.key), "{held:?} of {steps:?}");
         assert!(plan.mocks.contains_key(&held.key));
-        assert!(plan.mocks.contains_key("second/got"));
+        assert!(plan.mocks.contains_key("second-got"));
     }
 }

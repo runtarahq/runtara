@@ -18,6 +18,7 @@ default = []
 server = ["dep:axum", "dep:async-trait", "dep:bytes", "dep:sha2", "dep:tokio"]
 
 [dependencies]
+runtara-durable-keys = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 axum = { version = "0.8", optional = true }

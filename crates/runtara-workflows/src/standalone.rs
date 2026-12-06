@@ -176,9 +176,9 @@ mod tests {
         assert_eq!(resolved.len(), 3);
         assert_eq!(resolved[0].step_id, "call_child");
         assert_eq!(resolved[0].workflow_id, "child_workflow");
-        assert_eq!(resolved[1].step_id, "call_grandchild");
+        assert_eq!(resolved[1].step_id, "call-grandchild");
         assert_eq!(resolved[1].workflow_id, "grandchild_workflow");
-        assert_eq!(resolved[2].step_id, "call_greatgrandchild");
+        assert_eq!(resolved[2].step_id, "call-greatgrandchild");
         assert_eq!(resolved[2].workflow_id, "great_grandchild_workflow");
         // "latest" resolves to 1 for provided files.
         assert!(resolved.iter().all(|c| c.version_requested == "latest"));
@@ -252,7 +252,7 @@ mod tests {
         let err = resolve_child_workflows(&root(), &fixture("nested_parent"), &provided)
             .expect_err("grandchild graph is missing");
 
-        assert!(err.contains("call_grandchild"), "unexpected error: {err}");
+        assert!(err.contains("call-grandchild"), "unexpected error: {err}");
         assert!(
             err.contains("grandchild_workflow"),
             "unexpected error: {err}"

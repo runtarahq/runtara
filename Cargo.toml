@@ -88,7 +88,7 @@ edition = "2024"
 # reports a clear "requires rustc X" instead of a random type error on an older
 # compiler.
 rust-version = "1.99"
-version = "15.1.0"
+version = "16.0.0"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/runtarahq/runtara"
 homepage = "https://runtara.com"
@@ -96,7 +96,7 @@ keywords = ["durable", "workflow", "checkpoint", "execution"]
 categories = ["asynchronous", "development-tools"]
 
 [workspace.dependencies]
-runtara-http = { path = "crates/runtara-http", version = "15.1", default-features = false }
+runtara-http = { path = "crates/runtara-http", version = "16.0", default-features = false }
 # Shared by every agent component under crates/agents. Agents pick runtara-http's
 # `native` feature (ureq) on the host and `wasi` (typed outbound host calls) in
 # WASM; connection IDs and routing controls are explicit request fields, and
@@ -109,8 +109,8 @@ runtara-http = { path = "crates/runtara-http", version = "15.1", default-feature
 # hand-edited. runtara-dsl's default features are off to keep them out of the
 # `.wasm`.
 wit-bindgen = "0.58"
-runtara-agent-macro = { path = "crates/runtara-agent-macro", version = "15.1" }
-runtara-dsl = { path = "crates/runtara-dsl", version = "15.1", default-features = false }
+runtara-agent-macro = { path = "crates/runtara-agent-macro", version = "16.0" }
+runtara-dsl = { path = "crates/runtara-dsl", version = "16.0", default-features = false }
 # The Runtara Lisp language, its analysis, its compiler and its runtime, from
 # runtarahq/runtara-compiler at one revision, as seal is taken: a checkout of
 # runtara builds on its own. To work across both repositories, point Cargo at
@@ -120,13 +120,17 @@ runtara-dsl = { path = "crates/runtara-dsl", version = "15.1", default-features 
 #   [patch."https://github.com/runtarahq/runtara-compiler"]
 #   runtara-lisp = { path = "../runtara-compiler/crates/runtara-lisp" }
 #   ...
-runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
-runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
-runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
-runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
-runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
-runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
-runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "6542504c30dcb2d30afeb9c96768459abaef6590" }
+runtara-lisp = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+runtara-lisp-analysis = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+runtara-lisp-forms = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+runtara-lisp-rt = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+runtara-plug-durable = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+runtara-compiler = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+runtara-rt-plain = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
+# The durability keys a run's records are stored under: built and read only here
+# (`docs/lisp-module.md`). Dependency-free, so the store, the server and the
+# runtime module all take it.
+runtara-durable-keys = { git = "https://github.com/runtarahq/runtara-compiler", rev = "4f457dd063c4a3e291ba2c90669ce29f3b4cd115" }
 serde = { version = "1.0", features = ["derive"] }
 # `float_roundtrip` makes float parsing correctly rounded. Without it serde_json's
 # fast path can move a value by one ULP on parse, and workflow values are

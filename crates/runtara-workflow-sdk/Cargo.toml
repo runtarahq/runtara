@@ -13,6 +13,7 @@ categories = ["development-tools"]
 path = "src/lib.rs"
 
 [dependencies]
+runtara-durable-keys = { workspace = true }
 runtara-workflow-api = { path = "../runtara-workflow-api" }
 serde = { workspace = true }
 serde_json = { workspace = true }
