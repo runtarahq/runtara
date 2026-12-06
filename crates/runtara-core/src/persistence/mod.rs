@@ -141,58 +141,35 @@ pub struct RetryStepTarget {
     pub loop_path: Vec<(String, String)>,
 }
 
-/// What stands in a [`RetryRecordTarget`]'s keys for the pass a checkpoint was
-/// recorded on: the entries of its path, joined by commas (`0,2`; nothing at
-/// the root), as they stand inside a JSON array.
-pub const RETRY_RECORD_PASS: &str = "{path}";
-
-/// Records to clear for a retry that are kept under keys of the run's own and
-/// not under a canonical key, which is what a workflow compiled to a module
-/// records under (`docs/lisp-module.md`).
-///
-/// The checkpoints are named by a prefix: the one whose id is the prefix, and
-/// each whose id goes on from it with `/` and the path of a pass (`e/3`,
-/// `e/3/0/2`). For each checkpoint cleared, what else the same pass recorded
-/// is named by a key in which [`RETRY_RECORD_PASS`] stands for that path.
+/// The records of one step a retry from a step clears, in a run whose
+/// workflow was compiled to a module (`docs/lisp-module.md`): the step's
+/// result and every record under its frame path, by the durability keys'
+/// prefix rules (`runtara_durable_keys`): `X`, `X_…`, `X.…` and `X~…`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RetryRecordTarget {
-    /// The prefix of the checkpoints to clear.
-    pub checkpoint_prefix: String,
-    /// The key of the state write the pass made: cleared by its operation id,
-    /// which is the key's hash.
-    pub state_key: Option<String>,
-    /// The signal id of the input request the pass made: the request and a
-    /// checkpoint signal under that id are cleared.
-    pub signal_id: Option<String>,
-    /// The key of the wait for other runs the pass made: cleared by its wait
-    /// id, which is the key's hash.
-    pub wait_key: Option<String>,
+    /// The frame path of the step: for a step run again whole, its step ID.
+    pub frame_path: String,
 }
 
 impl RetryRecordTarget {
-    /// The pass `checkpoint_id` was recorded on, when it is one of this
-    /// target's: `""` for the prefix itself, `"0,2"` for `<prefix>/0/2`.
-    /// `None` for any other id, one that only starts as the prefix does
-    /// (`e/30` against `e/3`) among them.
-    pub fn pass_of(&self, checkpoint_id: &str) -> Option<String> {
-        // The address a module's runtime puts after its key is no part of
-        // the pass.
-        let checkpoint_id = checkpoint_scope::module_key(checkpoint_id);
-        let rest = checkpoint_id.strip_prefix(self.checkpoint_prefix.as_str())?;
-        if rest.is_empty() {
-            return Some(String::new());
+    /// A target of the step at `frame_path`.
+    pub fn new(frame_path: impl Into<String>) -> Self {
+        Self {
+            frame_path: frame_path.into(),
         }
-        let path = rest.strip_prefix('/')?;
-        let entries: Vec<&str> = path.split('/').collect();
-        entries
-            .iter()
-            .all(|entry| !entry.is_empty() && entry.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| entries.join(","))
     }
 
-    fn on_pass(key: &Option<String>, pass: &str) -> Option<String> {
-        key.as_ref()
-            .map(|key| key.replacen(RETRY_RECORD_PASS, pass, 1))
+    /// Whether `checkpoint_id` is the step's result or a record under it. A
+    /// key that only starts as the frame path does (`rows-2` against `rows`)
+    /// is not: a separator follows the frame path in every key under it.
+    pub fn covers(&self, checkpoint_id: &str) -> bool {
+        let path = self.frame_path.as_str();
+        !path.is_empty()
+            && (checkpoint_id == path
+                || runtara_durable_keys::own_records(path).contains(checkpoint_id)
+                || runtara_durable_keys::inside(path)
+                    .iter()
+                    .any(|range| range.contains(checkpoint_id)))
     }
 }
 
@@ -211,29 +188,38 @@ pub struct RetryRecordsCleared {
 impl RetryRecordsCleared {
     /// Whether `checkpoint_id` is a checkpoint `targets` clear.
     pub fn is_target(targets: &[RetryRecordTarget], checkpoint_id: &str) -> bool {
-        targets
-            .iter()
-            .any(|target| target.pass_of(checkpoint_id).is_some())
+        targets.iter().any(|target| target.covers(checkpoint_id))
     }
 
-    /// Note what the pass that recorded `checkpoint_id` recorded elsewhere,
-    /// for each of `targets` the checkpoint is one of.
+    /// Note what the record `checkpoint_id` names elsewhere, when `targets`
+    /// clear it. Its key says, by its record:
+    ///
+    /// - a state write (`s`): the write's operation id is the key's hash;
+    /// - a wait (`w`): the key is the signal id of the input request a wait
+    ///   for a signal made, and the key of the wait a wait for other runs
+    ///   registered, whose id is its hash;
+    /// - an agent's call record (`d`): a call of a workflow published as an
+    ///   agent waits for its child run under the call's key, the frame path.
     pub fn note(&mut self, targets: &[RetryRecordTarget], checkpoint_id: &str) {
-        for target in targets {
-            let Some(pass) = target.pass_of(checkpoint_id) else {
-                continue;
-            };
-            if let Some(key) = RetryRecordTarget::on_pass(&target.state_key, &pass) {
-                self.state_operation_ids
-                    .insert(checkpoint_scope::state_operation_id_hash(&key));
+        if !Self::is_target(targets, checkpoint_id) {
+            return;
+        }
+        let Ok(key) = runtara_durable_keys::parse(checkpoint_id) else {
+            return;
+        };
+        let hash = checkpoint_scope::state_operation_id_hash;
+        match key.record().map(|record| record.kind()) {
+            Some(runtara_durable_keys::Kind::State) => {
+                self.state_operation_ids.insert(hash(checkpoint_id));
             }
-            if let Some(signal_id) = RetryRecordTarget::on_pass(&target.signal_id, &pass) {
-                self.signal_ids.insert(signal_id);
+            Some(runtara_durable_keys::Kind::Wait) => {
+                self.signal_ids.insert(checkpoint_id.to_string());
+                self.wait_ids.insert(hash(checkpoint_id));
             }
-            if let Some(key) = RetryRecordTarget::on_pass(&target.wait_key, &pass) {
-                self.wait_ids
-                    .insert(checkpoint_scope::state_operation_id_hash(&key));
+            Some(runtara_durable_keys::Kind::Deadline) => {
+                self.wait_ids.insert(hash(&key.frame_path()));
             }
+            _ => {}
         }
     }
 }
@@ -254,9 +240,10 @@ pub struct RetryTruncationPlan {
     /// Precomputed 64-char hex `operation_id`s for `SetState` steps in
     /// `target_step_ids` whose `instance_state_writes` must be cleared.
     pub state_operation_ids: Vec<String>,
-    /// Records kept under keys of the run's own, cleared beside what the
-    /// targets above match: empty for a run that records under canonical
-    /// keys only.
+    /// The steps of a run compiled to a module run again, whose records are
+    /// cleared beside what the targets above match, with the state writes,
+    /// input requests and waits their records name
+    /// ([`RetryRecordsCleared::note`]).
     pub record_targets: Vec<RetryRecordTarget>,
     /// Timestamp recorded on `instances.retried_at`.
     pub retried_at: DateTime<Utc>,
@@ -1604,7 +1591,9 @@ pub trait Persistence: Send + Sync {
         ))
     }
 
-    /// Record that a durable step failed and is being retried.
+    /// Record that a durable step failed and is being retried: a record of
+    /// the step, `X_r<attempt>`, beside its result `X` (`checkpoint_id`,
+    /// which is a step's result: anything else is refused).
     ///
     /// An audit trail: nothing in this crate reads it back, and no execution
     /// decision depends on it. Re-saving the same `(checkpoint_id, attempt)`

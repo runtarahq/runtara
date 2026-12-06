@@ -58,34 +58,42 @@ pub(crate) async fn record(
 }
 
 /// The deletes of a closure, as `WITH` items over instance `$1`, keeping the
-/// recorded result `$2`: the owned rows by exact address (`$3`), the inner
-/// rows as a byte range (`$4` to `$5`). Rows with no address never match.
+/// recorded result `$2`: the step's own rows by exact scope (`$3`, its frame
+/// path), and the rows inside it as two byte ranges of scope, every frame
+/// inside (`$4` to `$5`, `X.`) and every pass (`$6` to `$7`, `X~`). Rows with
+/// no scope never match.
 ///
-/// When the inner rows are the child namespace of step `$6`, they go only if
-/// the run knows its shared child steps and `$6` is not one of them (see
+/// When the inner rows are the child namespace of step `$8`, they go only if
+/// the run knows its shared child steps and `$8` is not one of them (see
 /// [`checkpoint_scope::SharedChildSteps`]). That test reads one instance row
 /// and no checkpoint column, so it is checked once, not per row.
 ///
-/// Two deletes, not one with an `OR`: each is then an `(instance_id, scope)`
-/// range on the `scope` index whatever the planner knows. Under an `OR`, a
-/// generic plan can bound the index by `instance_id` alone and filter every
-/// row of the instance, as it did on a table without statistics; that cost
-/// would repeat on every Agent result.
+/// One delete for each range, not one with an `OR`: each is then an
+/// `(instance_id, scope)` range on the `scope` index whatever the planner
+/// knows. Under an `OR`, a generic plan can bound the index by `instance_id`
+/// alone and filter every row of the instance, as it did on a table without
+/// statistics; that cost would repeat on every step's result.
 const COLLAPSE: &str = "owned AS (DELETE FROM checkpoints \
      WHERE instance_id = $1 AND checkpoint_id <> $2 AND scope = $3 RETURNING 1), \
-     inside AS (DELETE FROM checkpoints \
+     frames AS (DELETE FROM checkpoints \
      WHERE instance_id = $1 AND checkpoint_id <> $2 AND scope >= $4 AND scope < $5 \
-       AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM instances \
+       AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM instances \
          WHERE instance_id = $1 AND shared_child_steps IS NOT NULL \
-           AND NOT ($6 = ANY (shared_child_steps)))) \
+           AND NOT ($8 = ANY (shared_child_steps)))) \
+     RETURNING 1), \
+     passes AS (DELETE FROM checkpoints \
+     WHERE instance_id = $1 AND checkpoint_id <> $2 AND scope >= $6 AND scope < $7 \
+       AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM instances \
+         WHERE instance_id = $1 AND shared_child_steps IS NOT NULL \
+           AND NOT ($8 = ANY (shared_child_steps)))) \
      RETURNING 1)";
 
 /// Point the instance at the result just stored, inside the caller's
-/// transaction. When the result's kind has a closure (see
+/// transaction. When the key is a step's result, which has a closure (see
 /// [`checkpoint_scope::closure`]), the same statement deletes the rows that
 /// recording it makes obsolete, so the result and the deletion commit
-/// together in one round trip: every durable Agent result has a closure, and
-/// most delete nothing. Returns how many instance rows moved.
+/// together in one round trip: every step's result has a closure, and most
+/// delete nothing. Returns how many instance rows moved.
 pub(crate) async fn point_and_collapse(
     db: &mut PgConnection,
     instance_id: &str,
@@ -106,13 +114,15 @@ pub(crate) async fn point_and_collapse(
             .rows_affected();
         return Ok(moved);
     };
-    let (low, high) = closure.inner_bounds();
+    let [(frames, frames_end), (passes, passes_end)] = closure.inner_bounds();
     let moved = sqlx::query(&COLLAPSE_AND_POINT)
         .bind(instance_id)
         .bind(checkpoint_id)
         .bind(&closure.owned)
-        .bind(low)
-        .bind(&high)
+        .bind(frames)
+        .bind(&frames_end)
+        .bind(passes)
+        .bind(&passes_end)
         .bind(&closure.child_step)
         .execute(&mut *db)
         .await?
@@ -130,15 +140,18 @@ pub(crate) async fn collapse(
     checkpoint_id: &str,
     closure: &ScopeClosure,
 ) -> Result<u64, sqlx::Error> {
-    let (low, high) = closure.inner_bounds();
+    let [(frames, frames_end), (passes, passes_end)] = closure.inner_bounds();
     let deleted: i64 = sqlx::query_scalar(&format!(
-        "WITH {COLLAPSE} SELECT (SELECT count(*) FROM owned) + (SELECT count(*) FROM inside)"
+        "WITH {COLLAPSE} SELECT (SELECT count(*) FROM owned) + (SELECT count(*) FROM frames) \
+         + (SELECT count(*) FROM passes)"
     ))
     .bind(instance_id)
     .bind(checkpoint_id)
     .bind(&closure.owned)
-    .bind(low)
-    .bind(&high)
+    .bind(frames)
+    .bind(&frames_end)
+    .bind(passes)
+    .bind(&passes_end)
     .bind(&closure.child_step)
     .fetch_one(&mut *db)
     .await?;
