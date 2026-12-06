@@ -95,6 +95,16 @@ browser's validator.
   limits with `runtara-server tenants set` and `RUNTARA_DEFAULT_*` instead.
   Nothing is migrated.
 
+### Fixed
+
+- **An SMTP relay that cannot be reached no longer holds up an invitation.**
+  Sending one invitation through `RUNTARA_SMTP_URL` gives up after 10
+  seconds, connect included. Before, a relay that could not be reached held
+  the caller for lettre's minute (longer than an operator's agent waits), and
+  one that took the connection and never answered held it for good. Once the
+  relay itself fails, the remaining invitations of the request are not tried. The invitations stand and their links are answered
+  as before, marked as not emailed.
+
 ### Added
 
 - **The agent catalog is browsed and searched as summaries; schemas come on
