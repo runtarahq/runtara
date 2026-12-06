@@ -282,8 +282,11 @@ async fn save_retry_attempt(
     attempt_number: i32,
     error_message: Option<&str>,
 ) -> Result<(), CoreError> {
-    // Create a unique checkpoint_id for this retry attempt
-    let retry_checkpoint_id = format!("{}::retry::{}", checkpoint_id, attempt_number);
+    // The step's retry record: `X_r<attempt>`.
+    let retry_checkpoint_id = runtara_core::persistence::checkpoint_scope::retry_record_key(
+        checkpoint_id,
+        attempt_number,
+    )?;
 
     sqlx::query(
         r#"
@@ -320,7 +323,9 @@ async fn load_retry_history(
     instance_id: &str,
     checkpoint_id: &str,
 ) -> Result<Vec<RetryAttemptRecord>, CoreError> {
-    let pattern = format!("{}::retry::%", checkpoint_id);
+    // The step's retry records, `X_r<n>`; `_` is escaped, as LIKE reads it
+    // as any one character.
+    let pattern = format!("{checkpoint_id}\\_r%");
 
     let records = sqlx::query_as::<_, RetryAttemptRecord>(
         r#"
@@ -1289,7 +1294,8 @@ impl Persistence for PostgresPersistence {
         error_message: Option<&str>,
         owner: runtara_core::persistence::ExecutionWriter<'_>,
     ) -> Result<(), CoreError> {
-        let retry_checkpoint_id = format!("{checkpoint_id}::retry::{attempt}");
+        let retry_checkpoint_id =
+            runtara_core::persistence::checkpoint_scope::retry_record_key(checkpoint_id, attempt)?;
         let sql = format!(
             "WITH fence AS ({}) \
              INSERT INTO checkpoints (instance_id, checkpoint_id, state, is_retry_attempt, \
@@ -3800,9 +3806,9 @@ mod tests {
             .await
             .expect("Failed to save retry attempt");
 
-        // The synthetic `::retry::N` checkpoint exists.
+        // The step's retry record, `X_r<n>`, exists.
         let checkpoint = p
-            .load_checkpoint(&instance_id, "durable-fn-1::retry::1")
+            .load_checkpoint(&instance_id, "durable-fn-1_r1")
             .await
             .unwrap();
         assert!(checkpoint.is_some());
@@ -3814,7 +3820,7 @@ mod tests {
              FROM checkpoints WHERE instance_id = $1 AND checkpoint_id = $2",
         )
         .bind(&instance_id)
-        .bind("durable-fn-1::retry::1")
+        .bind("durable-fn-1_r1")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -5121,19 +5127,14 @@ mod tests {
         cleanup_step_summary_instance(&pool, &instance_id).await;
     }
 
-    /// A structured checkpoint key, shaped as the workflow stdlib writes it;
-    /// one the grammar no longer reads fails here rather than passing
-    /// vacuously.
-    fn v2_key(kind: &str, loops: serde_json::Value, parts: serde_json::Value) -> String {
-        let key = format!(
-            "runtara:v2:{}",
-            serde_json::json!([kind, "wf", [], loops, parts])
-        );
+    /// A durability key that has a scope; one the grammar does not read
+    /// fails here rather than passing vacuously.
+    fn scoped(key: &str) -> String {
         assert!(
-            runtara_core::persistence::checkpoint_scope::scope(&key).is_some(),
-            "fixture key has no address: {key}"
+            runtara_core::persistence::checkpoint_scope::scope(key).is_some(),
+            "fixture key has no scope: {key}"
         );
-        key
+        key.to_string()
     }
 
     async fn stored_scopes(
@@ -5151,40 +5152,49 @@ mod tests {
         .collect()
     }
 
-    /// The rows of one Split `s`: its iterations and its own rows, which a
-    /// collapse deletes, and neighbours it must keep.
+    /// The rows of one loop `s`: its passes, the steps inside them and its
+    /// own records, which a collapse deletes, and neighbours it must keep:
+    /// a sibling whose ID starts as its does, a step of the same ID inside
+    /// another loop, and records that are kept when their step is done.
     fn split_fixture() -> (String, Vec<String>, Vec<String>) {
-        use serde_json::json;
-        let split = v2_key("split", json!([]), json!([[], "s"]));
+        let split = scoped("s");
         let inside = (0..12)
-            .map(|i| v2_key("agent", json!([["Split", "s", i]]), json!([[], "x"])))
+            .map(|i| scoped(&format!("s~{i}.x")))
             .chain([
-                format!("{split}::attempt::1"),
-                v2_key("split-complete", json!([]), json!([[], "s"])),
+                scoped("s~3.x_e4"),
+                scoped("s~3.inner~1.y"),
+                scoped("s~2_e1"),
+                scoped("s_a1"),
+                scoped("s_d"),
+                scoped("s.child"),
             ])
             .collect();
         let outside = vec![
-            v2_key("agent", json!([]), json!([[], "a"])),
-            v2_key("agent", json!([["Split", "s2", 0]]), json!([[], "x"])),
-            v2_key("agent", json!([["Split", "r", 0]]), json!([[], "x"])),
-            "wf::agent::u::c::x::[0]".to_string(),
+            scoped("a"),
+            scoped("s-2~0.x"),
+            scoped("s-2_d"),
+            scoped("r~0.s"),
+            scoped("r~0.s~0.x"),
+            "s~1.x_w".to_string(),
+            "s~1.x_s".to_string(),
+            "_e9".to_string(),
+            "not a key".to_string(),
         ];
         (split, inside, outside)
     }
 
     #[tokio::test]
-    async fn every_checkpoint_write_stores_the_rows_address() {
+    async fn every_checkpoint_write_stores_the_rows_scope() {
         use runtara_core::persistence::checkpoint_scope::scope;
-        use serde_json::json;
         let pool = test_pool().await;
         let backend = PostgresPersistence::new(pool.clone());
         let uuid = Uuid::new_v4();
         create_test_instance(&pool, uuid, "scope-tenant").await;
         let id = uuid.to_string();
 
-        let result = v2_key("agent", json!([["Split", "s", 2]]), json!([[], "x"]));
-        let saved = v2_key("delay", json!([]), json!([[], "d"]));
-        let sleep = v2_key("delay", json!([]), json!([[], "nap"]));
+        let result = scoped("s~2.x");
+        let saved = scoped("d_l");
+        let sleep = scoped("nap_l");
         let legacy = "wf::agent::u::c::x::[2]";
         backend
             .record_checkpoint(&id, &result, b"r", None)
@@ -5213,21 +5223,21 @@ mod tests {
             result.clone(),
             saved,
             sleep,
-            format!("{result}::retry::2"),
-            format!("{result}::retry::3"),
+            format!("{result}_r2"),
+            format!("{result}_r3"),
         ];
         for key in &written {
-            assert!(scopes[key].is_some(), "{key} has an address");
+            assert!(scopes[key].is_some(), "{key} has a scope");
             assert_eq!(scopes[key], scope(key), "{key}");
         }
-        assert_eq!(scopes[legacy], None, "a legacy key has no address");
+        assert_eq!(scopes[legacy], None, "a text that is no key has no scope");
 
         cleanup_test_instance(&pool, uuid).await;
     }
 
     #[tokio::test]
     async fn a_collapse_deletes_exactly_the_closed_scope() {
-        use runtara_core::persistence::checkpoint_scope::loop_closure;
+        use runtara_core::persistence::checkpoint_scope::closure;
         let pool = test_pool().await;
         let backend = PostgresPersistence::new(pool.clone());
         let (run, other) = (Uuid::new_v4(), Uuid::new_v4());
@@ -5246,7 +5256,7 @@ mod tests {
             .await
             .unwrap();
 
-        let closure = loop_closure(&split).unwrap();
+        let closure = closure(&split).unwrap();
         let mut tx = pool.begin().await.unwrap();
         let deleted = crate::checkpoints::collapse(&mut tx, &run_id, &split, &closure)
             .await
@@ -5273,7 +5283,7 @@ mod tests {
     /// for replay to resume from, and no result row.
     #[tokio::test]
     async fn a_collapse_that_never_commits_leaves_the_inner_rows() {
-        use runtara_core::persistence::checkpoint_scope::loop_closure;
+        use runtara_core::persistence::checkpoint_scope::closure;
         let pool = test_pool().await;
         let backend = PostgresPersistence::new(pool.clone());
         let uuid = Uuid::new_v4();
@@ -5284,7 +5294,7 @@ mod tests {
             backend.save_checkpoint(&id, key, b"x").await.unwrap();
         }
 
-        let closure = loop_closure(&split).unwrap();
+        let closure = closure(&split).unwrap();
         let mut tx = pool.begin().await.unwrap();
         crate::checkpoints::record(&mut tx, &id, &split, b"all")
             .await
@@ -5304,7 +5314,7 @@ mod tests {
 
     #[tokio::test]
     async fn checkpoint_progress_does_not_fall_when_a_scope_collapses() {
-        use runtara_core::persistence::checkpoint_scope::loop_closure;
+        use runtara_core::persistence::checkpoint_scope::closure;
         let pool = test_pool().await;
         let backend = PostgresPersistence::new(pool.clone());
         let uuid = Uuid::new_v4();
@@ -5320,7 +5330,7 @@ mod tests {
         let progress = backend.checkpoint_progress(&id).await.unwrap();
 
         let mut tx = pool.begin().await.unwrap();
-        crate::checkpoints::collapse(&mut tx, &id, &split, &loop_closure(&split).unwrap())
+        crate::checkpoints::collapse(&mut tx, &id, &split, &closure(&split).unwrap())
             .await
             .unwrap();
         tx.commit().await.unwrap();

@@ -62,17 +62,17 @@ mod probe {
                 Some("durable") => {
                     // Checkpoints keep the first committed state, time and
                     // heartbeat answer, and events are appended.
-                    let first = runtara_workflow_sdk::checkpoint("probe/step:1", b"first".to_vec())
+                    let first = runtara_workflow_sdk::checkpoint("probe~1.step", b"first".to_vec())
                         .await
                         .map_err(|_| ())?;
                     let second =
-                        runtara_workflow_sdk::checkpoint("probe/step:1", b"second".to_vec())
+                        runtara_workflow_sdk::checkpoint("probe~1.step", b"second".to_vec())
                             .await
                             .map_err(|_| ())?;
-                    let read = runtara_workflow_sdk::get_checkpoint("probe/step:1")
+                    let read = runtara_workflow_sdk::get_checkpoint("probe~1.step")
                         .await
                         .map_err(|_| ())?;
-                    let missing = runtara_workflow_sdk::get_checkpoint("probe/never")
+                    let missing = runtara_workflow_sdk::get_checkpoint("probe~1.never")
                         .await
                         .map_err(|_| ())?;
                     let now_ms = runtara_workflow_sdk::now_ms().await.map_err(|_| ())?;
@@ -240,7 +240,7 @@ mod probe {
                     )
                 }
                 Some("operation") => {
-                    let key = r#"runtara:v2:["agent","probe",[],[],[[],"step-1"]]"#;
+                    let key = "probe~0.step-1";
                     let (id, first) = runtara_workflow_sdk::enter_operation(key, 1, true)
                         .await
                         .map_err(|_| ())?;
@@ -283,7 +283,7 @@ mod probe {
                     let code = |error: runtara_workflow_sdk::Error| {
                         error.code().map(|code| code.as_str().to_string())
                     };
-                    let key = r#"runtara:v2:["agent","probe",[],[],[[],"step-1"]]"#;
+                    let key = "probe~0.step-1";
                     let (op, _) = runtara_workflow_sdk::enter_operation(key, 1, false)
                         .await
                         .map_err(|_| ())?;
@@ -368,7 +368,7 @@ mod probe {
                 Some("wait") => {
                     // Wait for `data.children`; park until they finish, then
                     // complete with the settled read.
-                    let key = r#"runtara:v2:["wait-instances","probe",[],[],[[],"wait-1"]]"#;
+                    let key = "probe~0.wait-1_w";
                     let children: Vec<String> = data
                         .get("children")
                         .and_then(|children| serde_json::from_value(children.clone()).ok())
@@ -396,7 +396,7 @@ mod probe {
                 }
                 Some("input") => {
                     let mut descriptor = serde_json::Map::new();
-                    descriptor.insert("signal_id".into(), json!("probe-input"));
+                    descriptor.insert("signal_id".into(), json!("probe-input_w"));
                     descriptor.insert("prompt".into(), json!("approve?"));
                     runtara_workflow_sdk::register_input(&descriptor, None)
                         .await
@@ -405,10 +405,10 @@ mod probe {
                     runtara_workflow_sdk::register_input(&descriptor, None)
                         .await
                         .map_err(|_| ())?;
-                    let open = runtara_workflow_sdk::poll_input("probe-input", 0)
+                    let open = runtara_workflow_sdk::poll_input("probe-input_w", 0)
                         .await
                         .map_err(|_| ())?;
-                    let closed = runtara_workflow_sdk::close_input("probe-input")
+                    let closed = runtara_workflow_sdk::close_input("probe-input_w")
                         .await
                         .map_err(|_| ())?;
                     PostedOutcome::Completed(
@@ -417,8 +417,8 @@ mod probe {
                     )
                 }
                 Some("state") => {
-                    let set_key = r#"runtara:v2:["state","probe",[],[],[[],"set-1"]]"#;
-                    let read_key = r#"runtara:v2:["state-read","probe",[],[],[[],"get-1"]]"#;
+                    let set_key = "probe~0.set-1_s";
+                    let read_key = "probe~0.get-1_s";
                     let mut patch = serde_json::Map::new();
                     patch.insert("stage".into(), json!("probed"));
                     runtara_workflow_sdk::set_state(set_key, &patch)

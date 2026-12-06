@@ -34,6 +34,7 @@ serde = { version = "1.0", features = ["derive"] }
 # replaced by this one, reader by reader.
 runtara-lisp = { workspace = true }
 runtara-lisp-analysis = { workspace = true }
+runtara-durable-keys = { workspace = true }
 serde_json = { workspace = true }
 regex = "1"
 # Values for the pure evaluator: insertion-ordered maps and sets, and

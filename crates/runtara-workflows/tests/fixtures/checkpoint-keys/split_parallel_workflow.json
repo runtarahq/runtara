@@ -1,9 +1,0 @@
-[
-  "runtara:v2:[\"agent\",\"smoke-split_parallel_workflow\",[],[[\"Split\",\"split\",0]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]",
-  "runtara:v2:[\"agent\",\"smoke-split_parallel_workflow\",[],[[\"Split\",\"split\",0]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]::attempt::1",
-  "runtara:v2:[\"agent\",\"smoke-split_parallel_workflow\",[],[[\"Split\",\"split\",1]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]",
-  "runtara:v2:[\"agent\",\"smoke-split_parallel_workflow\",[],[[\"Split\",\"split\",1]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]::attempt::1",
-  "runtara:v2:[\"agent\",\"smoke-split_parallel_workflow\",[],[[\"Split\",\"split\",2]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]",
-  "runtara:v2:[\"agent\",\"smoke-split_parallel_workflow\",[],[[\"Split\",\"split\",2]],[[[\"split.subgraph\",\"split\"]],\"transform\"]]::attempt::1",
-  "runtara:v2:[\"split\",\"smoke-split_parallel_workflow\",[],[],[[],\"split\"]]"
-]

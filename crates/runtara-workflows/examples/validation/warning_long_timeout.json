@@ -1,11 +1,11 @@
 {
     "name": "Long Timeout Configuration",
     "description": "Workflow with very long timeout - triggers W034 warning",
-    "entryPoint": "slow_process",
+    "entryPoint": "slow-process",
     "steps": {
-        "slow_process": {
+        "slow-process": {
             "stepType": "Split",
-            "id": "slow_process",
+            "id": "slow-process",
             "config": {
                 "value": { "valueType": "immediate", "value": [1] },
                 "sequential": true,
@@ -29,12 +29,12 @@
             "inputMapping": {
                 "result": {
                     "valueType": "reference",
-                    "value": "steps.slow_process.outputs"
+                    "value": "steps.slow-process.outputs"
                 }
             }
         }
     },
-    "executionPlan": [{ "fromStep": "slow_process", "toStep": "finish" }],
+    "executionPlan": [{ "fromStep": "slow-process", "toStep": "finish" }],
     "variables": {},
     "inputSchema": {},
     "outputSchema": {}

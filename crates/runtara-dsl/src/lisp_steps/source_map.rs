@@ -83,16 +83,16 @@ mod tests {
         assert_eq!(
             lines,
             [
-                ("Call:2".to_string(), 7),
-                ("Call:3".to_string(), 8),
-                ("a".to_string(), 5)
+                ("a".to_string(), 5),
+                ("call-2".to_string(), 7),
+                ("call-3".to_string(), 8)
             ],
         );
         let noted = "(ns demo.notes\n  (:require [runtara.core :as wf]))\n\n(defn run [data]\n  (do\n    ;; Say so.\n    (wf/log :info \"hello\")\n    {:ok true}))\n";
         let wf = parse_workflow(noted).expect("parses");
         let notes = step_notes(noted, &wf);
         assert_eq!(
-            notes.get("Call:1").map(String::as_str),
+            notes.get("call-1").map(String::as_str),
             Some("Say so."),
             "{notes:?}"
         );

@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**16.0.0: breaking.** A run's durable records are kept under one key scheme,
+the durability keys of the Runtara Lisp compiler's `runtara-durable-keys`
+crate, and step IDs are lowercase letters, digits and `-`. Nothing
+migrates: migration 060 empties the tables whose rows are keyed by an old
+key, and a run in flight when this lands fails at its first record (its
+artifact writes keys the workflow API now refuses) and can be started
+again. Recompile every workflow.
+
 **15.0.0: breaking.** Tenants are rows of the server database (`runtara-server
 tenants`), with their operational limits; entitlements (tiers, feature gates,
 agent allow-lists) are gone; connection credentials are protected by seal
@@ -22,6 +30,41 @@ again any connection stored before this release.
 browser's validator.
 
 ### Changed
+
+- **One durability key scheme.** Every record of a run (a step's result, an
+  effect's outcome, a retry attempt, a delay, a wait, a state write, an
+  agent's operation and deadline) is keyed `frame(.frame)*[_record]`: the
+  steps around the record, outermost first, each with its pass
+  (`each-order~3.charge_e7`), built and read only by `runtara-durable-keys`
+  (pinned with the compiler, rev `4f457dd`). The plug's own keys (by group
+  and site number), the runtime module's (with their module addresses and
+  `lisp/<what>/…` records) and the version-2 JSON keys are gone, with their
+  attempt, retry-sleep and retry suffixes: a retry record is `X_r<n>`. A wait's signal id, a state write's key and a wait's
+  key are durability keys too (`<frames>_w`, `<frames>_s`), and name no
+  run.
+- **The store collapses by prefix ranges.** A checkpoint's `scope` is its
+  key's frame path; recording a step's result deletes the rows at that
+  frame path and in the ranges `X.` and `X~` inside it, under the "C"
+  collation. A state write's and a wait's records are kept with no scope,
+  and a retry from a step finds by them what it clears.
+  `RetryRecordTarget` is a step's frame path (`frame_path`);
+  `RETRY_RECORD_PASS`, `checkpoint_scope::loop_closure`, `child_closure`,
+  `module_key` and `MODULE_ADDRESS` are gone.
+- **Keys travel unencoded.** The workflow API takes a key as one raw path
+  segment (`/v1/checkpoints/{id}`, `/v1/signals/custom/{id}`,
+  `/v1/state/{key}`, `/v1/inputs/{signal}`, `/v1/waits/{key}`) and answers
+  `400 invalid`, with the error envelope, for a segment that is not one,
+  an encoded one included. `encode_path_key` and `decode_path_key` are gone
+  (`runtara_workflow_api::validate_key` checks a key); the SDK sends keys as
+  they are and never sends a text that is not one.
+- **Step IDs are `[a-z0-9-]`, 1 to 64 characters.** A graph's step id
+  outside the rule is refused (`E154`, beside `E136`; `error` stays
+  reserved). The steps a child workflow brings in are `<call>-<step>`, the
+  AI agent's `<agent>-turn`, `<agent>-tool-<name>` and
+  `<agent>-memory-load|compact|save` (`runtara_dsl::lisp_steps::inner_step_id`).
+- **A step view's scope id is a frame path** (`rows~0.while-1~2`), and the
+  `/steps` view's `RunStep` gains `named` and `continuationOf`, from the
+  compiler's description.
 
 - **The tenants a server serves are kept in its database.** The server
   database's `tenants` table lists them, and `runtara-server tenants
@@ -80,6 +123,11 @@ browser's validator.
   resolves `typeRef` against `definitions`.
 
 ### Removed
+
+- **The old key formats and their fixtures**, the `*-key` functions of the
+  workflow stdlib's WIT (nothing implements them), the internal variable
+  `_durable_key_version`, and `runtara-workflows`'
+  `tests/fixtures/checkpoint-keys/`.
 
 - **Entitlements.** Pricing tiers, feature gates (database, API and MCP are
   always on), the per-tenant agent allowlist (every installed agent is

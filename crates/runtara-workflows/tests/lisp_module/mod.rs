@@ -856,7 +856,7 @@ fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     // The pause is waiting when the first call's outcome is recorded.
-    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    *host.pause_on_write.lock().unwrap() = Some("_e".into());
     match harness.launch(&module, host.clone(), input(json!({}))) {
         InvokeExit::Suspended(wakes) => assert_eq!(
             wakes,
@@ -1256,7 +1256,7 @@ fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
 
     // A pause is waiting when the first turn is recorded: the run stops with
     // the model asked once and no tool called.
-    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    *host.pause_on_write.lock().unwrap() = Some("_e".into());
     assert!(matches!(
         harness.launch(&module, host.clone(), asked_with.clone()),
         InvokeExit::Suspended(_)
@@ -1329,10 +1329,10 @@ fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
     assert_eq!(
         json!(ended),
         json!([
-            ["helper.turn", "Agent", [0]],
-            ["helper.tool.compute", "Agent", [0, 0]],
-            ["helper.tool.compute", "Agent", [0, 1]],
-            ["helper.turn", "Agent", [1]],
+            ["helper-turn", "Agent", [0]],
+            ["helper-tool-compute", "Agent", [0, 0]],
+            ["helper-tool-compute", "Agent", [0, 1]],
+            ["helper-turn", "Agent", [1]],
             ["helper", "AiAgent", []],
         ])
     );
@@ -1546,7 +1546,7 @@ fn a_conversation_over_its_limit_is_summarized_by_a_model_before_it_is_saved() {
 
     // A pause is waiting when the summary is recorded: the third call the
     // run records, after the load and the turn.
-    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    *host.pause_on_write.lock().unwrap() = Some("_e".into());
     assert!(matches!(
         harness.launch(&module, host.clone(), asked_with.clone()),
         InvokeExit::Suspended(_)
@@ -1665,7 +1665,7 @@ fn a_wait_for_a_signal_is_a_tool_of_the_ai_agent_and_its_turn_is_not_asked_again
         },
         other => panic!("the run did not wait: {other:?}"),
     };
-    assert!(signal.contains("clerk.tool.ask-human"), "{signal}");
+    assert!(signal.contains("clerk-tool-ask-human"), "{signal}");
     let offered = &model.asked("chat-turn")[0].input["tools"][0];
     assert_eq!(offered["name"], "ask-human");
     assert_eq!(offered["description"], "Ask a person to approve");
@@ -1755,7 +1755,7 @@ fn a_turn_that_fails_is_asked_again_only_when_the_agent_has_retries() {
         InvokeExit::Failed(error) => {
             assert_eq!(error.code, "FLAKY");
             let details: Value = serde_json::from_str(error.details.as_deref().unwrap()).unwrap();
-            assert_eq!(details["stepId"], "reply.turn");
+            assert_eq!(details["stepId"], "reply-turn");
         }
         other => panic!("{other:?}"),
     }

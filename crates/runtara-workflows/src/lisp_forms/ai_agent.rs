@@ -332,7 +332,7 @@ impl Template {
     fn tool(&mut self, definition: Value, step: &str, values: Vec<(String, GExpr)>, call: &str) {
         let key = format!("t{}", self.tools.len());
         let name = definition["name"].as_str().unwrap_or_default().to_string();
-        self.steps.insert(step.to_string(), format!("tool.{name}"));
+        self.steps.insert(step.to_string(), format!("tool-{name}"));
         let mut of = vec![("name".to_string(), GExpr::string(&name))];
         of.extend(values);
         self.values.push((key.clone(), entries(of)));
@@ -343,6 +343,17 @@ impl Template {
             "\n(= name (:name (:{key} data)))\n(let [tool (:{key} data)] (try (fn [] {call}) (fn [failure] failure)))"
         );
     }
+}
+
+/// What a child workflow a tool of the loop runs brought, when `id` is one
+/// of its steps: the tool's step, and the child's own id. A child's steps are
+/// the tool step's, `<tool>-<step>` (`RuntaraForms::embedded`).
+fn brought<'a>(steps: &'a HashMap<String, String>, id: &'a str) -> Option<(&'a str, &'a str)> {
+    steps.keys().find_map(|own| {
+        id.strip_prefix(own.as_str())
+            .and_then(|rest| rest.strip_prefix('-'))
+            .map(|rest| (own.as_str(), rest))
+    })
 }
 
 /// The options of a call in the loop: its step, and those the form gives it.
@@ -407,9 +418,9 @@ impl RuntaraForms<'_> {
             arms: String::new(),
             steps: HashMap::from([
                 ("turn".to_string(), "turn".to_string()),
-                ("memory_load".to_string(), "memory_load".to_string()),
-                ("memory_compact".to_string(), "memory.compact".to_string()),
-                ("memory_save".to_string(), "memory_save".to_string()),
+                ("memory-load".to_string(), "memory-load".to_string()),
+                ("memory-compact".to_string(), "memory-compact".to_string()),
+                ("memory-save".to_string(), "memory-save".to_string()),
             ]),
             tools: Vec::new(),
         };
@@ -698,7 +709,7 @@ impl RuntaraForms<'_> {
             let _ = writeln!(
                 before,
                 "loaded ({alias}/{MEMORY_LOAD} {{:conversation_id (:conversation data)}} {})",
-                options("memory_load", &memory_options)
+                options("memory-load", &memory_options)
             );
             history = "(or (:messages loaded) [])".to_string();
             // A conversation is kept short before it is saved: its oldest
@@ -712,7 +723,7 @@ impl RuntaraForms<'_> {
                     capability(MODEL_AGENT, SUMMARIZE, "a conversation's summary")?;
                     format!(
                         "(:chat_history (:state ({model}/{SUMMARIZE} {{:model (:model (:base data)) :max_messages {max} :state final}} {})))",
-                        options("memory_compact", &model_options)
+                        options("memory-compact", &model_options)
                     )
                 }
                 Some(LispCompactionStrategy::SlidingWindow) | None => format!(
@@ -722,7 +733,7 @@ impl RuntaraForms<'_> {
             let _ = writeln!(
                 after,
                 "kept {kept}\n_ ({alias}/{MEMORY_SAVE} {{:conversation_id (:conversation data) :messages kept}} {})",
-                options("memory_save", &memory_options)
+                options("memory-save", &memory_options)
             );
         }
 
@@ -781,7 +792,11 @@ impl RuntaraForms<'_> {
             id: agent.id.clone().unwrap_or_else(|| call.step.id.clone()),
             kind: "AiAgent".to_string(),
             name: agent.name.clone().or_else(|| call.step.name.clone()),
+            named: agent.id.is_some() || call.step.named,
         };
+        let steps = &template.steps;
+        let brought =
+            |id: &str| brought(steps, id).map(|(tool, rest)| (tool.to_string(), rest.to_string()));
         // The loop and the mapping form are how the agent works, not steps
         // of the workflow: only their calls are. What a child workflow
         // brought has the tool's id before its own, and is left as it is.
@@ -792,25 +807,21 @@ impl RuntaraForms<'_> {
                 body: inner,
             } = expr
                 && matches!(step.kind.as_str(), "Loop" | "Each")
-                && !step.id.contains('/')
+                && brought(&step.id).is_none()
             {
                 *expr = std::mem::replace(inner.as_mut(), lit(Value::Null));
             }
         });
-        // The loop's steps are the agent's: `<agent>.turn`, `<agent>.tool.<name>`.
-        // What a child workflow brought keeps its own id after the tool's.
+        // The loop's steps are the agent's: `<agent>-turn`,
+        // `<agent>-tool-<name>`. What a child workflow brought keeps its own
+        // id after the tool's.
         let prefix = step.id.clone();
-        let steps = &template.steps;
         body.rename_steps(&|id| {
-            let (own, brought) = match id.split_once('/') {
-                Some((own, brought)) => (own, Some(brought)),
-                None => (id, None),
+            let own = match brought(id) {
+                Some((tool, rest)) => format!("{}-{rest}", steps[&tool]),
+                None => steps.get(id).cloned().unwrap_or_else(|| id.to_string()),
             };
-            let own = steps.get(own).map_or(own, String::as_str);
-            match brought {
-                Some(brought) => format!("{prefix}.{own}/{brought}"),
-                None => format!("{prefix}.{own}"),
-            }
+            runtara_dsl::lisp_steps::inner_step_id(&prefix, &own)
         });
         body.replace_refs(&|path| {
             (path == "data").then(|| GExpr::Local {

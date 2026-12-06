@@ -33,7 +33,7 @@ pub use connections::{
 };
 pub use control::ControlCall;
 pub use error::{ApiError, ErrorCode};
-pub use keys::{IdempotencyKeyError, decode_path_key, encode_path_key, validate_idempotency_key};
+pub use keys::{IdempotencyKeyError, validate_idempotency_key, validate_key};
 pub use run::{ErrorInfo, OutcomeKind, PostedOutcome, RunInfo, Suspension};
 pub use signals::{CustomSignalNotice, Event, InputRead, LifecycleNotice};
 pub use tasks::{

@@ -2436,8 +2436,8 @@ mod tests {
             ids,
             [
                 ("start".to_string(), None),
-                ("try:1".to_string(), None),
-                ("Call:2".to_string(), Some("Call:2".to_string())),
+                ("try-1".to_string(), None),
+                ("call-2".to_string(), Some("call-2".to_string())),
                 ("report".to_string(), Some("report".to_string())),
                 ("finish".to_string(), None),
             ]
@@ -2450,7 +2450,7 @@ mod tests {
         let fail = view
             .nodes
             .iter()
-            .find(|n| n.id.starts_with("fail:"))
+            .find(|n| n.id.starts_with("fail-"))
             .unwrap();
         assert_eq!(fail.runtime_step_id, None);
         // Without a `:name` the card keeps its id.
@@ -2467,7 +2467,7 @@ mod tests {
         let fail = view
             .nodes
             .iter()
-            .find(|n| n.id.starts_with("fail:"))
+            .find(|n| n.id.starts_with("fail-"))
             .unwrap();
         assert_eq!(fail.label, "Reject unapproved bill");
         assert_eq!(fail.runtime_step_id, None);

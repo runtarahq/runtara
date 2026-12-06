@@ -2,9 +2,9 @@
   "name": "EmbedWorkflow Nested Child",
   "description": "A child workflow that calls a grandchild workflow",
   "steps": {
-    "call_grandchild": {
+    "call-grandchild": {
       "stepType": "EmbedWorkflow",
-      "id": "call_grandchild",
+      "id": "call-grandchild",
       "childWorkflowId": "grandchild_workflow",
       "childVersion": "latest",
       "inputMapping": {
@@ -14,22 +14,22 @@
         }
       }
     },
-    "finish_child": {
+    "finish-child": {
       "stepType": "Finish",
-      "id": "finish_child",
+      "id": "finish-child",
       "inputMapping": {
         "result": {
           "valueType": "reference",
-          "value": "steps.call_grandchild.outputs.result"
+          "value": "steps.call-grandchild.outputs.result"
         }
       }
     }
   },
-  "entryPoint": "call_grandchild",
+  "entryPoint": "call-grandchild",
   "executionPlan": [
     {
-      "fromStep": "call_grandchild",
-      "toStep": "finish_child"
+      "fromStep": "call-grandchild",
+      "toStep": "finish-child"
     }
   ],
   "variables": {},

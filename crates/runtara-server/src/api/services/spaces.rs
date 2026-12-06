@@ -4569,8 +4569,14 @@ pub(crate) struct OrderedWorkflowStep {
     /// innermost for subgraph steps; empty for root steps.
     pub loop_path: Vec<(String, String)>,
     /// The nested graphs the step is in, outermost first, as `(role, owner step)`: a split's
-    /// or while's body, an `onWait` handler. Its durable keys' scope.
+    /// or while's body, an `onWait` handler.
     pub graph_scope: Vec<(String, String)>,
+    /// Whether the step ID was made from a name (an `:id`, the name the step
+    /// is bound to, a graph's step key), not numbered after the step's kind.
+    pub named: bool,
+    /// The step this one continues, where it is a copy of another made to
+    /// carry on its work; `None` for every step the compiler makes.
+    pub continuation_of: Option<String>,
 }
 
 /// Extract workflow steps in deterministic execution-plan order starting from
@@ -4666,6 +4672,8 @@ pub(crate) fn ordered_workflow_steps(
                 root_step_id,
                 loop_path: loop_path.to_vec(),
                 graph_scope: Vec::new(),
+                named: true,
+                continuation_of: None,
             });
         }
 
@@ -5496,6 +5504,8 @@ pub(crate) fn ordered_workflow_steps(
             root_step_id: root_step_id.to_string(),
             loop_path: loop_path.to_vec(),
             graph_scope: Vec::new(),
+            named: true,
+            continuation_of: None,
         }
     }
 
@@ -5888,68 +5898,6 @@ pub(crate) fn retry_step_targets(
             loop_path: s.loop_path.clone(),
         })
         .collect()
-}
-
-/// Compute the `SetState` `operation_id` hash for a looped `SetState` step
-/// given its enclosing `(step_type, step_id)` chain and runtime `loop_indices`.
-pub(crate) fn set_state_operation_id_for_loop(
-    workflow_id: &str,
-    step_id: &str,
-    loop_path: &[(String, String)],
-    graph_scope: &[(String, String)],
-    loop_indices: &[u32],
-) -> Option<String> {
-    if loop_path.is_empty() || loop_path.len() != loop_indices.len() {
-        return None;
-    }
-    let path_json: Vec<Value> = loop_path
-        .iter()
-        .zip(loop_indices.iter())
-        .map(|((kind, loop_step), idx)| serde_json::json!([kind, loop_step, idx]))
-        .collect();
-    let scope = scope_json(graph_scope);
-    let key = format!(
-        "runtara:v2:{}",
-        serde_json::json!(["state", workflow_id, [], path_json, [scope, step_id]])
-    );
-    Some(runtara_core::persistence::checkpoint_scope::state_operation_id_hash(&key))
-}
-
-/// Precompute both possible root `SetState` `operation_id` hashes for a step
-/// so `prepare_retry_from_step` clears `instance_state_writes` regardless of
-/// whether `_loop_path` evaluated to `null` or `[]`.
-/// A step's graph scope as its durable keys hold it: `[[role, owner], ...]`.
-fn scope_json(graph_scope: &[(String, String)]) -> Value {
-    Value::Array(
-        graph_scope
-            .iter()
-            .map(|(role, owner)| serde_json::json!([role, owner]))
-            .collect(),
-    )
-}
-
-pub(crate) fn set_state_operation_ids(
-    workflow_id: &str,
-    step_id: &str,
-    graph_scope: &[(String, String)],
-) -> [String; 2] {
-    let scope = scope_json(graph_scope);
-    use sha2::{Digest, Sha256};
-
-    let hash_for = |loop_path: Value| {
-        let key = format!(
-            "runtara:v2:{}",
-            serde_json::json!(["state", workflow_id, [], loop_path, [scope, step_id]])
-        );
-        let digest = Sha256::digest(key.as_bytes());
-        let mut hex = String::with_capacity(64);
-        for b in digest {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{b:02x}");
-        }
-        hex
-    };
-    [hash_for(Value::Null), hash_for(Value::Array(Vec::new()))]
 }
 
 trait GroupingStore: Send + Sync {
@@ -7182,19 +7130,12 @@ mod tests {
             ]
         );
         assert_eq!(nums, vec![1, 2, 3, 4, 5, 6]);
-
-        let op_ids = set_state_operation_ids("wf_1", "entry", &[]);
-        assert_eq!(op_ids[0].len(), 64);
-        assert_eq!(op_ids[1].len(), 64);
-        assert_ne!(op_ids[0], op_ids[1]);
     }
 
-    /// A step's state key holds the graph it is in, as the stdlib's does
-    /// (`_manifest_graph_path`): an `onWait` handler's state write is told apart from the
-    /// main graph's, and a retry from it clears the right one.
+    /// A step's graph scope names the graph it is in: an `onWait` handler's
+    /// step is told apart from the main graph's.
     #[test]
-    fn a_state_write_is_keyed_by_the_graph_it_is_in() {
-        use sha2::{Digest, Sha256};
+    fn a_step_names_the_graph_it_is_in() {
         let src = r#"(ns t.scope (:require [runtara.core :as wf] [http :as http]))
 (def config {:name "Scope" :state {:k {:type :string}}})
 (defn run [data]
@@ -7214,26 +7155,6 @@ mod tests {
             each.graph_scope,
             vec![("split.subgraph".to_string(), "r".to_string())]
         );
-
-        let hash = |key: Value| {
-            let digest = Sha256::digest(format!("runtara:v2:{key}").as_bytes());
-            digest
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        };
-        let ids = set_state_operation_ids("wf", "mark", &mark.graph_scope);
-        assert_eq!(
-            ids[1],
-            hash(serde_json::json!([
-                "state",
-                "wf",
-                [],
-                [],
-                [[["waitForSignal.onWait", "approve"]], "mark"]
-            ]))
-        );
-        assert_ne!(ids, set_state_operation_ids("wf", "mark", &[]));
     }
 
     #[test]
@@ -7308,15 +7229,6 @@ mod tests {
             inner_set.loop_path,
             vec![("While".to_string(), "loop".to_string())]
         );
-        let loop_op = set_state_operation_id_for_loop(
-            "wf_1",
-            &inner_set.step_id,
-            &inner_set.loop_path,
-            &inner_set.graph_scope,
-            &[2],
-        )
-        .expect("looped op id");
-        assert_eq!(loop_op.len(), 64);
     }
 
     #[test]

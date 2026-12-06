@@ -1,16 +1,16 @@
-//! Scope collapse cases shared by every durable backend: recording a
-//! composite step's result deletes the rows its closure names, in the same
-//! transaction (see `docs/checkpoint-scope-collapse.md`).
+//! Scope collapse cases shared by every durable backend: recording a step's
+//! result deletes the rows its closure names, in the same transaction. A row's
+//! scope is its durability key's frame path; a step's result deletes its own
+//! records (`X_…`) and everything inside it (`X.…`, `X~…`), and nothing that
+//! only starts as it does (`checkpoint_scope`).
 use crate::domain::InstanceStatus;
 use crate::persistence::checkpoint_scope::SharedChildSteps;
 use crate::persistence::{CheckpointWrite, Persistence};
-use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const TENANT: &str = "scope-collapse";
 
-/// A running instance whose steps share no child namespace, as Environment
-/// records for a workflow without `onWait` graphs.
+/// A running instance whose steps share no child namespace.
 async fn running(p: &dyn Persistence, name: &str) -> String {
     running_with(p, name, Some(SharedChildSteps::known::<&str>([]))).await
 }
@@ -28,38 +28,18 @@ async fn running_with(p: &dyn Persistence, name: &str, shared: Option<SharedChil
     id
 }
 
-/// A structured checkpoint key, shaped as the workflow stdlib writes it. A
-/// fixture the grammar no longer reads would have no address and make every
-/// case pass vacuously, so it fails here instead.
-fn key(kind: &str, frames: Value, loops: Value, parts: Value) -> String {
-    key_in("wf", kind, frames, loops, parts)
-}
-
-/// [`key`] in another workflow, as a workflow-agent's child writes it.
-fn key_in(workflow: &str, kind: &str, frames: Value, loops: Value, parts: Value) -> String {
-    let key = format!(
-        "runtara:v2:{}",
-        json!([kind, workflow, frames, loops, parts])
-    );
+/// A durability key that has a scope. A fixture the grammar does not read
+/// would have none and make every case pass vacuously, so it fails here.
+fn key(text: &str) -> String {
     assert!(
-        crate::persistence::checkpoint_scope::scope(&key).is_some(),
-        "fixture key has no address: {key}"
+        crate::persistence::checkpoint_scope::scope(text).is_some(),
+        "fixture key has no scope: {text}"
     );
-    key
+    text.to_string()
 }
 
-/// The result row of Agent `step` in iteration `index` of Split `split`.
-fn item(split: &str, index: u32, step: &str) -> String {
-    key(
-        "agent",
-        json!([]),
-        json!([["Split", split, index]]),
-        json!([[], step]),
-    )
-}
-
-fn split(loops: Value, step: &str) -> String {
-    key("split", json!([]), loops, json!([[], step]))
+fn keys(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| key(text)).collect()
 }
 
 async fn save_all(p: &dyn Persistence, id: &str, keys: &[String]) {
@@ -81,48 +61,52 @@ fn set<'a>(keys: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
     keys.into_iter().cloned().collect()
 }
 
-/// Recording a Split's result deletes its iterations, including a child
-/// namespace opened inside one, and the Split's own attempt and deadline
-/// rows. Everything else stays: the result itself, the rows around the
-/// Split, another Split's iterations, rows without an address, and another
-/// instance's rows. Progress keeps rising.
-pub async fn recording_a_split_result_collapses_its_iterations(p: &dyn Persistence) {
-    let id = running(p, "split").await;
-    let other = running(p, "split-other").await;
-    let result = split(json!([]), "items");
-    let site = json!([["Split", "items", 4]]);
+/// Recording a loop's result deletes every pass, the steps and effects inside
+/// them, a child run in place inside one, and the loop's own records (an
+/// attempt, a retry sleep, a retry record, a deadline row, an effect of its
+/// own). Everything else stays: the result itself, the rows around the loop,
+/// a sibling whose ID starts as the loop's does, a step of the loop's ID
+/// inside another loop, records kept when their step is done (a wait, a
+/// state write), a record outside every step, a text that is no key, and
+/// another instance's rows. Progress keeps rising.
+pub async fn recording_a_loop_result_collapses_its_passes(p: &dyn Persistence) {
+    let id = running(p, "loop").await;
+    let other = running(p, "loop-other").await;
+    let result = key("items");
     let inside: Vec<String> = (0..12)
-        .map(|i| item("items", i, "each"))
-        .chain([
-            key(
-                "embed_workflow",
-                json!([]),
-                site.clone(),
-                json!([[], "embed"]),
-            ),
-            key(
-                "agent",
-                json!([["child", "wf", site, [[], "embed"]]]),
-                json!([]),
-                json!([[], "c1"]),
-            ),
-            format!("{result}::attempt::1"),
-            format!("{result}::retry_sleep::2"),
-            key("split-deadline", json!([]), json!([]), json!([[], "items"])),
-            key("split-complete", json!([]), json!([]), json!([[], "items"])),
-        ])
+        .map(|i| key(&format!("items~{i}.each")))
+        .chain(keys(&[
+            "items~3.each_e4",
+            "items~3_e1",
+            "items~4.embed",
+            "items~4.embed.embed-c1",
+            "items~4.embed.embed-c1_e2",
+            "items_a1",
+            "items_z2",
+            "items_r1",
+            "items_d",
+            "items_e0",
+        ]))
         .collect();
-    let outside = vec![
-        key("agent", json!([]), json!([]), json!([[], "before"])),
-        item("items2", 0, "each"),
-        key(
-            "wait",
-            json!([]),
-            json!([]),
-            json!([[], "items", "instance"]),
-        ),
-        "wf::agent::utils::random-double::each::[0]".to_string(),
-    ];
+    let mut outside = keys(&[
+        "before",
+        "items-2",
+        "items-2~0.each",
+        "items-2_d",
+        "itemsx~0.each",
+        "other~0.items",
+        "other~0.items~1.each",
+    ]);
+    outside.extend(
+        [
+            "items_w",
+            "items~1.each_w",
+            "items~1.each_s",
+            "_e3",
+            "not a key",
+        ]
+        .map(String::from),
+    );
     save_all(p, &id, &inside).await;
     save_all(p, &id, &outside).await;
     save_all(p, &other, &inside).await;
@@ -150,101 +134,52 @@ pub async fn recording_a_split_result_collapses_its_iterations(p: &dyn Persisten
     p.delete_instances_batch(&[id, other]).await.unwrap();
 }
 
-/// Recording a While's result deletes its iterations, a Split nested in one
-/// included, the local state its body checkpointed, and its own deadline
-/// rows. The rows around the loop and another While's iterations stay.
-pub async fn recording_a_while_result_collapses_its_iterations(p: &dyn Persistence) {
-    let id = running(p, "while").await;
-    let result = key("while", json!([]), json!([]), json!([[], "poll"]));
-    let iteration = |index: u32| json!([["While", "poll", index]]);
-    let inside: Vec<String> = (0..20)
-        .map(|i| key("agent", json!([]), iteration(i), json!([[], "check"])))
-        .chain([
-            key("split", json!([]), iteration(3), json!([[], "fan"])),
-            key(
-                "agent",
-                json!([]),
-                json!([["While", "poll", 3], ["Split", "fan", 1]]),
-                json!([[], "each"]),
-            ),
-            key("state-local", json!([]), iteration(7), json!([[], "set"])),
-            key("while-deadline", json!([]), json!([]), json!([[], "poll"])),
-            key("while-complete", json!([]), json!([]), json!([[], "poll"])),
-        ])
-        .collect();
-    let outside = vec![
-        key("agent", json!([]), json!([]), json!([[], "before"])),
-        key(
-            "agent",
-            json!([]),
-            json!([["While", "other", 0]]),
-            json!([[], "check"]),
-        ),
-        key("split-deadline", json!([]), json!([]), json!([[], "poll"])),
-    ];
-    save_all(p, &id, &inside).await;
-    save_all(p, &id, &outside).await;
-
-    assert_eq!(
-        p.record_checkpoint(&id, &result, b"{}", None)
-            .await
-            .unwrap(),
-        CheckpointWrite::Recorded
-    );
-
-    let mut expected = set(&outside);
-    expected.insert(result.clone());
-    assert_eq!(stored(p, &id).await, expected);
-    p.delete_instances_batch(&[id]).await.unwrap();
-}
-
-/// A failed Split attempt is a suffixed row with no closure: recording it
-/// keeps the items a retry will reuse.
-pub async fn a_failed_split_attempt_collapses_nothing(p: &dyn Persistence) {
+/// A step's record (a failed attempt, an effect, a deadline row) closes
+/// nothing: recording it keeps the rows a retry will reuse.
+pub async fn a_record_of_a_step_collapses_nothing(p: &dyn Persistence) {
     let id = running(p, "attempt").await;
-    let result = split(json!([]), "items");
-    let items: Vec<String> = (0..3).map(|i| item("items", i, "each")).collect();
+    let items = keys(&["items~0.each", "items~1.each", "items_e2"]);
     save_all(p, &id, &items).await;
 
-    p.record_checkpoint(&id, &format!("{result}::attempt::1"), b"error", None)
-        .await
-        .unwrap();
+    for record in ["items_a1", "items_d", "items_e3"] {
+        p.record_checkpoint(&id, record, b"error", None)
+            .await
+            .unwrap();
+    }
 
     let mut expected = set(&items);
-    expected.insert(format!("{result}::attempt::1"));
+    expected.extend(["items_a1", "items_d", "items_e3"].map(String::from));
     assert_eq!(stored(p, &id).await, expected);
     p.delete_instances_batch(&[id]).await.unwrap();
 }
 
-/// A Split inside another Split's iteration collapses into its own result
-/// first; the outer result then takes the rest, inner result included.
-pub async fn nested_splits_collapse_level_by_level(p: &dyn Persistence) {
+/// A loop inside another loop's pass collapses into its own result first,
+/// and only that pass's; the outer result then takes the rest, the inner
+/// result included.
+pub async fn nested_loops_collapse_level_by_level(p: &dyn Persistence) {
     let id = running(p, "nested").await;
-    let outer_items: Vec<String> = (0..3).map(|i| item("outer", i, "x")).collect();
+    let outer_items = keys(&["outer~0.x", "outer~1.x", "outer~2.x"]);
     let inner_items: Vec<String> = (0..4)
-        .map(|j| {
-            key(
-                "agent",
-                json!([]),
-                json!([["Split", "outer", 1], ["Split", "inner", j]]),
-                json!([[], "y"]),
-            )
-        })
+        .map(|j| key(&format!("outer~1.inner~{j}.y")))
         .collect();
-    let inner_result = split(json!([["Split", "outer", 1]]), "inner");
-    let outer_result = split(json!([]), "outer");
+    let other_pass = keys(&["outer~2.inner~0.y", "outer~2.inner_d"]);
+    let inner_result = key("outer~1.inner");
+    let outer_result = key("outer");
     save_all(p, &id, &outer_items).await;
     save_all(p, &id, &inner_items).await;
+    save_all(p, &id, &other_pass).await;
+    save_all(p, &id, &keys(&["outer~1.inner_d"])).await;
 
     p.record_checkpoint(&id, &inner_result, b"inner", None)
         .await
         .unwrap();
     let mut expected = set(&outer_items);
+    expected.extend(other_pass.iter().cloned());
     expected.insert(inner_result);
     assert_eq!(
         stored(p, &id).await,
         expected,
-        "only the inner Split's iterations are gone"
+        "only the inner loop's passes in that pass of the outer are gone"
     );
 
     p.record_checkpoint(&id, &outer_result, b"outer", None)
@@ -258,11 +193,11 @@ pub async fn nested_splits_collapse_level_by_level(p: &dyn Persistence) {
 /// writes nothing and deletes nothing.
 pub async fn a_result_found_stored_collapses_nothing(p: &dyn Persistence) {
     let id = running(p, "existing").await;
-    let result = split(json!([]), "items");
+    let result = key("items");
     p.record_checkpoint(&id, &result, b"first", None)
         .await
         .unwrap();
-    let late = item("items", 0, "each");
+    let late = key("items~0.each");
     p.save_checkpoint(&id, &late, b"x").await.unwrap();
 
     assert_eq!(
@@ -275,60 +210,32 @@ pub async fn a_result_found_stored_collapses_nothing(p: &dyn Persistence) {
     p.delete_instances_batch(&[id]).await.unwrap();
 }
 
-/// The frame a child invoked by step `step` at loop path `loops` (an
-/// EmbedWorkflow's, or a workflow-agent's called from an Agent) writes under.
-fn child(loops: Value, step: &str) -> Value {
-    json!(["child", "wf", loops, [[], step]])
-}
-
-fn embed(loops: Value, step: &str) -> String {
-    key("embed_workflow", json!([]), loops, json!([[], step]))
-}
-
-/// The result row of Agent `step` inside `frames`.
-fn agent_in(frames: Value, loops: Value, step: &str) -> String {
-    key("agent", frames, loops, json!([[], step]))
-}
-
-/// Recording an EmbedWorkflow's result deletes its child's rows, a nested
-/// child's included, and the Embed's own attempt, retry and deadline rows.
-/// The result stays, and so do the rows around it, another Embed's child,
-/// the same Embed in an iteration, and another instance's rows.
-pub async fn recording_an_embed_result_collapses_its_child(p: &dyn Persistence) {
+/// Recording the result of a step that runs a child workflow in place
+/// deletes the child's rows (its steps are frames inside the step's), a
+/// nested child's and a loop's inside it included, and the step's own
+/// records. The rows around it, a sibling's child, and the same step inside
+/// a loop's pass stay.
+pub async fn recording_a_child_run_s_result_collapses_its_child(p: &dyn Persistence) {
     let id = running(p, "embed").await;
     let other = running(p, "embed-other").await;
-    let result = embed(json!([]), "embed");
-    let frame = json!([child(json!([]), "embed")]);
-    let inside = vec![
-        agent_in(frame.clone(), json!([]), "c1"),
-        agent_in(frame.clone(), json!([["Split", "items", 2]]), "each"),
-        key("split", frame, json!([]), json!([[], "items"])),
-        agent_in(
-            json!([child(json!([]), "embed"), child(json!([]), "inner")]),
-            json!([]),
-            "deep",
-        ),
-        format!("{result}::attempt::1"),
-        format!("{result}::retry::1"),
-        format!("{result}::retry_sleep::2"),
-        key("embed-deadline", json!([]), json!([]), json!([[], "embed"])),
-    ];
-    let outside = vec![
-        agent_in(json!([]), json!([]), "before"),
-        agent_in(json!([child(json!([]), "embed2")]), json!([]), "c1"),
-        agent_in(
-            json!([child(json!([["Split", "s", 0]]), "embed")]),
-            json!([]),
-            "c1",
-        ),
-        embed(json!([["Split", "s", 0]]), "embed"),
-        key(
-            "embed-deadline",
-            json!([]),
-            json!([]),
-            json!([[], "embed2"]),
-        ),
-    ];
+    let result = key("embed");
+    let inside = keys(&[
+        "embed.embed-c1",
+        "embed.embed-c1_e0",
+        "embed.embed-items",
+        "embed.embed-items~2.embed-each",
+        "embed.embed-inner.embed-inner-deep",
+        "embed_a1",
+        "embed_r1",
+        "embed_d",
+    ]);
+    let outside = keys(&[
+        "before",
+        "embed-2.embed-2-c1",
+        "s~0.embed",
+        "s~0.embed.embed-c1",
+        "embed-2_d",
+    ]);
     save_all(p, &id, &inside).await;
     save_all(p, &id, &outside).await;
     save_all(p, &other, &inside).await;
@@ -351,65 +258,25 @@ pub async fn recording_an_embed_result_collapses_its_child(p: &dyn Persistence) 
     p.delete_instances_batch(&[id, other]).await.unwrap();
 }
 
-/// Recording an Agent's result deletes its own attempt, retry and retry sleep
-/// rows and, for a workflow-agent, every row its child wrote under the call.
-/// Its deadline row has its position, so it goes too. An Agent reusing its
-/// step id in another graph (an onWait branch), and an AiAgent's tool and
-/// memory calls stay.
-pub async fn recording_an_agent_result_collapses_its_child_and_retries(p: &dyn Persistence) {
-    let id = running(p, "agent").await;
-    let result = key("agent", json!([]), json!([]), json!([[], "call"]));
-    let frame = json!([child(json!([]), "call")]);
-    let inside = vec![
-        key_in(
-            "orders-sync",
-            "agent",
-            frame.clone(),
-            json!([]),
-            json!([[], "c1"]),
-        ),
-        key_in(
-            "orders-sync",
-            "split",
-            frame,
-            json!([]),
-            json!([[], "items"]),
-        ),
-        format!("{result}::attempt::1"),
-        format!("{result}::retry::1"),
-        format!("{result}::retry_sleep::2"),
-        key("agent-deadline", json!([]), json!([]), json!([[], "call"])),
-    ];
-    let reused = key(
-        "agent",
-        json!([]),
-        json!([]),
-        json!([[["onWait", "w"]], "call"]),
-    );
-    let outside = vec![
-        reused.clone(),
-        format!("{reused}::attempt::1"),
-        agent_in(
-            json!([["tool-child", "wf", [], [[], "call", "lookup", 0]]]),
-            json!([]),
-            "t1",
-        ),
-        agent_in(
-            json!([["agent-aux", "wf", [], [[], "call", "load-memory"]]]),
-            json!([]),
-            "call",
-        ),
-        agent_in(json!([]), json!([]), "next"),
-    ];
+/// A retried call keeps each attempt on a pass of its step: the step's
+/// result deletes every attempt's effects and delays.
+pub async fn a_retried_call_s_result_collapses_its_attempts(p: &dyn Persistence) {
+    let id = running(p, "retried").await;
+    let result = key("fetch");
+    let inside = keys(&[
+        "fetch~0_e1",
+        "fetch~0_e2",
+        "fetch~0_l",
+        "fetch~1_e1",
+        "fetch~0_d",
+    ]);
+    let outside = keys(&["fetch-2~0_e1", "next"]);
     save_all(p, &id, &inside).await;
     save_all(p, &id, &outside).await;
 
-    assert_eq!(
-        p.record_checkpoint(&id, &result, b"child output", None)
-            .await
-            .unwrap(),
-        CheckpointWrite::Recorded
-    );
+    p.record_checkpoint(&id, &result, b"{}", None)
+        .await
+        .unwrap();
 
     let mut expected = set(&outside);
     expected.insert(result);
@@ -417,151 +284,16 @@ pub async fn recording_an_agent_result_collapses_its_child_and_retries(p: &dyn P
     p.delete_instances_batch(&[id]).await.unwrap();
 }
 
-/// Child scopes collapse level by level: a Split and an Embed inside an
-/// Embed's child each take their own rows first, and the outer Embed's
-/// result then takes the rest, their results included.
-pub async fn nested_child_scopes_collapse_level_by_level(p: &dyn Persistence) {
-    let id = running(p, "nested-child").await;
-    let frame = json!([child(json!([]), "outer")]);
-    let iterations: Vec<String> = (0..3)
-        .map(|i| agent_in(frame.clone(), json!([["Split", "items", i]]), "each"))
-        .collect();
-    let inner_child: Vec<String> = ["c1", "c2"]
-        .into_iter()
-        .map(|step| {
-            agent_in(
-                json!([child(json!([]), "outer"), child(json!([]), "inner")]),
-                json!([]),
-                step,
-            )
-        })
-        .collect();
-    let split_result = key("split", frame.clone(), json!([]), json!([[], "items"]));
-    let inner_result = key("embed_workflow", frame, json!([]), json!([[], "inner"]));
-    let outer_result = embed(json!([]), "outer");
-    let before = agent_in(json!([]), json!([]), "before");
-    save_all(p, &id, &iterations).await;
-    save_all(p, &id, &inner_child).await;
-    save_all(p, &id, std::slice::from_ref(&before)).await;
-
-    p.record_checkpoint(&id, &split_result, b"items", None)
-        .await
-        .unwrap();
-    let mut expected = set(&inner_child);
-    expected.extend([split_result.clone(), before.clone()]);
-    assert_eq!(
-        stored(p, &id).await,
-        expected,
-        "only the child Split's iterations are gone"
-    );
-
-    p.record_checkpoint(&id, &inner_result, b"inner", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        stored(p, &id).await,
-        set([&split_result, &inner_result, &before]),
-        "the inner Embed took its own child"
-    );
-
-    p.record_checkpoint(&id, &outer_result, b"outer", None)
-        .await
-        .unwrap();
-    assert_eq!(stored(p, &id).await, set([&outer_result, &before]));
-    p.delete_instances_batch(&[id]).await.unwrap();
-}
-
-/// An Embed inside a Split's iteration collapses its child into its result,
-/// and the Split's result then takes that result with the iteration.
-pub async fn an_embed_in_a_split_iteration_collapses_into_the_split(p: &dyn Persistence) {
-    let id = running(p, "embed-in-split").await;
-    let site = json!([["Split", "items", 1]]);
-    let child_rows: Vec<String> = ["c1", "c2"]
-        .into_iter()
-        .map(|step| agent_in(json!([child(site.clone(), "e")]), json!([]), step))
-        .collect();
-    let first_item = item("items", 0, "each");
-    let embed_result = embed(site, "e");
-    let split_result = split(json!([]), "items");
-    save_all(p, &id, &child_rows).await;
-    save_all(p, &id, std::slice::from_ref(&first_item)).await;
-
-    p.record_checkpoint(&id, &embed_result, b"child output", None)
-        .await
-        .unwrap();
-    assert_eq!(stored(p, &id).await, set([&first_item, &embed_result]));
-
-    p.record_checkpoint(&id, &split_result, b"all", None)
-        .await
-        .unwrap();
-    assert_eq!(stored(p, &id).await, set([&split_result]));
-    p.delete_instances_batch(&[id]).await.unwrap();
-}
-
-/// A run that does not know which steps share a child namespace keeps every
-/// child namespace: an Embed's and an Agent's results delete only their own
-/// retry rows.
-pub async fn an_unknown_run_keeps_every_child_namespace(p: &dyn Persistence) {
+/// A run that does not know which steps share a child namespace collapses
+/// all the same: a durability key names each step by an ID no other step of
+/// the run has, so no closure names a shared namespace.
+pub async fn an_unknown_run_collapses_all_the_same(p: &dyn Persistence) {
     let id = running_with(p, "unknown", None).await;
-    let embed_result = embed(json!([]), "e");
-    let agent_result = key("agent", json!([]), json!([]), json!([[], "call"]));
-    let children = vec![
-        agent_in(json!([child(json!([]), "e")]), json!([]), "c1"),
-        agent_in(json!([child(json!([]), "call")]), json!([]), "c1"),
-    ];
-    let retries = vec![
-        format!("{embed_result}::attempt::1"),
-        format!("{agent_result}::retry::1"),
-    ];
-    save_all(p, &id, &children).await;
-    save_all(p, &id, &retries).await;
-
-    for result in [&embed_result, &agent_result] {
-        p.record_checkpoint(&id, result, b"done", None)
-            .await
-            .unwrap();
-    }
-
-    let mut expected = set(&children);
-    expected.extend([embed_result, agent_result]);
-    assert_eq!(stored(p, &id).await, expected);
-    p.delete_instances_batch(&[id]).await.unwrap();
-}
-
-/// A step the run lists keeps its child namespace, whichever step records
-/// the result; another step's namespace still collapses.
-pub async fn a_listed_step_keeps_its_child_namespace(p: &dyn Persistence) {
-    let id = running_with(p, "listed", Some(SharedChildSteps::known(["x"]))).await;
-    // A main-graph Agent `x` and an onWait EmbedWorkflow `x` share one
-    // namespace; `y` is called once.
-    let shared_child = agent_in(json!([child(json!([]), "x")]), json!([]), "c1");
-    let other_child = agent_in(json!([child(json!([]), "y")]), json!([]), "c1");
-    let x = key("agent", json!([]), json!([]), json!([[], "x"]));
-    let x_retry = format!("{x}::attempt::1");
-    let y = embed(json!([]), "y");
-    save_all(p, &id, &[shared_child.clone(), other_child, x_retry]).await;
-
-    p.record_checkpoint(&id, &x, b"x", None).await.unwrap();
-    p.record_checkpoint(&id, &y, b"y", None).await.unwrap();
-
-    assert_eq!(stored(p, &id).await, set([&shared_child, &x, &y]));
-    p.delete_instances_batch(&[id]).await.unwrap();
-}
-
-/// A Split's result deletes its iterations whatever the run knows: once it
-/// exists, replay never enters the loop, an onWait graph inside an iteration
-/// included.
-pub async fn a_split_collapse_ignores_shared_steps(p: &dyn Persistence) {
-    let id = running_with(p, "split-unknown", None).await;
-    let site = json!([["Split", "items", 0]]);
-    let inside = vec![
-        item("items", 0, "each"),
-        agent_in(json!([child(site.clone(), "e")]), json!([]), "c1"),
-    ];
-    let result = split(json!([]), "items");
+    let result = key("e");
+    let inside = keys(&["e.e-c1", "e_a1"]);
     save_all(p, &id, &inside).await;
 
-    p.record_checkpoint(&id, &result, b"all", None)
+    p.record_checkpoint(&id, &result, b"done", None)
         .await
         .unwrap();
 
@@ -569,155 +301,42 @@ pub async fn a_split_collapse_ignores_shared_steps(p: &dyn Persistence) {
     p.delete_instances_batch(&[id]).await.unwrap();
 }
 
-/// A row of AiAgent `ai`'s tool call `counter`, and one its tool's own child
-/// wrote, as the stdlib frames them.
-fn ai_tool_rows(loops: Value, counter: u32) -> [String; 2] {
-    let frame = json!(["tool-child", "wf", loops, [[], "ai", "lookup", counter]]);
-    [
-        key(
-            "agent",
-            json!([frame.clone()]),
-            json!([]),
-            json!([[], "lookup"]),
-        ),
-        key(
-            "agent",
-            json!([frame, ["child", "wf", [], [[], "lookup"]]]),
-            json!([]),
-            json!([[], "inner"]),
-        ),
+/// The records a retry from a step finds the run's other records by are kept
+/// when every step around them is done: a wait's and a state write's, at any
+/// depth.
+pub async fn kept_records_outlive_every_step_around_them(p: &dyn Persistence) {
+    let id = running(p, "kept").await;
+    let kept: Vec<String> = [
+        "rows~0.ask_w",
+        "rows~0.while-1~3.note_s",
+        "rows~1.priced~0_s",
+        "rows_w",
     ]
-}
+    .map(String::from)
+    .to_vec();
+    save_all(p, &id, &kept).await;
+    save_all(p, &id, &keys(&["rows~0.ask", "rows~0.while-1"])).await;
 
-/// A row of AiAgent `ai`'s memory call `label`.
-fn ai_memory_row(label: &str) -> String {
-    key(
-        "agent",
-        json!([["agent-aux", "wf", [], [[], "ai", label]]]),
-        json!([]),
-        json!([[], "mem"]),
-    )
-}
-
-fn ai_row(kind: &str, parts: Value) -> String {
-    key(kind, json!([]), json!([]), parts)
-}
-
-/// An AiAgent keeps one turn snapshot: recording the slot of turn `n` deletes
-/// the other slot (turn `n - 1`), the model responses and the tool calls the
-/// new snapshot holds. Recording the step's result then leaves that one row,
-/// its memory calls and its memory summary gone. Another AiAgent's rows, the
-/// rows around the step and older per-turn snapshots stay.
-pub async fn an_ai_agent_keeps_its_latest_turn_then_one_row(p: &dyn Persistence) {
-    let id = running(p, "ai-agent").await;
-    let outside = vec![
-        key("agent", json!([]), json!([]), json!([[], "before"])),
-        ai_row("ai_turn_response", json!([[], "ai2", 1])),
-        ai_row("ai_turn_slot", json!([[], "ai2", 1])),
-        ai_row("ai_turn", json!([[], "ai", 1])),
-        key(
-            "ai_turn_slot",
-            json!([]),
-            json!([["While", "w", 0]]),
-            json!([[], "ai", 1]),
-        ),
-    ];
-    save_all(p, &id, &outside).await;
-    save_all(p, &id, &[ai_memory_row("load-memory")]).await;
-
-    let mut slots = Vec::new();
-    for turn in 1..=3u32 {
-        let response = ai_row("ai_turn_response", json!([[], "ai", turn]));
-        save_all(p, &id, std::slice::from_ref(&response)).await;
-        save_all(p, &id, &ai_tool_rows(json!([]), turn)).await;
-        let slot = ai_row("ai_turn_slot", json!([[], "ai", turn % 2]));
-        assert_eq!(
-            p.record_checkpoint(&id, &slot, b"snapshot", None)
-                .await
-                .unwrap(),
-            CheckpointWrite::Recorded,
-            "turn {turn}: the other slot is gone, so this one is fresh"
-        );
-        let mut expected = set(&outside);
-        expected.insert(ai_memory_row("load-memory"));
-        expected.insert(slot.clone());
-        assert_eq!(stored(p, &id).await, expected, "after turn {turn}");
-        slots.push(slot);
+    for result in ["rows~0.while-1", "rows"] {
+        p.record_checkpoint(&id, result, b"done", None)
+            .await
+            .unwrap();
     }
 
-    // The completing turn's response, then the memory phases.
-    save_all(
-        p,
-        &id,
-        &[
-            ai_row("ai_turn_response", json!([[], "ai", 4])),
-            ai_row("ai_summary", json!([[], "ai"])),
-            ai_memory_row("save-memory"),
-        ],
-    )
-    .await;
-    let result = ai_row("ai_agent", json!([[], "ai"]));
-    p.record_checkpoint(&id, &result, b"{}", None)
-        .await
-        .unwrap();
-
-    let mut expected = set(&outside);
-    expected.insert(result);
-    assert_eq!(stored(p, &id).await, expected);
-    p.delete_instances_batch(&[id]).await.unwrap();
-}
-
-/// In a run whose shared steps are unknown, an AiAgent's slot and result
-/// still delete its own rows, and keep its tool and memory calls.
-pub async fn an_unknown_run_keeps_an_ai_agents_calls(p: &dyn Persistence) {
-    let id = running_with(p, "ai-unknown", None).await;
-    let tools = ai_tool_rows(json!([]), 0);
-    let memory = ai_memory_row("load-memory");
-    save_all(p, &id, &tools).await;
-    save_all(
-        p,
-        &id,
-        &[
-            memory.clone(),
-            ai_row("ai_turn_response", json!([[], "ai", 1])),
-            ai_row("ai_turn_slot", json!([[], "ai", 0])),
-        ],
-    )
-    .await;
-    let slot = ai_row("ai_turn_slot", json!([[], "ai", 1]));
-    p.record_checkpoint(&id, &slot, b"snapshot", None)
-        .await
-        .unwrap();
-    let mut expected = set(&tools);
-    expected.insert(memory.clone());
-    expected.insert(slot);
-    assert_eq!(stored(p, &id).await, expected);
-
-    let result = ai_row("ai_agent", json!([[], "ai"]));
-    p.record_checkpoint(&id, &result, b"{}", None)
-        .await
-        .unwrap();
-    let mut expected = set(&tools);
-    expected.insert(memory);
-    expected.insert(result);
+    let mut expected = set(&kept);
+    expected.insert("rows".to_string());
     assert_eq!(stored(p, &id).await, expected);
     p.delete_instances_batch(&[id]).await.unwrap();
 }
 
 /// Every case in this module.
 pub async fn run_all(p: &dyn Persistence) {
-    recording_a_split_result_collapses_its_iterations(p).await;
-    recording_a_while_result_collapses_its_iterations(p).await;
-    a_failed_split_attempt_collapses_nothing(p).await;
-    nested_splits_collapse_level_by_level(p).await;
+    recording_a_loop_result_collapses_its_passes(p).await;
+    a_record_of_a_step_collapses_nothing(p).await;
+    nested_loops_collapse_level_by_level(p).await;
     a_result_found_stored_collapses_nothing(p).await;
-    recording_an_embed_result_collapses_its_child(p).await;
-    recording_an_agent_result_collapses_its_child_and_retries(p).await;
-    nested_child_scopes_collapse_level_by_level(p).await;
-    an_embed_in_a_split_iteration_collapses_into_the_split(p).await;
-    an_unknown_run_keeps_every_child_namespace(p).await;
-    a_listed_step_keeps_its_child_namespace(p).await;
-    a_split_collapse_ignores_shared_steps(p).await;
-    an_ai_agent_keeps_its_latest_turn_then_one_row(p).await;
-    an_unknown_run_keeps_an_ai_agents_calls(p).await;
+    recording_a_child_run_s_result_collapses_its_child(p).await;
+    a_retried_call_s_result_collapses_its_attempts(p).await;
+    an_unknown_run_collapses_all_the_same(p).await;
+    kept_records_outlive_every_step_around_them(p).await;
 }

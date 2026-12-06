@@ -1481,7 +1481,7 @@ fn node_layout_default_position_and_case_keyword_and_blank_name_validation() {
         let err_add = apply_ui_edit(
             case_src,
             UiEdit::AddCaseArm {
-                node_id: "case:1".into(),
+                node_id: "case-1".into(),
                 match_value: Some(json!(bad_kw)),
                 body_source: Some("99".into()),
             },
@@ -1492,7 +1492,7 @@ fn node_layout_default_position_and_case_keyword_and_blank_name_validation() {
         let err_upd = apply_ui_edit(
             case_src,
             UiEdit::UpdateControlExpr {
-                node_id: "case:1".into(),
+                node_id: "case-1".into(),
                 cond_expr: None,
                 scrutinee_expr: None,
                 arm_tests: None,
@@ -1715,7 +1715,7 @@ fn ui_edits_unwrap_unbound_parallel_materializes_step_id() {
     let unwrapped_root = apply_ui_edit(
         root_par,
         UiEdit::UnwrapContainer {
-            node_id: "parallel:1".into(),
+            node_id: "parallel-1".into(),
             keep_slot: None,
         },
     )
@@ -1775,7 +1775,7 @@ fn ui_edits_unwrap_unbound_parallel_materializes_step_id() {
     let unwrapped_multi = apply_ui_edit(
         multi_step_par,
         UiEdit::UnwrapContainer {
-            node_id: "parallel:1".into(),
+            node_id: "parallel-1".into(),
             keep_slot: Some("branch:a".into()),
         },
     )
@@ -2154,7 +2154,7 @@ fn ui_edits_wrap_in_parallel_avoids_branch_id_collisions() {
     let res3 = apply_ui_edit(
         par_col3,
         UiEdit::WrapInParallel {
-            node_id: "if:1".into(),
+            node_id: "if-1".into(),
             branch_name: Some("main".into()),
             second_branch_name: Some("secondary".into()),
             second_branch_source: Some("(wf/delay 50)".into()),
@@ -2357,7 +2357,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
     let try_cond_added = apply_ui_edit(
         try_cond,
         UiEdit::AddCondArm {
-            node_id: "cond:2".into(),
+            node_id: "cond-2".into(),
             test_source: Some("(:b data)".into()),
             body_source: Some("(wf/delay 20)".into()),
         },
@@ -2396,7 +2396,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
     let try_case_added = apply_ui_edit(
         try_case,
         UiEdit::AddCaseArm {
-            node_id: "case:2".into(),
+            node_id: "case-2".into(),
             match_value: Some(json!("b")),
             body_source: Some("(wf/delay 20)".into()),
         },
@@ -2435,7 +2435,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
     let nested_try_added = apply_ui_edit(
         nested_try,
         UiEdit::AddTryCatchArm {
-            node_id: "try:2".into(),
+            node_id: "try-2".into(),
             cond_source: Some("true".into()),
             handler_source: Some("(wf/delay 20)".into()),
         },
@@ -2458,7 +2458,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
     let par_added = apply_ui_edit(
         par_src,
         UiEdit::AddParallelBranch {
-            node_id: "parallel:1".into(),
+            node_id: "parallel-1".into(),
             branch_name: "c".into(),
             expr_source: Some("(wf/delay 30)".into()),
         },
@@ -2469,7 +2469,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
     let par_added = apply_ui_edit(
         par_src,
         UiEdit::AddParallelBranch {
-            node_id: "parallel:1".into(),
+            node_id: "parallel-1".into(),
             branch_name: "e".into(),
             expr_source: Some("(wf/delay 30)".into()),
         },
@@ -2480,7 +2480,7 @@ fn ui_edits_add_arms_and_parallel_branches_avoid_l032_and_e152() {
     let par_renamed = apply_ui_edit(
         par_src,
         UiEdit::UpdateControlExpr {
-            node_id: "parallel:1".into(),
+            node_id: "parallel-1".into(),
             cond_expr: None,
             scrutinee_expr: None,
             case_match_values: None,
@@ -2598,7 +2598,7 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
         base,
         UiEdit::InsertAt {
             anchor: InsertAnchor::IntoSlot {
-                container_node_id: "parallel:1".into(),
+                container_node_id: "parallel-1".into(),
                 slot: "branch:pa".into(),
             },
             binding_name: None,
@@ -2652,7 +2652,7 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
     let upd_destr_expr = apply_ui_edit(
         destr_base,
         UiEdit::UpdateBindingExpr {
-            node_id: "bind:1".into(),
+            node_id: "bind-1".into(),
             pattern: None,
             expr_source: Some("(wf/delay 50)".into()),
         },
@@ -2689,7 +2689,7 @@ fn ui_edits_insert_at_and_update_binding_materialize_wildcard_destructured_and_c
     let log_bp = apply_ui_edit(
         log_src,
         UiEdit::UpdateStepConfig {
-            node_id: "Call:1".into(),
+            node_id: "call-1".into(),
             id: None,
             name: None,
             breakpoint: Some(true),
@@ -2893,7 +2893,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     (fn [err] nil)))"#;
     let log_try_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "Call:2",
+        "nodeId": "call-2",
         "id": null,
         "breakpoint": true
     }))
@@ -2932,7 +2932,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     42))"#;
     let log_wild_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "Call:1",
+        "nodeId": "call-1",
         "id": null,
         "breakpoint": true
     }))
@@ -2950,7 +2950,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
     x))"#;
     let log_if_bp: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "Call:1",
+        "nodeId": "call-1",
         "id": null,
         "breakpoint": true
     }))
@@ -4144,13 +4144,13 @@ fn a_fail_that_stands_alone_is_a_node_an_edit_can_name() {
     let wf = parse_workflow(source).unwrap();
     let graph = project_flow_graph(&wf, None);
     assert!(
-        graph.nodes.iter().any(|node| node.id == "fail:1"),
+        graph.nodes.iter().any(|node| node.id == "fail-1"),
         "{:?}",
         graph.nodes.iter().map(|n| &n.id).collect::<Vec<_>>()
     );
     let edit: UiEdit = serde_json::from_value(json!({
         "op": "updateStepConfig",
-        "nodeId": "fail:1",
+        "nodeId": "fail-1",
         "errorCode": "WORSE"
     }))
     .unwrap();

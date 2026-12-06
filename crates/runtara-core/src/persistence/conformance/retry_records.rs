@@ -1,6 +1,6 @@
-//! A retry from a step that clears records kept under keys of the run's own
-//! ([`RetryRecordTarget`]): what a workflow compiled to a module records
-//! under, shared by every backend that prepares a retry.
+//! A retry from a step that clears a step's records by their durability
+//! keys ([`RetryRecordTarget`]), with what the records name elsewhere: shared
+//! by every backend that prepares a retry.
 use chrono::Utc;
 use serde_json::{Value, json};
 
@@ -9,8 +9,7 @@ use crate::persistence::checkpoint_scope::state_operation_id_hash;
 use crate::persistence::inputs::{InputAuthority, InputRequestSpec};
 use crate::persistence::run_state::StatePatch;
 use crate::persistence::{
-    EventVocabulary, EventVocabularySpec, Persistence, RETRY_RECORD_PASS, RetryRecordTarget,
-    RetryTruncationPlan,
+    EventVocabulary, EventVocabularySpec, Persistence, RetryRecordTarget, RetryTruncationPlan,
 };
 
 const TENANT: &str = "retry-records";
@@ -32,12 +31,15 @@ fn vocabulary() -> EventVocabulary {
     .expect("a vocabulary")
 }
 
+/// The state write of step `note` on pass `pass` of loop `rows`.
 fn state_key(pass: &str) -> String {
-    format!(r#"runtara:v2:["state","",[],[{pass}],[[],"note"]]"#)
+    format!("rows~{pass}.note_s")
 }
 
+/// The wait of step `ask` on pass `pass` of loop `rows`: its record, and the
+/// signal id of its input request.
 fn signal_id(pass: &str) -> String {
-    format!(r#"runtara:v2:["wait","",[],[{pass}],[[],"ask","run"]]"#)
+    format!("rows~{pass}.ask_w")
 }
 
 async fn checkpoints(p: &dyn Persistence, id: &str) -> Vec<String> {
@@ -52,9 +54,10 @@ async fn checkpoints(p: &dyn Persistence, id: &str) -> Vec<String> {
     ids
 }
 
-/// The checkpoints under a target's prefix are cleared, pass by pass, with
-/// the state write and the input request each pass made; a checkpoint whose
-/// id only starts as a prefix does, and what an earlier step recorded, stay.
+/// The step's result and every record under its frame path are cleared,
+/// with the state write and the input request each pass made; a key that
+/// only starts as the frame path does, and what an earlier step recorded,
+/// stay.
 pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
     let id = format!("retry-records-{}", uuid::Uuid::new_v4());
     p.register_instance(&id, TENANT).await.unwrap();
@@ -62,19 +65,25 @@ pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
         .await
         .unwrap();
 
-    // An earlier step (group 0, site 0), a loop's step with two passes
-    // (group 1, sites 1 and 2), and ids that only look like theirs.
+    // An earlier step, a loop with two passes, and keys that only look like
+    // the loop's. The state writes and the wait are written last: a step's
+    // result deletes its other records, and these are kept.
     for checkpoint in [
-        "g/0",
-        "e/0",
-        "g/1/0",
-        "e/1/0",
-        "g/1/1",
-        "e/1/1",
-        "lisp/wait/2/1",
-        "g/10",
-        "e/10/0",
-        "e/1x",
+        "first",
+        "first_e0",
+        "rows~0.note",
+        "rows~0.note_e1",
+        "rows~1.note",
+        "rows~1.note_e1",
+        "rows~1.ask_w",
+        "rows_d",
+        "rows-2",
+        "rows-2~0.note_e1",
+        "rowsy_e3",
+        "_e4",
+        "first_s",
+        "rows~0.note_s",
+        "rows~1.note_s",
     ] {
         p.save_checkpoint(&id, checkpoint, b"v1").await.unwrap();
     }
@@ -86,7 +95,7 @@ pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
         .apply_state(
             TENANT,
             &id,
-            &state_operation_id_hash(r#"runtara:v2:["state","",[],[],[[],"first"]]"#),
+            &state_operation_id_hash("first_s"),
             &patch(json!({"first": true})),
         )
         .await
@@ -117,7 +126,7 @@ pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
     };
     // The loop's wait on its second pass, and a wait of the earlier step.
     let asked = request(signal_id("1"));
-    let kept = request(r#"runtara:v2:["wait","",[],[],[[],"before","run"]]"#.to_string());
+    let kept = request("first_w".to_string());
     let asked = inputs.register_input(&owner, &asked).await.unwrap();
     let kept = inputs.register_input(&owner, &kept).await.unwrap();
 
@@ -130,22 +139,7 @@ pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
         target_step_ids: Vec::new(),
         target_step_scopes: Vec::new(),
         state_operation_ids: Vec::new(),
-        record_targets: vec![
-            RetryRecordTarget {
-                checkpoint_prefix: "g/1".into(),
-                ..Default::default()
-            },
-            RetryRecordTarget {
-                checkpoint_prefix: "e/1".into(),
-                state_key: Some(state_key(RETRY_RECORD_PASS)),
-                ..Default::default()
-            },
-            RetryRecordTarget {
-                checkpoint_prefix: "lisp/wait/2".into(),
-                signal_id: Some(signal_id(RETRY_RECORD_PASS)),
-                ..Default::default()
-            },
-        ],
+        record_targets: vec![RetryRecordTarget::new("rows")],
         retried_at: Utc::now(),
     };
     p.prepare_retry_from_step(TENANT, &id, &plan, &vocabulary())
@@ -154,7 +148,15 @@ pub async fn clears_by_prefix_and_what_each_pass_recorded(p: &dyn Persistence) {
 
     assert_eq!(
         checkpoints(p, &id).await,
-        ["e/0", "e/10/0", "e/1x", "g/0", "g/10"]
+        [
+            "_e4",
+            "first",
+            "first_e0",
+            "first_s",
+            "rows-2",
+            "rows-2~0.note_e1",
+            "rowsy_e3"
+        ]
     );
     // The loop's two writes are gone, and the state is what is left.
     let record = state.get_state(TENANT, &id).await.unwrap().unwrap();

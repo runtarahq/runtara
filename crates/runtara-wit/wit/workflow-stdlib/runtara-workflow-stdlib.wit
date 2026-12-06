@@ -165,12 +165,6 @@ interface json {
         results: list<u8>,
     ) -> result<list<u8>, string>;
 
-    split-cache-key: func(
-        ctx: u64,
-        split-id: u32,
-        source: list<u8>,
-    ) -> result<list<u8>, string>;
-
     split-result: func(
         ctx: u64,
         split-id: u32,
@@ -227,12 +221,6 @@ interface json {
         while-id: u32,
         source: list<u8>,
         state: list<u8>,
-    ) -> result<list<u8>, string>;
-
-    while-cache-key: func(
-        ctx: u64,
-        while-id: u32,
-        source: list<u8>,
     ) -> result<list<u8>, string>;
 
     while-result: func(
@@ -293,19 +281,6 @@ interface json {
         duration-ms: u64,
     ) -> result<list<u8>, string>;
 
-    // Per-scope durability key for a durable Delay's sleep checkpoint: the
-    // bare step id at top level, `{step-id}::{indices}` inside Split/While
-    // iterations (folding `variables._loop_indices` like breakpoint-key) —
-    // without the fold, per-item durable delays collide on ONE key.
-    /// Timer/completion checkpoint identity for one loop invocation.
-    loop-deadline-key: func(ctx: u64, step-id: string, source: list<u8>, complete: bool) -> result<list<u8>, string>;
-
-    delay-sleep-key: func(
-        ctx: u64,
-        step-id: string,
-        source: list<u8>,
-    ) -> result<list<u8>, string>;
-
     // Best-effort decomposition of a terminal error payload into structured
     // error-info fields: a JSON envelope ({code, message, category, severity,
     // retryable, retryAfterMs, attributes}) maps field-for-field; anything
@@ -315,12 +290,6 @@ interface json {
         ctx: u64,
         error: list<u8>,
     ) -> result<invoke-error, string>;
-
-    breakpoint-key: func(
-        ctx: u64,
-        step-id: string,
-        source: list<u8>,
-    ) -> result<string, string>;
 
     breakpoint-event: func(
         ctx: u64,
@@ -417,15 +386,6 @@ interface json {
         source: list<u8>,
     ) -> result<list<u8>, string>;
 
-    // WaitForInstances: the step's canonical v2 `wait-instances` key. The host
-    // hashes it into the step's wait id; the settled wait is checkpointed
-    // under it.
-    wait-instances-key: func(
-        ctx: u64,
-        step-id: string,
-        source: list<u8>,
-    ) -> result<string, string>;
-
     // WaitForInstances: the JSON wait request (`instanceIds`, `mode`, and
     // `deadlineMs = now-ms + timeoutMs` with a timeout). The error is a wait
     // error JSON (`{code, message}`), like the host's.
@@ -457,16 +417,6 @@ interface json {
         step-id: string,
         error: list<u8>,
     ) -> result<list<u8>, string>;
-
-    // SetState / GetState: the step's canonical v2 key. Published state uses
-    // `state` / `state-read` (the host keys the write by it); local state
-    // `state-local` / `state-read-local` (a checkpoint key only).
-    state-key: func(
-        ctx: u64,
-        step-id: string,
-        source: list<u8>,
-        local: bool,
-    ) -> result<string, string>;
 
     // SetState, published: the resolved values, checked and canonicalised
     // against the workflow's `stateSchema`, as a JSON patch. The error is a
@@ -561,12 +511,6 @@ interface json {
         signal-payload: list<u8>,
     ) -> result<list<u8>, string>;
 
-    embed-workflow-cache-key: func(
-        ctx: u64,
-        step-id: string,
-        source: list<u8>,
-    ) -> result<list<u8>, string>;
-
     embed-workflow-variables: func(
         ctx: u64,
         step-id: string,
@@ -600,12 +544,6 @@ interface json {
         step-id: string,
         source: list<u8>,
         child-error: list<u8>,
-    ) -> result<list<u8>, string>;
-
-    retry-sleep-key: func(
-        ctx: u64,
-        checkpoint-id: string,
-        attempt-number: u32,
     ) -> result<list<u8>, string>;
 
     retry-delay-ms: func(
@@ -693,18 +631,6 @@ interface json {
         index: u32,
         tool-result: list<u8>,
     ) -> result<list<u8>, string>;
-    // Per-turn durability: the checkpoint key for one AiAgent loop turn —
-    // "{step-id}.turn.{iteration}", scoped by `variables._loop_indices` like
-    // breakpoint/agent cache keys. A loop keeps its latest turn in a slot
-    // (ai-turn-slot-key) and uses this key only where a store kept both slots.
-    ai-turn-cache-key: func(
-        ctx: u64,
-        step-id: string,
-        iteration: u32,
-        source: list<u8>,
-    ) -> result<string, string>;
-    // Persisted model decision, before tools, separate from completed turns.
-    ai-turn-response-key: func(ctx: u64, step-id: string, iteration: u32, source: list<u8>) -> result<string, string>;
     ai-turn-response-validate: func(ctx: u64, response: list<u8>) -> result<_, string>;
     // Per-turn durability: wrap the post-turn loop state
     // ({state, pending, toolCalls, complete}) for the turn checkpoint.
@@ -721,9 +647,6 @@ interface json {
     ai-turn-snapshot-tool-calls: func(ctx: u64, snapshot: list<u8>) -> result<u32, string>;
     // Per-turn durability: whether the snapshotted turn completed the loop.
     ai-turn-snapshot-complete: func(ctx: u64, snapshot: list<u8>) -> result<bool, string>;
-    // The key of the slot (one of two, alternating) that turn `iteration`
-    // saves its snapshot in.
-    ai-turn-slot-key: func(ctx: u64, step-id: string, iteration: u32, source: list<u8>) -> result<string, string>;
     // A slot snapshot: ai-turn-snapshot's fields plus the turn it follows.
     ai-turn-slot-snapshot: func(
         ctx: u64,
@@ -736,12 +659,7 @@ interface json {
     ai-turn-snapshot-turn: func(ctx: u64, snapshot: list<u8>) -> result<u32, string>;
     // The newer of two slot snapshots; an empty list is an empty slot.
     ai-turn-latest: func(ctx: u64, first: list<u8>, second: list<u8>) -> result<list<u8>, string>;
-    // The key of an AiAgent's result, and the result kept from its final
-    // state (the fields its output is built from).
-    ai-agent-result-key: func(ctx: u64, step-id: string, source: list<u8>) -> result<string, string>;
     ai-agent-result: func(ctx: u64, state: list<u8>) -> result<list<u8>, string>;
-    // The key of an AiAgent's memory summary.
-    ai-summary-key: func(ctx: u64, step-id: string, source: list<u8>) -> result<string, string>;
     // Build the AiAgent step output context from a completed turn.
     ai-turn-output: func(
         ctx: u64,
@@ -899,31 +817,6 @@ interface json {
         ctx: u64,
         agent-id: u32,
         source: list<u8>,
-    ) -> result<list<u8>, string>;
-
-    agent-cache-key: func(
-        ctx: u64,
-        agent-id: u32,
-        source: list<u8>,
-    ) -> result<list<u8>, string>;
-
-    agent-retry-sleep-key: func(
-        ctx: u64,
-        checkpoint-id: string,
-        attempt-number: u32,
-    ) -> result<list<u8>, string>;
-
-    // Durable per-attempt invoke-result key for an Agent retry:
-    // "{checkpoint-id}::attempt::{attempt-number}". A distinct namespace from
-    // `agent-retry-sleep-key` ("::retry_sleep::") and the write-only audit key
-    // ("::retry::"), so a per-attempt invoke-result checkpoint never collides
-    // with the durable-sleep or audit checkpoints. Used to make each failed
-    // retry attempt durable so a resumed retry loop short-circuits attempts that
-    // already ran instead of re-invoking the agent.
-    agent-attempt-result-key: func(
-        ctx: u64,
-        checkpoint-id: string,
-        attempt-number: u32,
     ) -> result<list<u8>, string>;
 
     // Encode a per-attempt invoke-result envelope: a fixed 12-byte header

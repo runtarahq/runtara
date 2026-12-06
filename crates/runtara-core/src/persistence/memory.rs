@@ -1269,13 +1269,9 @@ impl Persistence for InMemoryPersistence {
         attempt: i32,
         _error_message: Option<&str>,
     ) -> Result<(), CoreError> {
-        // Stored as a synthetic checkpoint, matching the documented shape.
-        self.save_checkpoint(
-            instance_id,
-            &format!("{checkpoint_id}::retry::{attempt}"),
-            b"",
-        )
-        .await
+        // Stored as a record of the step: `X_r<attempt>`.
+        let key = checkpoint_scope::retry_record_key(checkpoint_id, attempt)?;
+        self.save_checkpoint(instance_id, &key, b"").await
     }
 
     async fn record_retry_attempt(
@@ -1286,13 +1282,10 @@ impl Persistence for InMemoryPersistence {
         _error_message: Option<&str>,
         owner: crate::persistence::ExecutionWriter<'_>,
     ) -> Result<(), CoreError> {
+        let key = checkpoint_scope::retry_record_key(checkpoint_id, attempt)?;
         let mut store = self.store.lock().unwrap();
         store.admit_writer(instance_id, owner)?;
-        store.upsert_checkpoint(
-            instance_id,
-            &format!("{checkpoint_id}::retry::{attempt}"),
-            b"",
-        );
+        store.upsert_checkpoint(instance_id, &key, b"");
         Ok(())
     }
 
@@ -2427,23 +2420,20 @@ mod tests {
     /// rows still count toward progress.
     #[tokio::test]
     async fn a_scope_collapse_deletes_only_covered_rows_and_keeps_progress() {
-        use serde_json::json;
-        let v2 = |kind: &str, loops: serde_json::Value, parts: serde_json::Value| {
-            format!("runtara:v2:{}", json!([kind, "wf", [], loops, parts]))
-        };
         let backend = InMemoryPersistence::new();
         for id in ["run", "other"] {
             backend.register_instance(id, "collapse").await.unwrap();
         }
-        let split = v2("split", json!([]), json!([[], "s"]));
+        let split = "s".to_string();
         let inside: Vec<String> = (0..3)
-            .map(|i| v2("agent", json!([["Split", "s", i]]), json!([[], "x"])))
-            .chain([format!("{split}::attempt::1")])
+            .map(|i| format!("s~{i}.x"))
+            .chain(["s_a1".to_string(), "s.child_e2".to_string()])
             .collect();
         let outside = [
-            v2("agent", json!([]), json!([[], "a"])),
-            v2("agent", json!([["Split", "s2", 0]]), json!([[], "x"])),
-            "wf::agent::u::c::x::[0]".to_string(),
+            "a".to_string(),
+            "s-2~0.x".to_string(),
+            "s~1.x_w".to_string(),
+            "not a key".to_string(),
         ];
         for id in inside.iter().chain(&outside) {
             for instance in ["run", "other"] {
@@ -2458,7 +2448,7 @@ mod tests {
             .unwrap();
         let progress = backend.checkpoint_progress("run").await.unwrap();
 
-        let closure = checkpoint_scope::loop_closure(&split).unwrap();
+        let closure = checkpoint_scope::closure(&split).unwrap();
         let removed = backend
             .store
             .lock()
@@ -2935,8 +2925,8 @@ mod tests {
         backend.register_instance("inst", "t").await.unwrap();
         let vocabulary = foreign_vocabulary();
 
-        let cp1 = r#"runtara:v2:["agent","wf",[],null,[[],"step-1"]]"#;
-        let cp2 = r#"runtara:v2:["agent","wf",[],null,[[],"step-2"]]"#;
+        let cp1 = "step-1";
+        let cp2 = "step-2";
         backend.save_checkpoint("inst", cp1, b"cp1").await.unwrap();
         backend.save_checkpoint("inst", cp2, b"cp2").await.unwrap();
         append(
@@ -3170,8 +3160,7 @@ mod tests {
             .unwrap();
 
         // Step 2: looped SetState inside While loop writes via checkpoint key + apply_state.
-        let loop_state_cp = r#"runtara:v2:["state","wf",[],[["While","loop",0]],[[],"loop_set"]]"#
-            .replace(", ", ",");
+        let loop_state_cp = "loop~0.loop-set_s".to_string();
         let loop_state_op = checkpoint_scope::state_operation_id_hash(&loop_state_cp);
         backend
             .save_checkpoint("inst-carry", &loop_state_cp, b"{}")
@@ -3276,8 +3265,7 @@ mod tests {
             .unwrap();
 
         // Published looped SetState writes directly via apply_state with NO checkpoint row.
-        let unlisted_loop_op =
-            checkpoint_scope::state_operation_id_hash("runtara:v2:unlisted_loop_set_state");
+        let unlisted_loop_op = checkpoint_scope::state_operation_id_hash("loop~0.unlisted_s");
         let mutated_patch = StatePatch::from_object(
             serde_json::json!({"cursor": "mutated_by_loop", "extra": 99})
                 .as_object()
@@ -3361,7 +3349,7 @@ mod tests {
         let err_key = vocabulary.error_key().to_string();
 
         // Step 1 (root): SetState "dup"
-        let root_cp = r#"runtara:v2:["state","wf-dup",[],null,[[],"dup"]]"#;
+        let root_cp = "dup_s";
         let root_op = checkpoint_scope::state_operation_id_hash(root_cp);
         backend
             .save_checkpoint("inst-dup", root_cp, b"{}")
@@ -3405,9 +3393,9 @@ mod tests {
                 .unwrap();
         }
 
-        // Step 2 (root): Split "split_1"; Step 3 (inside split_1): SetState "dup" (failed)
-        let split_cp = r#"runtara:v2:["split","wf-dup",[],null,[[],"split_1"]]"#;
-        let loop_cp = r#"runtara:v2:["state","wf-dup",[],[["Split","split_1",0]],[[],"dup"]]"#;
+        // Step 2 (root): Split "split-1"; Step 3 (inside split-1): SetState "dup" (failed)
+        let split_cp = "split-1";
+        let loop_cp = "split-1~0.dup_s";
         let loop_op = checkpoint_scope::state_operation_id_hash(loop_cp);
         backend
             .save_checkpoint("inst-dup", split_cp, b"{}")
@@ -3434,17 +3422,17 @@ mod tests {
         for (sub, extra) in [
             (
                 &start_sub,
-                serde_json::json!({ &corr: "split_1", "kind": "Split" }),
+                serde_json::json!({ &corr: "split-1", "kind": "Split" }),
             ),
             (
                 &start_sub,
-                serde_json::json!({ &corr: "dup", "scope_id": "sc_split_1_0", "kind": "SetState" }),
+                serde_json::json!({ &corr: "dup", "scope_id": "split-1~0", "kind": "SetState" }),
             ),
             (
                 &end_sub,
                 serde_json::json!({
                     &corr: "dup",
-                    "scope_id": "sc_split_1_0",
+                    "scope_id": "split-1~0",
                     "kind": "SetState",
                     "outcomes": { &err_flag: true, &err_key: "loop dup boom" }
                 }),
@@ -3475,15 +3463,15 @@ mod tests {
                 "inst-dup",
                 &RetryTruncationPlan {
                     from_step: 2,
-                    target_step_ids: vec!["dup".to_string(), "split_1".to_string()],
+                    target_step_ids: vec!["dup".to_string(), "split-1".to_string()],
                     target_step_scopes: vec![
                         RetryStepTarget {
-                            step_id: "split_1".to_string(),
+                            step_id: "split-1".to_string(),
                             loop_path: vec![],
                         },
                         RetryStepTarget {
                             step_id: "dup".to_string(),
-                            loop_path: vec![("Split".to_string(), "split_1".to_string())],
+                            loop_path: vec![("Split".to_string(), "split-1".to_string())],
                         },
                     ],
                     state_operation_ids: vec![loop_op],
@@ -3508,7 +3496,7 @@ mod tests {
         assert_eq!(st.state.get("root_val"), Some(&serde_json::json!("keep")));
         assert!(!st.state.contains_key("loop_val"));
 
-        // Only split_1 and scoped dup should be archived; root dup remains active.
+        // Only split-1 and scoped dup should be archived; root dup remains active.
         let attempts = backend.list_step_attempts("t", "inst-dup").await.unwrap();
         assert_eq!(attempts.len(), 2);
         assert!(
@@ -3519,7 +3507,7 @@ mod tests {
         assert!(
             attempts
                 .iter()
-                .any(|a| a.step_id == "dup" && a.scope_id.as_deref() == Some("sc_split_1_0"))
+                .any(|a| a.step_id == "dup" && a.scope_id.as_deref() == Some("split-1~0"))
         );
 
         let remaining_paired = backend
@@ -3556,7 +3544,7 @@ mod tests {
             let err_flag = vocabulary.error_flag_key().to_string();
             let err_key = vocabulary.error_key().to_string();
 
-            // Step 1: Split "step_1" with child "x" inside scope "sc_step_1_0"
+            // Step 1: Split "step-1" with child "x" inside scope "step-1~0"
             if with_scope_enter {
                 backend
                     .insert_event(&EventRecord {
@@ -3567,9 +3555,9 @@ mod tests {
                         checkpoint_id: None,
                         payload: Some(
                             serde_json::to_vec(&serde_json::json!({
-                                "scope_id": "sc_step_1_0",
+                                "scope_id": "step-1~0",
                                 "parent_scope_id": null,
-                                "step_id": "step_1",
+                                "step_id": "step-1",
                             }))
                             .unwrap(),
                         ),
@@ -3579,8 +3567,8 @@ mod tests {
                     .unwrap();
             }
 
-            let split_cp = r#"runtara:v2:["split","wf-prefix",[],null,[[],"step_1"]]"#;
-            let child_cp = r#"runtara:v2:["state","wf-prefix",[],[["Split","step_1",0]],[[],"x"]]"#;
+            let split_cp = "step-1";
+            let child_cp = "step-1~0.x_s";
             backend
                 .save_checkpoint(inst_id, child_cp, b"{}")
                 .await
@@ -3594,19 +3582,19 @@ mod tests {
             for (sub, extra) in [
                 (
                     &start_sub,
-                    serde_json::json!({ &corr: "step_1", "kind": "Split" }),
+                    serde_json::json!({ &corr: "step-1", "kind": "Split" }),
                 ),
                 (
                     &start_sub,
-                    serde_json::json!({ &corr: "x", "scope_id": "sc_step_1_0", "kind": "SetState" }),
+                    serde_json::json!({ &corr: "x", "scope_id": "step-1~0", "kind": "SetState" }),
                 ),
                 (
                     &end_sub,
-                    serde_json::json!({ &corr: "x", "scope_id": "sc_step_1_0", "kind": "SetState" }),
+                    serde_json::json!({ &corr: "x", "scope_id": "step-1~0", "kind": "SetState" }),
                 ),
                 (
                     &end_sub,
-                    serde_json::json!({ &corr: "step_1", "kind": "Split" }),
+                    serde_json::json!({ &corr: "step-1", "kind": "Split" }),
                 ),
                 // Step 2: SetState "step" (failed)
                 (
@@ -3677,12 +3665,12 @@ mod tests {
             assert!(
                 remaining_paired
                     .iter()
-                    .any(|r| r.correlation_id == "step_1" && r.scope_id.is_none())
+                    .any(|r| r.correlation_id == "step-1" && r.scope_id.is_none())
             );
             assert!(
-                remaining_paired.iter().any(
-                    |r| r.correlation_id == "x" && r.scope_id.as_deref() == Some("sc_step_1_0")
-                )
+                remaining_paired
+                    .iter()
+                    .any(|r| r.correlation_id == "x" && r.scope_id.as_deref() == Some("step-1~0"))
             );
         }
     }

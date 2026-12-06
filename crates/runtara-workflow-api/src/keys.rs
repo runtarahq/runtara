@@ -1,37 +1,14 @@
-//! Path-segment keys and idempotency keys.
+//! Durability keys in paths, and idempotency keys.
 
-/// Percent-encode a checkpoint id, step key or wait key as one path segment.
-/// Everything except RFC 3986 unreserved characters is encoded, so `/` and
-/// `%` inside a key never split or alter the path.
-pub fn encode_path_key(key: &str) -> String {
-    let mut out = String::with_capacity(key.len());
-    for byte in key.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// Decode a path segment produced by [`encode_path_key`]. Rejects malformed
-/// escapes and non-UTF-8 results.
-pub fn decode_path_key(segment: &str) -> Option<String> {
-    let bytes = segment.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = segment.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
+/// Check a durability key (`runtara_durable_keys`): a checkpoint id, a
+/// signal id, a state key or a wait key. A key is written in a path as it
+/// is, as one segment, never encoded: it holds only `a-z`, `0-9`, `-`, `.`,
+/// `~` and `_`, which no URL, proxy or relay changes. The error says why a
+/// text is not one.
+pub fn validate_key(key: &str) -> Result<(), String> {
+    runtara_durable_keys::parse(key)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,26 +37,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_round_trip_as_one_segment() {
+    fn keys_are_checked_against_the_grammar() {
         for key in [
-            "plain",
+            "charge",
+            "each-order~3.charge_e7",
+            "_e4",
+            "approve_w",
+            "save_s",
+        ] {
+            assert_eq!(validate_key(key), Ok(()), "{key}");
+        }
+        for text in [
+            "",
             "step/loop[2]/agent:invoke",
+            "Charge",
+            "charge%2Fx",
             "100%done",
             "ünïcode key",
-            "",
+            "charge_x1",
+            "[\"agent\",\"wf\"]",
         ] {
-            let encoded = encode_path_key(key);
-            assert!(!encoded.contains('/'), "{encoded}");
-            assert_eq!(decode_path_key(&encoded).as_deref(), Some(key));
+            assert!(validate_key(text).is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn malformed_escapes_are_rejected() {
-        assert_eq!(decode_path_key("%"), None);
-        assert_eq!(decode_path_key("%4"), None);
-        assert_eq!(decode_path_key("%zz"), None);
-        assert_eq!(decode_path_key("%FF"), None);
     }
 
     #[test]

@@ -106,7 +106,7 @@ pub(crate) trait Dialect: Send + Sync + 'static {
     /// SQL for reading a pending custom signal by `(instance_id, checkpoint_id)`.
     ///
     /// Non-destructive: returns the current value and its signal ID until a
-    /// subsequent write replaces them. Checkpoint IDs are slot addresses.
+    /// subsequent write replaces them. Checkpoint IDs are durability keys.
     /// Rows are reclaimed when their instance is deleted.
     ///
     /// Binds (in order): instance_id, checkpoint_id.
@@ -115,7 +115,7 @@ pub(crate) trait Dialect: Send + Sync + 'static {
     /// SQL for upserting a checkpoint row.
     ///
     /// Binds (in order): instance_id, checkpoint_id, state, scope (the row's
-    /// address from `checkpoint_scope::scope`, or NULL).
+    /// scope from `checkpoint_scope::scope`, its frame path, or NULL).
     ///
     /// An idempotent upsert: `INSERT ... ON CONFLICT (instance_id,
     /// checkpoint_id) DO UPDATE`, refreshing `state` and `created_at` instead

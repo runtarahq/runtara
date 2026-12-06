@@ -2268,7 +2268,8 @@ pub enum SendCustomSignalOutcome {
     InstanceNotFound,
 }
 
-/// Send a custom (workflow-defined) signal addressed to one checkpoint.
+/// Send a custom (workflow-defined) signal addressed to one checkpoint: a
+/// durability key, the key of the wait that reads it.
 pub async fn handle_send_custom_signal(
     state: &EnvironmentHandlerState,
     instance_id: &str,
@@ -2288,6 +2289,13 @@ pub async fn handle_send_custom_signal(
         return Err(crate::error::Error::InvalidRequest(
             "checkpoint_id is required".to_string(),
         ));
+    }
+    // A signal is addressed to a durability key, the wait's: anything else
+    // names no place a run waits at.
+    if let Err(why) = runtara_durable_keys::parse(checkpoint_id) {
+        return Err(crate::error::Error::InvalidRequest(format!(
+            "checkpoint_id `{checkpoint_id}` is not a durability key: {why}"
+        )));
     }
 
     let signal_id = state

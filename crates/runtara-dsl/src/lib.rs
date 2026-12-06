@@ -75,7 +75,6 @@ pub const RUNTIME_VARIABLE_NAMES: &[&str] = &[
     "_scope_id",
     "_parent_scope_id",
     "_manifest_graph_path",
-    "_durable_key_version",
     "_input_envelope",
     "_workflow_inputs",
 ];

@@ -540,8 +540,33 @@ pub struct LifecycleSignal {
     pub payload: Vec<u8>,
 }
 
-fn key_path(prefix: &str, key: &str) -> String {
-    format!("{prefix}/{}", runtara_workflow_api::encode_path_key(key))
+/// The path of a durability key under `prefix`: the key as it is, one path
+/// segment, never encoded (`runtara_durable_keys`). A text that is not a key
+/// is never sent: it is refused here as the host would refuse it.
+fn key_path(prefix: &str, key: &str) -> Result<String, Error> {
+    runtara_workflow_api::validate_key(key)
+        .map_err(|why| Error::Api(ApiError::new(ErrorCode::Invalid, format!("`{key}`: {why}"))))?;
+    Ok(format!("{prefix}/{key}"))
+}
+
+/// An opaque id (a command's, a connection's, an operation's, a run's, a
+/// task's, an agent's or a capability's) as one path segment: every byte
+/// outside RFC 3986's unreserved characters percent-encoded, so `/` and `%`
+/// in an id never split or alter the path. The host's router decodes it.
+fn id_path(prefix: &str, id: &str) -> String {
+    format!("{prefix}/{}", segment(id))
+}
+
+fn segment(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn header_json<T: serde::de::DeserializeOwned>(response: &Response, name: &str) -> Option<T> {
@@ -555,7 +580,7 @@ pub async fn get_checkpoint(id: &str) -> Result<Option<Vec<u8>>, Error> {
     if known::absent(id) {
         return Ok(None);
     }
-    let response = transport::raw("GET", &key_path("/v1/checkpoints", id), &[], None).await?;
+    let response = transport::raw("GET", &key_path("/v1/checkpoints", id)?, &[], None).await?;
     if response.status == 404 && response.header(CHECKPOINTS) == Some("none") {
         known::told_fresh(response.header(LIFECYCLE) == Some("none"));
     }
@@ -569,7 +594,7 @@ pub async fn get_checkpoint(id: &str) -> Result<Option<Vec<u8>>, Error> {
 /// `PUT /v1/checkpoints/{id}`: commit `state`; the first committed state wins.
 pub async fn checkpoint(id: &str, state: Vec<u8>) -> Result<CheckpointWritten, Error> {
     known::wrote(id);
-    let response = call("PUT", &key_path("/v1/checkpoints", id), &[], Some(state)).await?;
+    let response = call("PUT", &key_path("/v1/checkpoints", id)?, &[], Some(state)).await?;
     Ok(CheckpointWritten {
         stored: response.status == 201,
         pending_signal: header_json(&response, runtara_workflow_api::headers::PENDING_SIGNAL),
@@ -587,7 +612,7 @@ pub async fn record_retry_attempt(
     let body = serde_json::json!({"attemptNumber": attempt_number, "errorMessage": error_message});
     call(
         "POST",
-        &format!("{}/retry-attempts", key_path("/v1/checkpoints", id)),
+        &format!("{}/retry-attempts", key_path("/v1/checkpoints", id)?),
         &[("content-type", "application/json")],
         Some(body.to_string().into_bytes()),
     )
@@ -617,7 +642,7 @@ pub async fn ack_lifecycle_signal(command_id: &str, signal_type: &str) -> Result
     let body = serde_json::json!({"signalType": signal_type});
     let response = call(
         "POST",
-        &format!("{}/ack", key_path("/v1/signals/lifecycle", command_id)),
+        &format!("{}/ack", id_path("/v1/signals/lifecycle", command_id)),
         &[("content-type", "application/json")],
         Some(body.to_string().into_bytes()),
     )
@@ -652,7 +677,7 @@ pub async fn poll_custom_signal(
 ) -> Result<Option<Vec<u8>>, Error> {
     let path = format!(
         "{}?waitMs={wait_ms}",
-        key_path("/v1/signals/custom", checkpoint_id)
+        key_path("/v1/signals/custom", checkpoint_id)?
     );
     let response = call("GET", &path, &[], None).await?;
     Ok((response.status == 200).then_some(response.body))
@@ -691,7 +716,7 @@ pub async fn emit_events(events: &[runtara_workflow_api::Event]) -> Result<(), E
 }
 
 /// `PATCH /v1/state/{key}`: merge `patch` into the run's published state, once
-/// per SetState step `key` (its canonical v2 `state` key).
+/// per SetState step `key` (its state key, `<frames>_s`).
 pub async fn set_state(
     key: &str,
     patch: &serde_json::Map<String, serde_json::Value>,
@@ -699,7 +724,7 @@ pub async fn set_state(
     let body = serde_json::to_vec(patch).map_err(|e| Error::Transport(e.to_string()))?;
     call(
         "PATCH",
-        &key_path("/v1/state", key),
+        &key_path("/v1/state", key)?,
         &[("content-type", "application/json")],
         Some(body),
     )
@@ -708,9 +733,9 @@ pub async fn set_state(
 }
 
 /// `GET /v1/state/{key}`: the run's published state, read by GetState step
-/// `key` (its canonical v2 `state-read` key).
+/// `key` (its state key, `<frames>_s`).
 pub async fn get_state(key: &str) -> Result<serde_json::Map<String, serde_json::Value>, Error> {
-    let response = call("GET", &key_path("/v1/state", key), &[], None).await?;
+    let response = call("GET", &key_path("/v1/state", key)?, &[], None).await?;
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("state: {e}")))
 }
 
@@ -727,7 +752,7 @@ pub async fn register_input(
     let body = serde_json::json!({"descriptor": descriptor, "deadlineMs": deadline_ms});
     call(
         "PUT",
-        &key_path("/v1/inputs", signal_id),
+        &key_path("/v1/inputs", signal_id)?,
         &[("content-type", "application/json")],
         Some(body.to_string().into_bytes()),
     )
@@ -740,14 +765,14 @@ pub async fn poll_input(
     signal_id: &str,
     wait_ms: u64,
 ) -> Result<runtara_workflow_api::InputRead, Error> {
-    let path = format!("{}?waitMs={wait_ms}", key_path("/v1/inputs", signal_id));
+    let path = format!("{}?waitMs={wait_ms}", key_path("/v1/inputs", signal_id)?);
     let response = call("GET", &path, &[], None).await?;
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("input: {e}")))
 }
 
 /// `DELETE /v1/inputs/{signalId}`: abandon the input; returns its final state.
 pub async fn close_input(signal_id: &str) -> Result<runtara_workflow_api::InputRead, Error> {
-    let response = call("DELETE", &key_path("/v1/inputs", signal_id), &[], None).await?;
+    let response = call("DELETE", &key_path("/v1/inputs", signal_id)?, &[], None).await?;
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("input: {e}")))
 }
 
@@ -764,7 +789,7 @@ pub async fn register_wait(
         serde_json::json!({"instanceIds": instance_ids, "mode": mode, "deadlineMs": deadline_ms});
     let response = call(
         "PUT",
-        &key_path("/v1/waits", key),
+        &key_path("/v1/waits", key)?,
         &[("content-type", "application/json")],
         Some(body.to_string().into_bytes()),
     )
@@ -774,14 +799,14 @@ pub async fn register_wait(
 
 /// `GET /v1/waits/{key}`, waiting up to `wait_ms` while it is pending.
 pub async fn poll_wait(key: &str, wait_ms: u64) -> Result<serde_json::Value, Error> {
-    let path = format!("{}?waitMs={wait_ms}", key_path("/v1/waits", key));
+    let path = format!("{}?waitMs={wait_ms}", key_path("/v1/waits", key)?);
     let response = call("GET", &path, &[], None).await?;
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("wait: {e}")))
 }
 
 /// `DELETE /v1/waits/{key}`: drop the settled wait once its result is kept.
 pub async fn release_wait(key: &str) -> Result<(), Error> {
-    call("DELETE", &key_path("/v1/waits", key), &[], None)
+    call("DELETE", &key_path("/v1/waits", key)?, &[], None)
         .await
         .map(|_| ())
 }
@@ -802,13 +827,7 @@ pub async fn set_deadline(abort_after_ms: u64) -> Result<(), Error> {
 
 /// `GET /v1/connections/{id}`: the safe descriptor of a connection (JSON).
 pub async fn describe_connection(connection_id: &str) -> Result<serde_json::Value, Error> {
-    let response = call(
-        "GET",
-        &key_path("/v1/connections", connection_id),
-        &[],
-        None,
-    )
-    .await?;
+    let response = call("GET", &id_path("/v1/connections", connection_id), &[], None).await?;
     serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("connection: {e}")))
 }
 
@@ -819,7 +838,7 @@ pub async fn resolve_resource(
 ) -> Result<serde_json::Value, Error> {
     let response = call(
         "POST",
-        &format!("{}/resources", key_path("/v1/connections", connection_id)),
+        &format!("{}/resources", id_path("/v1/connections", connection_id)),
         &[("content-type", "application/json")],
         Some(request.to_string().into_bytes()),
     )
@@ -855,7 +874,7 @@ pub async fn sql_bytes(
         "POST",
         &format!(
             "{}/sql/{operation}",
-            key_path("/v1/connections", connection_id)
+            id_path("/v1/connections", connection_id)
         ),
         &[("content-type", "application/json")],
         Some(request),
@@ -1062,7 +1081,7 @@ pub async fn suspend_operation(
     let wakes = serde_json::to_string(wakes).map_err(|e| Error::Transport(e.to_string()))?;
     call(
         "POST",
-        &format!("{}/suspend", key_path("/v1/operations", operation_id)),
+        &format!("{}/suspend", id_path("/v1/operations", operation_id)),
         &[(runtara_workflow_api::headers::WAKES, wakes.as_str())],
         Some(state),
     )
@@ -1076,7 +1095,7 @@ pub async fn exit_operation(operation_id: &str, failed: bool) -> Result<(), Erro
     let body = serde_json::json!({"failed": failed});
     call(
         "POST",
-        &format!("{}/exit", key_path("/v1/operations", operation_id)),
+        &format!("{}/exit", id_path("/v1/operations", operation_id)),
         &[("content-type", "application/json")],
         Some(body.to_string().into_bytes()),
     )
@@ -1088,7 +1107,7 @@ pub async fn exit_operation(operation_id: &str, failed: bool) -> Result<(), Erro
 pub async fn release_operation(operation_id: &str) -> Result<(), Error> {
     call(
         "DELETE",
-        &key_path("/v1/operations", operation_id),
+        &id_path("/v1/operations", operation_id),
         &[],
         None,
     )
@@ -1103,7 +1122,7 @@ pub async fn control(
     operation: Option<&str>,
 ) -> Result<serde_json::Value, Error> {
     use runtara_workflow_api::ControlCall;
-    let instance = |id: &str| key_path("/v1/instances", id);
+    let instance = |id: &str| id_path("/v1/instances", id);
     let (method, path, body) = match call {
         ControlCall::Start(body) => ("POST", "/v1/instances".to_string(), Some(body)),
         ControlCall::Get(id) => ("GET", instance(id), None),
@@ -1164,8 +1183,8 @@ pub async fn trusted(
 ) -> Result<serde_json::Value, Error> {
     let path = format!(
         "{}/{}",
-        key_path("/v1/trusted", agent_id),
-        runtara_workflow_api::encode_path_key(capability_id)
+        id_path("/v1/trusted", agent_id),
+        segment(capability_id)
     );
     let mut headers = vec![("content-type", "application/json")];
     if let Some(operation) = operation {
@@ -1239,10 +1258,7 @@ pub async fn task_outcome(
     task_id: &str,
     wait_ms: u64,
 ) -> Result<Option<runtara_workflow_api::TaskOutcome>, Error> {
-    let path = format!(
-        "{}/outcome?waitMs={wait_ms}",
-        key_path("/v1/tasks", task_id)
-    );
+    let path = format!("{}/outcome?waitMs={wait_ms}", id_path("/v1/tasks", task_id));
     let response = call("GET", &path, &[], None).await?;
     if response.status == 202 {
         return Ok(None);
@@ -1266,7 +1282,7 @@ pub async fn task_join(task_id: &str) -> Result<runtara_workflow_api::TaskOutcom
 
 /// `POST /v1/tasks/{id}/cancel`.
 pub async fn task_cancel(task_id: &str) -> Result<runtara_workflow_api::CancelStatus, Error> {
-    let path = format!("{}/cancel", key_path("/v1/tasks", task_id));
+    let path = format!("{}/cancel", id_path("/v1/tasks", task_id));
     let response = call("POST", &path, &[], None).await?;
     serde_json::from_slice::<runtara_workflow_api::CancelAnswer>(&response.body)
         .map(|answer| answer.status)
@@ -1275,7 +1291,7 @@ pub async fn task_cancel(task_id: &str) -> Result<runtara_workflow_api::CancelSt
 
 /// `DELETE /v1/tasks/{id}`: cancel and reap the task. Idempotent.
 pub async fn task_release(task_id: &str) -> Result<(), Error> {
-    call("DELETE", &key_path("/v1/tasks", task_id), &[], None)
+    call("DELETE", &id_path("/v1/tasks", task_id), &[], None)
         .await
         .map(|_| ())
 }
@@ -1295,6 +1311,25 @@ pub async fn breakpoint(wait_ms: u64) -> Result<bool, Error> {
 }
 
 #[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn a_key_is_sent_as_it_is_and_a_text_that_is_no_key_is_not_sent() {
+        assert_eq!(
+            key_path("/v1/checkpoints", "rows~2.charge_e7").unwrap(),
+            "/v1/checkpoints/rows~2.charge_e7"
+        );
+        for text in ["", "g/1/0", "Charge", "a b", "charge_x"] {
+            let refused = key_path("/v1/checkpoints", text).unwrap_err();
+            assert_eq!(refused.code(), Some(&ErrorCode::Invalid), "{text}");
+        }
+        // An opaque id is one segment whatever it holds.
+        assert_eq!(id_path("/v1/tasks", "a/b c"), "/v1/tasks/a%2Fb%20c");
+    }
+}
+
+#[cfg(test)]
 mod known_tests {
     use super::known;
 
@@ -1304,7 +1339,7 @@ mod known_tests {
         assert!(!known::absent("step"));
         known::told_fresh(true);
         assert!(known::absent("step"));
-        assert!(known::absent("step::attempt::1"));
+        assert!(known::absent("step_a1"));
         // A poll right after the answer finds none pending, once.
         assert!(known::signals_clear());
         assert!(!known::signals_clear());

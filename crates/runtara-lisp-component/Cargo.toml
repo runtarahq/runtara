@@ -12,6 +12,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+runtara-durable-keys = { workspace = true }
 runtara-lisp-rt = { workspace = true }
 runtara-plug-durable = { workspace = true }
 runtara-agent-suspension = { path = "../runtara-agent-suspension" }

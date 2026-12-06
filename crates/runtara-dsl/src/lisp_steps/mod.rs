@@ -44,6 +44,47 @@ use runtara_lisp::ast::{EffectCallExpr, Expr};
 /// The namespace of what the engine itself does for a workflow.
 pub const CORE_NAMESPACE: &str = "runtara.core";
 
+/// The scope a step reports itself in, from the frames around it: the frame
+/// path up to the innermost frame on a pass. `None` where no frame is on a
+/// pass, at the root and in a child workflow run in place outside any loop.
+pub fn pass_scope(around: &[runtara_durable_keys::Frame]) -> Option<String> {
+    let last = around
+        .iter()
+        .rposition(|frame| !frame.passes().is_empty())?;
+    runtara_durable_keys::Key::new(around[..=last].to_vec(), None)
+        .ok()
+        .map(|key| key.frame_path())
+}
+
+/// The scope a step reports itself in and the one around that, from the
+/// frames around it ([`pass_scope`]). The scope around is the step's with its
+/// innermost pass left out.
+pub fn pass_scopes(around: &[runtara_durable_keys::Frame]) -> (Option<String>, Option<String>) {
+    let scope = pass_scope(around);
+    let mut outer = around.to_vec();
+    if let Some(last) = outer.iter().rposition(|frame| !frame.passes().is_empty()) {
+        let frame = &outer[last];
+        let passes = frame.passes()[..frame.passes().len() - 1].to_vec();
+        if let Ok(frame) = runtara_durable_keys::Frame::new(frame.step_id(), passes) {
+            outer[last] = frame;
+        }
+        outer.truncate(last + 1);
+    }
+    (scope, pass_scope(&outer))
+}
+
+/// The id of a step a form brings in under the step that makes it: a child
+/// workflow's step under the call that runs it (`priced-order`), an AI
+/// agent's turn and tools under the agent (`assistant-turn`,
+/// `assistant-tool-search`). `<outer>-<own>`, made a step ID
+/// (`runtara_durable_keys::normalize_step_id`), so that each step a run
+/// reports has an ID of its own. Its records are kept under the outer
+/// step's frame (`priced.priced-order`) whatever its ID.
+pub fn inner_step_id(outer: &str, own: &str) -> String {
+    runtara_durable_keys::normalize_step_id(&format!("{outer}-{own}"))
+        .unwrap_or_else(|| outer.to_string())
+}
+
 /// The prefix of the namespace another workflow is required under:
 /// `[workflow.<id> :as child]`.
 pub const WORKFLOW_NAMESPACE_PREFIX: &str = "workflow.";

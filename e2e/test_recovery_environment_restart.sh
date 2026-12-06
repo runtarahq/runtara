@@ -168,6 +168,12 @@ row_count() {
 distinct_count() {
     psql_quiet -d "${TEST_DB_SERVER}" -c "SELECT COUNT(DISTINCT idx) FROM ${ROW_TABLE}" 2>/dev/null | tr -d '[:space:]'
 }
+# A durability key (runtara-durable-keys): `frame(.frame)*` and an optional
+# `_record`, a frame a step ID with its passes. POSIX, for Postgres' `~`.
+DURABILITY_KEY_RE='^([a-z0-9-]{1,64}(~(0|[1-9][0-9]*))*([.][a-z0-9-]{1,64}(~(0|[1-9][0-9]*))*)*)?(_[a-z]{1,2}(0|[1-9][0-9]*)?)?$'
+keys_off_grammar() {
+    psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND (checkpoint_id = '' OR checkpoint_id !~ '${DURABILITY_KEY_RE}')" | tr -d '[:space:]'
+}
 
 echo "==============================================================="
 echo "E2E: Environment-restart recovery  (MODE=${MODE}, N=${N_ITEMS})"
@@ -281,6 +287,7 @@ if [ "${MODE}" = "graceful" ]; then
     echo "  runtime DB: status=${DRAIN_STATUS} termination_reason=${DRAIN_REASON}"
     # G-C: clean checkpoint-and-pause assertions.
     CKPTS_AT_SUSPEND=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}'" | tr -d '[:space:]')
+    KEYS_OFF_GRAMMAR_AT_SUSPEND=$(keys_off_grammar)
     CKPTS_AT_SUSPEND=${CKPTS_AT_SUSPEND:-0}
     SUSPEND_ERR=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COALESCE(error,'') FROM instances WHERE instance_id='${INSTANCE_ID}'")
     echo "  checkpoints recorded at suspend: ${CKPTS_AT_SUSPEND}"
@@ -339,6 +346,19 @@ echo "  recovery_attempts : $(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT reco
 echo "  checkpoint rows   : $(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}'" | tr -d '[:space:]')"
 echo "---------------------------------------------------------------"
 
+# Every key the run wrote is a durability key: frames, each with its passes,
+# then an optional record (runtara-durable-keys), checked at suspend and now.
+if [ -n "${KEYS_OFF_GRAMMAR_AT_SUSPEND:-}" ] && [ "${KEYS_OFF_GRAMMAR_AT_SUSPEND}" != "0" ]; then
+    print_error "${KEYS_OFF_GRAMMAR_AT_SUSPEND} checkpoint key(s) at suspend are not durability keys"
+    exit 1
+fi
+OFF_GRAMMAR=$(keys_off_grammar)
+if [ "${OFF_GRAMMAR}" != "0" ]; then
+    print_error "${OFF_GRAMMAR} checkpoint key(s) are not durability keys"
+    psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT checkpoint_id FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND checkpoint_id !~ '${DURABILITY_KEY_RE}'"
+    exit 1
+fi
+
 FINAL_ROWS=$(row_count); FINAL_ROWS=${FINAL_ROWS:-0}
 FINAL_DISTINCT=$(distinct_count); FINAL_DISTINCT=${FINAL_DISTINCT:-0}
 
@@ -378,11 +398,10 @@ fi
 
 # The relaunch resumed from the per-item checkpoints (no duplicates above);
 # recording the Split's result then deleted them in the same transaction.
-# The row is the Split's result under either lowering: a canonical `split`
-# key the way in use, and compiled to a module the outcome of the mapping
-# form's step, `g/<step>@m:<step>=` (docs/lisp-module.md).
+# The row is the mapping form's outcome, keyed by its step ID, `split`: a
+# durability key (docs/lisp-module.md).
 CHECKPOINTS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}'" | tr -d '[:space:]')
-SPLIT_ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND (checkpoint_id LIKE 'runtara:v2:[\"split\"%' OR checkpoint_id LIKE 'g/%@m:%=')" | tr -d '[:space:]')
+SPLIT_ROWS=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT COUNT(*) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' AND checkpoint_id = 'split'" | tr -d '[:space:]')
 if [ "${CHECKPOINTS}" != "1" ] || [ "${SPLIT_ROWS}" != "1" ]; then
     print_error "Expected only the Split's result row after completion, found ${CHECKPOINTS} checkpoint row(s), ${SPLIT_ROWS} of them the Split's"
     psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT left(checkpoint_id, 160) FROM checkpoints WHERE instance_id='${INSTANCE_ID}' ORDER BY id"

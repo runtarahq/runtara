@@ -73,6 +73,7 @@
 //! | E150 | VariableTypeMismatch | A declared variable's value does not match its `type` |
 //! | E151 | FieldConditionWithoutTest | `visibleWhen`/`requiredWhen` with neither `equals` nor `notEquals` |
 //! | E152 | OnWaitStepIdReused | A step id used twice at one position: in a graph and an `onWait` graph under it |
+//! | E154 | InvalidStepId | A step id outside the rule: `a-z`, `0-9` and `-`, 1 to 64 characters (the compiler's E153) |
 //! | E050 | InvalidChildVersion | Invalid child workflow version format |
 //! | E051 | UndefinedDataReference | `data.*` field not in inputSchema |
 //! | E052 | MissingInputSchema | `data.*` used but no inputSchema defined |
@@ -696,6 +697,15 @@ pub enum ValidationError {
     /// (`steps.error` / `steps.__error`), so the step's output would be
     /// replaced by the error envelope inside handlers.
     ReservedStepId { step_id: String },
+    /// A step id outside the step-ID rule (`runtara_durable_keys::validate_step_id`):
+    /// lowercase letters, digits and `-`, 1 to 64 characters. A run keeps its records
+    /// under keys made of step ids, which never need encoding. The Lisp compiler refuses
+    /// such an `:id` as E153.
+    InvalidStepId {
+        step_id: String,
+        reason: String,
+        nearest: Option<String>,
+    },
     /// An authored variable named like a runtime-owned binding
     /// (`_instance_id`, `_tenant_id`, `_item`, …; see
     /// `runtara_dsl::RUNTIME_VARIABLE_NAMES`), which it would shadow. `scope`
@@ -858,6 +868,7 @@ impl ValidationError {
             Self::StateStepWithoutStateSchema { .. } => "E134",
             Self::UndeclaredStateField { .. } => "E135",
             Self::ReservedStepId { .. } => "E136",
+            Self::InvalidStepId { .. } => "E154",
             Self::ReservedVariableName { .. } => "E137",
             Self::UnsupportedGraphShape { .. } => "E138",
             Self::ConditionedEdgesWithoutDefault { .. } => "E139",
@@ -1638,6 +1649,21 @@ impl std::fmt::Display for ValidationError {
                  error context, so this step's output would be replaced. Rename the step.",
                 step_id, step_id
             ),
+            ValidationError::InvalidStepId {
+                step_id,
+                reason,
+                nearest,
+            } => {
+                write!(
+                    f,
+                    "[E154] Step id '{step_id}' is not a step ID: {reason}. A step ID has \
+                     lowercase letters, digits and `-`, 1 to 64 characters."
+                )?;
+                match nearest {
+                    Some(nearest) => write!(f, " Use '{nearest}'."),
+                    None => Ok(()),
+                }
+            }
             ValidationError::ReservedVariableName { scope, name } => write!(
                 f,
                 "[E137] Variable '{}' in {} is a runtime-owned binding and would shadow \
@@ -3478,7 +3504,7 @@ fn ignored_nested_settings(graph: &ExecutionGraph, scope: &str, result: &mut Val
 /// Step ids reused by onError handlers for the error context.
 const RESERVED_STEP_IDS: [&str; 2] = ["error", "__error"];
 
-/// E136/E137 across the root and every nested graph (Split/While subgraphs,
+/// E136/E137/E154 across the root and every nested graph (Split/While subgraphs,
 /// WaitForSignal onWait).
 fn validate_reserved_names(graph: &ExecutionGraph, result: &mut ValidationResult) {
     fn reserved_variables<'a>(
@@ -3517,6 +3543,12 @@ fn validate_reserved_names(graph: &ExecutionGraph, result: &mut ValidationResult
             if RESERVED_STEP_IDS.contains(&step_id.as_str()) {
                 result.errors.push(ValidationError::ReservedStepId {
                     step_id: step_id.clone(),
+                });
+            } else if let Err(reason) = runtara_durable_keys::validate_step_id(step_id) {
+                result.errors.push(ValidationError::InvalidStepId {
+                    step_id: step_id.clone(),
+                    reason: reason.to_string(),
+                    nearest: runtara_durable_keys::normalize_step_id(step_id),
                 });
             }
             match &graph.steps[step_id] {
@@ -13627,13 +13659,13 @@ mod tests {
                   "subgraph": {
                     "entryPoint": "process",
                     "executionPlan": [
-                      {"fromStep":"process","toStep":"sub_finish"}
+                      {"fromStep":"process","toStep":"sub-finish"}
                     ],
                     "steps": {
                       "process": {"id":"process","stepType":"Agent","agentId":"testkit",
                         "capabilityId":"get-current-iso-datetime",
                         "inputMapping":{"value":{"valueType":"reference","value":"loop.index"}}},
-                      "sub_finish": {"id":"sub_finish","stepType":"Finish"}
+                      "sub-finish": {"id":"sub-finish","stepType":"Finish"}
                     }
                   }},
                 "finish": {"id":"finish","stepType":"Finish"}
@@ -13676,7 +13708,7 @@ mod tests {
                   "subgraph": {
                     "entryPoint": "split",
                     "executionPlan": [
-                      {"fromStep":"split","toStep":"sub_finish"}
+                      {"fromStep":"split","toStep":"sub-finish"}
                     ],
                     "steps": {
                       "split": {"id":"split","stepType":"Split","config":{
@@ -13685,16 +13717,16 @@ mod tests {
                         "subgraph": {
                           "entryPoint": "process",
                           "executionPlan": [
-                            {"fromStep":"process","toStep":"inner_finish"}
+                            {"fromStep":"process","toStep":"inner-finish"}
                           ],
                           "steps": {
                             "process": {"id":"process","stepType":"Agent","agentId":"testkit",
                               "capabilityId":"get-current-iso-datetime",
                               "inputMapping":{"value":{"valueType":"reference","value":"loop.index"}}},
-                            "inner_finish": {"id":"inner_finish","stepType":"Finish"}
+                            "inner-finish": {"id":"inner-finish","stepType":"Finish"}
                           }
                         }},
-                      "sub_finish": {"id":"sub_finish","stepType":"Finish"}
+                      "sub-finish": {"id":"sub-finish","stepType":"Finish"}
                     }
                   }},
                 "finish": {"id":"finish","stepType":"Finish"}
@@ -13736,7 +13768,7 @@ mod tests {
                   "subgraph": {
                     "entryPoint": "loop",
                     "executionPlan": [
-                      {"fromStep":"loop","toStep":"sub_finish"}
+                      {"fromStep":"loop","toStep":"sub-finish"}
                     ],
                     "steps": {
                       "loop": {"id":"loop","stepType":"While","condition":{
@@ -13748,16 +13780,16 @@ mod tests {
                         "subgraph": {
                           "entryPoint": "process",
                           "executionPlan": [
-                            {"fromStep":"process","toStep":"inner_finish"}
+                            {"fromStep":"process","toStep":"inner-finish"}
                           ],
                           "steps": {
                             "process": {"id":"process","stepType":"Agent","agentId":"testkit",
                               "capabilityId":"get-current-iso-datetime",
                               "inputMapping":{"value":{"valueType":"reference","value":"item.x"}}},
-                            "inner_finish": {"id":"inner_finish","stepType":"Finish"}
+                            "inner-finish": {"id":"inner-finish","stepType":"Finish"}
                           }
                         }},
-                      "sub_finish": {"id":"sub_finish","stepType":"Finish"}
+                      "sub-finish": {"id":"sub-finish","stepType":"Finish"}
                     }
                   }},
                 "finish": {"id":"finish","stepType":"Finish"}
@@ -13829,9 +13861,9 @@ mod tests {
                     }
                   },
                   "subgraph": {
-                    "entryPoint":"sub_finish",
+                    "entryPoint":"sub-finish",
                     "steps": {
-                      "sub_finish":{"id":"sub_finish","stepType":"Finish","inputMapping":{
+                      "sub-finish":{"id":"sub-finish","stepType":"Finish","inputMapping":{
                         "tenant":{"valueType":"reference","value":"variables.tenant"},
                         "index":{"valueType":"reference","value":"iteration.index"},
                         "indices":{"valueType":"reference","value":"iteration.indices"},
@@ -14156,48 +14188,48 @@ mod tests {
     fn test_log_step_valid_all_levels() {
         let mut steps = HashMap::new();
         steps.insert(
-            "log_debug".to_string(),
-            create_log_step_with_level("log_debug", LogLevel::Debug, "Debug", None),
+            "log-debug".to_string(),
+            create_log_step_with_level("log-debug", LogLevel::Debug, "Debug", None),
         );
         steps.insert(
-            "log_info".to_string(),
-            create_log_step_with_level("log_info", LogLevel::Info, "Info", None),
+            "log-info".to_string(),
+            create_log_step_with_level("log-info", LogLevel::Info, "Info", None),
         );
         steps.insert(
-            "log_warn".to_string(),
-            create_log_step_with_level("log_warn", LogLevel::Warn, "Warn", None),
+            "log-warn".to_string(),
+            create_log_step_with_level("log-warn", LogLevel::Warn, "Warn", None),
         );
         steps.insert(
-            "log_error".to_string(),
-            create_log_step_with_level("log_error", LogLevel::Error, "Error", None),
+            "log-error".to_string(),
+            create_log_step_with_level("log-error", LogLevel::Error, "Error", None),
         );
         steps.insert("finish".to_string(), create_finish_step("finish", None));
 
-        let mut graph = create_basic_graph(steps, "log_debug");
+        let mut graph = create_basic_graph(steps, "log-debug");
         graph.execution_plan = vec![
             runtara_dsl::ExecutionPlanEdge {
-                from_step: "log_debug".to_string(),
-                to_step: "log_info".to_string(),
+                from_step: "log-debug".to_string(),
+                to_step: "log-info".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
             },
             runtara_dsl::ExecutionPlanEdge {
-                from_step: "log_info".to_string(),
-                to_step: "log_warn".to_string(),
+                from_step: "log-info".to_string(),
+                to_step: "log-warn".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
             },
             runtara_dsl::ExecutionPlanEdge {
-                from_step: "log_warn".to_string(),
-                to_step: "log_error".to_string(),
+                from_step: "log-warn".to_string(),
+                to_step: "log-error".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
             },
             runtara_dsl::ExecutionPlanEdge {
-                from_step: "log_error".to_string(),
+                from_step: "log-error".to_string(),
                 to_step: "finish".to_string(),
                 label: None,
                 condition: None,
@@ -14743,8 +14775,8 @@ mod tests {
             }),
         );
         subgraph_steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
 
         let subgraph = ExecutionGraph {
@@ -14754,7 +14786,7 @@ mod tests {
             entry_point: "sub_step".to_string(),
             execution_plan: vec![runtara_dsl::ExecutionPlanEdge {
                 from_step: "sub_step".to_string(),
-                to_step: "sub_finish".to_string(),
+                to_step: "sub-finish".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
@@ -16061,22 +16093,22 @@ mod tests {
         let mut mapping = HashMap::new();
         mapping.insert("userId".to_string(), ref_value("variables.parentUserId")); // from config.variables
         subgraph_steps.insert(
-            "sub_agent".to_string(),
-            create_agent_step("sub_agent", "transform", Some(mapping)),
+            "sub-agent".to_string(),
+            create_agent_step("sub-agent", "transform", Some(mapping)),
         );
         subgraph_steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
 
         let subgraph = ExecutionGraph {
             name: None,
             description: None,
             steps: subgraph_steps,
-            entry_point: "sub_agent".to_string(),
+            entry_point: "sub-agent".to_string(),
             execution_plan: vec![runtara_dsl::ExecutionPlanEdge {
-                from_step: "sub_agent".to_string(),
-                to_step: "sub_finish".to_string(),
+                from_step: "sub-agent".to_string(),
+                to_step: "sub-finish".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
@@ -16164,22 +16196,22 @@ mod tests {
         let mut mapping = HashMap::new();
         mapping.insert("data".to_string(), ref_value("variables.undeclaredVar")); // NOT defined anywhere
         subgraph_steps.insert(
-            "sub_agent".to_string(),
-            create_agent_step("sub_agent", "transform", Some(mapping)),
+            "sub-agent".to_string(),
+            create_agent_step("sub-agent", "transform", Some(mapping)),
         );
         subgraph_steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
 
         let subgraph = ExecutionGraph {
             name: None,
             description: None,
             steps: subgraph_steps,
-            entry_point: "sub_agent".to_string(),
+            entry_point: "sub-agent".to_string(),
             execution_plan: vec![runtara_dsl::ExecutionPlanEdge {
-                from_step: "sub_agent".to_string(),
-                to_step: "sub_finish".to_string(),
+                from_step: "sub-agent".to_string(),
+                to_step: "sub-finish".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
@@ -16268,12 +16300,12 @@ mod tests {
             ref_value("variables.subgraphVar"),
         );
         subgraph_steps.insert(
-            "sub_agent".to_string(),
-            create_agent_step("sub_agent", "transform", Some(mapping)),
+            "sub-agent".to_string(),
+            create_agent_step("sub-agent", "transform", Some(mapping)),
         );
         subgraph_steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
 
         // Declare a variable in the subgraph itself
@@ -16291,10 +16323,10 @@ mod tests {
             name: None,
             description: None,
             steps: subgraph_steps,
-            entry_point: "sub_agent".to_string(),
+            entry_point: "sub-agent".to_string(),
             execution_plan: vec![runtara_dsl::ExecutionPlanEdge {
-                from_step: "sub_agent".to_string(),
-                to_step: "sub_finish".to_string(),
+                from_step: "sub-agent".to_string(),
+                to_step: "sub-finish".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
@@ -16385,22 +16417,22 @@ mod tests {
         mapping.insert("item_name".to_string(), ref_value("data.name"));
         mapping.insert("nested".to_string(), ref_value("data.nested.property"));
         subgraph_steps.insert(
-            "sub_agent".to_string(),
-            create_agent_step("sub_agent", "transform", Some(mapping)),
+            "sub-agent".to_string(),
+            create_agent_step("sub-agent", "transform", Some(mapping)),
         );
         subgraph_steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
 
         let subgraph = ExecutionGraph {
             name: None,
             description: None,
             steps: subgraph_steps,
-            entry_point: "sub_agent".to_string(),
+            entry_point: "sub-agent".to_string(),
             execution_plan: vec![runtara_dsl::ExecutionPlanEdge {
-                from_step: "sub_agent".to_string(),
-                to_step: "sub_finish".to_string(),
+                from_step: "sub-agent".to_string(),
+                to_step: "sub-finish".to_string(),
                 label: None,
                 condition: None,
                 priority: None,
@@ -16568,14 +16600,14 @@ mod tests {
             }),
         );
         steps.insert(
-            "main_finish".to_string(),
-            create_finish_step("main_finish", None),
+            "main-finish".to_string(),
+            create_finish_step("main-finish", None),
         );
 
         let mut graph = create_basic_graph(steps, "split");
         graph.execution_plan = vec![runtara_dsl::ExecutionPlanEdge {
             from_step: "split".to_string(),
-            to_step: "main_finish".to_string(),
+            to_step: "main-finish".to_string(),
             label: None,
             condition: None,
             priority: None,
@@ -16606,17 +16638,17 @@ mod tests {
     fn subgraph_with_agent_mapping(mapping: InputMapping) -> ExecutionGraph {
         let mut steps = HashMap::new();
         steps.insert(
-            "sub_agent".to_string(),
-            create_agent_step("sub_agent", "transform", Some(mapping)),
+            "sub-agent".to_string(),
+            create_agent_step("sub-agent", "transform", Some(mapping)),
         );
         steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
-        let mut graph = create_basic_graph(steps, "sub_agent");
+        let mut graph = create_basic_graph(steps, "sub-agent");
         graph.execution_plan = vec![runtara_dsl::ExecutionPlanEdge {
-            from_step: "sub_agent".to_string(),
-            to_step: "sub_finish".to_string(),
+            from_step: "sub-agent".to_string(),
+            to_step: "sub-finish".to_string(),
             label: None,
             condition: None,
             priority: None,
@@ -16678,13 +16710,13 @@ mod tests {
         let mut steps = HashMap::new();
         steps.insert(step_id.to_string(), step);
         steps.insert(
-            "main_finish".to_string(),
-            create_finish_step("main_finish", None),
+            "main-finish".to_string(),
+            create_finish_step("main-finish", None),
         );
         let mut graph = create_basic_graph(steps, step_id);
         graph.execution_plan = vec![runtara_dsl::ExecutionPlanEdge {
             from_step: step_id.to_string(),
-            to_step: "main_finish".to_string(),
+            to_step: "main-finish".to_string(),
             label: None,
             condition: None,
             priority: None,
@@ -16720,7 +16752,7 @@ mod tests {
             result.errors.iter().any(|e| matches!(
                 e,
                 ValidationError::UndefinedDataReference { step_id, field_name, .. }
-                    if step_id == "sub_agent" && field_name == "nmae"
+                    if step_id == "sub-agent" && field_name == "nmae"
             )),
             "typo against declared Split inputSchema should be an error; got: {:?}",
             result.errors
@@ -16782,7 +16814,7 @@ mod tests {
             result.warnings.iter().any(|w| matches!(
                 w,
                 ValidationWarning::UnverifiedDataReference { step_id, reference }
-                    if step_id == "sub_agent" && reference == "data.id"
+                    if step_id == "sub-agent" && reference == "data.id"
             )),
             "schema-less Split should warn that data.* refs are unverifiable; got: {:?}",
             result.warnings
@@ -16810,7 +16842,7 @@ mod tests {
             result.errors.iter().any(|e| matches!(
                 e,
                 ValidationError::UndefinedDataReference { step_id, field_name, .. }
-                    if step_id == "sub_agent" && field_name == "nmae"
+                    if step_id == "sub-agent" && field_name == "nmae"
             )),
             "While body sees the parent's data, so a typo against the workflow inputSchema should error; got: {:?}",
             result.errors
@@ -16843,7 +16875,7 @@ mod tests {
             result.warnings.iter().any(|w| matches!(
                 w,
                 ValidationWarning::UnverifiedDataReference { step_id, reference }
-                    if step_id == "sub_agent" && reference == "data.id"
+                    if step_id == "sub-agent" && reference == "data.id"
             )),
             "While body data.* refs without any schema should warn; got: {:?}",
             result.warnings
@@ -16864,13 +16896,13 @@ mod tests {
         let mut split_body_steps = HashMap::new();
         split_body_steps.insert("inner_loop".to_string(), while_step);
         split_body_steps.insert(
-            "sub_finish".to_string(),
-            create_finish_step("sub_finish", None),
+            "sub-finish".to_string(),
+            create_finish_step("sub-finish", None),
         );
         let mut split_body = create_basic_graph(split_body_steps, "inner_loop");
         split_body.execution_plan = vec![runtara_dsl::ExecutionPlanEdge {
             from_step: "inner_loop".to_string(),
-            to_step: "sub_finish".to_string(),
+            to_step: "sub-finish".to_string(),
             label: None,
             condition: None,
             priority: None,
@@ -16886,7 +16918,7 @@ mod tests {
             result.errors.iter().any(|e| matches!(
                 e,
                 ValidationError::UndefinedDataReference { step_id, field_name, .. }
-                    if step_id == "sub_agent" && field_name == "nmae"
+                    if step_id == "sub-agent" && field_name == "nmae"
             )),
             "While nested in a Split inherits the Split's iteration schema; got: {:?}",
             result.errors
@@ -16918,7 +16950,7 @@ mod tests {
             typo.iter().any(|e| matches!(
                 e,
                 ValidationError::UndefinedDataReference { step_id, field_name, .. }
-                    if step_id == "sub_agent" && field_name == "ordr"
+                    if step_id == "sub-agent" && field_name == "ordr"
             )),
             "{typo:?}"
         );
@@ -16954,7 +16986,7 @@ mod tests {
             result.warnings.iter().any(|w| matches!(
                 w,
                 ValidationWarning::TemplateReferenceIssue { step_id, reference, .. }
-                    if step_id == "sub_agent" && reference == "data.nmae"
+                    if step_id == "sub-agent" && reference == "data.nmae"
             )),
             "template typo against declared Split inputSchema should warn; got: {:?}",
             result.warnings
@@ -17069,12 +17101,12 @@ mod tests {
                   "subgraph": {
                     "entryPoint": "inner",
                     "executionPlan": [
-                      {"fromStep":"inner","toStep":"inner_finish"}
+                      {"fromStep":"inner","toStep":"inner-finish"}
                     ],
                     "steps": {
                       "inner": {"id":"inner","stepType":"Agent","agentId":"testkit",
                         "capabilityId":"get-current-iso-datetime","inputMapping":{},"timeout":1000},
-                      "inner_finish": {"id":"inner_finish","stepType":"Finish"}
+                      "inner-finish": {"id":"inner-finish","stepType":"Finish"}
                     }
                   }},
                 "finish": {"id":"finish","stepType":"Finish"}
@@ -17541,8 +17573,8 @@ mod tests {
         steps.insert("step1".to_string(), create_log_step("step1", None));
         steps.insert("error1".to_string(), create_finish_step("error1", None));
         steps.insert(
-            "error_default".to_string(),
-            create_finish_step("error_default", None),
+            "error-default".to_string(),
+            create_finish_step("error-default", None),
         );
         steps.insert("finish".to_string(), create_finish_step("finish", None));
 
@@ -17564,7 +17596,7 @@ mod tests {
             },
             runtara_dsl::ExecutionPlanEdge {
                 from_step: "step1".to_string(),
-                to_step: "error_default".to_string(),
+                to_step: "error-default".to_string(),
                 label: Some("onError".to_string()),
                 condition: None, // Default fallback
                 priority: None,
@@ -18144,9 +18176,9 @@ mod tests {
                     {"valueType":"immediate","value":0.8}
                   ]},
                   "subgraph": {
-                    "entryPoint": "inner_finish",
+                    "entryPoint": "inner-finish",
                     "executionPlan": [],
-                    "steps": {"inner_finish": {"id":"inner_finish","stepType":"Finish"}}
+                    "steps": {"inner-finish": {"id":"inner-finish","stepType":"Finish"}}
                   }},
                 "finish": {"id":"finish","stepType":"Finish"}
               },
@@ -18847,7 +18879,7 @@ mod closure_validation_tests {
         assert!(matches!(
             &origins[0].1,
             ValidationError::MissingChildWorkflow { step_id, child_workflow_id }
-                if step_id == "call_greatgrandchild"
+                if step_id == "call-greatgrandchild"
                     && child_workflow_id == "great_grandchild_workflow"
         ));
     }
@@ -19023,13 +19055,13 @@ mod closure_validation_tests {
         // Renaming one of the embed steps fixes it.
         let report = validate_workflow_closure(
             "root-wf",
-            &embeds_as("call_mid", "mid"),
+            &embeds_as("call-mid", "mid"),
             &AgentCatalog::new(),
             &[
                 ClosureChildGraph {
                     workflow_id: "mid".to_string(),
                     version: 1,
-                    execution_graph: embeds_as("call_leaf", "leaf"),
+                    execution_graph: embeds_as("call-leaf", "leaf"),
                 },
                 ClosureChildGraph {
                     workflow_id: "leaf".to_string(),
@@ -19439,12 +19471,12 @@ mod reserved_name_tests {
             "steps": {
                 "split": {"id": "split", "stepType": "Split",
                           "config": {"value": {"valueType": "immediate", "value": [1]}},
-                          "subgraph": body("in_split", "variables.color")},
+                          "subgraph": body("in-split", "variables.color")},
                 "loop": {"id": "loop", "stepType": "While",
                          "condition": {"type": "value", "valueType": "immediate", "value": false},
-                         "subgraph": body("in_loop", "variables.color")},
+                         "subgraph": body("in-loop", "variables.color")},
                 "wait": {"id": "wait", "stepType": "WaitForSignal",
-                         "onWait": body("in_wait", "variables.color")},
+                         "onWait": body("in-wait", "variables.color")},
                 "done": {"id": "done", "stepType": "Finish"}
             }
         }))

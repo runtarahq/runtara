@@ -590,7 +590,8 @@ fn write(method: &str, path: &str, key: &str, body: &str) -> HttpRequest<Body> {
 async fn checkpoints_keep_the_first_committed_state() {
     let backend = Arc::new(FakeBackend::default());
     let app = app(backend.clone());
-    let key = crate::encode_path_key("step/1:agent");
+    // A durability key, as it is: one path segment, never encoded.
+    let key = "rows~1.charge_e7";
     let path = format!("/v1/checkpoints/{key}");
 
     let (status, _, body) = send(&app, request("GET", &path).body(Body::empty()).unwrap()).await;
@@ -609,17 +610,50 @@ async fn checkpoints_keep_the_first_committed_state() {
     let (status, _, body) = send(&app, request("GET", &path).body(Body::empty()).unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(&body[..], b"first");
-    assert!(
-        backend
-            .run
-            .lock()
-            .unwrap()
-            .checkpoints
-            .contains_key("step/1:agent")
-    );
+    assert!(backend.run.lock().unwrap().checkpoints.contains_key(key));
 
     let (status, _, _) = send(&app, write("PUT", &path, "c3", "")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A path segment that is not a durability key, an encoded one among them,
+/// is refused as `invalid` with the error envelope on every route that takes
+/// a key, before the backend is asked.
+#[tokio::test]
+async fn a_segment_that_is_not_a_key_is_refused_with_the_envelope() {
+    let backend = Arc::new(FakeBackend::default());
+    let app = app(backend.clone());
+    let mut n = 0;
+    for segment in [
+        "step%2F1",
+        "Step",
+        "a%20b",
+        "rows~01.charge",
+        "charge_x1",
+        "g%2F1%2F0",
+    ] {
+        for (method, path) in [
+            ("GET", format!("/v1/checkpoints/{segment}")),
+            ("PUT", format!("/v1/checkpoints/{segment}")),
+            ("POST", format!("/v1/checkpoints/{segment}/retry-attempts")),
+            ("GET", format!("/v1/signals/custom/{segment}")),
+            ("GET", format!("/v1/state/{segment}")),
+            ("PATCH", format!("/v1/state/{segment}")),
+            ("PUT", format!("/v1/inputs/{segment}")),
+            ("GET", format!("/v1/inputs/{segment}")),
+            ("DELETE", format!("/v1/inputs/{segment}")),
+            ("PUT", format!("/v1/waits/{segment}")),
+            ("GET", format!("/v1/waits/{segment}")),
+            ("DELETE", format!("/v1/waits/{segment}")),
+        ] {
+            n += 1;
+            let idempotency = format!("k-{n}");
+            let (status, _, body) = send(&app, write(method, &path, &idempotency, "{}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}");
+            assert_eq!(error_code(&body), "invalid", "{method} {path}");
+        }
+    }
+    assert!(backend.run.lock().unwrap().checkpoints.is_empty());
 }
 
 #[tokio::test]

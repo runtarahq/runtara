@@ -348,6 +348,24 @@ fn merge_scoped_archived_attempts(
     by_attempt.into_values().collect()
 }
 
+/// What a run step says of its own ID: whether it was made from a name, and
+/// the step it continues, if it is a copy of one. The console reads these and
+/// guesses nothing from an ID's shape.
+#[derive(Debug, Clone, Default)]
+struct StepIdentity {
+    named: bool,
+    continuation_of: Option<String>,
+}
+
+impl StepIdentity {
+    fn of(step: &crate::api::services::spaces::OrderedWorkflowStep) -> Self {
+        Self {
+            named: step.named,
+            continuation_of: step.continuation_of.clone(),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_run_step_json(
     step_id: &str,
@@ -365,6 +383,7 @@ fn build_run_step_json(
     connection: Option<Value>,
     attempts: Vec<RunStepAttempt>,
     iteration_stats: Option<Value>,
+    identity: StepIdentity,
 ) -> Value {
     let effective_outputs = if status == "failed" {
         Value::Null
@@ -386,6 +405,11 @@ fn build_run_step_json(
     obj.insert("error".to_string(), error.unwrap_or(Value::Null));
     obj.insert("connection".to_string(), connection.unwrap_or(Value::Null));
     obj.insert("attempts".to_string(), json!(attempts));
+    obj.insert("named".to_string(), json!(identity.named));
+    obj.insert(
+        "continuationOf".to_string(),
+        json!(identity.continuation_of),
+    );
     if let Some(stats) = iteration_stats {
         obj.insert("iterationStats".to_string(), stats);
     }
@@ -1132,6 +1156,7 @@ pub(crate) fn assemble_run_steps_over(
         ordered
             .into_iter()
             .map(|meta| {
+                let identity = StepIdentity::of(&meta);
                 let conn_val = meta.connection_id.as_ref().map(|cid| {
                     let title = conn_titles.get(cid).cloned().unwrap_or_else(|| cid.clone());
                     json!({ "id": cid, "title": title })
@@ -1230,6 +1255,7 @@ pub(crate) fn assemble_run_steps_over(
                         conn_val,
                         attempts,
                         iteration_stats,
+                        identity,
                     )
                 } else {
                     build_run_step_json(
@@ -1248,6 +1274,7 @@ pub(crate) fn assemble_run_steps_over(
                         conn_val,
                         attempts,
                         None,
+                        identity,
                     )
                 }
             })
@@ -1303,6 +1330,10 @@ pub(crate) fn assemble_run_steps_over(
                     None,
                     attempts,
                     None,
+                    StepIdentity {
+                        named: true,
+                        continuation_of: None,
+                    },
                 )
             })
             .collect()
@@ -1575,6 +1606,7 @@ mod tests {
             None,
             vec![attempt],
             None,
+            StepIdentity::default(),
         );
         assert_eq!(failed_step["outputs"], Value::Null);
         assert!(
@@ -1598,7 +1630,15 @@ mod tests {
             None,
             vec![finished_attempt],
             Some(json!({"total": 3, "completed": 3, "failed": 0})),
+            StepIdentity {
+                named: true,
+                continuation_of: Some("outer".into()),
+            },
         );
+        assert_eq!(loop_step["named"], true);
+        assert_eq!(loop_step["continuationOf"], "outer");
+        assert_eq!(failed_step["named"], false);
+        assert_eq!(failed_step["continuationOf"], Value::Null);
         assert_eq!(
             loop_step["iterationStats"],
             json!({"total": 3, "completed": 3, "failed": 0})
@@ -2166,14 +2206,14 @@ mod tests {
         };
         use StepStatus::{Completed, Failed};
         let reported = vec![
-            summary("Call:2", None, Completed),
+            summary("call-2", None, Completed),
             summary("rows", None, Completed),
-            summary("While:4", Some("sc_rows_0"), Completed),
-            summary("note", Some("sc_rows_0_While:4_0"), Completed),
-            summary("note", Some("sc_rows_0_While:4_1"), Completed),
-            summary("While:4", Some("sc_rows_1"), Completed),
-            summary("note", Some("sc_rows_1_While:4_0"), Completed),
-            summary("Call:6", None, Completed),
+            summary("while-4", Some("rows~0"), Completed),
+            summary("note", Some("rows~0.while-4~0"), Completed),
+            summary("note", Some("rows~0.while-4~1"), Completed),
+            summary("while-4", Some("rows~1"), Completed),
+            summary("note", Some("rows~1.while-4~0"), Completed),
+            summary("call-6", None, Completed),
             summary("last", None, Failed),
         ];
         let steps = assemble_run_steps_over(
@@ -2203,13 +2243,13 @@ mod tests {
         assert_eq!(
             listed,
             [
-                (1, "Call:2", "Call:2", "Log", "completed", Value::Null),
+                (1, "call-2", "call-2", "Log", "completed", Value::Null),
                 // The branch not taken.
-                (2, "Call:3", "Call:3", "Log", "not_run", Value::Null),
+                (2, "call-3", "call-3", "Log", "not_run", Value::Null),
                 (3, "rows", "Every row", "Split", "completed", Value::Null),
-                (4, "While:4", "While:4", "While", "completed", passes(2)),
+                (4, "while-4", "while-4", "While", "completed", passes(2)),
                 (5, "note", "note", "SetState", "completed", passes(3)),
-                (6, "Call:6", "Call:6", "Log", "completed", Value::Null),
+                (6, "call-6", "call-6", "Log", "completed", Value::Null),
                 (7, "last", "last", "Journal", "failed", Value::Null),
             ]
         );

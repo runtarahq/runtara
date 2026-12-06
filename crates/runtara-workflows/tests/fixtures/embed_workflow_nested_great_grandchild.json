@@ -2,9 +2,9 @@
   "name": "EmbedWorkflow Nested Great Grandchild",
   "description": "A great-grandchild workflow for deep nested EmbedWorkflow direct A/B tests",
   "steps": {
-    "finish_great_grandchild": {
+    "finish-great-grandchild": {
       "stepType": "Finish",
-      "id": "finish_great_grandchild",
+      "id": "finish-great-grandchild",
       "inputMapping": {
         "result": {
           "valueType": "reference",
@@ -13,7 +13,7 @@
       }
     }
   },
-  "entryPoint": "finish_great_grandchild",
+  "entryPoint": "finish-great-grandchild",
   "executionPlan": [],
   "variables": {},
   "inputSchema": {
