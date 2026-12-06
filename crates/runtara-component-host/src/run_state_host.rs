@@ -6,8 +6,8 @@
 //! ([`crate::WorkflowExecutor::set_run_state_host`]). Compiled workflow code
 //! reaches it through the workflow API, never through agent bytes, so the run always
 //! comes from the calling store ([`RunStateAuthority`]), and a write's
-//! identity is derived by the host from the SetState step's checkpoint key
-//! the way an operation's `op_hash` is
+//! identity is derived by the host from the SetState step's state key
+//! (`<frames>_s`) the way an operation's `op_hash` is
 //! ([`crate::operation_scope_host::operation_hash`]).
 //!
 //! Errors reach the workflow API as JSON `{code, message}`.
@@ -140,66 +140,33 @@ impl RunStateHost for EphemeralRunStateHost {
     }
 }
 
-/// Prefix of a canonical v2 durable key.
-pub(crate) const DURABLE_KEY_V2_PREFIX: &str = "runtara:v2:";
-
-/// Key kind of a SetState step.
-pub const STATE_KEY_KIND: &str = "state";
-/// Key kind of a GetState step.
-pub const STATE_READ_KEY_KIND: &str = "state-read";
-
-/// The write identity of a SetState step: the operation hash of its canonical
-/// v2 `state` key (`runtara:v2:["state", workflow, namespace, loop-path,
-/// [scope, step]]`), so it differs per loop iteration and is the same on every
-/// replay. Fails closed on any other key.
+/// The write identity of a SetState step: the operation hash of its state
+/// key, `<frames>_s` (`each-order~3.save_s`), so it differs per pass of each
+/// loop around the step and is the same on every replay. Fails closed on any
+/// other key.
 pub fn state_operation_id(key: &str) -> Result<String, String> {
-    check_state_key(key, STATE_KEY_KIND)?;
+    check_state_key(key)?;
     Ok(crate::operation_scope_host::operation_hash(key))
 }
 
-/// Check that `key` is a GetState step's canonical v2 `state-read` key of the
-/// outer run.
+/// Check that `key` is a GetState step's state key, `<frames>_s`.
 pub fn check_state_read_key(key: &str) -> Result<(), String> {
-    check_state_key(key, STATE_READ_KEY_KIND)
+    check_state_key(key)
 }
 
-/// Check a canonical v2 state key of `kind`. Only the outer run has state
-/// here: a key with namespace frames comes from a workflow running inside the
-/// run (an embedded child or a published workflow-agent), which keeps its
-/// state local in the guest and never reaches the host, so it is refused.
-fn check_state_key(key: &str, kind: &str) -> Result<(), String> {
-    let malformed = || "a state key must be a canonical v2 state key".to_string();
-    if key.is_empty() || key.len() > crate::operation_scope_host::MAX_OPERATION_KEY_BYTES {
-        return Err(malformed());
+/// Check a state key: a durability key whose record is a state write (`s`),
+/// inside at least one step. A child workflow run in place keeps its state
+/// local in the guest and never reaches the host.
+fn check_state_key(key: &str) -> Result<(), String> {
+    let malformed =
+        |why: String| format!("a state key is a step's state record, `<frames>_s`: {why}");
+    let parsed = runtara_durable_keys::parse(key).map_err(|e| malformed(e.to_string()))?;
+    match parsed.record() {
+        Some(record) if record.kind() == runtara_durable_keys::Kind::State => {}
+        _ => return Err(malformed(format!("`{key}` is another record"))),
     }
-    let encoded = key
-        .strip_prefix(DURABLE_KEY_V2_PREFIX)
-        .ok_or_else(malformed)?;
-    let tuple: Value = serde_json::from_str(encoded).map_err(|_| malformed())?;
-    // Canonical means the compiler's exact serialization: a key that parses
-    // but re-serializes differently would hash to a different write.
-    if serde_json::to_string(&tuple).ok().as_deref() != Some(encoded) {
-        return Err(malformed());
-    }
-    let parts = tuple
-        .as_array()
-        .filter(|parts| parts.len() == 5)
-        .ok_or_else(malformed)?;
-    let step = parts[4].as_array().and_then(|site| match site.as_slice() {
-        [Value::Array(_), Value::String(step)] if !step.is_empty() => Some(step),
-        _ => None,
-    });
-    if parts[0].as_str() != Some(kind) || step.is_none() {
-        return Err(malformed());
-    }
-    if parts[2]
-        .as_array()
-        .is_none_or(|namespace| !namespace.is_empty())
-    {
-        return Err(
-            "only the outer run publishes state; a workflow running inside it keeps local state"
-                .to_string(),
-        );
+    if parsed.frames().is_empty() {
+        return Err(malformed(format!("`{key}` is inside no step")));
     }
     Ok(())
 }
@@ -208,80 +175,38 @@ fn check_state_key(key: &str, kind: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn key(parts: Value) -> String {
-        format!("runtara:v2:{}", serde_json::to_string(&parts).unwrap())
-    }
-
     #[test]
     fn state_keys_hash_to_operation_ids() {
-        let a = key(serde_json::json!(["state", "root", [], [], [[], "set"]]));
-        let b = key(serde_json::json!([
-            "state",
-            "root",
-            [],
-            [["while", "loop", 1]],
-            [[], "set"]
-        ]));
-        let id = state_operation_id(&a).unwrap();
+        let a = "set_s";
+        let b = "loop~1.set_s";
+        let id = state_operation_id(a).unwrap();
         assert_eq!(id.len(), 64);
-        assert_eq!(id, crate::operation_scope_host::operation_hash(&a));
-        assert_ne!(id, state_operation_id(&b).unwrap());
+        assert_eq!(id, crate::operation_scope_host::operation_hash(a));
+        assert_ne!(id, state_operation_id(b).unwrap());
     }
 
     #[test]
     fn other_keys_are_refused() {
         for bad in [
-            String::new(),
-            "state".to_string(),
-            key(serde_json::json!([
-                "wait-instances",
-                "root",
-                [],
-                [],
-                [[], "set"]
-            ])),
-            key(serde_json::json!(["state", "root", [], [], []])),
-            key(serde_json::json!(["state", "root", [], [], ["set"]])),
-            key(serde_json::json!(["state", "root", [], [], [[], "a", "b"]])),
-            key(serde_json::json!(["state", "root", [], []])),
-            key(serde_json::json!(["state-read", "root", [], [], ["get"]])),
-            key(serde_json::json!([
-                "state",
-                "child",
-                [["child", "root", [], ["embed"]]],
-                [],
-                [[], "set"]
-            ])),
-            "runtara:v2:[\"state\", \"root\", [], [], [[], \"set\"]]".to_string(),
+            "",
+            "state",
+            "set",
+            "set_w",
+            "set_e1",
+            "_s",
+            "Set_s",
+            "set_s1",
+            "[\"state\",\"root\",[],[],[[],\"set\"]]",
         ] {
-            assert!(state_operation_id(&bad).is_err(), "{bad}");
+            assert!(state_operation_id(bad).is_err(), "{bad}");
+            assert!(check_state_read_key(bad).is_err(), "{bad}");
         }
     }
 
     #[test]
-    fn reads_take_a_get_state_key_of_the_outer_run() {
-        let read = key(serde_json::json!([
-            "state-read",
-            "root",
-            [],
-            [],
-            [[], "get"]
-        ]));
-        assert!(check_state_key(&read, STATE_READ_KEY_KIND).is_ok());
-        let write = key(serde_json::json!(["state", "root", [], [], [[], "set"]]));
-        assert!(check_state_key(&write, STATE_READ_KEY_KIND).is_err());
-        let nested = key(serde_json::json!([
-            "state-read",
-            "child",
-            [["child", "root", [], ["embed"]]],
-            [],
-            [[], "get"]
-        ]));
-        assert!(
-            check_state_key(&nested, STATE_READ_KEY_KIND)
-                .unwrap_err()
-                .contains("outer run")
-        );
+    fn reads_take_a_state_key() {
+        assert!(check_state_read_key("get_s").is_ok());
+        assert!(check_state_read_key("rows~2.get_s").is_ok());
     }
 
     #[test]

@@ -487,13 +487,14 @@ impl DryRunHost {
         let scope = payload.get("scope_id").and_then(Value::as_str);
         let mut state = self.lock();
         // Leave every embedded child this step is not inside: a child's
-        // steps have scopes that start with the child's.
+        // steps have scopes that are the child's frame path, or start with
+        // it and a separator.
         while let Some(embed) = state.embeds.last() {
             let inside = scope.is_some_and(|scope| {
                 scope == embed.scope
-                    || scope
-                        .strip_prefix(embed.scope.as_str())
-                        .is_some_and(|rest| rest.starts_with('_'))
+                    || runtara_durable_keys::inside(&embed.scope)
+                        .iter()
+                        .any(|range| range.contains(scope))
             });
             if inside {
                 break;
@@ -512,8 +513,8 @@ impl DryRunHost {
             match step_type.as_str() {
                 "EmbedWorkflow" => {
                     let child_scope = scope
-                        .map(|parent| format!("{parent}_{step_id}"))
-                        .unwrap_or_else(|| format!("sc_{step_id}"));
+                        .map(|parent| format!("{parent}.{step_id}"))
+                        .unwrap_or_else(|| step_id.to_owned());
                     state.embeds.push(Embed {
                         step_id: step_id.to_owned(),
                         scope: child_scope,
@@ -1241,7 +1242,7 @@ mod tests {
             UnmockedMode::Error,
         );
         start(&host, "each", "Split", Value::Null, json!([])).await;
-        start(&host, "fetch", "Agent", json!("sc_each_1"), json!([1])).await;
+        start(&host, "fetch", "Agent", json!("each~1"), json!([1])).await;
         let answer = host
             .dry_run_answer(call(json!({"id": "abc"})))
             .await
@@ -1255,7 +1256,7 @@ mod tests {
     async fn effects_in_an_embedded_child_carry_its_id() {
         let host = host(json!({"child-wf/fetch": {"total": 1}}), UnmockedMode::Error);
         start(&host, "embed", "EmbedWorkflow", Value::Null, json!([])).await;
-        start(&host, "fetch", "Agent", json!("sc_embed"), json!([])).await;
+        start(&host, "fetch", "Agent", json!("embed"), json!([])).await;
         host.dry_run_answer(call(json!({"id": "x"}))).await.unwrap();
         assert_eq!(host.trace()[0].key, "child-wf/fetch");
         // Back in the root, the child is left.

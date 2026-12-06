@@ -277,16 +277,10 @@ impl RuntaraModuleHost {
         }
     }
 
-    /// The canonical key of a state step: what the state service takes as
-    /// the identity of a write, the same on every replay of the same pass.
-    fn state_key(&self, kind: &str, call: &EffectCall) -> String {
-        let step = call
-            .step
-            .as_ref()
-            .map(|step| step.step_id.as_str())
-            .unwrap_or("state");
-        let tuple = json!([kind, "", [], call.path, [[], step]]);
-        format!("{}{tuple}", crate::run_state_host::DURABLE_KEY_V2_PREFIX)
+    /// The key of a state step, `<frames>_s`: what the state service takes
+    /// as the identity of a write, the same on every replay of the same pass.
+    fn state_key(&self, call: &EffectCall) -> String {
+        call.key(runtara_durable_keys::Kind::State)
     }
 
     /// `(wf/delay ms)`: nothing, once `ms` have passed since the call was
@@ -307,7 +301,7 @@ impl RuntaraModuleHost {
             Ok(now) => now,
             Err(answer) => return answer,
         };
-        let key = call.key("delay");
+        let key = call.key(runtara_durable_keys::Kind::Delay);
         let due = match self.api.get_checkpoint(self.binding(), &key).await {
             Ok(Some(bytes)) => match serde_json::from_slice::<u64>(&bytes) {
                 Ok(due) => due,
@@ -365,7 +359,7 @@ impl RuntaraModuleHost {
             Err(answer) => return answer,
         };
         let step = call.step.as_ref();
-        let (scope, parent_scope) = step.map_or((None, None), |s| s.scopes(&call.path));
+        let (scope, parent_scope) = call.scopes.clone();
         let payload = json!({
             "step_id": step.map(|s| s.step_id.as_str()),
             "step_name": step.and_then(|s| s.name.as_deref()).unwrap_or("Unnamed"),
@@ -427,13 +421,19 @@ impl RuntaraModuleHost {
                 "permanent",
             );
         };
+        // The write is recorded under its key before it is made, as the
+        // module's runtime records it: a retry from a step finds it by that
+        // record, which is kept when the step around it is done.
+        let key = self.state_key(call);
+        if let Err(error) = self
+            .checkpoint_put(&key, Value::Object(patch.clone()).to_string().into_bytes())
+            .await
+        {
+            return host_failure("a state write could not be recorded", error);
+        }
         match self
             .api
-            .set_state(
-                self.binding(),
-                &self.state_key("state", call),
-                patch.clone(),
-            )
+            .set_state(self.binding(), &key, patch.clone())
             .await
         {
             Ok(()) => EffectAnswer::Value(Value::Null),
@@ -446,7 +446,7 @@ impl RuntaraModuleHost {
     async fn get_state(&self, call: &EffectCall) -> EffectAnswer {
         match self
             .api
-            .get_state(self.binding(), &self.state_key("state-read", call))
+            .get_state(self.binding(), &self.state_key(call))
             .await
         {
             Ok(state) => EffectAnswer::Value(Value::Object(state)),
@@ -454,21 +454,12 @@ impl RuntaraModuleHost {
         }
     }
 
-    /// A canonical key of the run for a step's wait: the same on every
-    /// launch, and another's on every pass of a loop.
-    fn wait_key(&self, kind: &str, call: &EffectCall, with_instance: bool) -> String {
-        let step = call
-            .step
-            .as_ref()
-            .map(|step| step.step_id.as_str())
-            .unwrap_or("wait");
-        let position = if with_instance {
-            json!([[], step, self.binding().instance_id])
-        } else {
-            json!([[], step])
-        };
-        let tuple = json!([kind, "", [], call.path, position]);
-        format!("{}{tuple}", crate::run_state_host::DURABLE_KEY_V2_PREFIX)
+    /// The key of a step's wait, `<frames>_w`: the same on every launch, and
+    /// another's on every pass of a loop. The wait's record, the signal id
+    /// of a wait for a signal and the key of a wait for other runs, as the
+    /// module's runtime has it.
+    fn wait_key(&self, call: &EffectCall) -> String {
+        call.key(runtara_durable_keys::Kind::Wait)
     }
 
     /// When a wait that takes `timeout` milliseconds ends, fixed when the
@@ -491,7 +482,7 @@ impl RuntaraModuleHost {
                 )
             })?),
         };
-        let key = call.key("wait");
+        let key = self.wait_key(call);
         match self.api.get_checkpoint(self.binding(), &key).await {
             Ok(Some(bytes)) => serde_json::from_slice::<Option<u64>>(&bytes)
                 .map(|deadline| (deadline, false))
@@ -513,7 +504,7 @@ impl RuntaraModuleHost {
     /// Make a wait's request, once: the id someone answers it under, and
     /// when it ends. A relaunch finds the request made.
     async fn wait_request(&self, call: &EffectCall) -> Result<(String, Option<u64>), EffectAnswer> {
-        let signal_id = self.wait_key("wait", call, true);
+        let signal_id = self.wait_key(call);
         let (deadline, first) = self.wait_deadline(call, &call.input["timeout-ms"]).await?;
         if first {
             let step = call.step.as_ref();
@@ -623,7 +614,7 @@ impl RuntaraModuleHost {
     /// runs named ended, once all of them have, or any of them under
     /// `:mode :any`. Until then the run suspends on the wait.
     async fn wait_for_instances(&self, call: &EffectCall) -> EffectAnswer {
-        let key = self.wait_key("wait-instances", call, false);
+        let key = self.wait_key(call);
         let (deadline, _) = match self.wait_deadline(call, &call.options["deadline-ms"]).await {
             Ok(deadline) => deadline,
             Err(answer) => return answer,
@@ -816,7 +807,7 @@ impl ModuleHost for RuntaraModuleHost {
             .now_ms(self.binding())
             .await
             .map_err(|error| error.to_string())?;
-        let (scope, parent_scope) = event.step.scopes(&event.path);
+        let (scope, parent_scope) = event.scopes.clone();
         let mut payload = json!({
             "step_id": event.step.step_id,
             "step_name": event.step.name,

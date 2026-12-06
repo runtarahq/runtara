@@ -105,6 +105,7 @@ mod bindings {
 mod module {
     use std::cell::{Cell, RefCell};
 
+    use runtara_durable_keys::{self as keys, Kind, Record};
     use runtara_lisp_rt::abi::rt_alloc;
     use runtara_lisp_rt::hook::{After, Before, GroupEnter, GroupOutcome, Hook, Place, Settled};
     use runtara_lisp_rt::{plug, tables};
@@ -174,77 +175,74 @@ mod module {
         Ok(())
     }
 
-    /// The run's checkpoints, through `runtara:api`.
     struct Checkpoints;
 
-    /// One step in an address: the step's place among the module's steps,
-    /// and the pass it is on.
-    fn segment(id: u32, path: &[u32]) -> String {
-        let mut segment = id.to_string();
-        for entry in path {
-            segment.push_str(&format!(".{entry}"));
+    /// The program's tables, as the durability keys read them.
+    struct View<'a>(&'a tables::Tables);
+
+    impl keys::Tables for View<'_> {
+        fn group(&self, id: u32) -> Option<keys::Group<'_>> {
+            self.0.groups.get(id as usize).map(|group| keys::Group {
+                step_id: &group.step_id,
+                parent: group.parent,
+                path: &group.path,
+            })
         }
-        segment
+
+        fn site_group(&self, site: u32) -> Option<Option<u32>> {
+            self.0.sites.get(site as usize).map(|site| site.group)
+        }
     }
 
-    /// Where a record is among the workflow's steps: each step around it,
-    /// outermost first, with the pass the record was made on, and then the
-    /// record's own name. `inside` is the step the record is directly inside.
+    /// The frames at an effect site on `path`: the steps around the call,
+    /// each with its pass, as the plug keys the site's outcome
+    /// (`runtara_durable_keys::site_key`).
     ///
-    /// The store reads it (`runtara_core`'s `checkpoint_scope`): when a
-    /// step's outcome is recorded, what was recorded inside the step on that
-    /// pass is no longer read by any replay, and the store drops it. So a
-    /// run keeps one record for each step it has finished, however many
-    /// passes a loop or a mapping form inside it made.
-    fn address(inside: Option<u32>, path: &[u32], own: &str) -> String {
-        let mut around = Vec::new();
-        let mut at = inside;
-        while let Some(id) = at {
-            let Some(step) = tables::group(id) else { break };
-            around.push(segment(id, &path[..path.len().min(step.path.len())]));
-            at = step.parent;
-        }
-        let mut address = String::from("@m:");
-        for step in around.iter().rev() {
-            address.push_str(step);
-            address.push('/');
-        }
-        address.push_str(own);
-        address
+    /// # Panics
+    ///
+    /// Where the program's tables do not describe the place, as the plug
+    /// does: the compiler writes tables that describe every place it calls
+    /// the runtime with.
+    fn site_frames(site: u32, path: &[u32]) -> Vec<keys::Frame> {
+        tables::with(|tables| keys::site_key(site, path, &View(tables)))
+            .unwrap_or_else(|e| panic!("site {site}: {e}"))
+            .frames()
+            .to_vec()
     }
 
-    /// The key the host keeps one of the plug's records under: the plug's
-    /// own (`e/<site>/<path>`, `g/<step>/<path>`), and where the record is.
+    /// The frames of a step on `path`, its own last.
+    fn group_frames(group: u32, path: &[u32]) -> Vec<keys::Frame> {
+        tables::with(|tables| keys::group_key(group, path, &View(tables), None))
+            .unwrap_or_else(|e| panic!("group {group}: {e}"))
+            .frames()
+            .to_vec()
+    }
+
+    /// A key of `frames`, with `record`, or the frames' own (a step's result)
+    /// without one.
+    fn key_of(frames: Vec<keys::Frame>, record: Option<Record>) -> String {
+        keys::Key::new(frames, record)
+            .unwrap_or_else(|e| panic!("a durability key: {e}"))
+            .to_string()
+    }
+
+    /// A record of the kind `kind` of the step an effect site is in, on
+    /// `path`: `<frames>_<kind>`. Every such record of this module is one of
+    /// a kind that has no number.
+    fn site_record(site: u32, path: &[u32], kind: Kind) -> String {
+        let record = Record::new(kind, None).unwrap_or_else(|e| panic!("{e}"));
+        key_of(site_frames(site, path), Some(record))
+    }
+
+    /// The run's checkpoints, through `runtara:api`. The plug's keys are
+    /// durability keys as they are (`runtara_plug_durable::group_key`,
+    /// `site_key`): the store reads from a key which step left it and where,
+    /// and when a step's result is recorded drops what was recorded inside
+    /// it, so a run keeps one record for each step it has finished, however
+    /// many passes a loop or a mapping form inside it made
+    /// (`runtara_core`'s `checkpoint_scope`).
     fn plug_key(key: &[u8]) -> String {
-        let key = String::from_utf8_lossy(key).into_owned();
-        let mut parts = key.split('/');
-        let (kind, id) = (
-            parts.next(),
-            parts.next().and_then(|id| id.parse::<u32>().ok()),
-        );
-        let path: Vec<u32> = parts.filter_map(|entry| entry.parse().ok()).collect();
-        let address = match (kind, id) {
-            (Some("g"), Some(id)) => address(
-                tables::group(id).and_then(|step| step.parent),
-                &path,
-                &format!("{}=", segment(id, &path)),
-            ),
-            // A write of the state is found again by its record: a retry
-            // from a step clears the write of each pass it finds a record
-            // of. So that record is kept when the step around it is done.
-            (Some("e"), Some(id))
-                if tables::site(id).is_some_and(|site| site.effect == "runtara.core/set-state") =>
-            {
-                return key;
-            }
-            (Some("e"), Some(id)) => address(
-                tables::site(id).and_then(|site| site.group),
-                &path,
-                &format!("e{}", segment(id, &path)),
-            ),
-            _ => return key,
-        };
-        key + &address
+        String::from_utf8_lossy(key).into_owned()
     }
 
     impl Store for Checkpoints {
@@ -359,39 +357,18 @@ mod module {
         durable: Durable<Checkpoints>,
     }
 
-    /// The id of the pass a step is in: `sc_<step>_<index>` for each entry of
-    /// its path, outermost first, where `<step>` is the step whose loop,
-    /// mapping form or parallel bodies count the entry (`run` where none
-    /// does). It is what the way in use calls a scope, so a step's start and
-    /// end are paired within one pass, and the server finds the step's loops
-    /// in it. `None` at the root. The host of a bare module makes the same
-    /// (`runtara_component_host::lisp_module::scope_id`).
-    fn scope_id(step: &tables::Group, path: &[u32]) -> Option<String> {
-        if path.is_empty() {
-            return None;
-        }
-        let mut scope = String::from("sc");
-        for (depth, index) in path.iter().enumerate() {
-            let counted_in = step
-                .path
-                .get(depth)
-                .copied()
-                .flatten()
-                .and_then(tables::group);
-            let counted_in = counted_in.as_ref().map_or("run", |g| g.step_id.as_str());
-            scope.push_str(&format!("_{counted_in}_{index}"));
-        }
-        Some(scope)
-    }
-
     /// The pass a step is in and the pass around that one, as an event names
-    /// them. A step's path is as long as the entries its table says of; a
+    /// them: frame paths, the frames around the step up to the innermost one
+    /// on a pass (`rows~0.while-1~2`, `rows~0`), `None` where none is on a
+    /// pass. A step's path is as long as the entries its table says of; a
     /// call inside it may be deeper (an attempt of a retried call), and that
-    /// is no pass of the step's.
-    fn scopes(step: &tables::Group, path: &[u32]) -> (Option<String>, Option<String>) {
+    /// is no pass of the step's. The host of a bare module makes the same
+    /// (`runtara_component_host::lisp_module`), and the server reads them
+    /// (`runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path`).
+    fn scopes(group: u32, step: &tables::Group, path: &[u32]) -> (Option<String>, Option<String>) {
         let path = &path[..path.len().min(step.path.len())];
-        let parent = &path[..path.len().saturating_sub(1)];
-        (scope_id(step, path), scope_id(step, parent))
+        let frames = group_frames(group, path);
+        runtara_dsl::lisp_steps::pass_scopes(&frames[..frames.len().saturating_sub(1)])
     }
 
     impl Steps {
@@ -405,7 +382,7 @@ mod module {
                 return;
             };
             let Ok(now) = now() else { return };
-            let (scope, parent_scope) = scopes(&step, group.path);
+            let (scope, parent_scope) = scopes(group.id, &step, group.path);
             let mut payload = json!({
                 "step_id": step.step_id,
                 "step_name": step.name,
@@ -548,27 +525,16 @@ mod module {
     // The engine's own effects
     // ------------------------------------------------------------------
 
-    /// The key of what this module keeps of a call across launches:
-    /// `lisp/<what>/<site>`, and each entry of the call's path after it, as
-    /// the durable plug writes a place (`e/<site>/<entry>/..`). A retry from
-    /// a step clears by these (`runtara_component_host::lisp_module::retried_records`).
-    fn place_key(what: &str, site: u32, path: &[u32]) -> String {
-        let mut key = format!("lisp/{what}/{site}");
-        for entry in path {
-            key.push_str(&format!("/{entry}"));
-        }
-        // A wait's record is kept when the step around it is done: a retry
-        // from a step finds by it the request and the wait to clear.
-        if what == "wait" {
-            return key;
-        }
-        // Where the call is among the steps, so that the record goes when
-        // the outcome of a step around the call is recorded.
-        key + &address(
-            tables::site(site).and_then(|site| site.group),
-            path,
-            &format!("{what}{}", segment(site, path)),
-        )
+    /// The key of what this module keeps of a call across launches: a record
+    /// of the step the call is in, on the call's pass (`<frames>_l` for a
+    /// delay, `<frames>_w` for a wait, `<frames>_d` for an agent's call).
+    /// The same for the same place on the same pass, and for no other. A
+    /// retry from a step clears it with the step's other records
+    /// (`runtara_core::persistence::RetryRecordTarget`); a wait's is kept
+    /// when the step around it is done, since a retry finds by it the request
+    /// and the wait to clear.
+    fn place_key(kind: Kind, site: u32, path: &[u32]) -> String {
+        site_record(site, path, kind)
     }
 
     /// A call of an effect, as the workflow made it.
@@ -588,8 +554,15 @@ mod module {
     impl Call {
         /// A key for what is kept of this call across launches: the same for
         /// the same place on the same pass, and for no other.
-        fn key(&self, what: &str) -> String {
-            place_key(what, self.site, &self.path)
+        fn key(&self, kind: Kind) -> String {
+            place_key(kind, self.site, &self.path)
+        }
+
+        /// The key of the call's step on the call's pass, with no record:
+        /// what an agent's call enters its operation under, and what a call
+        /// of a workflow published as an agent waits for its child under.
+        fn frame_key(&self) -> String {
+            key_of(site_frames(self.site, &self.path), None)
         }
 
         fn step_id(&self, default: &'static str) -> &str {
@@ -860,7 +833,10 @@ mod module {
         let (scope, parent_scope) = call
             .step
             .as_ref()
-            .map_or((None, None), |step| scopes(step, &call.path));
+            .zip(tables::site(call.site).and_then(|site| site.group))
+            .map_or((None, None), |(step, group)| {
+                scopes(group, step, &call.path)
+            });
         let payload = json!({
             "step_id": call.step.as_ref().map(|s| s.step_id.as_str()),
             "step_name": call.step_name(),
@@ -880,10 +856,6 @@ mod module {
             .map(|()| Value::Null)
             .map_err(|reason| host_failure("a log line could not be recorded", reason))
     }
-
-    /// What a canonical key of the run starts with
-    /// (`runtara_component_host::run_state_host::DURABLE_KEY_V2_PREFIX`).
-    const DURABLE_KEY_PREFIX: &str = "runtara:v2:";
 
     fn random_bits() -> u128 {
         (u128::from(get_random_u64()) << 64) | u128::from(get_random_u64())
@@ -918,13 +890,11 @@ mod module {
         )
     }
 
-    /// The canonical key of a state step: what the state service takes as
-    /// the identity of a write, the same on every replay of the same pass.
-    fn state_key(kind: &str, call: &Call) -> String {
-        format!(
-            "{DURABLE_KEY_PREFIX}{}",
-            json!([kind, "", [], call.path, [[], call.step_id("state")]])
-        )
+    /// The key of a state step: `<frames>_s`, what the state service takes
+    /// as the identity of a write (and a read), the same on every replay of
+    /// the same pass.
+    fn state_key(call: &Call) -> String {
+        call.key(Kind::State)
     }
 
     thread_local! {
@@ -946,26 +916,31 @@ mod module {
     /// kind names the child (`workflow.<id>/run`).
     struct StateOf {
         fields: Value,
-        /// The checkpoint a local state is kept under, so that a relaunch
-        /// has it: `None` for the run's published state.
+        /// The name a local state is known by in this launch: `None` for
+        /// the run's published state.
         local: Option<String>,
-        /// For a child's state, the step that runs the child and the pass:
-        /// its writes are recorded inside that step.
-        child: Option<(u32, Vec<u32>)>,
+        /// For a child's state, the frames of the step that runs the child,
+        /// on its pass: its writes are recorded there.
+        child: Option<Vec<keys::Frame>>,
     }
 
     impl StateOf {
-        /// The checkpoint the `n`th write of a local state is kept under. A
-        /// child's is recorded inside the step that runs the child, and goes
-        /// when that step's outcome is recorded.
-        fn write_key(&self, key: &str, n: usize) -> String {
-            // `lisp/state/<step>/<pass>/<n>`: a retry from a step clears a
-            // child's state by the step that runs the child.
-            let mut write = format!("{key}/{n}");
-            if let Some((step, passes)) = &self.child {
-                write.push_str(&address(Some(*step), passes, &format!("state{n}")));
-            }
-            write
+        /// The checkpoint the `n`th write of a child's state is kept under:
+        /// a state write of the step that runs the child, with the write's
+        /// number as one more pass of that step's frame
+        /// (`priced~2_s`: its third write). A retry from a step clears it
+        /// with the step's other records. `None` for a state that is not a
+        /// child's, which is not kept.
+        fn write_key(&self, n: usize) -> Option<String> {
+            let mut frames = self.child.clone()?;
+            let last = frames.pop()?;
+            let mut passes = last.passes().to_vec();
+            passes.push(u32::try_from(n).unwrap_or(u32::MAX));
+            let last = keys::Frame::new(last.step_id(), passes)
+                .unwrap_or_else(|e| panic!("a frame of a key: {e}"));
+            frames.push(last);
+            let record = Record::new(Kind::State, None).unwrap_or_else(|e| panic!("{e}"));
+            Some(key_of(frames, Some(record)))
         }
     }
 
@@ -981,17 +956,18 @@ mod module {
                 // One state for each run of the child: the call's place and
                 // the pass it is made on.
                 let passes = &call.path[..call.path.len().min(step.path.len())];
+                let frames = group_frames(id, passes);
                 return StateOf {
-                    child: Some((id, passes.to_vec())),
+                    local: Some(key_of(frames.clone(), None)),
+                    child: Some(frames),
                     fields: settings(|settings| settings.state[child].clone()),
-                    local: Some(format!("lisp/state/{}", segment(id, passes)).replace('.', "/")),
                 };
             }
             group = step.parent;
         }
         StateOf {
             fields: settings(|settings| settings.state[""].clone()),
-            local: (!settings(|settings| settings.durable)).then(|| "lisp/state".to_string()),
+            local: (!settings(|settings| settings.durable)).then(String::new),
             child: None,
         }
     }
@@ -1016,8 +992,10 @@ mod module {
             return Ok(state);
         }
         let mut state = (0, serde_json::Map::new());
-        while settings(|settings| settings.durable) {
-            let kept = checkpoints::get(&state_of.write_key(key, state.0)).map_err(|refused| {
+        while settings(|settings| settings.durable)
+            && let Some(write) = state_of.write_key(state.0)
+        {
+            let kept = checkpoints::get(&write).map_err(|refused| {
                 host_failure("a local state could not be read", refusal(&refused))
             })?;
             let Some(kept) = kept else { break };
@@ -1069,12 +1047,21 @@ mod module {
             };
         }
         let Some(key) = state.local.clone() else {
-            return state::set(
-                &state_key("state", call),
-                Value::Object(canonical).to_string().as_bytes(),
-            )
-            .map(|()| Value::Null)
-            .map_err(|refused| state_refused(call, "SetState", &refused.code, refused.message));
+            let key = state_key(call);
+            let patch = Value::Object(canonical).to_string();
+            // The write is recorded under its key before it is made, and the
+            // record is kept when the step around it is done: a retry from a
+            // step finds the write by it, to clear.
+            if settings(|settings| settings.durable) {
+                checkpoint_put(&key, patch.as_bytes()).map_err(|refused| {
+                    host_failure("a state write could not be recorded", refusal(&refused))
+                })?;
+            }
+            return state::set(&key, patch.as_bytes())
+                .map(|()| Value::Null)
+                .map_err(|refused| {
+                    state_refused(call, "SetState", &refused.code, refused.message)
+                });
         };
         // A patch merges: a field given `null` is cleared.
         let (written, mut local) = local_state(&key, &state)?;
@@ -1085,14 +1072,12 @@ mod module {
                 local.insert(field, value);
             }
         }
-        if settings(|settings| settings.durable) {
-            checkpoint_put(
-                &state.write_key(&key, written),
-                Value::Object(local.clone()).to_string().as_bytes(),
-            )
-            .map_err(|refused| {
-                host_failure("a local state could not be kept", refusal(&refused))
-            })?;
+        if settings(|settings| settings.durable)
+            && let Some(write) = state.write_key(written)
+        {
+            checkpoint_put(&write, Value::Object(local.clone()).to_string().as_bytes()).map_err(
+                |refused| host_failure("a local state could not be kept", refusal(&refused)),
+            )?;
         }
         LOCAL_STATE.with(|states| states.borrow_mut().insert(key, (written + 1, local)));
         Ok(Value::Null)
@@ -1105,7 +1090,7 @@ mod module {
         if let Some(key) = &state.local {
             return local_state(key, &state).map(|(_, state)| Value::Object(state));
         }
-        let read = state::get(&state_key("state-read", call))
+        let read = state::get(&state_key(call))
             .map_err(|refused| state_refused(call, "GetState", &refused.code, refused.message))?;
         serde_json::from_slice(&read)
             .map_err(|reason| host_failure("the run's state is not JSON", reason))
@@ -1178,7 +1163,7 @@ mod module {
             return Ok(Value::Null);
         }
         let now = clock()?;
-        let key = call.key("delay");
+        let key = call.key(Kind::Delay);
         let recorded = checkpoints::get(&key).map_err(|refused| {
             host_failure("a delay's record could not be read", refusal(&refused))
         })?;
@@ -1206,19 +1191,13 @@ mod module {
         Err(Stop::NotYet(vec![wake_at(due)]))
     }
 
-    /// A canonical key of the run for a step's wait: the same on every
-    /// launch, and another's on every pass of a loop.
-    fn wait_key(kind: &str, call: &Call, with_instance: bool) -> String {
-        let step = call.step_id("wait");
-        let position = if with_instance {
-            json!([[], step, INSTANCE.with(|id| id.borrow().clone())])
-        } else {
-            json!([[], step])
-        };
-        format!(
-            "{DURABLE_KEY_PREFIX}{}",
-            json!([kind, "", [], call.path, position])
-        )
+    /// The key of a step's wait, `<frames>_w`: the same on every launch, and
+    /// another's on every pass of a loop. It is the wait's record among the
+    /// run's checkpoints (when the wait ends), the signal id of a wait for a
+    /// signal, and the key a wait for other runs is registered under. The
+    /// run's services keep each by its run, so it names no run.
+    fn wait_key(call: &Call) -> String {
+        call.key(Kind::Wait)
     }
 
     /// When a wait that takes `timeout` milliseconds ends, fixed when the
@@ -1237,7 +1216,7 @@ mod module {
                 )
             })?),
         };
-        let key = call.key("wait");
+        let key = wait_key(call);
         let recorded = checkpoints::get(&key).map_err(|refused| {
             host_failure("a wait's record could not be read", refusal(&refused))
         })?;
@@ -1261,7 +1240,7 @@ mod module {
     /// Make a wait's request, once: the id someone answers it under, and
     /// when it ends. A relaunch finds the request made.
     fn wait_request(call: &Call) -> Result<(String, Option<u64>), Stop> {
-        let signal_id = wait_key("wait", call, true);
+        let signal_id = wait_key(call);
         let (deadline, first) = wait_deadline(call, &call.input["timeout-ms"])?;
         if first {
             let action = &call.input["action"];
@@ -1355,7 +1334,7 @@ mod module {
     /// runs named ended, once all of them have, or any of them under
     /// `:mode :any`. Until then the run suspends on the wait.
     fn wait_for_instances(call: &Call) -> Answer {
-        let key = wait_key("wait-instances", call, false);
+        let key = wait_key(call);
         let (deadline, _) = wait_deadline(call, &call.options["deadline-ms"])?;
         // Registered on every pass, as a child run's wait is: the host finds
         // a wait it registered before and reads it, and the module keeps no
@@ -1883,9 +1862,10 @@ mod module {
         }
     }
 
-    /// Where a suspended call's deadline is kept: the call's place.
+    /// Where a suspended call's deadline is kept: a record of the call's
+    /// step on the call's pass, `<frames>_d`.
     fn deadline_key(site: u32, path: &[u32]) -> String {
-        place_key("deadline", site, path)
+        place_key(Kind::Deadline, site, path)
     }
 
     /// Start `(<agent>/<capability> {..inputs} {:connection .. :timeout-ms ..})`:
@@ -1985,7 +1965,7 @@ mod module {
             let mut input = input;
             let mut operation = None;
             if scoped {
-                let key = agent_key(call);
+                let key = call.frame_key();
                 let entered = operations::enter(&key, 1, suspends).map_err(|refused| {
                     error(
                         if suspends {
@@ -2360,15 +2340,6 @@ mod module {
     // A workflow published as an agent
     // ------------------------------------------------------------------
 
-    /// A call's canonical key as an agent's step: what its operation is
-    /// entered under, and what a child run's wait is registered under.
-    fn agent_key(call: &Call) -> String {
-        format!(
-            "{DURABLE_KEY_PREFIX}{}",
-            json!(["agent", "", [], call.path, [[], call.step_id("agent")]])
-        )
-    }
-
     /// An error of a child run's call, with the call it came from.
     fn child_error(call: &Call, code: &str, message: String, category: &str) -> Stop {
         let (agent, capability) = call.effect.split_once('/').unwrap_or((&call.effect, ""));
@@ -2466,7 +2437,7 @@ mod module {
                 "permanent",
             ));
         };
-        let key = agent_key(call);
+        let key = call.frame_key();
         let (since, due) = child_call(call)?;
         // Given up at the deadline of a form around the call, the call
         // fails as that form's timeout; at its own limit, as its own.

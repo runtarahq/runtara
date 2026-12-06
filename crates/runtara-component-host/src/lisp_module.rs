@@ -95,28 +95,14 @@ pub struct ModuleStep {
     /// step is around that form.
     pub path: Vec<Option<String>>,
     /// The place, among the module's steps, of the step this one is directly
-    /// inside; `None` for a step no other is around, and for a description
-    /// written before a step said.
+    /// inside; `None` for a step no other is around.
     pub parent: Option<u32>,
-}
-
-/// What stands in a [`RetriedRecords`] key for the pass a checkpoint was
-/// recorded on (`runtara_core::persistence::RETRY_RECORD_PASS`).
-pub const RECORD_PASS: &str = "{path}";
-
-/// What a run compiled to a module recorded of one place, for a retry from a
-/// step to clear: the checkpoints under a prefix, and for each of them what
-/// the same pass recorded elsewhere, under a key in which [`RECORD_PASS`]
-/// stands for the pass (`runtara_core::persistence::RetryRecordTarget`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RetriedRecords {
-    pub checkpoint_prefix: String,
-    /// The key of the state write a `set-state` made.
-    pub state_key: Option<String>,
-    /// The signal id of the request a wait for a signal made.
-    pub signal_id: Option<String>,
-    /// The key of the wait a wait for other runs made.
-    pub wait_key: Option<String>,
+    /// Whether the step ID was made from a name (an `:id`, or the name the
+    /// step is bound to), not numbered after the step's kind.
+    pub named: bool,
+    /// The step this one continues, where it is a copy of another made to
+    /// carry on its work. The compiler makes no such copy.
+    pub continuation_of: Option<String>,
 }
 
 /// The first of the steps a retry from the step at `from` runs again: the
@@ -141,124 +127,20 @@ pub fn first_retried_step(parents: &[Option<u32>], from: usize) -> usize {
     first
 }
 
-/// What a run recorded of the steps from `first` on, each by its place among
-/// the module's steps: `step_ids` names every step, and `sites` every effect
-/// site by its effect and the step it is in. `instance_id` is the run's.
-///
-/// The keys are those `runtara-lisp-component` writes: the durable plug's
-/// `g/<step>` and `e/<site>`, the runtime module's own `lisp/delay/<site>`,
-/// `lisp/wait/<site>`, `lisp/deadline/<site>` and `lisp/state/<step>`, and the canonical keys it gives the state service,
-/// the input service and the wait service (its `state_key` and `wait_key`).
-/// A site in no step is not cleared: nothing says where in the program it is.
-pub fn retried_records(
-    step_ids: &[String],
-    sites: &[(String, Option<u32>)],
-    first: usize,
-    instance_id: &str,
-) -> Vec<RetriedRecords> {
-    let prefix = crate::run_state_host::DURABLE_KEY_V2_PREFIX;
-    let text = |text: &str| Value::String(text.to_string()).to_string();
-    let mut records: Vec<RetriedRecords> = (first..step_ids.len())
-        .map(|step| RetriedRecords {
-            checkpoint_prefix: format!("g/{step}"),
-            ..Default::default()
-        })
-        .collect();
-    // The state of a child workflow run in place, which is kept by the step
-    // that runs the child: run again, the child begins with none.
-    records.extend((first..step_ids.len()).map(|step| RetriedRecords {
-        checkpoint_prefix: format!("lisp/state/{step}"),
-        ..Default::default()
-    }));
-    for (site, (effect, step)) in sites.iter().enumerate() {
-        let Some(step_id) = step
-            .map(|step| step as usize)
-            .filter(|step| *step >= first)
-            .and_then(|step| step_ids.get(step))
-        else {
-            continue;
-        };
-        let step_id = text(step_id);
-        let mut outcome = RetriedRecords {
-            checkpoint_prefix: format!("e/{site}"),
-            ..Default::default()
-        };
-        match effect.as_str() {
-            "runtara.core/set-state" => {
-                outcome.state_key = Some(format!(
-                    r#"{prefix}["state","",[],[{RECORD_PASS}],[[],{step_id}]]"#
-                ));
-            }
-            "runtara.core/delay" => records.push(RetriedRecords {
-                checkpoint_prefix: format!("lisp/delay/{site}"),
-                ..Default::default()
-            }),
-            "runtara.core/wait-for-signal" | "runtara.core/wait-request" => {
-                records.push(RetriedRecords {
-                    checkpoint_prefix: format!("lisp/wait/{site}"),
-                    signal_id: Some(format!(
-                        r#"{prefix}["wait","",[],[{RECORD_PASS}],[[],{step_id},{}]]"#,
-                        text(instance_id)
-                    )),
-                    ..Default::default()
-                });
-            }
-            "runtara.core/wait-for-instances" => records.push(RetriedRecords {
-                checkpoint_prefix: format!("lisp/wait/{site}"),
-                wait_key: Some(format!(
-                    r#"{prefix}["wait-instances","",[],[{RECORD_PASS}],[[],{step_id}]]"#
-                )),
-                ..Default::default()
-            }),
-            // An agent's call: where one that suspended keeps when its
-            // time is up, and where a call of a workflow published as an
-            // agent keeps which child run it started, with the wait it
-            // registered on that child. With the record gone, the call
-            // starts another child.
-            agent if !agent.starts_with("runtara.core/") => records.push(RetriedRecords {
-                checkpoint_prefix: format!("lisp/deadline/{site}"),
-                wait_key: Some(format!(
-                    r#"{prefix}["agent","",[],[{RECORD_PASS}],[[],{step_id}]]"#
-                )),
-                ..Default::default()
-            }),
-            _ => {}
-        }
-        records.push(outcome);
-    }
-    records
-}
-
-/// The id of the pass a step is in: `sc_<step>_<index>` for each entry of its
-/// path, outermost first, where `<step>` is the step that counts the entry
-/// (`run` where none does). `None` at the root. It is what the way in use
-/// calls a scope: a step's start and end are paired within one, and the
-/// server finds the step's loops in it. The runtime module of a component
-/// makes the same (`runtara-lisp-component`).
-pub fn scope_id(counted_in: &[Option<String>], path: &[u32]) -> Option<String> {
-    if path.is_empty() {
-        return None;
-    }
-    let mut scope = String::from("sc");
-    for (depth, index) in path.iter().enumerate() {
-        let step = counted_in
-            .get(depth)
-            .and_then(|step| step.as_deref())
-            .unwrap_or("run");
-        scope.push_str(&format!("_{step}_{index}"));
-    }
-    Some(scope)
-}
-
-impl ModuleStep {
-    /// The pass the step is in at `path` and the pass around that one, as an
-    /// event names them. A call inside the step may be deeper than the step
-    /// (an attempt of a retried call), and that is no pass of the step's.
-    pub fn scopes(&self, path: &[u32]) -> (Option<String>, Option<String>) {
-        let path = &path[..path.len().min(self.path.len())];
-        let parent = &path[..path.len().saturating_sub(1)];
-        (scope_id(&self.path, path), scope_id(&self.path, parent))
-    }
+/// The frame paths of the steps a retry from the step at `first` runs again
+/// (`first_retried_step`), whose records it clears: `first` and every step
+/// after it that no other step is around. Everything a step left is under its
+/// frame path, its step ID (`runtara_core::persistence::RetryRecordTarget`),
+/// with the state writes, the requests and the waits its records name. A site
+/// in no step is not cleared: nothing says where in the program it is.
+pub fn retried_records(step_ids: &[String], parents: &[Option<u32>], first: usize) -> Vec<String> {
+    step_ids
+        .iter()
+        .enumerate()
+        .skip(first)
+        .filter(|(at, _)| parents.get(*at).copied().flatten().is_none())
+        .map(|(_, step_id)| step_id.clone())
+        .collect()
 }
 
 /// An effect site: one place in a workflow where an effect is called.
@@ -277,9 +159,55 @@ pub struct ModuleDescription {
     pub imports: Vec<ModuleImport>,
     pub has_plug: bool,
     pub fingerprint: String,
+    /// For each step, the place among the steps of the step that counts
+    /// each entry of its path, as the durability keys read it.
+    counted_in: Vec<Vec<Option<u32>>>,
+}
+
+impl runtara_durable_keys::Tables for ModuleDescription {
+    fn group(&self, id: u32) -> Option<runtara_durable_keys::Group<'_>> {
+        let step = self.steps.get(id as usize)?;
+        Some(runtara_durable_keys::Group {
+            step_id: &step.step_id,
+            parent: step.parent,
+            path: self.counted_in.get(id as usize)?,
+        })
+    }
+
+    fn site_group(&self, site: u32) -> Option<Option<u32>> {
+        self.sites.get(site as usize).map(|site| site.step)
+    }
 }
 
 impl ModuleDescription {
+    /// The frames of an effect site on `path`: the steps around the call,
+    /// outermost first, each with its pass, as the module's runtime keys
+    /// the call's records (`runtara_durable_keys::site_key`).
+    pub fn site_frames(&self, site: u32, path: &[u32]) -> Result<Vec<runtara_durable_keys::Frame>> {
+        Ok(runtara_durable_keys::site_key(site, path, self)
+            .map_err(|e| anyhow::anyhow!("site {site}: {e}"))?
+            .frames()
+            .to_vec())
+    }
+
+    /// The pass the step `group` is in at `path` and the pass around that
+    /// one, as an event names them (`runtara_dsl::lisp_steps::pass_scopes`):
+    /// frame paths, `None` where no frame around the step is on a pass. A
+    /// call inside the step may be deeper than the step (an attempt of a
+    /// retried call), and that is no pass of the step's. The runtime module
+    /// of a component makes the same (`runtara-lisp-component`).
+    pub fn scopes(&self, group: u32, path: &[u32]) -> (Option<String>, Option<String>) {
+        let own = self.counted_in.get(group as usize).map_or(0, Vec::len);
+        let path = &path[..path.len().min(own)];
+        match runtara_durable_keys::group_key(group, path, self, None) {
+            Ok(key) => {
+                let frames = key.frames();
+                runtara_dsl::lisp_steps::pass_scopes(&frames[..frames.len().saturating_sub(1)])
+            }
+            Err(_) => (None, None),
+        }
+    }
+
     /// The steps of a description, from the JSON the compiler gives: all a
     /// reader needs who runs nothing.
     pub fn steps_of(value: &Value) -> Result<Vec<ModuleStep>> {
@@ -314,12 +242,23 @@ impl ModuleDescription {
                 name: step["name"].as_str().map(str::to_string),
                 path,
                 parent: step["parent"].as_u64().map(|parent| parent as u32),
+                named: step["named"].as_bool().unwrap_or(false),
+                continuation_of: step["continuationOf"].as_str().map(str::to_string),
             });
         }
         Ok(steps)
     }
 
     /// Read a description from the JSON the compiler gives.
+    /// The steps and the effect sites of a description, with no imports:
+    /// what a reader that keys records or names scopes needs, whatever the
+    /// description's artifact is (a bare module's or a component's).
+    pub fn keyed(value: &Value) -> Result<Self> {
+        let mut described = value.clone();
+        described["imports"] = Value::Array(Vec::new());
+        Self::from_json(&described)
+    }
+
     pub fn from_json(value: &Value) -> Result<Self> {
         let text = |value: &Value, key: &str| -> Result<String> {
             value[key]
@@ -357,10 +296,24 @@ impl ModuleDescription {
                 effect: import["effect"].as_str().map(str::to_string),
             });
         }
+        let counted_in = value["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|step| {
+                step["path"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|at| at.as_u64().map(|at| at as u32))
+                    .collect()
+            })
+            .collect();
         Ok(Self {
             steps,
             sites,
             imports,
+            counted_in,
             has_plug: value["hasPlug"].as_bool().unwrap_or(false),
             fingerprint: value["fingerprint"]
                 .as_str()
@@ -403,6 +356,12 @@ pub struct EffectCall {
     pub path: Vec<u32>,
     /// The step the call is in.
     pub step: Option<ModuleStep>,
+    /// The frames at the call's place on its pass, as the module's runtime
+    /// keys its records (`runtara_durable_keys::site_key`).
+    pub frames: Vec<runtara_durable_keys::Frame>,
+    /// The pass the call's step is in and the one around it, as frame paths
+    /// ([`ModuleDescription::scopes`]).
+    pub scopes: (Option<String>, Option<String>),
     /// The effect's inputs.
     pub input: Value,
     /// The call's options, as the workflow wrote them.
@@ -412,11 +371,23 @@ pub struct EffectCall {
 }
 
 impl EffectCall {
-    /// A key for what the host keeps of this call across launches: the same
-    /// for the same place on the same pass, and for no other.
-    pub fn key(&self, what: &str) -> String {
-        let path: Vec<String> = self.path.iter().map(u32::to_string).collect();
-        format!("lisp/{what}/{}/{}", self.site, path.join("."))
+    /// A key for what the host keeps of this call across launches: a record
+    /// of `kind` of the call's step on its pass, `<frames>_<kind>`, as the
+    /// module's runtime writes it. The same for the same place on the same
+    /// pass, and for no other.
+    pub fn key(&self, kind: runtara_durable_keys::Kind) -> String {
+        let record = runtara_durable_keys::Record::new(kind, None).ok();
+        runtara_durable_keys::Key::new(self.frames.clone(), record)
+            .map(|key| key.to_string())
+            .unwrap_or_default()
+    }
+
+    /// The key of the call's step on the call's pass, with no record: what
+    /// an agent's call enters its operation under.
+    pub fn frame_key(&self) -> String {
+        runtara_durable_keys::Key::new(self.frames.clone(), None)
+            .map(|key| key.to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -455,6 +426,9 @@ pub struct StepEvent {
     pub step: ModuleStep,
     /// The iteration of every loop around the step, outermost first.
     pub path: Vec<u32>,
+    /// The pass the step is in and the one around it, as frame paths
+    /// ([`ModuleDescription::scopes`]).
+    pub scopes: (Option<String>, Option<String>),
     /// What the step gave, when it ended: its value, or its error.
     pub outcome: Option<Value>,
 }
@@ -639,9 +613,19 @@ fn effect_call(
         .and_then(|site| site.step)
         .and_then(|step| description.steps.get(step as usize))
         .cloned();
+    let frames = description
+        .site_frames(site as u32, &path)
+        .map_err(|e| wasmtime::format_err!("{e}"))?;
+    let scopes = description
+        .sites
+        .get(site as usize)
+        .and_then(|site| site.step)
+        .map_or((None, None), |group| description.scopes(group, &path));
     Ok(EffectCall {
         effect: effect.to_string(),
         site: site as u32,
+        frames,
+        scopes,
         path,
         step,
         input: arguments.get("input").cloned().unwrap_or(Value::Null),
@@ -664,12 +648,21 @@ fn step_event(
     event: &[u8],
 ) -> std::result::Result<StepEvent, String> {
     let event: Value = serde_json::from_slice(event).map_err(|e| e.to_string())?;
-    let step = event["group"]
-        .as_u64()
+    let group = event["group"].as_u64().map(|group| group as u32);
+    let step = group
         .and_then(|group| description.steps.get(group as usize))
         .cloned()
         .ok_or_else(|| format!("a step event names no step: {event}"))?;
+    let path: Vec<u32> = event["path"]
+        .as_array()
+        .map(|path| {
+            path.iter()
+                .filter_map(|index| index.as_u64().map(|index| index as u32))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(StepEvent {
+        scopes: group.map_or((None, None), |group| description.scopes(group, &path)),
         what: match event["event"].as_str() {
             Some("started") => StepEventKind::Started,
             Some("replayed") => StepEventKind::Replayed,
@@ -678,14 +671,7 @@ fn step_event(
             other => return Err(format!("a step event of the kind {other:?}")),
         },
         step,
-        path: event["path"]
-            .as_array()
-            .map(|path| {
-                path.iter()
-                    .filter_map(|index| index.as_u64().map(|index| index as u32))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        path,
         outcome: event.get("outcome").cloned(),
     })
 }

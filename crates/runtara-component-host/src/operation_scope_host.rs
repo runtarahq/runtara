@@ -4,10 +4,11 @@
 //!
 //! An operation-scoped call site (a suspending capability or a control call,
 //! durable or not) enters its operation over the workflow API
-//! (`POST /v1/operations`). The host parses the site's canonical v2 Agent
-//! checkpoint key into an [`OperationIdentity`] and keys everything by
-//! `op_hash = sha256(checkpoint-key)` inside the run's own instance; nothing
-//! about the identity comes from agent input.
+//! (`POST /v1/operations`). The host parses the call's key (the frames of
+//! the call's step on its pass, with no record) into an
+//! [`OperationIdentity`] and keys everything by `op_hash = sha256(key)`
+//! inside the run's own instance; nothing about the identity comes from
+//! agent input.
 //!
 //! An agent suspension may wake only at a time (`at`). Nothing lets an agent
 //! register an instance wait; a run waits on other runs with the
@@ -28,35 +29,29 @@ pub use crate::lifecycle::{
 /// Largest checkpoint key `enter` accepts.
 pub const MAX_OPERATION_KEY_BYTES: usize = 16 * 1024;
 
-/// Prefix of a canonical v2 durable key.
-const DURABLE_KEY_V2_PREFIX: &str = "runtara:v2:";
-
-/// Suffixes the runtime appends to a step key for per-attempt results, retry
-/// sleeps and retry audit rows. None of them names an operation.
-const DERIVED_KEY_SUFFIXES: [&str; 3] = ["::attempt::", "::retry_sleep::", "::retry::"];
-
-/// The identity of an operation-scoped call site, parsed from the canonical
-/// v2 Agent checkpoint key the compiler hands `scope.enter`. The key is
-/// `runtara:v2:["agent", workflow, namespace, loop-path, [scope, step]]`: the
-/// site's position, so it differs per loop iteration and per embedding and is
-/// the same on every replay and retry of the same site, and in a new version
-/// with the same step at the same place.
+/// The identity of an operation-scoped call site, parsed from the key the
+/// call's runtime hands `scope.enter`: the frames of the call's step on its
+/// pass, with no record (`each-order~3.charge`, `fetch~1` for attempt 1 of a
+/// retried call). It differs per pass of each loop around the call, per
+/// attempt and per child run in place, is the same on every replay and retry
+/// of the same call, and in a new version with the same step at the same
+/// place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperationIdentity {
-    /// The checkpoint key as entered.
+    /// The key as entered.
     pub key: String,
     /// Hex sha256 of `key`; the host keys everything about the operation by it.
     pub op_hash: String,
     /// One-based attempt of the entering site.
     pub attempt: u32,
-    /// Step id of the call site.
+    /// Step id of the call site: the key's innermost frame's.
     pub step_id: String,
 }
 
-/// Parse the checkpoint key of an operation-scoped Agent call site. Fails
-/// closed on anything but a canonical v2 `agent` key: another kind, a legacy
-/// key, a derived per-attempt, retry-sleep or retry-audit key, a key over
-/// [`MAX_OPERATION_KEY_BYTES`], or attempt 0.
+/// Parse the key of an operation-scoped call site. Fails closed on anything
+/// but a durability key with frames and no record (a record of a step, such
+/// as an attempt, a retry record or a deadline row, names no operation), a
+/// key over [`MAX_OPERATION_KEY_BYTES`], or attempt 0.
 pub fn parse_agent_operation_key(key: &str, attempt: u32) -> Result<OperationIdentity, String> {
     if key.is_empty() || key.len() > MAX_OPERATION_KEY_BYTES {
         return Err(format!(
@@ -66,54 +61,27 @@ pub fn parse_agent_operation_key(key: &str, attempt: u32) -> Result<OperationIde
     if attempt == 0 {
         return Err("an operation attempt is one-based".into());
     }
-    for suffix in DERIVED_KEY_SUFFIXES {
-        if let Some((_, tail)) = key.rsplit_once(suffix)
-            && !tail.is_empty()
-            && tail.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            return Err(format!(
-                "`{}` keys are derived from a step key and name no operation",
-                suffix.trim_matches(':')
-            ));
-        }
+    let parsed = runtara_durable_keys::parse(key)
+        .map_err(|e| format!("an operation key must be a durability key: {e}"))?;
+    if let Some(record) = parsed.record() {
+        return Err(format!(
+            "`{record}` records are a step's and name no operation"
+        ));
     }
-    let encoded = key
-        .strip_prefix(DURABLE_KEY_V2_PREFIX)
-        .ok_or("an operation key must be a canonical v2 durable key")?;
-    let tuple: serde_json::Value = serde_json::from_str(encoded)
-        .map_err(|_| "an operation key must be a canonical v2 durable key".to_string())?;
-    // Canonical means the compiler's exact serialization: a key that parses
-    // but re-serializes differently would hash to a different operation.
-    if serde_json::to_string(&tuple).ok().as_deref() != Some(encoded) {
-        return Err("an operation key must be a canonical v2 durable key".into());
-    }
-    let parts = tuple
-        .as_array()
-        .filter(|parts| parts.len() == 5)
-        .ok_or("an operation key must have five parts")?;
-    if parts[0].as_str() != Some("agent") {
-        return Err("only Agent call sites are operations".into());
-    }
-    let site = parts[4].as_array().map(Vec::as_slice).unwrap_or_default();
-    let [
-        serde_json::Value::Array(_),
-        serde_json::Value::String(step_id),
-    ] = site
-    else {
-        return Err("an Agent operation key names its position: its graph and step".into());
-    };
-    if step_id.is_empty() {
-        return Err("an Agent operation key names its position: its graph and step".into());
-    }
+    let step_id = parsed
+        .frames()
+        .last()
+        .map(|frame| frame.step_id().to_owned())
+        .ok_or("an operation key names its call's step")?;
     Ok(OperationIdentity {
         key: key.to_owned(),
         op_hash: operation_hash(key),
         attempt,
-        step_id: step_id.to_owned(),
+        step_id,
     })
 }
 
-/// `op_hash` of a call site: hex sha256 of its canonical checkpoint key.
+/// `op_hash` of a call site: hex sha256 of its key.
 pub fn operation_hash(checkpoint_key: &str) -> String {
     format!("{:x}", Sha256::digest(checkpoint_key.as_bytes()))
 }
@@ -122,57 +90,39 @@ pub fn operation_hash(checkpoint_key: &str) -> String {
 mod tests {
     use super::*;
 
-    fn key(workflow: &str, loop_path: serde_json::Value, step: &str) -> String {
-        format!(
-            "runtara:v2:{}",
-            serde_json::json!(["agent", workflow, [], loop_path, [[], step]])
-        )
-    }
-
     #[test]
     fn agent_keys_parse_into_their_position() {
-        let root = key("wf", serde_json::json!([]), "stop-child");
-        let identity = parse_agent_operation_key(&root, 2).unwrap();
+        let root = "stop-child";
+        let identity = parse_agent_operation_key(root, 2).unwrap();
         assert_eq!(identity.key, root);
-        assert_eq!(identity.op_hash, operation_hash(&root));
+        assert_eq!(identity.op_hash, operation_hash(root));
         assert_eq!(identity.attempt, 2);
         assert_eq!(identity.step_id, "stop-child");
-        // Each iteration is its own operation.
-        let iteration = key(
-            "wf",
-            serde_json::json!([["split", "each", 3]]),
-            "stop-child",
-        );
-        assert_ne!(
-            parse_agent_operation_key(&iteration, 1).unwrap().op_hash,
-            identity.op_hash
-        );
+        // Each pass is its own operation.
+        let pass = parse_agent_operation_key("each~3.stop-child", 1).unwrap();
+        assert_eq!(pass.step_id, "stop-child");
+        assert_ne!(pass.op_hash, identity.op_hash);
     }
 
     #[test]
-    fn anything_but_a_canonical_agent_key_is_refused() {
-        let root = key("wf", serde_json::json!([]), "stop-child");
-        let delay = format!(
-            "runtara:v2:{}",
-            serde_json::json!(["delay", "wf", [], [], [[], "wait"]])
-        );
-        let spaced = root.replace(",", ", ");
+    fn anything_but_a_call_s_key_is_refused() {
         let refused = [
             String::new(),
             "agent::control::cancel::stop-child".into(),
-            delay,
-            spaced,
-            format!("{root}::attempt::2"),
-            format!("{root}::retry_sleep::1"),
-            format!("{root}::retry::3"),
-            "runtara:v2:[\"agent\",\"wf\",[],[],[\"control\",\"cancel\",\"stop-child\"]]".into(),
-            "runtara:v2:[\"agent\",\"wf\",[],[],[[],\"\"]]".into(),
-            format!("runtara:v2:{}", "x".repeat(MAX_OPERATION_KEY_BYTES)),
+            "wait_l".into(),
+            "stop-child_a2".into(),
+            "stop-child_z1".into(),
+            "stop-child_r3".into(),
+            "stop-child_d".into(),
+            "_e3".into(),
+            "Stop-Child".into(),
+            "[\"agent\",\"wf\",[],[],[[],\"x\"]]".into(),
+            "x".repeat(MAX_OPERATION_KEY_BYTES + 1),
         ];
         for key in refused {
             assert!(parse_agent_operation_key(&key, 1).is_err(), "{key}");
         }
-        assert!(parse_agent_operation_key(&root, 0).is_err());
+        assert!(parse_agent_operation_key("stop-child", 0).is_err());
     }
 
     /// The hand-written suspension mirrors have the canonical layout the
