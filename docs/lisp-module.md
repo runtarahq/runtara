@@ -312,13 +312,13 @@ workflow's effects those are (`suspending`, beside `trackEvents`, in what
 
 | When | What is done |
 |---|---|
-| Before the call | The operation is entered (`operations.enter`), under the key the way in use gives an agent's step (`runtara:v2:["agent","",[],[<path>],[[],"<step>"]]`), and what it kept of an earlier launch is put in the agent's input under `_operation` |
+| Before the call | The operation is entered (`operations.enter`), under the call's key: the frames of its step on the call's pass, with no record (`each-order~3.charge`, `fetch~1` for attempt 1 of a retried call). What it kept of an earlier launch is put in the agent's input under `_operation` |
 | The agent suspends | The operation keeps the state (`operations.suspend`), and the run suspends until the soonest time the agent named, or until the call's time is up. An agent may name times only. Launched again, the run replays to this call and makes it again, with the state |
 | The agent completes | The operation is left, and released once the call's outcome is recorded |
 | The agent fails, or its time is up | The operation is left with nothing kept: another attempt starts afresh |
 
 Such a call always has a time limit, 180 s where it names none, counted
-from the first call and kept with the run (`lisp/deadline/<site>/<path>`),
+from the first call and kept with the run (the step's deadline row, `<frames>_d`),
 so a relaunch does not start it again. A suspension that leaves a second or
 less of it fails the call with `AGENT_TIMEOUT`; one the host refuses fails
 it with `AGENT_INVALID_SUSPENSION`.
@@ -366,9 +366,9 @@ and `suspending`: `workflow:<workflow id>@<version>`). The runtime module
 
 | When | What is done |
 |---|---|
-| The call is first made | When it was made and when its time is up are kept with the run, where an agent's call keeps its deadline (`lisp/deadline/<site>/<path>`). Its time is the sooner of `:timeout-ms` and the deadline the call is under; a call that names neither has none |
+| The call is first made | When it was made and when its time is up are kept with the run, where an agent's call keeps its deadline (`<frames>_d`). Its time is the sooner of `:timeout-ms` and the deadline the call is under; a call that names neither has none |
 | Every launch, until the outcome is recorded | The child is started (`tasks.start`, with the call's input as the child's `data`) under the call's key and the time it was first made, so the host finds the child an earlier launch started, and its outcome is read without waiting (`tasks.outcome`) |
-| The child still runs | A wait on it is registered under the call's key as an agent's step (`runtara:v2:["agent","",[],[<path>],[[],"<step>"]]`, with the call's deadline), and the run suspends on it, to be woken when the child ends and, where the call has a time limit, when that time is up |
+| The child still runs | A wait on it is registered under the call's key (its frames with no record, with the call's deadline), and the run suspends on it, to be woken when the child ends and, where the call has a time limit, when that time is up |
 | The child completed | Its output is the call's value. The task and the wait are released |
 | The child failed | Its error is the call's, with `agentId`, `capabilityId` and `stepId`; `try` catches it, and one that says another attempt may fix it is retried with a child of its own (each attempt is another place in the run's record) |
 | The call's time is up and the child still runs | The child is cancelled (`tasks.release`) and the call fails with `AGENT_TIMEOUT`, which is not retried |
@@ -470,12 +470,14 @@ that a dry run's host can answer it (`runtara_component_host::dry_run`):
 
 **Mocks are keyed by the compiler's step ids**, which are what such a run
 reports: the name a call is bound to, its `:id`, or the compiler's number
-for it (`Call:2`). A child workflow's step is under the id of the call that
-runs the child, once for each such call (`first/page`), not under the
-child's id. The AI agent is answered a turn at a time, under `<id>.turn`,
+for it (`call-2`). A child workflow's step is under the id of the call that
+runs the child, once for each such call (`first-page`), not under the
+child's id. The AI agent is answered a turn at a time, under `<id>-turn`,
 with what `ai-tools/chat-turn` gives (`{"action": "complete", "response":
 ..}` ends its loop); the tools it calls are steps of their own,
-`<id>.tool.<name>`. A mock set saved under the ids of the way in use names
+`<id>-tool-<name>`. Every such id is a step ID
+(`runtara_dsl::lisp_steps::inner_step_id`): lowercase letters, digits and
+`-`. A mock set saved under the ids of the way in use names
 nothing here.
 
 `runtara_dsl::lisp_steps::dry_run::dry_run_prepare` gives a caller the
@@ -544,7 +546,7 @@ The runtime module is told of the header what the language does not read
 | | How |
 |---|---|
 | A value written to the state | Checked against the field `:state` declares for it, by the code the way in use checks it with (`runtara_dsl::state::check_value_parts`): its type, its `enum`, its format. Kept in canonical form: a date-time in UTC with milliseconds. A value that does not fit, and a field that is not declared, fail the step with `STATE_INVALID_VALUE` |
-| A child workflow's state | Its own, for each run of the child, checked against the child's `:state`, and not published. It is kept with the run (`lisp/state/<step>/<pass>/<n>`, one record a write, since a checkpoint is written once), so a relaunch has it |
+| A child workflow's state | Its own, for each run of the child, checked against the child's `:state`, and not published. It is kept with the run as state writes of the step that runs the child, the write's number one more pass of that step's frame (`priced~2_s` is the third write; one record a write, since a checkpoint is written once), so a relaunch has it |
 | `:durable false` | A delay, a retry's among them, is waited out in the launch through the host (`runtara:api/time`'s `sleep`), which is what reports the run `waiting_in_process`; nothing of it is kept and the run does not suspend. The workflow's state is local and is not published |
 | A wait's name | A wait written as one map is named by the map's `:name`, as the way in use reads it: it is the request's `step_name`, which is what a conversation says it waits for |
 
@@ -560,30 +562,43 @@ the launch. The check costs the runtime module its size: with
 
 ### What a run keeps of a step that is done
 
-The host keeps each record of the plug's, and each of the runtime module's
-own, under the plug's key followed by where the record is among the
-workflow's steps: `e/3/0/1@m:1/2.0/e3.0.1` is the effect at site 3 inside
-step 2 on pass 0, inside step 1. A step's outcome ends in `=`
-(`g/1@m:1=`). The store reads that address as it reads the scope of a
-canonical key (`runtara_core`'s `checkpoint_scope`): recording a step's
-outcome drops, in the same write, everything recorded inside the step on
-that pass, which no replay reads again. So a mapping form leaves one record
-however many items it had, as a Split's result does the way in use, and a
-run keeps a record for each step it has finished at the root.
+Every record of a run is kept under a durability key
+(`runtara_durable_keys`, from the compiler's repository, the one place keys
+are built and read): the frames of the steps around the record, outermost
+first, each with the pass it is on, then which record of the innermost step
+it is. The plug's are its own (`runtara_plug_durable::group_key`,
+`site_key`), and the runtime module's are records of the step the call is
+in:
 
-Kept all the same, with no address: the record of each write of the
-published state (`e/<site>/<path>` of a `set-state`) and of each wait
-(`lisp/wait/..`). A retry from a step finds by them the write and the wait
-to clear.
+| Record | Key |
+|---|---|
+| A step's outcome | `rows~0.while-1~2.note` |
+| An effect's outcome, at site 3 | `rows~0.while-1~2.note_e3` |
+| An effect outside every step | `_e3` |
+| When a delay is due | `<frames>_l` |
+| When a wait ends; a wait's request; a wait for other runs | `<frames>_w`: the wait's record, the signal id of its request and the key its wait is registered under |
+| When an agent's call is up; the child run a call started | `<frames>_d` |
+| A write of the published state | `<frames>_s`, recorded before the write is made; the state service keys the write by its hash |
+| An agent's operation; the wait for a child run | The call's frames with no record |
 
-A retry from a step still names records by the plug's keys: the address is
-no part of the pass (`RetryRecordTarget::pass_of`). What it clears of a
-step that was done is the step's outcome and those kept records; the rest
-went with the outcome.
+A key never needs encoding: it holds lowercase letters, digits, `-`, `.`,
+`~` and `_`. The workflow API takes it as one raw path segment and refuses
+any other with `400 invalid`.
+
+A row's scope is its key without its record: the frame path. The store
+reads it (`runtara_core`'s `checkpoint_scope`): recording a step's outcome
+drops, in the same write, the step's own records (`X_…`) and everything
+recorded inside the step on every pass (`X.…`, `X~…`), which no replay
+reads again. So a mapping form leaves one record however many items it
+had, and a run keeps a record for each step it has finished at the root.
+
+Kept all the same, with no scope: each write of the published state
+(`_s`) and each wait (`_w`). A retry from a step finds by them the write,
+the request and the wait to clear.
 
 Tested: `a_step_that_is_done_keeps_its_outcome_and_nothing_recorded_inside_it`,
-`checkpoint_scope`'s test of the address, and the two retry tests. Not run
-on Postgres, which drops by the same address through its `scope` column.
+`checkpoint_scope`'s tests, the scope collapse conformance suite (in memory
+and on Postgres, through the `scope` column), and the retry tests.
 
 ### What a component refuses
 
@@ -654,12 +669,22 @@ such a run name them the same. They are not the ids of the way in use:
 
 | Source | The way in use | Compiled to a module |
 |---|---|---|
-| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | `Call:2`, `Call:3`; a conditional, a `try` and a `fail` are no steps |
-| `(wf/set-state {:x 1})` after them | `set_state_5` | `Call:4` |
-| A loop with a `:name` and no `:id` | an id counted with the others | `While:2` |
+| `(if c (wf/log :info "a") (wf/log :info "b"))` | `cond_2`, `log_3`, `log_4` | `call-2`, `call-3`; a conditional, a `try` and a `fail` are no steps |
+| `(wf/set-state {:x 1})` after them | `set_state_5` | `call-4` |
+| A loop with a `:name` and no `:id` | an id counted with the others | `while-2` |
 | `(wf/wait-for-signal {:id "approval" ..})` bound to `answer` | `approval` | `answer`: `:id` is an option of the call, not a key of the map |
-| A child workflow's step `page`, in the call `first` | not listed | `first/page` |
-| The AI agent `assistant` | `assistant`, `assistant_tool_<name>_<n>` | `assistant`, `assistant.turn`, `assistant.tool.<name>`, `assistant.memory_load` .. |
+| A child workflow's step `page`, in the call `first` | not listed | `first-page` |
+| The AI agent `assistant` | `assistant`, `assistant_tool_<name>_<n>` | `assistant`, `assistant-turn`, `assistant-tool-<name>`, `assistant-memory-load` .. |
+
+Every step ID is one of the rule's (`runtara_durable_keys::validate_step_id`):
+lowercase letters, digits and `-`, 1 to 64 characters. An explicit `:id`
+outside it does not compile (the compiler's `E153`); a name a step is bound
+to is made one (`order_total` is `order-total`). A graph's step id outside it
+is refused as `E154` (`runtara-workflows`' `validation.rs`). The description
+says of each step whether its ID was made from a name (`named`) and which
+step it continues (`continuationOf`, which the compiler never sets): the
+`/steps` view gives both (`RunStep.named`, `RunStep.continuationOf`), so the
+console reads them and guesses nothing from an ID's shape.
 
 Nothing mirrors the compiler. The compiler's description names every step
 of the module, in order, with its kind, its name and the steps whose passes
@@ -669,10 +694,10 @@ it is inside (`path`), and that is what each reader takes its steps from:
 |---|---|
 | Which lowering compiled an artifact | Read from the artifact. When the engine registers an image it looks for the compiler's description in the artifact's bytes (`runtara_component_host::workflow_manifest::lisp_description`) and keeps the steps with the image, under `workflow.lispModule` (`api/services/lisp_module_steps.rs`). An image with that record was compiled to a module; one without it was compiled the way in use. It is per image, so a version compiled once each way has two, and each run is read by its own. Neither the switch nor the tag the image was asked for (`loweringMode`) is read for this: a compiler elsewhere that ignored the request leaves no description, and its artifact is read as what it is |
 | A run's steps (`api/handlers/step_summaries.rs`) | Asks the engine for the steps of the run's image (`Engine::lisp_module_steps`), and lists those where it would list the mirror's: every step, in the module's order, `not_run` for one the run did not reach. A loop is `While`, a mapping form `Split`, a child workflow `EmbedWorkflow`, as the views know them |
-| A step in a loop | A step is reported once a pass, in the pass's scope: `scope_id` is `sc_<step>_<index>` for each entry of the step's path, outermost first, where `<step>` is the loop, the mapping form or the step around parallel bodies that counts the entry (`run` for futures at the root), and `parent_scope_id` is the scope around it. The store pairs a start with its end by step and scope, and the server matches a scope to a step's loops, as for the way in use; a step's passes are counted in `iterationStats` |
+| A step in a loop | A step is reported once a pass, in the pass's scope: `scope_id` is the frame path of the steps around it up to the innermost one on a pass (`rows~0.while-1~2`), and `parent_scope_id` is that with its innermost pass left out (`rows~0`). An entry no step counts (futures at the root) is in no scope. The store pairs a start with its end by step and scope, and the server matches a scope to a step's loops, as for the way in use; a step's passes are counted in `iterationStats` |
 | The failed step (`workers/execution_engine.rs`) | Found over the module's steps. A step that fails ends with its error, and so do the loop and the mapping form it is in; the failed step is the innermost |
 | The canvas (`runtara_dsl::lisp_steps::flow_projection`) | A node's `runtimeStepId` is the node's own id for a call, a mapping form and a loop, wherever it stands (the whole of a handler too), and absent for a conditional, a `try`, a `fail` and the output: the compiler names a step as the canvas names its node, so nothing is mirrored. A `fail` is no step: `(fail error)` raises `error`, and the run reports that value, `:id` and `:name` included; its card is called by the error's `:name`. `source_map::step_source_map` and `step_notes` follow it |
-| A retry from a step | The run's records are cleared by the keys its plug wrote, named from the image's record of the module's steps and effect sites, and the run is launched again. See "A retry from a step" |
+| A retry from a step | The run's records are cleared by their keys' frame paths, named from the image's record of the module's steps, and the run is launched again. See "A retry from a step" |
 | A dry run | Its mocks are keyed by these ids (`dry_run_prepare`). See "A dry run" |
 
 Tested: `lisp_component::tests` in `runtara-workflows` (the canvas against
@@ -686,20 +711,16 @@ steps of the same workflow (`lisp_module_steps`, `step_summaries`,
 
 ### A retry from a step
 
-A run compiled the way in use is retried by clearing what it recorded of a
-step and of what follows, under canonical keys (`runtara:v2:..`, matched in
-`runtara_core`'s `checkpoint_scope`). A module's plug records under keys of
-its own, and a retry of such a run clears those:
+A retry clears what the run recorded of a step and of what follows, by the
+records' durability keys: everything a step left is under its frame path.
 
 | Record | Key | Cleared by |
 |---|---|---|
-| A step's outcome | `g/<step>/<path>`, the step's place among the module's steps | Prefix `g/<step>` |
-| An effect's outcome | `e/<site>/<path>` | Prefix `e/<site>` |
-| When a delay is due, when a wait ends, when a suspended call's time is up | `lisp/delay/<site>/<path>`, `lisp/wait/<site>/<path>`, `lisp/deadline/<site>/<path>` | Prefix |
-| A state write | The state service's, under the hash of `runtara:v2:["state","",[],[<path>],[[],"<step>"]]` | For each `e/<site>/<path>` cleared of a `set-state` site, the write of that pass |
-| A wait's request | `runtara:v2:["wait","",[],[<path>],[[],"<step>","<run>"]]` | For each `lisp/wait/<site>/<path>` cleared, the request and its signal |
-| A wait for other runs | The hash of `runtara:v2:["wait-instances","",[],[<path>],[[],"<step>"]]` | The same |
-| Step events, and the attempts kept of them | By step and scope | As for the way in use: the scopes are the same shape |
+| A step's outcome, and every record inside it | `X`, `X_…`, `X.…`, `X~…` for the step at frame path `X` | The step's frame path (`RetryRecordTarget::covers`) |
+| A state write | The state service's, under the hash of its key `<frames>_s` | For each `_s` record cleared, the write it names |
+| A wait's request, and a wait for other runs | `<frames>_w`: the request's signal id, and the key the wait's id is the hash of | For each `_w` record cleared, the request, its signal and the wait |
+| The wait for a child run | The hash of the call's frames | For each `_d` record cleared, the wait of that call |
+| Step events, and the attempts kept of them | By step and scope | As for the way in use |
 
 **What is cleared** is the rule of the way in use, which clears the whole
 root step a step is in and every root step after it: here the outermost step
@@ -718,10 +739,10 @@ module's steps, each step's `parent` and the module's effect sites
 `runtara_component_host::lisp_module::retried_records`) and hands the store
 a list of record targets beside the step targets it always had
 (`runtara_core::persistence::RetryRecordTarget` in the plan of
-`prepare_retry_from_step`): a checkpoint prefix, and the keys of what the
-same pass recorded elsewhere with `{path}` for the pass. The store finds the
-passes from the checkpoints it deletes, in the same transaction, in Postgres
-and in memory alike. No table or column changed.
+`prepare_retry_from_step`): the frame path of each step run again whole,
+which is its step ID. The store reads what else to clear from the records it
+deletes (`RetryRecordsCleared::note`), in the same transaction, in Postgres
+and in memory alike.
 
 What it does not do:
 

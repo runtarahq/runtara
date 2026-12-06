@@ -101,6 +101,10 @@ api_put() {
 }
 
 # The update body that saves a workflow's Lisp source.
+# A durability key (runtara-durable-keys): `frame(.frame)*` and an optional
+# `_record`, a frame a step ID with its passes.
+DURABILITY_KEY_RE='^([a-z0-9-]{1,64}(~(0|[1-9][0-9]*))*([.][a-z0-9-]{1,64}(~(0|[1-9][0-9]*))*)*)?(_[a-z]{1,2}(0|[1-9][0-9]*)?)?$'
+
 lisp_body() {
     jq -nc --arg src "$1" '{lispSource: $src}'
 }
@@ -433,8 +437,8 @@ done
     || { print_error "pending-input never surfaced the child's wait: ${RESP}"; tail -40 "${TEST_LOG}"; exit 1; }
 echo "  the child's wait is discoverable through its pending-input ✓"
 
-# A route carries JSON punctuation of its own — runtara:v2:["wait",...] —
-# so it must be escaped into the body, never interpolated into a string.
+# A request id is a hash, and a signal id a durability key; both are
+# escaped into the body by jq, never interpolated into a string.
 SIGNAL_BODY=$(jq -nc --arg signal "${WAIT_SIGNAL}" '{requestId: $signal, operationId: ("e2e-" + $signal), payload: {decision: "approved-nested"}}')
 RESP=$(api_post "/signals/${CHILD_INSTANCE}" "${SIGNAL_BODY}")
 [ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] \
@@ -497,25 +501,28 @@ RESP=$(api_post "/workflows/${EMB_PARENT_ID}/execute" '{"inputs":{"data":{}}}')
 EMB_INSTANCE=$(echo "${RESP}" | jq -r '.data.instanceId // empty')
 [ -n "${EMB_INSTANCE}" ] || { print_error "embed parent execute failed: ${RESP}"; exit 1; }
 
-# Build a signal submit body; route ids carry quotes, so let jq escape them.
+# Build a signal submit body; jq escapes what it is given.
 signal_body() {
     jq -nc --arg signal "$1" --arg decision "$2" '{requestId: $signal, operationId: ("e2e-" + $signal), payload: {decision: $decision}}'
 }
 
-# Discover a site's open signal id via pending-input. Signal ids are
-# runtara:v2 routes; the embed site closes a frame of the route, and the
-# waiting step id is named after it.
-# The wait of embed site $2 whose step is `approve`. The way in use names the
-# site in the id's scope (`[["embedWorkflow","embed1"]],"approve",..`); a run
-# compiled to a module names the step under the call that runs the child
-# (`"embed1/approve"`). Either tells `embed1` from `embed2`.
+# Discover a site's open signal id via pending-input. A signal id is the
+# wait's durability key: the frames of the steps around the wait, then `_w`.
+# The wait of embed site $2 whose step is `approve`: the child's steps are
+# frames under the call that runs it, and their IDs the call's
+# (`embed1.embed1-approve_w`), which tells `embed1` from `embed2`. Every
+# signal id listed must be a durability key.
 discover_signal() {
     local instance="$1" marker="$2" found=""
     for _ in {1..45}; do
         local resp
         resp=$(curl -sS "${API}/workflows/${EMB_PARENT_ID}/instances/${instance}/pending-input")
+        local off_grammar
+        off_grammar=$(echo "${resp}" | jq -r --arg re "${DURABILITY_KEY_RE}" \
+            '[.data.pendingInputs[]? | select(.signalId | test($re) | not)] | length')
+        [ "${off_grammar}" = "0" ] || { print_error "a signal id is not a durability key: ${resp}"; return 1; }
         found=$(echo "${resp}" | jq -r --arg m "${marker}" \
-            '.data.pendingInputs[]? | select(.signalId | (contains("\"" + $m + "\"]") and contains("\"approve\"")) or contains("\"" + $m + "/approve\"")) | .requestId' | head -1)
+            '.data.pendingInputs[]? | select(.signalId == ($m + "." + $m + "-approve_w")) | .requestId' | head -1)
         [ -n "${found}" ] && { echo "${found}"; return 0; }
         sleep 2
     done

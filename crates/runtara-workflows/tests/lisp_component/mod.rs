@@ -1297,7 +1297,7 @@ fn a_wait_refused_once_is_registered_when_the_run_is_launched_again() {
     host.checkpoints
         .lock()
         .unwrap()
-        .retain(|key, _| key.starts_with("lisp/wait/"));
+        .retain(|key, _| key.ends_with("_w"));
     harness.other_runs.admit("run-busy");
     suspended(harness.launch(&built, &host, runs.clone()));
     harness.other_runs.end("run-busy", json!({"ok": true}));
@@ -1320,7 +1320,7 @@ fn a_pause_seen_at_a_checkpoint_suspends_the_run_until_it_is_resumed() {
     );
     let host = Arc::new(CheckpointingRuntimeHost::new());
     // The pause is waiting when the first call's outcome is recorded.
-    *host.pause_on_write.lock().unwrap() = Some("e/".into());
+    *host.pause_on_write.lock().unwrap() = Some("_e".into());
     assert_eq!(
         suspended(harness.launch(&built, &host, json!({}))),
         [WorkflowWake::OnResume]
@@ -1436,12 +1436,12 @@ fn the_ai_agent_is_a_loop_of_calls_and_a_relaunch_asks_its_model_nothing() {
 // Steps, as a server's views of a run name them
 // ---------------------------------------------------------------------------
 
-use runtara_component_host::lisp_module::{ModuleDescription, ModuleStep, scope_id};
+use runtara_component_host::lisp_module::{ModuleDescription, ModuleStep};
 
-/// The steps the artifact says it has: read out of the artifact itself, as
-/// the engine reads them when it registers the image, and the same as the
+/// The description the artifact carries: read out of the artifact itself, as
+/// the engine reads it when it registers the image, and the same as the
 /// description the compile wrote beside it.
-fn steps_of(built: &Built) -> Vec<ModuleStep> {
+fn description_of(built: &Built) -> ModuleDescription {
     let artifact = fs::read(&built.compiled.binary_path).expect("the artifact is readable");
     let description = runtara_component_host::workflow_manifest::lisp_description(&artifact)
         .expect("the artifact carries the compiler's description");
@@ -1450,7 +1450,12 @@ fn steps_of(built: &Built) -> Vec<ModuleStep> {
     )
     .expect("the description is JSON");
     assert_eq!(description, beside);
-    ModuleDescription::steps_of(&description).expect("the description names its steps")
+    ModuleDescription::keyed(&description).expect("the description reads")
+}
+
+/// The steps the artifact says it has.
+fn steps_of(built: &Built) -> Vec<ModuleStep> {
+    description_of(built).steps
 }
 
 /// The step each node of the canvas says a run compiled to a module reports
@@ -1475,11 +1480,12 @@ type Reported = (&'static str, String, Option<String>);
 /// the artifact names:
 ///
 /// - the step is one of them, with that step's kind;
-/// - the pass is the one the step's path and the event's indices give, and
-///   the pass around it is that with its last entry gone;
+/// - the pass is the frame path the step's place and the event's indices
+///   give, and the pass around it is that with its innermost pass gone;
 /// - the pass is matched to the step's loops by the rule the server matches
-///   a scope to a step of the way in use by.
-fn reported(host: &CheckpointingRuntimeHost, steps: &[ModuleStep]) -> Vec<Reported> {
+///   a scope to a step by.
+fn reported(host: &CheckpointingRuntimeHost, description: &ModuleDescription) -> Vec<Reported> {
+    let steps = &description.steps;
     let events: Vec<(String, Vec<u8>)> = host.custom_events.lock().unwrap().clone();
     let mut reported = Vec::new();
     for (kind, payload) in events {
@@ -1491,12 +1497,13 @@ fn reported(host: &CheckpointingRuntimeHost, steps: &[ModuleStep]) -> Vec<Report
         };
         let event: Value = serde_json::from_slice(&payload).expect("an event is JSON");
         let step_id = event["step_id"].as_str().expect("an event names its step");
-        let step = steps
+        let group = steps
             .iter()
-            .find(|step| step.step_id == step_id)
+            .position(|step| step.step_id == step_id)
             .unwrap_or_else(|| {
                 panic!("the run reports `{step_id}`, which is no step of {steps:?}")
             });
+        let step = &steps[group];
         if what != "log" {
             assert_eq!(event["step_type"], step.kind.as_str(), "{event}");
         }
@@ -1506,22 +1513,19 @@ fn reported(host: &CheckpointingRuntimeHost, steps: &[ModuleStep]) -> Vec<Report
             .iter()
             .map(|index| index.as_u64().expect("an index") as u32)
             .collect();
-        let (scope, parent) = step.scopes(&indices);
+        let (scope, parent) = description.scopes(group as u32, &indices);
         assert_eq!(event["scope_id"], json!(scope), "{event}");
         assert_eq!(event["parent_scope_id"], json!(parent), "{event}");
         if what != "log" {
             assert_eq!(indices.len(), step.path.len(), "{event}");
         }
         if let Some(scope) = &scope {
+            // An entry no step counts is in no scope.
             let loops: Vec<(String, String)> = step
                 .path
                 .iter()
-                .map(|counted_in| {
-                    (
-                        "While".to_string(),
-                        counted_in.clone().unwrap_or_else(|| "run".to_string()),
-                    )
-                })
+                .flatten()
+                .map(|counted_in| ("While".to_string(), counted_in.clone()))
                 .collect();
             assert!(
                 runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path(
@@ -1529,10 +1533,7 @@ fn reported(host: &CheckpointingRuntimeHost, steps: &[ModuleStep]) -> Vec<Report
                 ),
                 "{scope} against {loops:?}"
             );
-            assert_eq!(
-                scope_id(&step.path, &indices[..step.path.len()]).as_ref(),
-                Some(scope)
-            );
+            assert!(runtara_durable_keys::parse(scope).is_ok(), "{scope}");
         }
         reported.push((what, step_id.to_string(), scope));
     }
@@ -1580,7 +1581,8 @@ const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
 fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     let executor = executor();
     let built = build_tracked(VIEWED);
-    let steps = steps_of(&built);
+    let description = description_of(&built);
+    let steps = &description.steps;
     let named: Vec<(&str, &str, Option<&str>)> = steps
         .iter()
         .map(|step| {
@@ -1596,12 +1598,12 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(
         named,
         [
-            ("Call:2", "Log", None),
-            ("Call:3", "Log", None),
+            ("call-2", "Log", None),
+            ("call-3", "Log", None),
             ("rows", "Each", Some("Every row")),
-            ("While:4", "Loop", None),
+            ("while-4", "Loop", None),
             ("note", "SetState", None),
-            ("Call:6", "Log", None),
+            ("call-6", "Log", None),
             ("last", "Journal", None),
         ]
     );
@@ -1613,11 +1615,19 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
             .unwrap()
     };
     assert_eq!(path("rows"), []);
-    assert_eq!(path("While:4"), [Some("rows".to_string())]);
+    assert_eq!(path("while-4"), [Some("rows".to_string())]);
     assert_eq!(
         path("note"),
-        [Some("rows".to_string()), Some("While:4".to_string())]
+        [Some("rows".to_string()), Some("while-4".to_string())]
     );
+    // Whether an ID was made from a name, or numbered after the step's kind.
+    let named_ids: Vec<&str> = steps
+        .iter()
+        .filter(|step| step.named)
+        .map(|step| step.step_id.as_str())
+        .collect();
+    assert_eq!(named_ids, ["rows", "note", "last"]);
+    assert!(steps.iter().all(|step| step.continuation_of.is_none()));
     // The canvas names the same steps, and no other.
     let ids: std::collections::BTreeSet<String> =
         steps.iter().map(|step| step.step_id.clone()).collect();
@@ -1629,7 +1639,7 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
         completed(launch(&executor, &built, host.clone(), input)),
         json!({"rows": [2, 1]})
     );
-    let reported = reported(&host, &steps);
+    let reported = reported(&host, &description);
     assert_paired(&reported);
     let started: Vec<(&str, Option<&str>)> = reported
         .iter()
@@ -1639,14 +1649,14 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     assert_eq!(
         started,
         [
-            ("Call:2", None),
+            ("call-2", None),
             ("rows", None),
-            ("While:4", Some("sc_rows_0")),
-            ("note", Some("sc_rows_0_While:4_0")),
-            ("note", Some("sc_rows_0_While:4_1")),
-            ("While:4", Some("sc_rows_1")),
-            ("note", Some("sc_rows_1_While:4_0")),
-            ("Call:6", None),
+            ("while-4", Some("rows~0")),
+            ("note", Some("rows~0.while-4~0")),
+            ("note", Some("rows~0.while-4~1")),
+            ("while-4", Some("rows~1")),
+            ("note", Some("rows~1.while-4~0")),
+            ("call-6", None),
             ("last", None),
         ]
     );
@@ -1656,7 +1666,7 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
         .filter(|(what, ..)| *what == "log")
         .map(|(_, step, _)| step.as_str())
         .collect();
-    assert_eq!(logged, ["Call:2", "Call:6"]);
+    assert_eq!(logged, ["call-2", "call-6"]);
 }
 
 /// The step a run failed at ends with its error, under the id the artifact
@@ -1665,14 +1675,14 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
 fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
     let executor = executor();
     let built = build_tracked(VIEWED);
-    let steps = steps_of(&built);
+    let description = description_of(&built);
     let host = Arc::new(CheckpointingRuntimeHost::new());
     // The last step is given no bound to draw under: it fails, and the run
     // with it.
     let input = json!({"flag": false, "items": [], "bound": 0});
     let (error, _) = failed(launch(&executor, &built, host.clone(), input));
     assert_eq!(error.code, "RAND_INT_INVALID_BOUND");
-    let reported = reported(&host, &steps);
+    let reported = reported(&host, &description);
     assert_paired(&reported);
     let ended = events_of(&host, "step_debug_end");
     let failed_steps: Vec<&str> = ended
@@ -1688,7 +1698,7 @@ fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
     // The branch not taken and the loop's body were not run, and say nothing.
     let ran: std::collections::BTreeSet<&str> =
         reported.iter().map(|(_, step, _)| step.as_str()).collect();
-    assert_eq!(ran, ["Call:3", "Call:6", "last", "rows"].into());
+    assert_eq!(ran, ["call-3", "call-6", "last", "rows"].into());
 }
 
 #[test]
@@ -1707,7 +1717,8 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
     (do (wf/log :info "priced") {:doubled (* 2 (:n data))})))"#;
     let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
     let built = harness.build_tracked_with(parent, &children);
-    let steps = steps_of(&built);
+    let description = description_of(&built);
+    let steps = &description.steps;
     let named: Vec<(&str, &str)> = steps
         .iter()
         .map(|step| (step.step_id.as_str(), step.kind.as_str()))
@@ -1716,12 +1727,12 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
         named,
         [
             ("first", "workflow.pricing/run"),
-            ("first/page", "Agent"),
-            ("first/Call:1", "Log"),
+            ("first-page", "Agent"),
+            ("first-call-1", "Log"),
             ("rest", "Each"),
             ("each-price", "workflow.pricing/run"),
-            ("each-price/page", "Agent"),
-            ("each-price/Call:1", "Log"),
+            ("each-price-page", "Agent"),
+            ("each-price-call-1", "Log"),
         ]
     );
     // The canvas draws the calls of the child and the mapping form; a
@@ -1736,7 +1747,7 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
         completed(harness.launch(&built, &host, json!({"ns": [5, 6]}))),
         json!({"first": 2, "rest": 2})
     );
-    let reported = reported(&host, &steps);
+    let reported = reported(&host, &description);
     assert_paired(&reported);
     let started: Vec<(&str, Option<&str>)> = reported
         .iter()
@@ -1747,15 +1758,15 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
         started,
         [
             ("first", None),
-            ("first/page", None),
-            ("first/Call:1", None),
+            ("first-page", None),
+            ("first-call-1", None),
             ("rest", None),
-            ("each-price", Some("sc_rest_0")),
-            ("each-price/page", Some("sc_rest_0")),
-            ("each-price/Call:1", Some("sc_rest_0")),
-            ("each-price", Some("sc_rest_1")),
-            ("each-price/page", Some("sc_rest_1")),
-            ("each-price/Call:1", Some("sc_rest_1")),
+            ("each-price", Some("rest~0")),
+            ("each-price-page", Some("rest~0")),
+            ("each-price-call-1", Some("rest~0")),
+            ("each-price", Some("rest~1")),
+            ("each-price-page", Some("rest~1")),
+            ("each-price-call-1", Some("rest~1")),
         ]
     );
 }
@@ -1773,15 +1784,16 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
                     :description "Say a value back"}}}
     {:id "assistant"}))"#;
     let built = harness.build_tracked_with(source, &HashMap::new());
-    let steps = steps_of(&built);
+    let description = description_of(&built);
+    let steps = &description.steps;
     let ids: Vec<&str> = steps.iter().map(|step| step.step_id.as_str()).collect();
     assert_eq!(ids[0], "assistant", "{ids:?}");
-    assert!(ids.contains(&"assistant.turn"), "{ids:?}");
-    assert!(ids.contains(&"assistant.tool.echo"), "{ids:?}");
+    assert!(ids.contains(&"assistant-turn"), "{ids:?}");
+    assert!(ids.contains(&"assistant-tool-echo"), "{ids:?}");
     // Every step of the agent is the agent's own, under its id.
     assert!(
         ids.iter()
-            .all(|id| *id == "assistant" || id.starts_with("assistant.")),
+            .all(|id| *id == "assistant" || id.starts_with("assistant-")),
         "{ids:?}"
     );
     assert_eq!(canvas_steps(source), ["assistant".to_string()].into());
@@ -1806,7 +1818,7 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
     let host = Arc::new(CheckpointingRuntimeHost::new());
     let output = completed(harness.launch(&built, &host, json!({"llm": "openai_api_key:test"})));
     assert_eq!(output["iterations"], 2, "{output}");
-    let reported = reported(&host, &steps);
+    let reported = reported(&host, &description);
     assert_paired(&reported);
     // A turn is a pass of the agent's loop, and a tool call a pass inside it.
     let started = |id: &str| -> Vec<Option<String>> {
@@ -1817,16 +1829,16 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
             .collect()
     };
     assert_eq!(started("assistant"), [None]);
-    assert_eq!(started("assistant.turn").len(), 2);
-    assert_eq!(started("assistant.tool.echo").len(), 1);
-    for scope in started("assistant.turn")
+    assert_eq!(started("assistant-turn").len(), 2);
+    assert_eq!(started("assistant-tool-echo").len(), 1);
+    for scope in started("assistant-turn")
         .into_iter()
-        .chain(started("assistant.tool.echo"))
+        .chain(started("assistant-tool-echo"))
     {
         assert!(
             scope
                 .as_deref()
-                .is_some_and(|s| s.starts_with("sc_assistant_")),
+                .is_some_and(|s| s.starts_with("assistant~")),
             "{scope:?}"
         );
     }
@@ -2160,43 +2172,23 @@ impl runtara_component_host::RunStateHost for StateWrites {
 /// What a retry from the step `from` clears of a run of `built`, as a server
 /// names it from the image's record of the same description
 /// (`runtara-server`'s `lisp_module_steps::ModuleRecord::retry`): the first
-/// step run again, and the records.
+/// step run again, and the steps whose records are cleared.
 fn retried_from(
     built: &Built,
     from: &str,
-    instance_id: &str,
 ) -> (String, Vec<runtara_core::persistence::RetryRecordTarget>) {
     use runtara_component_host::lisp_module::{first_retried_step, retried_records};
-    let artifact = fs::read(&built.compiled.binary_path).expect("the artifact is readable");
-    let description = runtara_component_host::workflow_manifest::lisp_description(&artifact)
-        .expect("the artifact carries the compiler's description");
-    let steps = ModuleDescription::steps_of(&description).expect("steps");
+    let steps = steps_of(built);
     let parents: Vec<Option<u32>> = steps.iter().map(|step| step.parent).collect();
     let step_ids: Vec<String> = steps.iter().map(|step| step.step_id.clone()).collect();
-    let sites: Vec<(String, Option<u32>)> = description["sites"]
-        .as_array()
-        .expect("sites")
-        .iter()
-        .map(|site| {
-            (
-                site["effect"].as_str().expect("an effect").to_string(),
-                site["group"].as_u64().map(|group| group as u32),
-            )
-        })
-        .collect();
     let from = step_ids
         .iter()
         .position(|id| id == from)
         .unwrap_or_else(|| panic!("no step `{from}` in {step_ids:?}"));
     let first = first_retried_step(&parents, from);
-    let targets = retried_records(&step_ids, &sites, first, instance_id)
+    let targets = retried_records(&step_ids, &parents, first)
         .into_iter()
-        .map(|records| runtara_core::persistence::RetryRecordTarget {
-            checkpoint_prefix: records.checkpoint_prefix,
-            state_key: records.state_key,
-            signal_id: records.signal_id,
-            wait_key: records.wait_key,
-        })
+        .map(runtara_core::persistence::RetryRecordTarget::new)
         .collect();
     (step_ids[first].clone(), targets)
 }
@@ -2250,7 +2242,7 @@ fn a_retry_from_a_step_runs_again_what_was_cleared_and_replays_what_was_not() {
 
     // Retried from the call that failed: the mapping form it is in is run
     // again whole, and the step after it. What was recorded before is kept.
-    let (first, targets) = retried_from(&built, "page", "the-run");
+    let (first, targets) = retried_from(&built, "page");
     assert_eq!(first, "rows");
     let mut cleared = RetryRecordsCleared::default();
     let mut gone = Vec::new();
@@ -2266,17 +2258,18 @@ fn a_retry_from_a_step_runs_again_what_was_cleared_and_replays_what_was_not() {
     let kept: std::collections::BTreeSet<String> =
         host.checkpoints.lock().unwrap().keys().cloned().collect();
     // The steps before: the outcome of the call's step and of the first
-    // write's, and the record of that write. What was recorded inside a
-    // step went when the step's outcome was recorded.
+    // write's, and the record of that write, which is kept when its step is
+    // done. What else was recorded of a step went when the step's outcome
+    // was recorded.
     assert_eq!(
         kept,
-        ["e/1", "g/0@m:0=", "g/1@m:1="].map(str::to_string).into(),
+        ["before", "began", "began_s"].map(str::to_string).into(),
         "cleared {gone:?}"
     );
     // The mapping form's outcome, which is its failure, and the record of
     // each pass's write. What else its passes recorded went when the form's
     // outcome was recorded.
-    assert_eq!(gone, ["e/2/0", "e/2/1", "g/2@m:2="]);
+    assert_eq!(gone, ["rows", "rows~0.note_s", "rows~1.note_s"]);
     // The state each pass wrote is named by the pass, under the operation id
     // the state service kept it by.
     assert_eq!(cleared.state_operation_ids.len(), 2);
@@ -2346,19 +2339,20 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
         [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
         other => panic!("{other:?}"),
     };
-    // The run's id is the last part of the request's.
-    let parts: Value = serde_json::from_str(signal.strip_prefix("runtara:v2:").expect("a key"))
-        .expect("a key is JSON");
-    let instance_id = parts[4][2].as_str().expect("the run's id");
+    // A request is the wait's own key: a durability key, which names no run.
+    assert!(signal.ends_with(".ask_w"), "{signal}");
+    assert!(runtara_durable_keys::parse(&signal).is_ok(), "{signal}");
 
-    let (_, targets) = retried_from(&built, "ask", instance_id);
+    let (_, targets) = retried_from(&built, "ask");
     let mut cleared = RetryRecordsCleared::default();
     let recorded: Vec<String> = host.checkpoints.lock().unwrap().keys().cloned().collect();
     for id in &recorded {
         cleared.note(&targets, id);
     }
-    assert_eq!(cleared.signal_ids, [signal].into(), "{recorded:?}");
-    assert_eq!(cleared.wait_ids, [wait_id.clone()].into(), "{recorded:?}");
+    // A wait's record names its request and its wait for other runs alike:
+    // each step has one, and the other is not there to clear.
+    assert!(cleared.signal_ids.contains(&signal), "{recorded:?}");
+    assert!(cleared.wait_ids.contains(wait_id), "{recorded:?}");
 
     // The same holds for a wait at the root, on no pass, and for one two
     // loops deep: whatever the run kept of the wait is one of the records a
@@ -2389,21 +2383,14 @@ fn a_retry_names_a_pass_s_waits_by_the_ids_the_run_gave_them() {
                 [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
                 other => panic!("{other:?}"),
             };
-        let parts: Value = serde_json::from_str(signal.strip_prefix("runtara:v2:").expect("a key"))
-            .expect("a key is JSON");
-        let (_, targets) = retried_from(&built, "ask", parts[4][2].as_str().expect("the run"));
+        let (_, targets) = retried_from(&built, "ask");
         let recorded: Vec<String> = host.checkpoints.lock().unwrap().keys().cloned().collect();
         let mut cleared = RetryRecordsCleared::default();
         for id in &recorded {
-            if id.starts_with("lisp/") {
-                assert!(RetryRecordsCleared::is_target(&targets, id), "{id}");
-            }
+            assert!(RetryRecordsCleared::is_target(&targets, id), "{id}");
             cleared.note(&targets, id);
         }
-        assert!(
-            recorded.iter().any(|id| id.starts_with("lisp/wait/")),
-            "{recorded:?}"
-        );
+        assert!(recorded.contains(&signal), "{recorded:?}");
         assert_eq!(cleared.signal_ids, [signal].into(), "{recorded:?}");
     }
 }
@@ -3536,7 +3523,7 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
         .expect("the call held inside the result")
         .key
         .clone();
-    for key in ["first/page", "page", "rest", "answer", held.as_str()] {
+    for key in ["first-page", "page", "rest", "answer", held.as_str()] {
         assert!(plan.mocks.contains_key(key), "{key} of {:?}", plan.mocks);
     }
 
@@ -3569,7 +3556,7 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
     // Answered with mocks of a test's own: a value, a function of the call's
     // input for each item, an error, and a wait's answer.
     let mut mocks = json!({
-        "first/page": {"price": 12},
+        "first-page": {"price": 12},
         "page": {"fn": "(fn [input] {:n (:url input)})"},
         "rest": {"slept": 5},
         "answer": {"approved": true},
@@ -3613,7 +3600,7 @@ fn a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids() {
     assert_eq!(
         answered,
         [
-            ("first/page", "value", None),
+            ("first-page", "value", None),
             ("page", "fn", Some(0)),
             ("page", "fn", Some(1)),
             ("page", "fn", Some(2)),
@@ -3905,7 +3892,7 @@ fn a_retry_s_delay_is_waited_out_in_the_launch_when_the_workflow_is_not_durable(
         .lock()
         .unwrap()
         .keys()
-        .filter(|key| key.starts_with("lisp/delay"))
+        .filter(|key| key.ends_with("_l"))
         .cloned()
         .collect();
     assert!(kept.is_empty(), "{kept:?}");
@@ -4061,7 +4048,7 @@ fn a_step_that_is_done_keeps_its_outcome_and_nothing_recorded_inside_it() {
     assert_eq!(output, json!(vec![200; 20]));
     assert_eq!(harness.service.sent(), 20);
     let kept: Vec<String> = host.checkpoints.lock().unwrap().keys().cloned().collect();
-    assert_eq!(kept, ["g/0@m:0="], "one record, the mapping form's own");
+    assert_eq!(kept, ["each"], "one record, the mapping form's own");
     // Launched again, the run has its result from that record alone.
     assert_eq!(completed(harness.launch(&built, &host, input)), output);
     assert_eq!(harness.service.sent(), 0);

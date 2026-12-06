@@ -25,7 +25,7 @@ mod lisp_module;
 mod test_components;
 
 /// Store a new result checkpoint the way the durable stores do: recording a
-/// composite step's result also deletes the rows its scope closure names
+/// step's result also deletes the rows its scope closure names
 /// (`runtara_core::persistence::checkpoint_scope`), so every replay test here
 /// runs against collapsed scopes.
 fn store_checkpoint(checkpoints: &mut HashMap<String, Vec<u8>>, id: String, state: Vec<u8>) {
@@ -145,7 +145,8 @@ struct CheckpointingRuntimeHost {
     /// Ids stored by `checkpoint`, in order, rows a later result collapsed
     /// included.
     written: Mutex<Vec<String>>,
-    /// A checkpoint id prefix whose next write is answered with a pause, once.
+    /// A part of a checkpoint id whose next write is answered with a pause,
+    /// once (`_e` for the next effect's outcome).
     pause_on_write: Mutex<Option<String>>,
     sleeps: Mutex<Vec<String>>,
     managed_inputs: direct_managed_inputs::ManagedInputs,
@@ -377,7 +378,7 @@ impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeH
         let pending_signal = (!state.is_empty()
             && pause_on_write
                 .as_deref()
-                .is_some_and(|prefix| checkpoint_id.starts_with(prefix)))
+                .is_some_and(|part| checkpoint_id.contains(part)))
         .then(|| {
             pause_on_write.take();
             runtara_component_host::runtime_host::RuntimeSignalInfo {
@@ -653,9 +654,12 @@ fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
 
     let written = host.written.lock().unwrap().clone();
     // Compiled by the Runtara Lisp compiler, a value is recorded by the
-    // module's plug under the place of its call (`e/<site>`), and the
-    // step around it under `g/<site>`: other keys, the same promise.
-    let recorded: Vec<&String> = written.iter().filter(|id| id.starts_with("e/")).collect();
+    // module's plug as an effect of its step (`t_e0`), and the step's own
+    // outcome under its step ID (`t`). Every key is a durability key.
+    for id in &written {
+        assert!(runtara_durable_keys::parse(id).is_ok(), "{id}");
+    }
+    let recorded: Vec<&String> = written.iter().filter(|id| id.contains("_e")).collect();
     assert_eq!(
         recorded.len(),
         5,
@@ -674,7 +678,7 @@ fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
     assert!(
         checkpoints
             .iter()
-            .any(|(key, value)| key.starts_with("g/0@")
+            .any(|(key, value)| key == "t"
                 && String::from_utf8_lossy(value).contains(&t.to_string())),
         "the clock reading is kept as its step's outcome, which stands for the \
          call's own record once it is made"

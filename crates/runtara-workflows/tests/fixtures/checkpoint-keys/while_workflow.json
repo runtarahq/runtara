@@ -1,5 +1,0 @@
-[
-  "runtara:v2:[\"agent\",\"smoke-while_workflow\",[],[],[[],\"init\"]]",
-  "runtara:v2:[\"agent\",\"smoke-while_workflow\",[],[],[[],\"init\"]]::attempt::1",
-  "runtara:v2:[\"while\",\"smoke-while_workflow\",[],[],[[],\"loop\"]]"
-]

@@ -1,5 +1,0 @@
-[
-  "runtara:v2:[\"agent\",\"smoke-while_with_loop_index\",[],[],[[],\"init\"]]",
-  "runtara:v2:[\"agent\",\"smoke-while_with_loop_index\",[],[],[[],\"init\"]]::attempt::1",
-  "runtara:v2:[\"while\",\"smoke-while_with_loop_index\",[],[],[[],\"indexed_loop\"]]"
-]
