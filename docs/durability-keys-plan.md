@@ -42,37 +42,37 @@ resumed (D6).
 ## The grammar
 
 ```text
-key     = [path] [":" record]        ; at least one of the two
+key     = [path] ["_" record]        ; at least one of the two
 path    = frame *("." frame)          ; outermost step first
 frame   = step-id *("~" pass)         ; a step, and the pass it is on, per loop level
 pass    = 1*DIGIT
 record  = kind [1*DIGIT]              ; which record of the frame's step (table below)
 kind    = 1*2(%x61-7A)                ; one or two lowercase letters
-step-id = 1*64 ( %x61-7A / %x30-39 / "_" / "-" )   ; D1
+step-id = 1*64 ( %x61-7A / %x30-39 / "-" )         ; D1
 ```
 
-Characters used: `a–z`, `0–9`, `_`, `-`, and the separators `.`, `~` and `:`.
-Nothing needs percent-encoding in a URL path segment, a query string, a
-header, a Valkey key, a file name or a log. fenders' relay passes them
-unchanged, including its canonicalization. `:` is not in RFC 3986's
-unreserved set, but it is a valid `pchar` in a path segment.
+Characters used: `a–z`, `0–9` and `-` in step IDs, and the separators `.`
+(frames), `~` (passes) and `_` (records). That is exactly RFC 3986's
+unreserved set, lowercase. Nothing needs percent-encoding in a URL path
+segment, a query string, a header, a Valkey key, a file name or a log. fenders'
+relay passes them unchanged, including its canonicalization.
 
 Examples:
 
 | Record | Key |
 |---|---|
 | Step `charge`'s result, at the root | `charge` |
-| Its retry attempt 2 | `charge:a2` |
-| Its durable sleep before retry 1 | `charge:z1` |
+| Its retry attempt 2 | `charge_a2` |
+| Its durable sleep before retry 1 | `charge_z1` |
 | Step `charge` in pass 3 of loop `each-order` | `each-order~3.charge` |
 | The same, inside a nested loop's pass 0 | `each-order~3.lines~0.charge` |
-| Effect site 7 of step `charge` on that pass | `each-order~3.lines~0.charge:e7` |
-| Effect site 4 at the root, outside any step | `:e4` |
+| Effect site 7 of step `charge` on that pass | `each-order~3.lines~0.charge_e7` |
+| Effect site 4 at the root, outside any step | `_e4` |
 | A child workflow's step `send`, embedded by step `notify` | `notify.send` |
-| Loop `each-order`'s deadline row | `each-order:d` |
-| Wait step `approve`, and its wait for instance 2 | `approve:w`, `approve:w2` |
-| State write by step `save` | `save:s` |
-| AI agent `assistant`'s turn 4 snapshot, model response, memory summary | `assistant:t4`, `assistant:p4`, `assistant:m` |
+| Loop `each-order`'s deadline row | `each-order_d` |
+| Wait step `approve`, and its wait for instance 2 | `approve_w`, `approve_w2` |
+| State write by step `save` | `save_s` |
+| AI agent `assistant`'s turn 4 snapshot, model response, memory summary | `assistant_t4`, `assistant_p4`, `assistant_m` |
 
 ### Record kinds
 
@@ -98,13 +98,13 @@ Everything a step leaves is a byte prefix of the key, under the "C" collation.
 `checkpoint_scope`'s parser becomes two prefix rules:
 
 - **A step's own records:** when step `X`'s result is recorded, the range
-  `X:` (its attempts, sleeps, retry records, deadline rows, effects) is dead.
+  `X_` (its attempts, sleeps, retry records, deadline rows, effects) is dead.
 - **Everything inside a composite step:** when `each-order`'s result is
   recorded, every pass's range `each-order~` is dead. When a pass of a
   mapping or loop finishes, its range `each-order~3.` is dead.
 
-The trailing separator in each range (`:`, `~` or `.`) keeps `each-order` from
-matching `each-order-2`. The `scope` column (049, 050) becomes the key without
+The trailing separator in each range (`_`, `~` or `.`) keeps `each-order` from
+matching `each-order-2`: step IDs never hold a separator. The `scope` column (049, 050) becomes the key without
 its record: the frame path. The collapse keeps its range scans.
 
 A step view's scope ID (`sc_<step>_<idx>…`, `<id>:<n>`) is the frame path,
@@ -117,17 +117,19 @@ Hash-derived IDs keep their mechanism: SHA-256 of the key's bytes. That covers
 
 ## Decisions
 
-- **D1. Step IDs are `[a-z0-9_-]`, 1–64 characters**, lowercase so that keys,
-  URLs and logs never differ by case alone. Open: allow uppercase (D7).
+- **D1. Step IDs are `[a-z0-9-]`, 1–64 characters**: lowercase only, so keys,
+  URLs and logs never differ by case alone, and no `_`, which separates a
+  key's record.
   - **An explicit `:id` outside the rule is an error.** The compiler reports a
     new E-code with a fix-it that names the nearest valid ID.
-  - **A binding-derived ID is normalized,** not refused. It is lowercased, and
-    each character outside the rule becomes `_`, so `valid?` becomes `valid_`.
-    The existing collision suffix then applies.
-  - **Synthetic and collision IDs** become `<kind>_<n>` and `<name>_<n>`
-    (`call_1`, `if_2`, `order_2`), in place of `Call:1`, `if:2`, `order:2`.
-  - `start`, `finish`, `error` and `__error` stay reserved, and E152 still
-    refuses duplicates.
+  - **A binding-derived ID is normalized,** not refused. It is lowercased,
+    each run of characters outside the rule becomes one `-`, and a leading or
+    trailing `-` is dropped, so `valid?` becomes `valid` and `order_total`
+    becomes `order-total`. The existing collision suffix then applies.
+  - **Synthetic and collision IDs** become `<kind>-<n>` and `<name>-<n>`
+    (`call-1`, `if-2`, `order-2`), in place of `Call:1`, `if:2`, `order:2`.
+  - `start`, `finish` and `error` stay reserved (`__error` can no longer be
+    written), and E152 still refuses duplicates.
 - **D2. One implementation of the grammar**, in runtara-compiler: a new
   dependency-free crate `runtara-durable-keys`. It builds keys from a `Place`
   and the tables, parses them back, and gives the prefix ranges and the
@@ -158,10 +160,8 @@ Hash-derived IDs keep their mechanism: SHA-256 of the key's bytes. That covers
   `instance_state` writes, `instance_input_requests` and
   `instance_step_attempts`. Runs in flight on dev fail and can be started
   again. Deleting dev's data needs the user's go at deploy time. prod has none.
-- **D7. Open, for the user:**
-  - uppercase in step IDs (D1);
-  - whether `:` stays the record separator, or becomes `_` so the alphabet is
-    strictly unreserved (then `_` leaves step IDs).
+- **D7. Settled by the user:** step IDs are lowercase only, and `_` separates
+  a key's record, so step IDs allow `-` and not `_` (D1).
 
 ## Work
 
@@ -187,7 +187,7 @@ per repository unless noted.
   `crates/runtara-compiler/tests/workflow.rs` (store keys at L236, L405,
   L437; steps JSON at L94–96).
 - `crates/runtara-test-host/src/forms.rs`: test IDs without `/`
-  (`x_attempt`, `parent.child` → nested frames).
+  (`x-attempt`, `parent.child` → nested frames).
 - `crates/runtara-lisp-rt/src/tables.rs`: `Group` gains `named` and
   `continuation_of`, for D4.
 - Docs: `docs/embedding.md` (L211–218, L351, L476–500), `README.md` and
@@ -210,7 +210,8 @@ per repository unless noted.
   - `runtara-core/src/persistence/checkpoint_scope.rs` (`Key::parse`, `scope`,
     `closure`, `loop_closure`, `child_closure`, `root_step_id`,
     `step_id_and_loop_path`, `checkpoint_matches_targets`,
-    `module_address`/`module_key`, and the `sc_`/`:` scope-ID matchers);
+    `module_address`/`module_key`, and the `sc_` and `<id>:<n>` scope-ID
+    matchers);
   - `persistence/mod.rs` (`RetryRecordTarget::pass_of`, `RETRY_RECORD_PASS`);
   - `operation_scope_host.rs`, `run_state_host.rs` and
     `instance_wait_host.rs`. Their canonical-JSON checks become grammar
@@ -262,8 +263,8 @@ per repository unless noted.
 - **Step-ID rule in the editor:**
   - `StepPickerDialog.svelte` L735 checks the binding name against D1, with
     the compiler's message.
-  - `domain/editor/ask-person.ts` generates `${base}_${n}`, which D1 already
-    allows.
+  - `domain/editor/ask-person.ts` generates `${base}-${n}` in place of
+    `${base}_${n}`, which D1 refuses.
 - Generated API types and `api/types.ts` `RunStep`: `named` and
   `continuationOf`. `scopeId` and `checkpointId` stay unread.
 - Tests and mocks:
