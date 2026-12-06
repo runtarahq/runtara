@@ -507,3 +507,58 @@ async fn any_member_may_leave_but_the_last_owner() {
         Err(MembersError::Conflict { ref code, .. }) if code == "last_owner"
     ));
 }
+
+/// A relay that takes the connection and never answers costs one timeout, not one per
+/// invitation, and the invitations stand, marked as not emailed.
+#[tokio::test]
+async fn a_relay_that_never_answers_is_given_up_on_once() {
+    let pool = setup_pool().await;
+    let tenant = format!("t_{}", Uuid::new_v4().simple());
+
+    // Accepts connections and says nothing: the SMTP greeting never comes.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let held = tokio::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = silent.accept().await {
+            open.push(socket);
+        }
+    });
+    // SAFETY: no other test of this binary reads these variables.
+    unsafe {
+        std::env::set_var("RUNTARA_SMTP_URL", format!("smtp://127.0.0.1:{port}"));
+        std::env::set_var("RUNTARA_MAIL_FROM", "Runtara <no-reply@runtara.test>");
+    }
+
+    let (answer, made) = scoped(
+        tenant.clone(),
+        members::invite(
+            &pool,
+            &tenant,
+            None,
+            InviteRequest {
+                emails: vec!["ada@acme.test".into(), "bob@acme.test".into()],
+                role: "member".into(),
+                space_id: None,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(made.len(), 2);
+    let started = std::time::Instant::now();
+    let emailed = members::email_invitations(&pool, &tenant, &made).await;
+    let waited = started.elapsed();
+    unsafe {
+        std::env::remove_var("RUNTARA_SMTP_URL");
+        std::env::remove_var("RUNTARA_MAIL_FROM");
+    }
+    held.abort();
+
+    assert_eq!(emailed, vec![false, false]);
+    assert!(
+        waited < std::time::Duration::from_secs(15),
+        "the relay was waited for {waited:?}: once is 10 s"
+    );
+    assert!(answer.invitations.iter().all(|i| i.link.is_some()));
+}

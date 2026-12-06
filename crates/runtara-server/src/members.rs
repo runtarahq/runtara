@@ -844,9 +844,15 @@ pub async fn seat(
     Ok(())
 }
 
+/// How long sending one invitation through the SMTP relay may take, connect included. Whoever
+/// invites waits for the emails (the console's request, the `invite` command), so a relay that
+/// cannot be reached, or never answers, must not hold them.
+const SMTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Send each new invitation's link to its email, where an SMTP relay is configured
 /// (`RUNTARA_SMTP_URL`, `RUNTARA_MAIL_FROM`). A failure is logged and the invitation stands: its
-/// link was answered to whoever invited. Answers whether each was sent, in order.
+/// link was answered to whoever invited. Once the relay itself fails (it cannot be reached, times
+/// out or refuses for now), the rest are not tried. Answers whether each was sent, in order.
 pub async fn email_invitations(
     pool: &PgPool,
     tenant: &str,
@@ -860,7 +866,7 @@ pub async fn email_invitations(
         return vec![false; made.len()];
     };
     let transport = match AsyncSmtpTransport::<Tokio1Executor>::from_url(&url) {
-        Ok(builder) => builder.build(),
+        Ok(builder) => builder.timeout(Some(SMTP_TIMEOUT)).build(),
         Err(_) => {
             tracing::error!(
                 "RUNTARA_SMTP_URL is not a valid SMTP URL; invitations are not emailed"
@@ -881,7 +887,12 @@ pub async fn email_invitations(
             .flatten();
     let tenant_name = tenant_name.unwrap_or_else(|| tenant.to_owned());
     let mut sent = Vec::with_capacity(made.len());
+    let mut relay_failed = false;
     for (invitation, token) in made {
+        if relay_failed {
+            sent.push(false);
+            continue;
+        }
         let message = invitation.email.parse().ok().and_then(|to| {
             Message::builder()
                 .from(from.clone())
@@ -899,13 +910,25 @@ pub async fn email_invitations(
                 .ok()
         });
         let ok = match message {
-            Some(message) => match transport.send(message).await {
-                Ok(_) => true,
-                Err(error) => {
-                    tracing::warn!(tenant_id = %tenant, invitation = %invitation.id, %error, "an invitation was not emailed");
-                    false
+            // lettre's own timeout bounds the connect alone; a relay that takes the connection
+            // and never answers is bounded here.
+            Some(message) => {
+                match tokio::time::timeout(SMTP_TIMEOUT, transport.send(message)).await {
+                    Ok(Ok(_)) => true,
+                    Ok(Err(error)) => {
+                        tracing::warn!(tenant_id = %tenant, invitation = %invitation.id, %error, "an invitation was not emailed");
+                        // A permanent refusal may be this recipient's alone; anything else is the
+                        // relay's, and the next invitation would only wait for it again.
+                        relay_failed = !error.is_permanent();
+                        false
+                    }
+                    Err(_) => {
+                        tracing::warn!(tenant_id = %tenant, invitation = %invitation.id, "an invitation was not emailed: the SMTP relay did not answer in time");
+                        relay_failed = true;
+                        false
+                    }
                 }
-            },
+            }
             None => false,
         };
         sent.push(ok);
