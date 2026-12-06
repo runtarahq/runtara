@@ -1229,7 +1229,7 @@ fn runtime_only_variable(
     let bound_by_loop =
         placement.is_some_and(|p| p.loops.iter().any(|l| l.variables.contains(name)));
     match name {
-        "_durable_key_version" | "_loop_path" | "_manifest_graph_path" => Some(INTERNAL_VARIABLE),
+        "_loop_path" | "_manifest_graph_path" => Some(INTERNAL_VARIABLE),
         _ if bound_by_loop => Some(LOOP_VARIABLE),
         "_scope_id" | "_parent_scope_id" | "_loop_indices" | "_index" if in_loop => {
             Some(ITERATION_VARIABLE)
@@ -1346,13 +1346,16 @@ fn with_runtime_variables(
     execution
 }
 
-/// Recover the innermost iteration index the runtime encoded into a Split/While
-/// scope id (`sc_<stepId>_<index>` at the top level, `<parentScope>_<stepId>_<index>`
-/// nested — see the Split/While iteration-variable builders in
-/// runtara-workflow-stdlib's `direct_json.rs`). The trailing `_`-delimited
-/// segment is always the numeric iteration index.
+/// Recover the innermost iteration index of a loop's pass from its scope id:
+/// a frame path whose innermost frame on a pass ends the id
+/// (`rows~0.while-1~2` is pass 2 of `while-1`).
 fn loop_index_from_scope_id(scope_id: &str) -> Option<u64> {
-    scope_id.rsplit('_').next()?.parse().ok()
+    let key = runtara_durable_keys::parse(scope_id).ok()?;
+    key.frames()
+        .iter()
+        .rev()
+        .find_map(|frame| frame.passes().last())
+        .map(|pass| u64::from(*pass))
 }
 
 /// Locate the error envelope for a `steps.__error.*` / `steps.error.*`
@@ -3295,7 +3298,7 @@ mod tests {
         for scope in [&top(), &in_while] {
             for path in [
                 "variables._loop_path",
-                "variables['_durable_key_version']",
+                "variables['_manifest_graph_path']",
                 "workflow.inputs.variables._manifest_graph_path",
             ] {
                 assert_eq!(

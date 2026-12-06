@@ -4075,8 +4075,9 @@ mod checkpoint_pagination_tests {
     }
 
     /// The handler used to re-sort each page by checkpoint id, under a comment
-    /// calling that chronological. Ids are step-derived — with `::retry::{n}`
-    /// and `::attempt::{n}` suffixes — so their byte order is not a time order,
+    /// calling that chronological. Ids are durability keys — frame paths with
+    /// passes and records such as `_r{n}` and `_a{n}` — so their byte order is
+    /// not a time order,
     /// and sorting a single page by them leaves the pages themselves in the
     /// store's order: the sequence read across pages follows neither.
     #[tokio::test]

@@ -3185,7 +3185,7 @@ impl ExecutionEngine {
         // step around the one asked for and every step after it, and what is
         // cleared is what its plug recorded of them.
         let module_retry = match &module {
-            Some(module) => Some(module.retry(from_step, instance_id).ok_or_else(|| {
+            Some(module) => Some(module.retry(from_step).ok_or_else(|| {
                 ExecutionError::InvalidStep(format!(
                     "Step {from_step} does not exist in the workflow's module"
                 ))
@@ -3204,101 +3204,9 @@ impl ExecutionEngine {
             .unwrap_or_default();
         let target_step_scopes = crate::api::services::spaces::retry_step_targets(&target_steps);
 
-        // A module's state writes are found from the records cleared, by the
-        // store: none is named here.
-        let needs_loop_events = module.is_none()
-            && target_steps
-                .iter()
-                .any(|s| s.step_type == "SetState" && !s.loop_path.is_empty());
-        let ancestry = if needs_loop_events && ancestry.is_none() {
-            Some(Self::fetch_scope_ancestry(client, instance_id).await)
-        } else {
-            ancestry
-        };
-        let loop_events = if needs_loop_events {
-            const PAGE_SIZE: u32 = 1000;
-            let mut all_events = Vec::new();
-            let mut offset = 0u32;
-            loop {
-                let ev_opts = crate::runtime_types::ListEventsOptions {
-                    subtype: Some("step_debug_start".to_string()),
-                    limit: Some(PAGE_SIZE),
-                    offset: Some(offset),
-                    sort_order: Some(crate::runtime_types::EventSortOrder::Asc),
-                    ..Default::default()
-                };
-                let Ok(page) = client.list_events(instance_id, Some(ev_opts)).await else {
-                    break;
-                };
-                let count = page.events.len();
-                let total = page.total_count as usize;
-                all_events.extend(page.events);
-                if count == 0 || count < PAGE_SIZE as usize || all_events.len() >= total {
-                    break;
-                }
-                offset = offset.saturating_add(PAGE_SIZE);
-            }
-            all_events
-        } else {
-            Vec::new()
-        };
-
-        let mut state_ops_set: HashSet<String> = HashSet::new();
-        for s in target_steps.iter().filter(|_| module.is_none()) {
-            if s.step_type == "SetState" {
-                if s.loop_path.is_empty() {
-                    for op in crate::api::services::spaces::set_state_operation_ids(
-                        &workflow_id,
-                        &s.step_id,
-                        &s.graph_scope,
-                    ) {
-                        state_ops_set.insert(op);
-                    }
-                } else {
-                    for ev in &loop_events {
-                        let Some(json) = ev.payload.as_ref() else {
-                            continue;
-                        };
-                        if json.get("step_id").and_then(Value::as_str) != Some(s.step_id.as_str()) {
-                            continue;
-                        }
-                        let scope_matches = json
-                            .get("scope_id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|sid| {
-                                runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path(
-                                    sid,
-                                    &s.loop_path,
-                                    ancestry.as_ref().map(|a| &a.parents),
-                                    ancestry.as_ref().map(|a| &a.steps),
-                                ) || !runtara_core::persistence::checkpoint_scope::is_structured_scope_id(sid)
-                            });
-                        if !scope_matches {
-                            continue;
-                        }
-                        if let Some(arr) = json.get("loop_indices").and_then(Value::as_array) {
-                            let indices: Option<Vec<u32>> = arr
-                                .iter()
-                                .map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()))
-                                .collect();
-                            if let Some(indices) = indices
-                                && let Some(op) =
-                                    crate::api::services::spaces::set_state_operation_id_for_loop(
-                                        &workflow_id,
-                                        &s.step_id,
-                                        &s.loop_path,
-                                        &s.graph_scope,
-                                        &indices,
-                                    )
-                            {
-                                state_ops_set.insert(op);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let state_operation_ids: Vec<String> = state_ops_set.into_iter().collect();
+        // The state writes are found by the store from the records it clears
+        // (each a state write's record, `<frames>_s`): none is named here.
+        let state_operation_ids: Vec<String> = Vec::new();
 
         match client
             .retry_instance(runtara_environment::handlers::RetryInstanceRequest {
@@ -4352,6 +4260,8 @@ mod tests {
             root_step_id: id.to_string(),
             loop_path: Vec::new(),
             graph_scope: Vec::new(),
+            named: true,
+            continuation_of: None,
         })
         .collect();
 
@@ -4597,9 +4507,9 @@ mod tests {
 
         // The last step failed, at the root.
         let at_the_root = vec![
-            summary("Call:3", None, Completed),
+            summary("call-3", None, Completed),
             summary("rows", None, Completed),
-            summary("Call:6", None, Completed),
+            summary("call-6", None, Completed),
             summary("last", None, Failed),
         ];
         let (failed, executed) =
@@ -4607,25 +4517,25 @@ mod tests {
         assert_eq!(failed, Some(number("last")));
         assert_eq!(
             executed,
-            ["Call:3", "rows", "Call:6", "last"].map(number).into()
+            ["call-3", "rows", "call-6", "last"].map(number).into()
         );
         // A step failed in the second pass of the mapping form, in the first
         // of its loop: the loop and the mapping form failed with it, and the
         // failed step is the innermost.
         let in_a_pass = vec![
-            summary("Call:2", None, Completed),
+            summary("call-2", None, Completed),
             summary("rows", None, Failed),
-            summary("While:4", Some("sc_rows_0"), Completed),
-            summary("note", Some("sc_rows_0_While:4_0"), Completed),
-            summary("note", Some("sc_rows_0_While:4_1"), Completed),
-            summary("While:4", Some("sc_rows_1"), Failed),
-            summary("note", Some("sc_rows_1_While:4_0"), Failed),
+            summary("while-4", Some("rows~0"), Completed),
+            summary("note", Some("rows~0.while-4~0"), Completed),
+            summary("note", Some("rows~0.while-4~1"), Completed),
+            summary("while-4", Some("rows~1"), Failed),
+            summary("note", Some("rows~1.while-4~0"), Failed),
         ];
         let (failed, executed) = ExecutionEngine::failed_step_from_summaries(&ordered, &in_a_pass);
         assert_eq!(failed, Some(number("note")));
         assert_eq!(
             executed,
-            ["Call:2", "rows", "While:4", "note"].map(number).into()
+            ["call-2", "rows", "while-4", "note"].map(number).into()
         );
 
         // Under the ids of the way in use the same run names none of these.

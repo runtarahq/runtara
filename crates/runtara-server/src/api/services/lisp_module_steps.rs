@@ -32,11 +32,6 @@ use crate::runtime_types::ImageSummary;
 /// The key of the record under an image's `workflow` metadata.
 pub(crate) const IMAGE_RECORD: &str = "lispModule";
 
-/// What stands in a pass's id (`sc_<step>_<index>`) for an entry no step
-/// counts: parallel bodies at the root. The runtime modules write the same
-/// (`runtara_component_host::lisp_module::scope_id`).
-const NO_STEP: &str = "run";
-
 /// One step of a compiled module, as its image records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,11 +56,19 @@ pub struct LispModuleStep {
     /// inside; `None` for a step no other is around.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
+    /// Whether the step ID was made from a name (an `:id`, or the name the
+    /// step is bound to), not numbered after the step's kind.
+    #[serde(default)]
+    pub named: bool,
+    /// The step this one continues, where it is a copy of another made to
+    /// carry on its work. The compiler makes no such copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_of: Option<String>,
 }
 
 /// One effect site of a compiled module, as its image records it. A site's
-/// place in the record is the id its run records it under (`e/<site>`), as a
-/// step's place is its own (`g/<step>`).
+/// place in the record is the number its outcome is recorded under
+/// (`<frames>_e<site>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LispModuleSite {
@@ -92,14 +95,13 @@ pub struct ModuleRetry {
     /// The number of the first step run again: the outermost step around the
     /// one asked for. Every step from it on is run again.
     pub first_step: i32,
-    /// The records the run keeps under its plug's keys, to clear.
+    /// The steps whose records are cleared, by their frame paths.
     pub record_targets: Vec<runtara_core::persistence::RetryRecordTarget>,
 }
 
 impl ModuleRecord {
-    /// What a retry of the run `instance_id` from the step numbered
-    /// `from_step` clears. `None` when the image does not record its sites,
-    /// or has no such step.
+    /// What a retry of a run from the step numbered `from_step` clears.
+    /// `None` when the image does not record its sites, or has no such step.
     ///
     /// The rule is that of the way in use: the whole of the outermost step
     /// around the one asked for (a loop with every pass, a child workflow
@@ -108,9 +110,9 @@ impl ModuleRecord {
     /// has one, so what is cleared is what runs again
     /// (`runtara_component_host::lisp_module::first_retried_step`,
     /// `retried_records`).
-    pub fn retry(&self, from_step: i32, instance_id: &str) -> Option<ModuleRetry> {
+    pub fn retry(&self, from_step: i32) -> Option<ModuleRetry> {
         use runtara_component_host::lisp_module::{first_retried_step, retried_records};
-        let sites = self.sites.as_ref()?;
+        self.sites.as_ref()?;
         let from = usize::try_from(from_step.checked_sub(1)?).ok()?;
         if from >= self.steps.len() {
             return None;
@@ -118,18 +120,9 @@ impl ModuleRecord {
         let parents: Vec<Option<u32>> = self.steps.iter().map(|step| step.parent).collect();
         let first = first_retried_step(&parents, from);
         let step_ids: Vec<String> = self.steps.iter().map(|s| s.step_id.clone()).collect();
-        let sites: Vec<(String, Option<u32>)> = sites
-            .iter()
-            .map(|site| (site.effect.clone(), site.step))
-            .collect();
-        let record_targets = retried_records(&step_ids, &sites, first, instance_id)
+        let record_targets = retried_records(&step_ids, &parents, first)
             .into_iter()
-            .map(|records| runtara_core::persistence::RetryRecordTarget {
-                checkpoint_prefix: records.checkpoint_prefix,
-                state_key: records.state_key,
-                signal_id: records.signal_id,
-                wait_key: records.wait_key,
-            })
+            .map(runtara_core::persistence::RetryRecordTarget::new)
             .collect();
         Some(ModuleRetry {
             first_step: (first + 1) as i32,
@@ -151,6 +144,8 @@ pub(crate) fn steps_of_description(description: &Value) -> Option<Vec<LispModule
             path: step.path,
             effect: None,
             parent: step.parent,
+            named: step.named,
+            continuation_of: step.continuation_of,
         })
         .collect();
     for site in description["sites"].as_array().into_iter().flatten() {
@@ -236,12 +231,14 @@ fn step_type(kind: &str) -> &str {
 /// A module's steps as the views of a run list them: in the module's order,
 /// each with the loops it is inside.
 ///
-/// A step in a loop is reported once a pass, in the pass's scope
-/// (`sc_<step>_<index>` for each entry of its path), and `loop_path` names
-/// the same steps, so a pass is matched to its step as the way in use
-/// matches it. A child workflow run in place and the AI agent's calls are
-/// steps of the module like any other, under the ids the run reports
-/// (`<call>/<step>`, `<agent>.turn`, `<agent>.tool.<name>`).
+/// A step in a loop is reported once a pass, in the pass's scope (a frame
+/// path, `rows~0.while-1~2`), and `loop_path` names the steps that count
+/// those passes, so a pass is matched to its step
+/// (`checkpoint_scope::scope_id_matches_loop_path`). An entry no step counts
+/// (parallel bodies at the root) is in no key and no scope, and in no loop
+/// path. A child workflow run in place and the AI agent's calls are steps of
+/// the module like any other, under the ids the run reports (`<call>-<step>`,
+/// `<agent>-turn`, `<agent>-tool-<name>`).
 pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkflowStep> {
     let type_of = |step_id: &str| {
         steps
@@ -271,18 +268,20 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
             let loop_path: Vec<(String, String)> = step
                 .path
                 .iter()
-                .map(|counted_in| match counted_in {
-                    Some(step_id) => (type_of(step_id), step_id.clone()),
-                    None => ("Parallel".to_string(), NO_STEP.to_string()),
-                })
-                .collect();
-            let root_step_id = step
-                .path
-                .iter()
                 .flatten()
-                .next()
-                .unwrap_or(&step.step_id)
-                .clone();
+                .map(|step_id| (type_of(step_id), step_id.clone()))
+                .collect();
+            // The outermost step around this one: its keys' first frame.
+            let mut root = at;
+            let mut hops = 0;
+            while let Some(parent) = steps[root].parent.map(|p| p as usize)
+                && parent < steps.len()
+                && hops < steps.len()
+            {
+                root = parent;
+                hops += 1;
+            }
+            let root_step_id = steps[root].step_id.clone();
             OrderedWorkflowStep {
                 step_id: step.step_id.clone(),
                 number: (at + 1) as i32,
@@ -299,6 +298,8 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 root_step_id,
                 loop_path,
                 graph_scope: Vec::new(),
+                named: step.named,
+                continuation_of: step.continuation_of.clone(),
             }
         })
         .collect()
@@ -308,9 +309,8 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
 /// image does not say what such a retry clears.
 ///
 /// A retry clears what the run recorded of the step and of everything after
-/// it. A module's plug records under keys of its own (`e/<site>/<path>`,
-/// `g/<group>/<path>`), which are named from the module's steps and effect
-/// sites ([`ModuleRecord::retry`]). An image recorded before its sites were
+/// it. A module's records are under durability keys, named from the
+/// module's steps ([`ModuleRecord::retry`]). An image recorded before its sites were
 /// kept cannot name them: left in place, the run would be launched again,
 /// replay every outcome it recorded and end where it failed.
 pub(crate) const RETRY_REFUSED: &str = "This run's workflow was compiled \
@@ -333,13 +333,14 @@ pub(crate) const RETRY_REFUSED: &str = "This run's workflow was compiled \
 pub(crate) fn viewed_steps() -> Vec<LispModuleStep> {
     steps_of_description(&serde_json::json!({
         "steps": [
-            {"stepId": "Call:2", "kind": "Log", "name": null, "path": []},
-            {"stepId": "Call:3", "kind": "Log", "name": null, "path": []},
-            {"stepId": "rows", "kind": "Each", "name": "Every row", "path": []},
-            {"stepId": "While:4", "kind": "Loop", "name": null, "path": [2]},
-            {"stepId": "note", "kind": "SetState", "name": null, "path": [2, 3]},
-            {"stepId": "Call:6", "kind": "Log", "name": null, "path": []},
-            {"stepId": "last", "kind": "Journal", "name": null, "path": []},
+            {"stepId": "call-2", "kind": "Log", "name": null, "path": []},
+            {"stepId": "call-3", "kind": "Log", "name": null, "path": []},
+            {"stepId": "rows", "kind": "Each", "name": "Every row", "path": [], "named": true},
+            {"stepId": "while-4", "kind": "Loop", "name": null, "path": [2], "parent": 2},
+            {"stepId": "note", "kind": "SetState", "name": null, "path": [2, 3], "parent": 3,
+             "named": true},
+            {"stepId": "call-6", "kind": "Log", "name": null, "path": []},
+            {"stepId": "last", "kind": "Journal", "name": null, "path": [], "named": true},
         ],
         "sites": [],
     }))
@@ -354,11 +355,12 @@ mod tests {
     fn description() -> Value {
         json!({
             "steps": [
-                {"stepId": "rows", "kind": "Each", "name": "Every row", "path": []},
-                {"stepId": "order", "kind": "Agent", "name": null, "path": [0]},
-                {"stepId": "While:2", "kind": "Loop", "name": null, "path": [0]},
-                {"stepId": "Call:3", "kind": "Log", "name": null, "path": [0, 2]},
-                {"stepId": "a", "kind": "Journal", "name": null, "path": [null]},
+                {"stepId": "rows", "kind": "Each", "name": "Every row", "path": [], "named": true},
+                {"stepId": "order", "kind": "Agent", "name": null, "path": [0], "parent": 0,
+                 "named": true},
+                {"stepId": "while-2", "kind": "Loop", "name": null, "path": [0], "parent": 0},
+                {"stepId": "call-3", "kind": "Log", "name": null, "path": [0, 2], "parent": 2},
+                {"stepId": "a", "kind": "Journal", "name": null, "path": [null], "named": true},
             ],
             "sites": [
                 {"effect": "shopify/get-order", "group": 1, "required": []},
@@ -376,6 +378,8 @@ mod tests {
         assert_eq!(steps[1].effect.as_deref(), Some("shopify/get-order"));
         assert_eq!(steps[3].effect.as_deref(), Some("runtara.core/log"));
         assert_eq!(steps[0].effect, None);
+        assert!(steps[1].named);
+        assert!(!steps[2].named);
 
         let ordered = ordered_module_steps(&steps);
         let row = |at: usize| {
@@ -391,34 +395,39 @@ mod tests {
         };
         assert_eq!(row(0), (1, "rows", "Every row", "Split", "Split", "rows"));
         assert_eq!(row(1), (2, "order", "order", "Agent", "Shopify", "rows"));
-        assert_eq!(row(2), (3, "While:2", "While:2", "While", "While", "rows"));
-        assert_eq!(row(3), (4, "Call:3", "Call:3", "Log", "Log", "rows"));
+        assert_eq!(row(2), (3, "while-2", "while-2", "While", "While", "rows"));
+        assert_eq!(row(3), (4, "call-3", "call-3", "Log", "Log", "rows"));
         assert!(ordered[0].loop_path.is_empty());
         assert_eq!(ordered[1].loop_path, [("Split".into(), "rows".into())]);
         assert_eq!(
             ordered[3].loop_path,
             [
                 ("Split".into(), "rows".into()),
-                ("While".into(), "While:2".into())
+                ("While".into(), "while-2".into())
             ]
         );
-        // Futures at the root are counted by no step.
-        assert_eq!(ordered[4].loop_path, [("Parallel".into(), "run".into())]);
+        // Parallel bodies at the root are counted by no step: no key and no
+        // scope names that entry.
+        assert!(ordered[4].loop_path.is_empty());
         assert_eq!(ordered[4].root_step_id, "a");
+        assert!(ordered[1].named && !ordered[3].named);
+        assert_eq!(ordered[1].continuation_of, None);
     }
 
-    /// The pass a step reports itself in is matched to the step's loops by
-    /// the rule the way in use is matched by.
+    /// The pass a step reports itself in is matched to the step's loops.
     #[test]
     fn a_pass_s_scope_matches_the_loops_of_its_step() {
-        use runtara_component_host::lisp_module::scope_id;
+        use runtara_component_host::lisp_module::ModuleDescription;
         use runtara_core::persistence::checkpoint_scope::scope_id_matches_loop_path;
+        let module = ModuleDescription::keyed(&description()).unwrap();
         let steps = steps_of_description(&description()).unwrap();
         let ordered = ordered_module_steps(&steps);
-        for (step, mirrored) in steps.iter().zip(&ordered) {
-            let pass: Vec<u32> = (0..step.path.len() as u32).map(|depth| depth + 7).collect();
-            let Some(scope) = scope_id(&step.path, &pass) else {
-                assert!(mirrored.loop_path.is_empty(), "{}", step.step_id);
+        for (group, mirrored) in ordered.iter().enumerate() {
+            let pass: Vec<u32> = (0..steps[group].path.len() as u32)
+                .map(|depth| depth + 7)
+                .collect();
+            let (Some(scope), _) = module.scopes(group as u32, &pass) else {
+                assert!(mirrored.loop_path.is_empty(), "{}", mirrored.step_id);
                 continue;
             };
             assert!(
@@ -428,10 +437,13 @@ mod tests {
             );
         }
         assert_eq!(
-            scope_id(&steps[3].path, &[7, 8]).as_deref(),
-            Some("sc_rows_7_While:2_8")
+            module.scopes(3, &[7, 8]),
+            (
+                Some("rows~7.while-2~8".to_string()),
+                Some("rows~7".to_string())
+            )
         );
-        assert_eq!(scope_id(&steps[4].path, &[1]).as_deref(), Some("sc_run_1"));
+        assert_eq!(module.scopes(4, &[1]), (None, None));
     }
 
     #[test]
@@ -439,9 +451,10 @@ mod tests {
         let steps = steps_of_description(&json!({
             "steps": [
                 {"stepId": "first", "kind": "workflow.pricing/run", "name": null, "path": []},
-                {"stepId": "first/page", "kind": "Agent", "name": null, "path": []},
+                {"stepId": "first-page", "kind": "Agent", "name": null, "path": [], "parent": 0},
                 {"stepId": "assistant", "kind": "AiAgent", "name": null, "path": []},
-                {"stepId": "assistant.turn", "kind": "Agent", "name": null, "path": [2]},
+                {"stepId": "assistant-turn", "kind": "Agent", "name": null, "path": [2],
+                 "parent": 2},
                 {"stepId": "answer", "kind": "WaitForSignal", "name": null, "path": []},
             ],
             "sites": [
@@ -450,40 +463,49 @@ mod tests {
             ],
         }))
         .unwrap();
-        let listed: Vec<(String, String, String)> = ordered_module_steps(&steps)
+        let listed: Vec<(String, String, String, String)> = ordered_module_steps(&steps)
             .into_iter()
-            .map(|step| (step.step_id, step.step_type, step.kind_label))
+            .map(|step| {
+                (
+                    step.step_id,
+                    step.step_type,
+                    step.kind_label,
+                    step.root_step_id,
+                )
+            })
             .collect();
-        let row = |id: &str, kind: &str, label: &str| (id.into(), kind.into(), label.into());
+        let row = |id: &str, kind: &str, label: &str, root: &str| {
+            (id.into(), kind.into(), label.into(), root.into())
+        };
         assert_eq!(
             listed,
             [
-                row("first", "EmbedWorkflow", "Workflow"),
-                row("first/page", "Agent", "Http"),
-                row("assistant", "AiAgent", "AI Agent"),
-                row("assistant.turn", "Agent", "Ai Tools"),
-                row("answer", "WaitForSignal", "Decision"),
+                row("first", "EmbedWorkflow", "Workflow", "first"),
+                row("first-page", "Agent", "Http", "first"),
+                row("assistant", "AiAgent", "AI Agent", "assistant"),
+                row("assistant-turn", "Agent", "Ai Tools", "assistant"),
+                row("answer", "WaitForSignal", "Decision", "answer"),
             ]
         );
     }
 
     /// What a retry from a step clears: the outermost step around the one
-    /// asked for with everything inside it, and every step after it; nothing
-    /// of a step before.
+    /// asked for with everything inside it, and every step after it that no
+    /// other step is around; nothing of a step before.
     #[test]
     fn a_retry_clears_the_outermost_step_around_the_one_asked_for_and_what_follows() {
         // (do (log) (mapv (fn [n] (loop .. (set-state) (ask) ..)) items) (child (page)) (wait-all))
         let description = json!({
             "steps": [
-                {"stepId": "Call:1", "kind": "Log", "name": null, "path": [], "parent": null},
+                {"stepId": "call-1", "kind": "Log", "name": null, "path": [], "parent": null},
                 {"stepId": "rows", "kind": "Each", "name": null, "path": [], "parent": null},
-                {"stepId": "While:2", "kind": "Loop", "name": null, "path": [1], "parent": 1},
+                {"stepId": "while-2", "kind": "Loop", "name": null, "path": [1], "parent": 1},
                 {"stepId": "note", "kind": "SetState", "name": null, "path": [1, 2], "parent": 2},
                 {"stepId": "ask", "kind": "WaitForSignal", "name": null, "path": [1, 2],
                  "parent": 2},
                 {"stepId": "first", "kind": "workflow.pricing/run", "name": null, "path": [],
                  "parent": null},
-                {"stepId": "first/page", "kind": "Agent", "name": null, "path": [], "parent": 5},
+                {"stepId": "first-page", "kind": "Agent", "name": null, "path": [], "parent": 5},
                 {"stepId": "others", "kind": "WaitForInstances", "name": null, "path": [],
                  "parent": null},
             ],
@@ -502,17 +524,14 @@ mod tests {
             sites: Some(sites_of_description(&description)),
         };
         assert_eq!(record.steps[3].parent, Some(2));
-        let prefixes = |from_step: i32| -> (i32, Vec<String>) {
-            let retry = record.retry(from_step, "run-1").unwrap();
+        let cleared = |from_step: i32| -> (i32, Vec<String>) {
+            let retry = record.retry(from_step).unwrap();
             (
                 retry.first_step,
                 retry
                     .record_targets
                     .iter()
-                    .map(|target| target.checkpoint_prefix.clone())
-                    // A child's state is cleared by each step too
-                    // (`lisp/state/<step>`), beside what is listed here.
-                    .filter(|prefix| !prefix.starts_with("lisp/state/"))
+                    .map(|target| target.frame_path.clone())
                     .collect(),
             )
         };
@@ -520,98 +539,54 @@ mod tests {
         // From the wait inside the loop inside the mapping form: the mapping
         // form is run again whole, with all that follows it. The log before
         // it keeps its records.
-        let (first, cleared) = prefixes(5);
-        assert_eq!(first, 2);
         assert_eq!(
-            cleared,
-            [
-                "g/1",
-                "g/2",
-                "g/3",
-                "g/4",
-                "g/5",
-                "g/6",
-                "g/7",
-                "e/1",
-                "lisp/wait/2",
-                "e/2",
-                "lisp/deadline/3",
-                "e/3",
-                "lisp/delay/4",
-                "e/4",
-                "lisp/wait/5",
-                "e/5",
-            ]
+            cleared(5),
+            (2, vec!["rows".into(), "first".into(), "others".into()])
         );
         // From the child's own step: the child's call and what follows.
-        let (first, cleared) = prefixes(7);
-        assert_eq!(first, 6);
-        assert_eq!(
-            cleared,
-            [
-                "g/5",
-                "g/6",
-                "g/7",
-                "lisp/deadline/3",
-                "e/3",
-                "lisp/delay/4",
-                "e/4",
-                "lisp/wait/5",
-                "e/5"
-            ]
-        );
+        assert_eq!(cleared(7), (6, vec!["first".into(), "others".into()]));
         // From the last step: that step alone.
-        assert_eq!(
-            prefixes(8),
-            (8, vec!["g/7".into(), "lisp/wait/5".into(), "e/5".into()])
-        );
-        assert_eq!(record.retry(9, "run-1"), None);
-        assert_eq!(record.retry(0, "run-1"), None);
+        assert_eq!(cleared(8), (8, vec!["others".into()]));
+        assert_eq!(record.retry(9), None);
+        assert_eq!(record.retry(0), None);
 
-        // What each pass recorded elsewhere is named by the pass: the keys
-        // are those the runtime module gives the run's services.
-        let retry = record.retry(2, "run-1").unwrap();
-        let target = |prefix: &str| {
-            retry
-                .record_targets
-                .iter()
-                .find(|target| target.checkpoint_prefix == prefix)
+        // What each pass recorded elsewhere is named by its records: a state
+        // write's, a wait's, a child run's call.
+        let retry = record.retry(2).unwrap();
+        let mut noted = runtara_core::persistence::RetryRecordsCleared::default();
+        for key in [
+            "call-1",
+            "call-1_e0",
+            "rows~0.while-2~2.note_s",
+            "rows~0.while-2~2.ask_w",
+            "first.first-page_d",
+            "others_w",
+        ] {
+            noted.note(&retry.record_targets, key);
+        }
+        let hash = runtara_core::persistence::checkpoint_scope::state_operation_id_hash;
+        assert_eq!(
+            noted.state_operation_ids,
+            [
+                runtara_component_host::run_state_host::state_operation_id(
+                    "rows~0.while-2~2.note_s"
+                )
                 .unwrap()
-                .clone()
-        };
-        assert_eq!(
-            target("e/1").state_key.as_deref(),
-            Some(r#"runtara:v2:["state","",[],[{path}],[[],"note"]]"#)
-        );
-        assert_eq!(
-            target("lisp/wait/2").signal_id.as_deref(),
-            Some(r#"runtara:v2:["wait","",[],[{path}],[[],"ask","run-1"]]"#)
-        );
-        assert_eq!(
-            target("lisp/wait/5").wait_key.as_deref(),
-            Some(r#"runtara:v2:["wait-instances","",[],[{path}],[[],"others"]]"#)
-        );
-        // A call of a workflow published as an agent keeps which child it
-        // started where an agent's call keeps its deadline, and waits for
-        // the child under the call's own key.
-        assert_eq!(
-            target("lisp/deadline/3").wait_key.as_deref(),
-            Some(r#"runtara:v2:["agent","",[],[{path}],[[],"first/page"]]"#)
-        );
-        let mut cleared = runtara_core::persistence::RetryRecordsCleared::default();
-        cleared.note(&retry.record_targets, "e/1/0/2");
-        cleared.note(&retry.record_targets, "lisp/wait/2/0/2");
-        assert_eq!(
-            cleared.state_operation_ids,
-            [runtara_component_host::run_state_host::state_operation_id(
-                r#"runtara:v2:["state","",[],[0,2],[[],"note"]]"#
-            )
-            .unwrap()]
+            ]
             .into()
         );
         assert_eq!(
-            cleared.signal_ids,
-            [r#"runtara:v2:["wait","",[],[0,2],[[],"ask","run-1"]]"#.to_string()].into()
+            noted.signal_ids,
+            ["rows~0.while-2~2.ask_w".to_string(), "others_w".to_string()].into()
+        );
+        assert_eq!(
+            noted.wait_ids,
+            [
+                hash("rows~0.while-2~2.ask_w"),
+                hash("others_w"),
+                hash("first.first-page")
+            ]
+            .into()
         );
 
         // An image recorded before its sites were kept says nothing of them.
@@ -619,9 +594,8 @@ mod tests {
             sites: None,
             ..record.clone()
         };
-        assert_eq!(before.retry(2, "run-1"), None);
+        assert_eq!(before.retry(2), None);
     }
-
     #[test]
     fn an_image_says_which_lowering_compiled_it() {
         let image = |metadata: Value| ImageSummary {
