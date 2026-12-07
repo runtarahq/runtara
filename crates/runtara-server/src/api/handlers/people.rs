@@ -94,6 +94,30 @@ pub async fn delete_invitation(
 }
 
 #[utoipa::path(
+    post,
+    path = "/api/runtime/people/invitations/{id}/renew",
+    params(("id" = String, Path, description = "Invitation ID")),
+    responses(
+        (status = 200, description = "Invitation renewed with a new single-use link", body = Invitation),
+        (status = 403, description = "Forbidden", body = PlainErrorResponse),
+        (status = 404, description = "Invitation not found", body = PlainErrorResponse),
+        (status = 409, description = "Person is already a member", body = PlainErrorResponse)
+    ),
+    tag = "people-controller",
+    security(("bearer_auth" = []))
+)]
+pub async fn renew_invitation(
+    Extension(auth): Extension<AuthContext>,
+    State(engine): State<Arc<dyn Engine>>,
+    Path(id): Path<String>,
+) -> Response {
+    match engine.renew_invitation(auth, &id).await {
+        Ok(invitation) => (StatusCode::OK, Json(invitation)).into_response(),
+        Err(error) => members_error(error),
+    }
+}
+
+#[utoipa::path(
     patch,
     path = "/api/runtime/people/{userId}",
     params(("userId" = String, Path, description = "The member's user ID")),

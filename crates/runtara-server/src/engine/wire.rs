@@ -901,6 +901,11 @@ operations! {
     needs [UserManagementAccess],
     |engine, op| for Some(&op.auth.org_id), as auth => engine.revoke_invitation(op.auth, &op.id).await;
 
+    RenewInvitation { auth: AuthContext, id: String }
+        -> Result<crate::api::dto::people::Invitation, crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.renew_invitation(op.auth, &op.id).await;
+
     SetMemberRole { auth: AuthContext, user_id: String, role: String }
         -> Result<(), crate::members::MembersError>,
     needs [UserManagementAccess],

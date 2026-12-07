@@ -1502,6 +1502,18 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn renew_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError> {
+        self.ask(wire::RenewInvitation {
+            auth,
+            id: id.to_owned(),
+        })
+        .await
+    }
+
     async fn set_member_role(
         &self,
         auth: crate::auth::AuthContext,

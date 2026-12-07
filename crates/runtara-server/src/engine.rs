@@ -594,6 +594,12 @@ pub trait Engine: Send + Sync {
         id: &str,
     ) -> Result<(), crate::members::MembersError>;
 
+    async fn renew_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError>;
+
     /// Give a member of the caller's tenant another role.
     async fn set_member_role(
         &self,
@@ -2015,6 +2021,21 @@ impl Engine for LocalEngine {
         id: &str,
     ) -> Result<(), crate::members::MembersError> {
         crate::members::revoke_invitation(&self.pool, &auth.org_id.clone(), &auth, id).await
+    }
+
+    async fn renew_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError> {
+        let tenant = auth.org_id.clone();
+        let (mut invitation, token) =
+            crate::members::renew_invitation(&self.pool, &tenant, &auth, id).await?;
+        let emailed =
+            crate::members::email_invitations(&self.pool, &tenant, &[(invitation.clone(), token)])
+                .await;
+        invitation.emailed = emailed.into_iter().next();
+        Ok(invitation)
     }
 
     async fn set_member_role(

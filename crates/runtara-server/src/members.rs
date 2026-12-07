@@ -491,6 +491,114 @@ pub async fn revoke_invitation(
     Ok(())
 }
 
+/// Atomically replace an open invitation with a fresh link, keeping its email,
+/// role and space, and invalidating the previous token in the same transaction.
+pub async fn renew_invitation(
+    pool: &PgPool,
+    tenant: &str,
+    caller: &AuthContext,
+    id: &str,
+) -> Result<(Invitation, String), MembersError> {
+    let mut tx = pool.begin().await?;
+    lock(&mut tx, tenant).await?;
+    let by = manager(&mut tx, tenant, caller).await?;
+
+    let existing: Option<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT email, role, space_id \
+         FROM workspace_invitations \
+         WHERE org_id = $1 AND id = $2 AND accepted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((email, role_str, space_id)) = existing else {
+        return Err(MembersError::NotFound("No such invitation.".into()));
+    };
+    let role = parse_role(&role_str)?;
+    if role == Role::Owner && by != Role::Owner {
+        return Err(MembersError::forbidden(
+            "PERMISSION_DENIED",
+            "Only an owner may invite an owner.",
+        ));
+    }
+
+    let member: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM workspace_members \
+         WHERE org_id = $1 AND lower(email) = lower($2) AND removed_at IS NULL)",
+    )
+    .bind(tenant)
+    .bind(&email)
+    .fetch_one(&mut *tx)
+    .await?;
+    if member {
+        return Err(MembersError::conflict(
+            "already_member",
+            "This person is already a member.",
+        ));
+    }
+
+    sqlx::query(
+        "DELETE FROM workspace_invitations WHERE org_id = $1 AND id = $2 AND accepted_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
+    let now = Utc::now();
+    let expires_at = now + Duration::days(INVITATION_DAYS);
+    let token = hex::encode(rand::random::<[u8; 32]>());
+    let new_id = format!("inv_{}", uuid::Uuid::new_v4().simple());
+    let invited_by = Some(caller.user_id.clone());
+    let invited_by_name = caller.name.clone().or_else(|| caller.email.clone());
+
+    sqlx::query(
+        "INSERT INTO workspace_invitations \
+             (id, org_id, email, role, space_id, token_sha256, invited_by, created_at, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(&new_id)
+    .bind(tenant)
+    .bind(&email)
+    .bind(role.as_str())
+    .bind(&space_id)
+    .bind(token_hash(&token))
+    .bind(&invited_by)
+    .bind(now)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let invitation = Invitation {
+        id: new_id.clone(),
+        email,
+        role: member_role(role),
+        space_id,
+        invited_at: now,
+        invited_by,
+        invited_by_name,
+        expires_at,
+        link: Some(accept_link(tenant, &token)),
+        emailed: None,
+    };
+    crate::audit::emit(
+        pool,
+        tenant,
+        Some(&caller.user_id),
+        crate::audit::AuditEvent::new("invitation.renew")
+            .resource("invitation", new_id)
+            .payload(serde_json::json!({
+                "replacedId": id,
+                "email": invitation.email,
+                "role": invitation.role
+            })),
+    )
+    .await;
+    Ok((invitation, token))
+}
+
 /// What may be done to `target` (whose role is `current`) by a manager whose role is `by`.
 fn may_touch(by: Role, current: Role) -> Result<(), MembersError> {
     if current == Role::Owner && by != Role::Owner {
