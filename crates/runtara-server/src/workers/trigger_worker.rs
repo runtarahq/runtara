@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use opentelemetry::KeyValue;
 use sqlx::PgPool;
-use tracing::{error, info, instrument, warn};
+use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::api::dto::trigger_event::TriggerEvent;
@@ -19,6 +19,7 @@ use crate::runtime_client::RuntimeClient;
 use crate::shutdown::ShutdownSignal;
 use crate::valkey::ValkeyConfig;
 use crate::valkey::client::ValkeyClient;
+use crate::valkey::events::ValkeyEvent;
 use crate::valkey::stream::{StreamAcker, StreamConsumer};
 use crate::workers::execution_engine::{DetachedExecution, ExecutionEngine, ExecutionError};
 use crate::workers::execution_outbox::{DurableLaunchClaim, ExecutionOutbox};
@@ -112,12 +113,113 @@ enum ProcessResult {
     /// author-facing outcome rather than a system fault so it does not raise
     /// alerts every time someone runs an unfinished workflow.
     NotRunnable(String),
-    /// Event should be retried later - DON'T ACK (stays in PEL)
-    RetryLater(String),
+    /// Event should be retried later - DON'T ACK (stays in PEL). When the
+    /// reason is a compile the event is waiting on, that compile is named so
+    /// the event can be retried as soon as it finishes.
+    RetryLater(String, Option<PendingCompile>),
     /// A different trigger worker owns the durable Environment handoff. Keep
     /// this PEL entry without applying the ordinary retry cap: its short lease
     /// will either complete, expire and recover, or become an accepted launch.
     HandoffInProgress(String),
+}
+
+/// The compile a not-yet-runnable event is waiting on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingCompile {
+    workflow_id: String,
+    version: i32,
+}
+
+/// Retrying an event as soon as the compile it waits on finishes, rather
+/// than only when its stream entry has idled for `pending_retry_delay_ms`.
+#[derive(Debug, Clone)]
+struct CompileWake {
+    redis_url: String,
+    /// How long one wake waits for the compile. It stays well inside the
+    /// ordinary retry delay, so the woken attempt is over before XAUTOCLAIM
+    /// would hand the same entry out again; a compile that takes longer is
+    /// left to that ordinary retry.
+    budget: Duration,
+}
+
+impl CompileWake {
+    fn new(redis_url: String, pending_retry_delay_ms: u64) -> Option<Self> {
+        let budget = Duration::from_millis(pending_retry_delay_ms / 2);
+        (!budget.is_zero()).then_some(Self { redis_url, budget })
+    }
+}
+
+/// What every event task of one worker shares.
+#[derive(Clone)]
+struct EventContext {
+    acker: StreamAcker,
+    engine: Arc<ExecutionEngine>,
+    outbox: Arc<ExecutionOutbox>,
+    handoff_owner: String,
+    max_retries: u64,
+    event_sink: ProductEventSink,
+    permits: Arc<tokio::sync::Semaphore>,
+    compile_wake: Option<CompileWake>,
+}
+
+impl EventContext {
+    /// Processes one event under a permit of the worker's pool.
+    async fn process(&self, entry_id: &str, event: &ValkeyEvent, is_retry: bool, woken: bool) {
+        // The semaphore is never closed, so acquire cannot fail.
+        let _permit = self
+            .permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("trigger event semaphore closed");
+        let _hold = runtara_environment::pipeline_metrics::PipelineMetrics::global()
+            .map(|metrics| metrics.hold("trigger"));
+        process_event(self, entry_id, event, is_retry, woken).await;
+    }
+
+    /// Retries `entry_id` once `compile` finishes, if it finishes within the
+    /// wake's budget. Each delivery is woken at most once: an event that is
+    /// still not runnable after its wake waits for the ordinary retry.
+    fn wake_after_compile(
+        &self,
+        tenant_id: &str,
+        compile: PendingCompile,
+        entry_id: &str,
+        event: &ValkeyEvent,
+    ) {
+        let Some(wake) = self.compile_wake.clone() else {
+            return;
+        };
+        let context = self.clone();
+        let tenant_id = tenant_id.to_string();
+        let entry_id = entry_id.to_string();
+        let event = event.clone();
+        tokio::spawn(runtara_store_postgres::tenant_scope::inherit(async move {
+            match crate::workers::compilation_worker::wait_for_compilation(
+                &wake.redis_url,
+                &tenant_id,
+                &compile.workflow_id,
+                compile.version,
+                wake.budget,
+            )
+            .await
+            {
+                Ok(true) => {
+                    // Boxed: this future is part of `process_event`'s own.
+                    let retry: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+                        Box::pin(
+                            async move { context.process(&entry_id, &event, true, true).await },
+                        );
+                    retry.await;
+                }
+                // Not done within the budget: the ordinary retry has it.
+                Ok(false) => {}
+                Err(e) => {
+                    debug!(entry_id = %entry_id, error = %e, "Could not wait for the compile; leaving the event to the ordinary retry");
+                }
+            }
+        }));
+    }
 }
 
 /// Configuration for the trigger worker
@@ -257,6 +359,20 @@ pub async fn run(
     // This handle shares the same multiplexed connection and needs no lock.
     let acker = consumer.lock().await.acker();
 
+    let context = EventContext {
+        acker,
+        engine,
+        outbox,
+        handoff_owner: worker_id.clone(),
+        max_retries: worker_config.max_retries,
+        event_sink,
+        permits: event_permits,
+        compile_wake: CompileWake::new(
+            valkey_config.connection_url(),
+            worker_config.pending_retry_delay_ms,
+        ),
+    };
+
     // Track the start ID for XAUTOCLAIM pagination
     let mut autoclaim_start_id = "0-0".to_string();
 
@@ -287,33 +403,9 @@ pub async fn run(
 
                 let mut tasks = tokio::task::JoinSet::new();
                 for (entry_id, valkey_event) in pending_events {
-                    let permits = Arc::clone(&event_permits);
-                    let acker = acker.clone();
-                    let engine = Arc::clone(&engine);
-                    let outbox = Arc::clone(&outbox);
-                    let event_sink = event_sink.clone();
-                    let handoff_owner = worker_id.clone();
-                    let max_retries = worker_config.max_retries;
+                    let context = context.clone();
                     tasks.spawn(runtara_store_postgres::tenant_scope::inherit(async move {
-                        let _permit = permits
-                            .acquire_owned()
-                            .await
-                            .expect("trigger event semaphore closed");
-                        let _hold =
-                            runtara_environment::pipeline_metrics::PipelineMetrics::global()
-                                .map(|metrics| metrics.hold("trigger"));
-                        process_event(
-                            &acker,
-                            &engine,
-                            outbox.as_ref(),
-                            &handoff_owner,
-                            &entry_id,
-                            &valkey_event,
-                            max_retries,
-                            true, // is_retry
-                            &event_sink,
-                        )
-                        .await;
+                        context.process(&entry_id, &valkey_event, true, false).await;
                     }));
                 }
                 while let Some(joined) = tasks.join_next().await {
@@ -362,34 +454,11 @@ pub async fn run(
             Ok(events) => {
                 let mut tasks = tokio::task::JoinSet::new();
                 for (entry_id, valkey_event) in events {
-                    let permits = Arc::clone(&event_permits);
-                    let acker = acker.clone();
-                    let engine = Arc::clone(&engine);
-                    let outbox = Arc::clone(&outbox);
-                    let event_sink = event_sink.clone();
-                    let handoff_owner = worker_id.clone();
-                    let max_retries = worker_config.max_retries;
+                    let context = context.clone();
                     tasks.spawn(runtara_store_postgres::tenant_scope::inherit(async move {
-                        // Semaphore is never closed, so acquire cannot fail.
-                        let _permit = permits
-                            .acquire_owned()
-                            .await
-                            .expect("trigger event semaphore closed");
-                        let _hold =
-                            runtara_environment::pipeline_metrics::PipelineMetrics::global()
-                                .map(|metrics| metrics.hold("trigger"));
-                        process_event(
-                            &acker,
-                            &engine,
-                            outbox.as_ref(),
-                            &handoff_owner,
-                            &entry_id,
-                            &valkey_event,
-                            max_retries,
-                            false, // is_retry
-                            &event_sink,
-                        )
-                        .await;
+                        context
+                            .process(&entry_id, &valkey_event, false, false)
+                            .await;
                     }));
                 }
                 while let Some(joined) = tasks.join_next().await {
@@ -551,19 +620,25 @@ pub fn trigger_concurrency() -> usize {
         .clamp(1, 512)
 }
 
-/// Process a single event from the stream
-#[allow(clippy::too_many_arguments)]
+/// Process a single event from the stream. `woken` marks the attempt a
+/// [`EventContext::wake_after_compile`] made, which does not wake again.
 async fn process_event(
-    acker: &StreamAcker,
-    engine: &Arc<ExecutionEngine>,
-    outbox: &ExecutionOutbox,
-    handoff_owner: &str,
+    context: &EventContext,
     entry_id: &str,
-    valkey_event: &crate::valkey::events::ValkeyEvent,
-    max_retries: u64,
+    valkey_event: &ValkeyEvent,
     is_retry: bool,
-    event_sink: &ProductEventSink,
+    woken: bool,
 ) {
+    let EventContext {
+        acker,
+        engine,
+        outbox,
+        handoff_owner,
+        max_retries,
+        event_sink,
+        ..
+    } = context;
+    let max_retries = *max_retries;
     // Parse TriggerEvent from the stream data
     let trigger_event = match parse_trigger_event(valkey_event) {
         Ok(event) => event,
@@ -618,7 +693,7 @@ async fn process_event(
             ProcessResult::Deduplicated => "deduplicated",
             ProcessResult::PermanentFailure(_) => "permanent_failure",
             ProcessResult::NotRunnable(_) => "not_runnable",
-            ProcessResult::RetryLater(_) => "retry_later",
+            ProcessResult::RetryLater(..) => "retry_later",
             ProcessResult::HandoffInProgress(_) => "handoff_in_progress",
         };
         let mut duration_attributes = vec![
@@ -636,7 +711,7 @@ async fn process_event(
                 // Counted under its own status label above, not as a failure -
                 // the workflow needs editing, nothing is wrong with the system.
             }
-            ProcessResult::RetryLater(_) => {
+            ProcessResult::RetryLater(..) => {
                 // Don't count as failed yet - it will be retried
             }
             ProcessResult::HandoffInProgress(_) => {
@@ -731,7 +806,7 @@ async fn process_event(
                 error!(entry_id = %entry_id, error = %ack_err, "Failed to ACK unrunnable event");
             }
         }
-        ProcessResult::RetryLater(ref reason) => {
+        ProcessResult::RetryLater(ref reason, ref pending_compile) => {
             // Check delivery count to enforce max retries
             let delivery_count = acker.get_delivery_count(entry_id).await.unwrap_or(1); // Default to 1 if query fails
 
@@ -779,6 +854,17 @@ async fn process_event(
                     "Event will be retried later (not compiled)"
                 );
                 // DON'T ACK - event stays in PEL for retry
+            }
+            if delivery_count < max_retries
+                && !woken
+                && let Some(compile) = pending_compile
+            {
+                context.wake_after_compile(
+                    &trigger_event.tenant_id,
+                    compile.clone(),
+                    entry_id,
+                    valkey_event,
+                );
             }
         }
         ProcessResult::HandoffInProgress(ref reason) => {
@@ -1003,10 +1089,16 @@ async fn process_trigger_event(
                 compilation_queued = compilation_queued,
                 "Workflow not compiled, will retry after compilation"
             );
-            ProcessResult::RetryLater(format!(
-                "Workflow '{}' v{} not compiled (queued: {})",
-                workflow_id, version, compilation_queued
-            ))
+            ProcessResult::RetryLater(
+                format!(
+                    "Workflow '{}' v{} not compiled (queued: {})",
+                    workflow_id, version, compilation_queued
+                ),
+                Some(PendingCompile {
+                    workflow_id,
+                    version,
+                }),
+            )
         }
         Err(e @ ExecutionError::WorkflowNotRunnable { .. }) => {
             if !terminalize_source_launch_claim(
@@ -1250,11 +1342,23 @@ mod tests {
     }
 
     #[test]
+    fn a_compile_wake_waits_half_the_retry_delay() {
+        let wake = CompileWake::new("redis://localhost".to_string(), 10_000).unwrap();
+        assert_eq!(wake.budget, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn no_compile_wake_without_a_retry_delay_to_stay_inside() {
+        assert!(CompileWake::new("redis://localhost".to_string(), 0).is_none());
+        assert!(CompileWake::new("redis://localhost".to_string(), 1).is_none());
+    }
+
+    #[test]
     fn test_process_result_debug() {
         // Test that ProcessResult implements Debug correctly
         let success = ProcessResult::Success;
         let failure = ProcessResult::PermanentFailure("test error".to_string());
-        let retry = ProcessResult::RetryLater("not compiled".to_string());
+        let retry = ProcessResult::RetryLater("not compiled".to_string(), None);
         let deduplicated = ProcessResult::Deduplicated;
 
         assert!(format!("{:?}", success).contains("Success"));
