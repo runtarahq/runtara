@@ -155,6 +155,16 @@ browser's validator.
 
 ### Added
 
+- **Zapier workflow agent (`zapier`) and `zapier_client_credentials` connection
+  type.** Generated from Zapier's official OpenAPI 3.1 specifications (Tables,
+  Stored Actions, and Trigger Inbox APIs) with 34 capabilities covering Zapier
+  Tables (tables, fields, records CRUD and querying), Stored Actions and action
+  run polling, and Trigger Inboxes and message lease/ack/release workflows.
+  Authenticates via form-encoded OAuth2 client credentials (`scope=external`,
+  `audience=zapier.com`) at `zapier.com/oauth/token` with `seal` path-prefix
+  allowlisting on `api.zapier.com` keeping tokens off credential-minting and
+  connection-management routes, plus a default rate limit of 1 req/s (burst 3).
+
 - **The agent catalog is browsed and searched as summaries; schemas come on
   demand** (R-A1–R-A3). `GET /api/runtime/agents` with `q`, `limit` or
   `cursor` answers a page of agent summaries (`{ agents, nextCursor }`: id,

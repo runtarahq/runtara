@@ -259,6 +259,17 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // Zapier Workflow / public APIs limit traffic to 60 requests per minute
+        // per IP (150 req/min per partner) with a 60-second cooldown on 429.
+        // 1 req/s with burst 3 stays under the per-minute ceiling while retrying
+        // any 429 after its cooldown.
+        "zapier_client_credentials" => Some(RateLimitConfigDto {
+            requests_per_second: 1,
+            burst_size: 3,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         // Shippo: limits are per minute and per endpoint. Live tokens get 500 writes
         // and 50 list reads, test tokens 50 and 10. 5 req/s with burst 10 stays under
         // the live write limit; heavy listing or a test token relies on the 429 retry.
@@ -414,6 +425,14 @@ mod tests {
         let config = get_default_rate_limit_config("paypal_client_credentials").unwrap();
         assert_eq!(config.requests_per_second, 5);
         assert_eq!(config.burst_size, 10);
+        assert!(config.retry_on_limit);
+    }
+
+    #[test]
+    fn test_zapier_defaults_stay_near_the_minute_limit() {
+        let config = get_default_rate_limit_config("zapier_client_credentials").unwrap();
+        assert_eq!(config.requests_per_second, 1);
+        assert_eq!(config.burst_size, 3);
         assert!(config.retry_on_limit);
     }
 

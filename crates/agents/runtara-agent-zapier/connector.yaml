@@ -1,0 +1,226 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: zapier
+  name: Zapier
+  description: >-
+    Zapier — manage Zapier Tables (tables, fields, and records), Stored Actions
+    and action runs, and Trigger Inboxes and event messages.
+  integration_id: zapier_client_credentials
+  error_prefix: ZAPIER
+  rate_limited: true
+# Querying table records is a POST request that only reads state.
+read_operations:
+  - queryTableRecords
+# QueryFilter and V2RecordFilter declare `title: Value` on a multi-type `oneOf`,
+# which collides with `serde_json::Value`; V2Field.source_field references
+# V2Field recursively (linked-record source field). Break the cycle on
+# source_field while keeping V2Field typed.
+field_types:
+  QueryFilter:
+    value:
+      title: FilterValue
+      description: >-
+        Value to filter by (string, boolean, number, array, object, or dynamic
+        time range).
+  V2RecordFilter:
+    value:
+      title: FilterValue
+      description: >-
+        Value to filter by (string, boolean, number, array, object, or dynamic
+        time range).
+  V2Field:
+    source_field:
+      type: object
+      additionalProperties: true
+      nullable: true
+      description: Source field metadata when this field is a linked lookup.
+operation_names:
+  # Stored Actions & Action Runs
+  listStoredActions:
+    name: listStoredActions
+    label: List Stored Actions
+    description: Lists pre-configured Stored Actions available on the Zapier account.
+  createStoredAction:
+    name: createStoredAction
+    label: Create Stored Action
+    description: Creates a new Stored Action bound to an app connection and action key.
+  getStoredAction:
+    name: getStoredAction
+    label: Get Stored Action
+    description: Reads a single Stored Action configuration by ID.
+  updateStoredAction:
+    name: updateStoredAction
+    label: Update Stored Action
+    description: Updates configuration or default inputs on an existing Stored Action.
+  deleteStoredAction:
+    name: deleteStoredAction
+    label: Delete Stored Action
+    description: Deletes an existing Stored Action by ID.
+  createStoredActionRun:
+    name: runStoredAction
+    label: Run Stored Action
+    description: Asynchronously executes a Stored Action and returns its run ID.
+  getStoredActionRun:
+    name: getStoredActionRun
+    label: Get Stored Action Run
+    description: Retrieves the status and results of a Stored Action run (returns empty while in progress).
+  getActionRun_v2:
+    name: getActionRunResult
+    label: Get Action Run Result
+    description: Polls or waits (`wait_seconds`) for the result of an Action run by ID.
+  # Zapier Tables
+  listTables:
+    name: listTables
+    label: List Tables
+    description: Lists Zapier Tables and views accessible to the authenticated account.
+  getTable:
+    name: getTable
+    label: Get Table
+    description: Reads a Zapier Table or view definition by ID.
+  createTable:
+    name: createTable
+    label: Create Table
+    description: Creates a new Zapier Table, view, or copy of an existing table.
+  updateTable:
+    name: updateTable
+    label: Update Table
+    description: Updates metadata or options on an existing Zapier Table or view.
+  deleteTable:
+    name: deleteTable
+    label: Delete Table
+    description: Deletes a Zapier Table or view by ID.
+  listTableFields:
+    name: listTableFields
+    label: List Table Fields
+    description: Lists the fields (columns) defined on a Zapier Table or view.
+  createTableFields:
+    name: createTableFields
+    label: Create Table Fields
+    description: Adds one or more fields (columns) to a Zapier Table.
+  updateTableFields:
+    name: updateTableFields
+    label: Update Table Fields
+    description: Updates one or more existing fields (columns) on a Zapier Table.
+  deleteTableFields:
+    name: deleteTableFields
+    label: Delete Table Fields
+    description: Deletes one or more fields (columns) from a Zapier Table.
+  queryTableRecords:
+    name: queryTableRecords
+    label: Query Table Records
+    description: Queries records in a Zapier Table with optional filters, sorting, and pagination cursor.
+  getTableRecord:
+    name: getTableRecord
+    label: Get Table Record
+    description: Reads a single record from a Zapier Table by table ID and record ID.
+  createTableRecords:
+    name: createTableRecords
+    label: Create Table Records
+    description: Creates one or more records in a Zapier Table.
+  updateTableRecords:
+    name: updateTableRecords
+    label: Update Table Records
+    description: Updates one or more records in a Zapier Table.
+  deleteTableRecords:
+    name: deleteTableRecords
+    label: Delete Table Records
+    description: Deletes one or more records from a Zapier Table.
+  # Trigger Inbox
+  listTriggerInboxes:
+    name: listTriggerInboxes
+    label: List Trigger Inboxes
+    description: Lists Trigger Inboxes owned by the authenticated Zapier account.
+  createTriggerInbox:
+    name: createTriggerInbox
+    label: Create Trigger Inbox
+    description: Creates a new Trigger Inbox subscribed to a Zapier app trigger or webhook.
+  ensureTriggerInbox:
+    name: ensureTriggerInbox
+    label: Ensure Trigger Inbox
+    description: Creates a Trigger Inbox idempotently by key, returning the existing inbox if already created.
+  getTriggerInbox:
+    name: getTriggerInbox
+    label: Get Trigger Inbox
+    description: Reads a Trigger Inbox configuration and status by ID.
+  patchTriggerInbox:
+    name: updateTriggerInbox
+    label: Update Trigger Inbox
+    description: Updates delivery notification settings (`notification_url`) on an existing Trigger Inbox.
+  deleteTriggerInbox:
+    name: deleteTriggerInbox
+    label: Delete Trigger Inbox
+    description: Marks a Trigger Inbox for deletion and stops receiving events.
+  pauseTriggerInbox:
+    name: pauseTriggerInbox
+    label: Pause Trigger Inbox
+    description: Pauses event ingestion for a Trigger Inbox without deleting it.
+  resumeTriggerInbox:
+    name: resumeTriggerInbox
+    label: Resume Trigger Inbox
+    description: Resumes event ingestion for a paused Trigger Inbox.
+  listTriggerInboxMessages:
+    name: listTriggerInboxMessages
+    label: List Trigger Inbox Messages
+    description: Lists messages in a Trigger Inbox with optional status and pagination filters.
+  leaseTriggerInboxMessages:
+    name: leaseTriggerInboxMessages
+    label: Lease Trigger Inbox Messages
+    description: Leases pending messages from a Trigger Inbox for exclusive processing.
+  acknowledgeTriggerInboxMessages:
+    name: acknowledgeTriggerInboxMessages
+    label: Acknowledge Trigger Inbox Messages
+    description: Acknowledges leased Trigger Inbox messages so they are not redelivered.
+  releaseTriggerInboxMessages:
+    name: releaseTriggerInboxMessages
+    label: Release Trigger Inbox Messages
+    description: Releases leased Trigger Inbox messages back to the queue for retry.
+# Official Zapier public OpenAPI 3.1 specifications served on
+# docs.zapier.com/api-reference/specs/ for `scope=external` OAuth2 client
+# credentials on https://api.zapier.com.
+specs:
+  - name: actions
+    url: https://docs.zapier.com/api-reference/specs/actions.yaml
+    sha256: 98d5a5fa1b15b5b5a31297b2b2b1f40eeebb1d3d355f390b3d4cc27f51c2c644
+    operations:
+      - listStoredActions
+      - createStoredAction
+      - getStoredAction
+      - updateStoredAction
+      - deleteStoredAction
+      - createStoredActionRun
+      - getStoredActionRun
+      - getActionRun_v2
+  - name: tables
+    url: https://docs.zapier.com/api-reference/specs/tables.yaml
+    sha256: 37fa4390500e601c8691805f9683753c8a7d6cb53160ef7d9850e1518d0a3dcd
+    operations:
+      - listTables
+      - getTable
+      - createTable
+      - updateTable
+      - deleteTable
+      - listTableFields
+      - createTableFields
+      - updateTableFields
+      - deleteTableFields
+      - queryTableRecords
+      - getTableRecord
+      - createTableRecords
+      - updateTableRecords
+      - deleteTableRecords
+  - name: trigger_inbox
+    url: https://docs.zapier.com/api-reference/specs/trigger-inbox.yaml
+    sha256: cc523f2f5de874b10fc40b08357ff9c629ec99aae035f4737b231fc4a22d13ab
+    operations:
+      - listTriggerInboxes
+      - createTriggerInbox
+      - ensureTriggerInbox
+      - getTriggerInbox
+      - patchTriggerInbox
+      - deleteTriggerInbox
+      - pauseTriggerInbox
+      - resumeTriggerInbox
+      - listTriggerInboxMessages
+      - leaseTriggerInboxMessages
+      - acknowledgeTriggerInboxMessages
+      - releaseTriggerInboxMessages

@@ -1,8 +1,9 @@
 use runtara_agents::extractors::connection_types::{
-    GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZENDESK_DEFAULT_SCOPE,
-    bigcommerce_base_url, braintree_base_url, connection_environment, freshbooks_account_id,
-    jira_base_url, magento_base_url, paypal_base_url, sendgrid_base_url, sendgrid_region,
-    shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url, zendesk_base_url,
+    GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZAPIER_BASE_URL,
+    ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url, braintree_base_url,
+    connection_environment, freshbooks_account_id, jira_base_url, magento_base_url,
+    paypal_base_url, sendgrid_base_url, sendgrid_region, shopware_base_url, twilio_base_url,
+    ups_base_url, woocommerce_base_url, zendesk_base_url,
 };
 use runtara_agents::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -358,6 +359,15 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        // Zapier: OAuth2 client credentials (SDK credentials) exchanged as a
+        // form body at zapier.com/oauth/token, pinned to api.zapier.com.
+        "zapier_client_credentials" => ConnectionAuthDescriptor {
+            base_url: first_string_param(params, &["client_id"])
+                .map(|_| ZAPIER_BASE_URL.to_string()),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: describe_zapier_client_credentials_auth(connection_id, params),
+        },
         // Twilio: HTTP Basic with Account SID (or API Key SID) and Auth Token /
         // API Key Secret, attached by seal, scoped to the account's path on
         // api.twilio.com (with Lookup v2 and Verify v2 as named endpoints). An
@@ -708,6 +718,41 @@ fn describe_paypal_client_credentials_auth(
         )]),
         basic_auth: Some((client_id.to_string(), client_secret.to_string())),
         default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
+    })
+}
+
+/// Zapier SDK client credentials request the `external` scope targeting
+/// `audience=zapier.com`, and documented access tokens live for 10 hours.
+const ZAPIER_TOKEN_SCOPE: &str = "external";
+const ZAPIER_TOKEN_AUDIENCE: &str = "zapier.com";
+const ZAPIER_TOKEN_DEFAULT_TTL_SECONDS: i64 = 36_000;
+
+/// Zapier mints client-credentials tokens from a form body containing
+/// `client_id`, `client_secret`, `scope=external`, and `audience=zapier.com`.
+fn describe_zapier_client_credentials_auth(
+    connection_id: &str,
+    params: &Value,
+) -> Option<DeferredAuth> {
+    let client_id = first_string_param(params, &["client_id"])?;
+    let client_secret = first_string_param(params, &["client_secret"])?;
+
+    Some(DeferredAuth::OAuth2ClientCredentials {
+        cache_key: token_cache::build_token_cache_key(
+            connection_id,
+            &["zapier_client_credentials", ZAPIER_BASE_URL, &client_id],
+        ),
+        token_url: ZAPIER_TOKEN_URL.to_string(),
+        header_name: "Authorization".to_string(),
+        header_value_prefix: Some("Bearer ".to_string()),
+        request_body: TokenRequestBody::FormUrlEncoded(vec![
+            ("grant_type".to_string(), "client_credentials".to_string()),
+            ("client_id".to_string(), client_id),
+            ("client_secret".to_string(), client_secret),
+            ("scope".to_string(), ZAPIER_TOKEN_SCOPE.to_string()),
+            ("audience".to_string(), ZAPIER_TOKEN_AUDIENCE.to_string()),
+        ]),
+        basic_auth: None,
+        default_ttl_seconds: ZAPIER_TOKEN_DEFAULT_TTL_SECONDS,
     })
 }
 
@@ -2147,6 +2192,74 @@ mod tests {
             descriptor.base_url.as_deref(),
             Some("https://api-m.paypal.com")
         );
+    }
+
+    #[test]
+    fn zapier_client_credentials_mint_form_body_with_external_scope() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-zapier",
+            "zapier_client_credentials",
+            &json!({ "client_id": " cid-1 ", "client_secret": " csec-1 " }),
+            &mut headers,
+        );
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://api.zapier.com")
+        );
+        assert!(headers.is_empty());
+        match descriptor.deferred_auth {
+            Some(DeferredAuth::OAuth2ClientCredentials {
+                token_url,
+                header_name,
+                header_value_prefix,
+                request_body: TokenRequestBody::FormUrlEncoded(fields),
+                basic_auth,
+                default_ttl_seconds,
+                ..
+            }) => {
+                assert_eq!(token_url, "https://zapier.com/oauth/token");
+                assert_eq!(header_name, "Authorization");
+                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
+                assert_eq!(basic_auth, None);
+                assert_eq!(default_ttl_seconds, 36_000);
+                assert_eq!(
+                    fields,
+                    [
+                        ("grant_type".to_string(), "client_credentials".to_string()),
+                        ("client_id".to_string(), "cid-1".to_string()),
+                        ("client_secret".to_string(), "csec-1".to_string()),
+                        ("scope".to_string(), "external".to_string()),
+                        ("audience".to_string(), "zapier.com".to_string()),
+                    ]
+                );
+            }
+            _ => panic!("expected a form client-credentials token request"),
+        }
+
+        // Missing or blank client_id fails closed with no base_url and no auth;
+        // a valid client_id with a blank client_secret still has no deferred auth.
+        for (bad, expected_base) in [
+            (
+                json!({ "client_id": "   ", "client_secret": "csec-1" }),
+                None,
+            ),
+            (json!({ "client_secret": "csec-1" }), None),
+            (
+                json!({ "client_id": "cid-1", "client_secret": "   " }),
+                Some("https://api.zapier.com"),
+            ),
+        ] {
+            let mut headers = HashMap::new();
+            let descriptor = describe_connection_auth(
+                "conn-zapier",
+                "zapier_client_credentials",
+                &bad,
+                &mut headers,
+            );
+            assert_eq!(descriptor.base_url.as_deref(), expected_base);
+            assert!(descriptor.deferred_auth.is_none());
+        }
     }
 
     #[test]

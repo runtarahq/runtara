@@ -802,7 +802,23 @@ const CLIENT_CREDENTIALS_TYPES: &[(&str, &str)] = &[
     ("shopware_client_credentials", "client_secret"),
     ("ups_client_credentials", "client_secret"),
     ("paypal_client_credentials", "client_secret"),
+    ("zapier_client_credentials", "client_secret"),
     ("teams_bot", "app_password"),
+];
+
+/// Zapier API path prefixes the `zapier` agent uses.
+///
+/// Zapier serves SDK credential-management routes, connection management
+/// (`/v2/authentications`, `/v2/authorize`, `/connections/`), and third-party
+/// proxy endpoints on the same `api.zapier.com` host as Tables, Stored Actions,
+/// and Trigger Inboxes. Allowlisting only the required operational prefixes
+/// keeps the sealed Bearer access token off credential-minting,
+/// connection-admin, and proxy routes even through the generic `http` agent.
+const ZAPIER_ALLOWED_PATHS: &[&str] = &[
+    "/actions/v1/stored-actions",
+    "/actions/v2/runs",
+    "/tables/v2/tables",
+    "/trigger-inbox/v1/inboxes",
 ];
 
 /// The Bot Connector hosts, where a Teams bot's replies go: the ones a
@@ -881,6 +897,14 @@ fn token_grant(integration_id: &str, params: &Value) -> Option<TokenGrant> {
             .iter()
             .map(|host| (format!("https://{host}"), true))
             .collect(),
+        "zapier_client_credentials" => {
+            let base = base_url?;
+            let base = base.trim_end_matches('/');
+            ZAPIER_ALLOWED_PATHS
+                .iter()
+                .map(|path| (format!("{base}{path}"), false))
+                .collect()
+        }
         _ => vec![(base_url?, false)],
     };
     Some(TokenGrant {
@@ -1989,6 +2013,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "shopware_client_credentials",
     "ups_client_credentials",
     "paypal_client_credentials",
+    "zapier_client_credentials",
     "teams_bot",
     "hubspot_private_app",
     "quickbooks_online",
@@ -2155,7 +2180,15 @@ pub fn policies(
             Usage::ClientSecret(grant) => {
                 let mut grant = grant.clone();
                 if let Some(api_base) = allowances.api_bases.get(integration_id) {
-                    grant.api = vec![(api_base.clone(), true)];
+                    if integration_id == "zapier_client_credentials" {
+                        let base = api_base.trim_end_matches('/');
+                        grant.api = ZAPIER_ALLOWED_PATHS
+                            .iter()
+                            .map(|path| (format!("{base}{path}"), false))
+                            .collect();
+                    } else {
+                        grant.api = vec![(api_base.clone(), true)];
+                    }
                 } else if integration_id == "teams_bot" {
                     // A host the operator allowlisted for egress may stand
                     // for a Bot Connector (an emulator), as the server's
@@ -4469,5 +4502,136 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_zapier_client_secret_and_token_stay_on_allowed_paths() {
+        let (field, policy) = client_secret(
+            "zapier_client_credentials",
+            json!({"client_id": "cid", "client_secret": "s"}),
+        );
+        assert_eq!(field, "client_secret");
+        assert_eq!(
+            policy["rules"],
+            json!([{
+                "destination": {
+                    "scheme": "https",
+                    "host": "zapier.com",
+                    "path": "/oauth/token",
+                },
+                "inject": {"form_field": {"name": "client_secret"}},
+                "seal_response": sealed_access_token(),
+            }])
+        );
+
+        fn expected_api_rules(
+            scheme: &str,
+            host: &str,
+            port: Option<u16>,
+            allow_local: bool,
+        ) -> Value {
+            Value::Array(
+                ZAPIER_ALLOWED_PATHS
+                    .iter()
+                    .map(|path_prefix| {
+                        let mut dest = json!({
+                            "scheme": scheme,
+                            "host": host,
+                            "path_prefix": path_prefix,
+                        });
+                        if let Some(p) = port {
+                            dest["port"] = json!(p);
+                        }
+                        let mut rule = json!({
+                            "destination": dest,
+                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                        });
+                        if allow_local {
+                            rule["allow_plain_http"] = json!(true);
+                            rule["allow_private_destination"] = json!(true);
+                        }
+                        rule
+                    })
+                    .collect(),
+            )
+        }
+        assert_eq!(
+            policy["definitions"]["api"]["rules"],
+            expected_api_rules("https", "api.zapier.com", None, false)
+        );
+        // Every API rule carries an explicit operational path_prefix — never a
+        // host-wide rule and never credential-minting or auth-admin endpoints.
+        let prefixes: Vec<&str> = policy["definitions"]["api"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r["destination"]["path_prefix"]
+                    .as_str()
+                    .expect("every Zapier API rule must scope path_prefix")
+            })
+            .collect();
+        for forbidden in [
+            "authentications",
+            "authorize",
+            "client-credentials",
+            "connections",
+            "proxy",
+        ] {
+            assert!(
+                !prefixes.iter().any(|p| p.contains(forbidden)),
+                "forbidden prefix {forbidden} present in {prefixes:?}"
+            );
+        }
+
+        // Test stand-ins preserve every path prefix rather than widening to the whole host.
+        let stand_in_allowances = Allowances {
+            private_hosts: vec!["127.0.0.1:9999".to_owned()],
+            plain_http_hosts: vec!["127.0.0.1".to_owned()],
+            api_bases: [(
+                "zapier_client_credentials".to_owned(),
+                "http://127.0.0.1:9999".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let stand_in = canonical(
+            &policies(
+                "zapier_client_credentials",
+                &json!({"client_id": "cid", "client_secret": "s"}),
+                &stand_in_allowances,
+            )
+            .expect("stand-in Zapier policy builds")["client_secret"],
+        );
+        assert_eq!(
+            stand_in["definitions"]["api"]["rules"],
+            expected_api_rules("http", "127.0.0.1", Some(9999), true)
+        );
+
+        assert_eq!(
+            injected_headers(
+                "zapier_client_credentials",
+                &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
+            ),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_fields(
+                "zapier_client_credentials",
+                &json!({"client_id": "cid", "client_secret": {"$sealed": {}}})
+            ),
+            ["access_token"]
+        );
+
+        // Missing or blank client_id produces no seal policy.
+        for params in [
+            json!({"client_secret": "s"}),
+            json!({"client_id": "   ", "client_secret": "s"}),
+        ] {
+            assert!(
+                policies("zapier_client_credentials", &params, &Allowances::default()).is_none()
+            );
+        }
     }
 }

@@ -240,6 +240,12 @@
     "fnv1a64": "d4a5f9fbcbfcaf68"
   },
   {
+    "integrationId": "zapier_client_credentials",
+    "fieldCount": 2,
+    "serializedBytes": 884,
+    "fnv1a64": "e1cc1f932704aa70"
+  },
+  {
     "integrationId": "zendesk_client_credentials",
     "fieldCount": 4,
     "serializedBytes": 1513,
