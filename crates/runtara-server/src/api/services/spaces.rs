@@ -452,6 +452,14 @@ pub fn parse_icon(input: Option<&str>) -> Result<Option<String>, SpaceError> {
     }
 }
 
+/// Space slugs reserved for console routes (`/s/.../activity`, `/s/.../library`).
+pub const RESERVED_SPACE_SLUGS: &[&str] = &["activity", "library"];
+
+/// Returns true when `name` slugifies to a reserved console route segment.
+pub fn is_reserved_space_slug(name: &str) -> bool {
+    RESERVED_SPACE_SLUGS.contains(&slugify(name).as_str())
+}
+
 /// Checks sibling duplicate and cross-dimension name clashes matching `validation.ts:15-52`.
 pub fn check_space_name(
     tree: &SpaceTree,
@@ -464,6 +472,13 @@ pub fn check_space_name(
         return Err(SpaceError::Validation {
             code: "invalid_name",
             message: "Give the space a name.".to_string(),
+        });
+    }
+
+    if is_reserved_space_slug(trimmed) {
+        return Err(SpaceError::Validation {
+            code: "reserved_name",
+            message: format!("{trimmed} is reserved for a Runtara view. Pick another name."),
         });
     }
 
@@ -1110,6 +1125,14 @@ impl SpaceService {
             return Err(SpaceError::Validation {
                 code: "invalid_name",
                 message: "Give the space a name.".to_string(),
+            });
+        }
+        if is_reserved_space_slug(&trimmed_name) {
+            return Err(SpaceError::Validation {
+                code: "reserved_name",
+                message: format!(
+                    "{trimmed_name} is reserved for a Runtara view. Pick another name."
+                ),
             });
         }
 
@@ -6435,6 +6458,23 @@ mod tests {
 
         // Reverse is allowed: creating function named DACH
         assert!(check_space_name(&tree, "DACH", "top", "d_fn").is_ok());
+
+        // Reserved console route segments are rejected regardless of casing or whitespace
+        for reserved in ["Activity", "library", "  ACTIVITY  ", "Library!"] {
+            let err = check_space_name(&tree, reserved, "top", "d_fn").unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    SpaceError::Validation {
+                        code: "reserved_name",
+                        ..
+                    }
+                ),
+                "expected reserved_name for {reserved:?}, got {err:?}"
+            );
+        }
+        assert!(check_space_name(&tree, "Activity Feed", "top", "d_fn").is_ok());
+        assert!(check_space_name(&tree, "Content Library", "top", "d_fn").is_ok());
     }
 
     #[test]
