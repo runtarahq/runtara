@@ -1029,6 +1029,16 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn workflow_record_summaries(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError> {
+        self.ask(wire::WorkflowRecordSummaries {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
     async fn remove_records(
         &self,
         tenant_id: &str,

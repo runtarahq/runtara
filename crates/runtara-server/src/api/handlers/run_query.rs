@@ -211,9 +211,10 @@ pub async fn run_remove_handler(
 )]
 pub async fn run_state_handler(
     crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
+    State(engine): State<Arc<dyn Engine>>,
     State(pool): State<PgPool>,
 ) -> (StatusCode, Json<Value>) {
-    match run_query::describe(&pool, &tenant_id).await {
+    match run_query::describe_with_counts(&pool, engine.as_ref(), &tenant_id).await {
         Ok(workflows) => (StatusCode::OK, Json(json!(ApiResponse::success(workflows)))),
         Err(error) => {
             tracing::error!(error = %error, "describing run state failed");

@@ -1173,6 +1173,16 @@ impl RuntimeClient {
             .map_err(map_run_query_error)
     }
 
+    pub async fn workflow_record_summaries(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError> {
+        self.client
+            .workflow_record_summaries(tenant)
+            .await
+            .map_err(map_run_query_error)
+    }
+
     pub async fn remove_records(
         &self,
         tenant: &str,

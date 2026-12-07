@@ -181,6 +181,14 @@ impl EnvironmentClient {
         Ok(self.instances().query_runs(tenant, workflow, query).await?)
     }
 
+    /// Active record counts and last-updated timestamps per workflow for a tenant.
+    pub async fn workflow_record_summaries(
+        &self,
+        tenant: &str,
+    ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>> {
+        Ok(self.instances().workflow_record_summaries(tenant).await?)
+    }
+
     /// Remove records of one workflow: each label's next generation.
     pub async fn remove_records(
         &self,
