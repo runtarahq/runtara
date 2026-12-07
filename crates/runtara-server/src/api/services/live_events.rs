@@ -652,6 +652,7 @@ pub(crate) async fn publish_queued_run_started(
         status_text: None,
         decision_id: None,
         run_label,
+        termination_type: None,
     };
     bus.publish(
         tenant_id,
@@ -707,6 +708,7 @@ pub(crate) async fn publish_outbox_run_expired(
         status_text: Some(reason.to_string()),
         decision_id: None,
         run_label,
+        termination_type: None,
     };
     bus.publish(
         tenant_id,

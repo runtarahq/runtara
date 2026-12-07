@@ -1858,6 +1858,7 @@ mod tests {
             status_text: None,
             decision_id: None,
             run_label: None,
+            termination_type: None,
         }
     }
 
