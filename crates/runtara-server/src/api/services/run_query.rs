@@ -8,8 +8,10 @@
 //! ([`Engine::query_runs`]), in Postgres where the runs are; it takes no
 //! SQL.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use runtara_environment::record_removal::RemoveRecordsResult;
 use runtara_environment::run_query::{RunQuery, RunQueryResult};
 use serde::Serialize;
@@ -133,6 +135,12 @@ pub struct WorkflowState {
     /// description, with nested `properties` and array `items`.
     #[schema(value_type = Object)]
     pub state_schema: Value,
+    /// Number of active records (non-removed labels) for this workflow, when runtime is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_count: Option<u64>,
+    /// Most recent record state update (or creation) timestamp, when runtime is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 /// A workflow's id, slug, newest name, description and state schema.
@@ -170,9 +178,45 @@ pub async fn describe(pool: &PgPool, tenant_id: &str) -> Result<Vec<WorkflowStat
                 name,
                 description,
                 state_schema,
+                record_count: None,
+                updated_at: None,
             },
         )
         .collect();
     workflows.sort_by(|a, b| a.slug.cmp(&b.slug).then(a.workflow_id.cmp(&b.workflow_id)));
+    Ok(workflows)
+}
+
+/// The tenant's workflows, enriched with active record counts and last-updated
+/// timestamps from the runtime engine when available.
+pub async fn describe_with_counts(
+    pool: &PgPool,
+    engine: &dyn Engine,
+    tenant_id: &str,
+) -> Result<Vec<WorkflowState>, sqlx::Error> {
+    let mut workflows = describe(pool, tenant_id).await?;
+    if !engine.available() || workflows.is_empty() {
+        return Ok(workflows);
+    }
+    match engine.workflow_record_summaries(tenant_id).await {
+        Ok(summaries) => {
+            let by_wf: HashMap<String, (u64, Option<DateTime<Utc>>)> = summaries
+                .into_iter()
+                .map(|s| (s.workflow_id, (s.record_count, s.updated_at)))
+                .collect();
+            for wf in &mut workflows {
+                if let Some((count, updated_at)) = by_wf.get(&wf.workflow_id) {
+                    wf.record_count = Some(*count);
+                    wf.updated_at = *updated_at;
+                } else {
+                    wf.record_count = Some(0);
+                    wf.updated_at = None;
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to load workflow record summaries for /runs/state");
+        }
+    }
     Ok(workflows)
 }

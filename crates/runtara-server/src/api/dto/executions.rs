@@ -15,7 +15,7 @@ pub struct ListAllExecutionsQuery {
     /// Optional dimension branch cut within the space scope.
     pub cut: Option<String>,
     /// Display status bucket filter when `view=summary`:
-    /// `all` (default), `failed`, `suspended`, `running`, `completed`, `cancelled`.
+    /// `all` (default), `failed`, `turned_away`, `suspended`, `running`, `completed`, `cancelled`.
     pub show: Option<String>,
     /// Time range preset (`today`, `yesterday`, `7d`, `custom`; defaults to `today` when `view=summary`).
     pub range: Option<String>,
@@ -216,6 +216,9 @@ pub struct RunSummary {
     pub status_text: Option<String>,
     pub decision_id: Option<String>,
     pub run_label: Option<String>,
+    /// Why a terminal run ended (e.g. `label_refused` when turned away for its run label).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination_type: Option<crate::types::TerminationType>,
 }
 
 /// Global search response for `GET /api/runtime/search?q=`.
@@ -224,6 +227,8 @@ pub struct RunSummary {
 pub struct SearchResponse {
     pub spaces: Vec<crate::api::dto::spaces::Space>,
     pub workflows: Vec<crate::api::dto::spaces::WorkflowSummary>,
+    #[serde(default)]
+    pub connections: Vec<crate::api::dto::spaces::ConnectionSummary>,
     pub runs: Vec<RunSummary>,
 }
 
@@ -262,6 +267,9 @@ pub struct ExecutionFilters {
     /// Exclude failed admission requests with `terminal_reason = "label_refused"` (summary view `show=failed`).
     #[serde(default)]
     pub exclude_label_refused: bool,
+    /// Return only admission requests refused for their run label (`show=turned_away`).
+    #[serde(default)]
+    pub only_label_refused: bool,
     /// Optional exact instance ID match (for global search).
     #[serde(default)]
     pub exact_instance_id: Option<String>,
@@ -287,6 +295,7 @@ impl Default for ExecutionFilters {
             display_statuses: None,
             workflow_ids: None,
             exclude_label_refused: false,
+            only_label_refused: false,
             exact_instance_id: None,
         }
     }

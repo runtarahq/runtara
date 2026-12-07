@@ -522,6 +522,13 @@ operations! {
     |engine, op| for Some(&op.tenant_id) =>
         engine.query_runs(&op.tenant_id, &op.workflow_id, op.query).await;
 
+    WorkflowRecordSummaries {
+        tenant_id: String,
+    } -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError>,
+    needs [InvocationHistoryRead],
+    |engine, op| for Some(&op.tenant_id) =>
+        engine.workflow_record_summaries(&op.tenant_id).await;
+
     // Remove records of one workflow: each label's next generation. The
     // labels' runs are not touched.
     RemoveRecords {
@@ -893,6 +900,11 @@ operations! {
     RevokeInvitation { auth: AuthContext, id: String } -> Result<(), crate::members::MembersError>,
     needs [UserManagementAccess],
     |engine, op| for Some(&op.auth.org_id), as auth => engine.revoke_invitation(op.auth, &op.id).await;
+
+    RenewInvitation { auth: AuthContext, id: String }
+        -> Result<crate::api::dto::people::Invitation, crate::members::MembersError>,
+    needs [UserManagementAccess],
+    |engine, op| for Some(&op.auth.org_id), as auth => engine.renew_invitation(op.auth, &op.id).await;
 
     SetMemberRole { auth: AuthContext, user_id: String, role: String }
         -> Result<(), crate::members::MembersError>,

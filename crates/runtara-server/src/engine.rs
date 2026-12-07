@@ -314,6 +314,12 @@ pub trait Engine: Send + Sync {
         query: runtara_environment::run_query::RunQuery,
     ) -> Result<runtara_environment::run_query::RunQueryResult, RuntimeError>;
 
+    /// Per-workflow active record count and last-updated timestamp from `run_keys`.
+    async fn workflow_record_summaries(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError>;
+
     /// Remove records of one workflow (`docs/workflow-records.md`, "Removing
     /// records"): each label's next generation. Never waits for or is
     /// refused by the labels' runs, which go on to their end.
@@ -587,6 +593,12 @@ pub trait Engine: Send + Sync {
         auth: crate::auth::AuthContext,
         id: &str,
     ) -> Result<(), crate::members::MembersError>;
+
+    async fn renew_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError>;
 
     /// Give a member of the caller's tenant another role.
     async fn set_member_role(
@@ -1416,6 +1428,13 @@ impl Engine for LocalEngine {
             .await
     }
 
+    async fn workflow_record_summaries(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError> {
+        self.runtime()?.workflow_record_summaries(tenant_id).await
+    }
+
     async fn remove_records(
         &self,
         tenant_id: &str,
@@ -2002,6 +2021,21 @@ impl Engine for LocalEngine {
         id: &str,
     ) -> Result<(), crate::members::MembersError> {
         crate::members::revoke_invitation(&self.pool, &auth.org_id.clone(), &auth, id).await
+    }
+
+    async fn renew_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError> {
+        let tenant = auth.org_id.clone();
+        let (mut invitation, token) =
+            crate::members::renew_invitation(&self.pool, &tenant, &auth, id).await?;
+        let emailed =
+            crate::members::email_invitations(&self.pool, &tenant, &[(invitation.clone(), token)])
+                .await;
+        invitation.emailed = emailed.into_iter().next();
+        Ok(invitation)
     }
 
     async fn set_member_role(

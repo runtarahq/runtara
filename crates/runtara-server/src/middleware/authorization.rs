@@ -497,6 +497,7 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // member yet, and the engine decides by what their identity provider vouches for.
         ("POST", "/api/runtime/people/invitations") => UserManagementAccess,
         ("DELETE", "/api/runtime/people/invitations/{id}") => UserManagementAccess,
+        ("POST", "/api/runtime/people/invitations/{id}/renew") => UserManagementAccess,
         ("PATCH", "/api/runtime/people/{userId}") => UserManagementAccess,
         ("DELETE", "/api/runtime/people/{userId}") => UserManagementAccess,
         // Leaving (`POST /api/runtime/people/leave`) is ungated: any member may leave, and
@@ -1785,6 +1786,7 @@ mod tests {
         let mutating: &[(Method, &str)] = &[
             (Method::POST, "/api/runtime/people/invitations"),
             (Method::DELETE, "/api/runtime/people/invitations/{id}"),
+            (Method::POST, "/api/runtime/people/invitations/{id}/renew"),
             (Method::PATCH, "/api/runtime/people/{userId}"),
             (Method::DELETE, "/api/runtime/people/{userId}"),
             (Method::POST, "/api/runtime/workflows/create"),

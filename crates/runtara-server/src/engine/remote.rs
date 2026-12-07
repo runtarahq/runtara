@@ -1029,6 +1029,16 @@ impl Engine for RemoteEngine {
         .await
     }
 
+    async fn workflow_record_summaries(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<runtara_environment::run_query::WorkflowRecordSummary>, RuntimeError> {
+        self.ask(wire::WorkflowRecordSummaries {
+            tenant_id: tenant_id.to_owned(),
+        })
+        .await
+    }
+
     async fn remove_records(
         &self,
         tenant_id: &str,
@@ -1486,6 +1496,18 @@ impl Engine for RemoteEngine {
         id: &str,
     ) -> Result<(), crate::members::MembersError> {
         self.ask(wire::RevokeInvitation {
+            auth,
+            id: id.to_owned(),
+        })
+        .await
+    }
+
+    async fn renew_invitation(
+        &self,
+        auth: crate::auth::AuthContext,
+        id: &str,
+    ) -> Result<crate::api::dto::people::Invitation, crate::members::MembersError> {
+        self.ask(wire::RenewInvitation {
             auth,
             id: id.to_owned(),
         })

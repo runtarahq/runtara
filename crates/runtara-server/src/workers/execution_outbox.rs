@@ -357,6 +357,69 @@ pub struct InstanceRequest {
     pub updated_at: DateTime<Utc>,
 }
 
+fn escape_like_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_label_refused_filters(
+    q: &mut sqlx::QueryBuilder<'_, Postgres>,
+    workflow_id: Option<&str>,
+    workflow_ids: Option<&[String]>,
+    run_label: Option<&str>,
+    parent_instance_id: Option<&str>,
+    created_from: Option<DateTime<Utc>>,
+    created_to: Option<DateTime<Utc>>,
+    search: Option<&str>,
+    search_workflow_ids: &[String],
+) {
+    if let Some(wf_id) = workflow_id {
+        q.push(" AND request.workflow_id = ")
+            .push_bind(wf_id.to_owned());
+    }
+    if let Some(wf_ids) = workflow_ids {
+        q.push(" AND request.workflow_id = ANY(")
+            .push_bind(wf_ids.to_vec())
+            .push(")");
+    }
+    if let Some(label) = run_label {
+        q.push(" AND request.run_label = ")
+            .push_bind(label.to_owned());
+    }
+    if let Some(parent) = parent_instance_id {
+        q.push(" AND request.parent_instance_id = ")
+            .push_bind(parent.to_owned());
+    }
+    if let Some(from) = created_from {
+        q.push(" AND request.created_at >= ").push_bind(from);
+    }
+    if let Some(to) = created_to {
+        q.push(" AND request.created_at < ").push_bind(to);
+    }
+    if let Some(term) = search.map(str::trim).filter(|s| !s.is_empty()) {
+        let pattern = format!("%{}%", escape_like_literal(term));
+        q.push(" AND (request.run_label ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR request.instance_id ILIKE ")
+            .push_bind(pattern.clone())
+            .push(" OR request.workflow_id ILIKE ")
+            .push_bind(pattern)
+            .push(" OR request.workflow_id = ANY(")
+            .push_bind(search_workflow_ids.to_vec())
+            .push("))");
+    }
+}
+
 /// What [`ExecutionOutbox::cancel_request`] did to a child's admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionCancel {
@@ -486,6 +549,133 @@ impl ExecutionOutbox {
         .bind(instance_id)
         .fetch_optional(&self.pool)
         .await?)
+    }
+
+    /// Count admission requests refused for their run label (`terminal_reason = 'label_refused'`)
+    /// matching the same listing predicates as activity views.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn count_label_refused_requests(
+        &self,
+        tenant_id: &str,
+        workflow_id: Option<&str>,
+        workflow_ids: Option<&[String]>,
+        run_label: Option<&str>,
+        parent_instance_id: Option<&str>,
+        created_from: Option<DateTime<Utc>>,
+        created_to: Option<DateTime<Utc>>,
+        search: Option<&str>,
+        search_workflow_ids: &[String],
+    ) -> Result<i64, ExecutionOutboxError> {
+        if let Some(wfs) = workflow_ids
+            && wfs.is_empty()
+        {
+            return Ok(0);
+        }
+        let mut q: sqlx::QueryBuilder<'_, Postgres> = sqlx::QueryBuilder::new(
+            "SELECT COUNT(*) FROM execution_requests AS request \
+             LEFT JOIN execution_outbox AS outbox ON outbox.request_id = request.request_id \
+             WHERE request.tenant_id = ",
+        );
+        q.push_bind(tenant_id.to_owned())
+            .push(" AND request.state = 'terminal' AND request.terminal_reason = 'label_refused'");
+        push_label_refused_filters(
+            &mut q,
+            workflow_id,
+            workflow_ids,
+            run_label,
+            parent_instance_id,
+            created_from,
+            created_to,
+            search,
+            search_workflow_ids,
+        );
+        let count: i64 = q.build_query_scalar().fetch_one(&self.pool).await?;
+        Ok(count)
+    }
+
+    /// List admission requests refused for their run label (`terminal_reason = 'label_refused'`),
+    /// newest first, paginated.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_label_refused_requests(
+        &self,
+        tenant_id: &str,
+        workflow_id: Option<&str>,
+        workflow_ids: Option<&[String]>,
+        run_label: Option<&str>,
+        parent_instance_id: Option<&str>,
+        created_from: Option<DateTime<Utc>>,
+        created_to: Option<DateTime<Utc>>,
+        search: Option<&str>,
+        search_workflow_ids: &[String],
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<(String, InstanceRequest)>, ExecutionOutboxError> {
+        if let Some(wfs) = workflow_ids
+            && wfs.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        #[derive(FromRow)]
+        struct RefusedRow {
+            instance_id: String,
+            state: String,
+            terminal_reason: Option<String>,
+            last_error: Option<String>,
+            workflow_id: String,
+            workflow_version: Option<i32>,
+            trigger_event: Value,
+            run_label: Option<String>,
+            parent_instance_id: Option<String>,
+            created_at: DateTime<Utc>,
+            updated_at: DateTime<Utc>,
+        }
+        let mut q: sqlx::QueryBuilder<'_, Postgres> = sqlx::QueryBuilder::new(
+            "SELECT request.instance_id, request.state, request.terminal_reason, outbox.last_error, \
+                    request.workflow_id, request.workflow_version, request.trigger_event, \
+                    request.run_label, request.parent_instance_id, \
+                    request.created_at, request.updated_at \
+             FROM execution_requests AS request \
+             LEFT JOIN execution_outbox AS outbox ON outbox.request_id = request.request_id \
+             WHERE request.tenant_id = ",
+        );
+        q.push_bind(tenant_id.to_owned())
+            .push(" AND request.state = 'terminal' AND request.terminal_reason = 'label_refused'");
+        push_label_refused_filters(
+            &mut q,
+            workflow_id,
+            workflow_ids,
+            run_label,
+            parent_instance_id,
+            created_from,
+            created_to,
+            search,
+            search_workflow_ids,
+        );
+        q.push(" ORDER BY request.created_at DESC, request.instance_id DESC LIMIT ")
+            .push_bind(limit.clamp(1, 200))
+            .push(" OFFSET ")
+            .push_bind(offset.max(0));
+        let rows: Vec<RefusedRow> = q.build_query_as().fetch_all(&self.pool).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.instance_id,
+                    InstanceRequest {
+                        state: r.state,
+                        terminal_reason: r.terminal_reason,
+                        last_error: r.last_error,
+                        workflow_id: r.workflow_id,
+                        workflow_version: r.workflow_version,
+                        trigger_event: r.trigger_event,
+                        run_label: r.run_label,
+                        parent_instance_id: r.parent_instance_id,
+                        created_at: r.created_at,
+                        updated_at: r.updated_at,
+                    },
+                )
+            })
+            .collect())
     }
 
     /// Batch-fetch normalized `startedBy` labels, and the person who asked, from

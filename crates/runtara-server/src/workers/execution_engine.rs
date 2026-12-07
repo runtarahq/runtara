@@ -2679,6 +2679,26 @@ impl ExecutionEngine {
                 *slot += count;
             }
         }
+        let created_to_bound = match filters.created_to {
+            Some(dt) => Some(inclusive_execution_date_bound(dt)?),
+            None => None,
+        };
+        let turned_away = self
+            .outbox
+            .count_label_refused_requests(
+                tenant_id,
+                filters.workflow_id.as_deref(),
+                filters.workflow_ids.as_deref(),
+                options.run_label.as_deref(),
+                filters.parent_instance_id.as_deref(),
+                filters.created_from,
+                created_to_bound,
+                filters.search.as_deref(),
+                &options.search_workflow_ids,
+            )
+            .await
+            .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
+        by_display_status.insert("turned_away".to_string(), turned_away);
         Ok(crate::api::dto::executions::ExecutionSummary {
             total,
             counts,
@@ -2696,6 +2716,106 @@ impl ExecutionEngine {
     ) -> Result<PageWorkflowInstanceHistoryDto, ExecutionError> {
         let page = crate::api::utils::pagination::normalize_page(page);
         let size = size.unwrap_or(20).clamp(1, 200);
+
+        if filters.only_label_refused {
+            let normalized_label =
+                runtara_dsl::run_label::normalize_run_label(filters.run_label.as_deref())
+                    .map_err(ExecutionError::ValidationError)?;
+            let search_workflow_ids = if let Some(search) = filters.search.as_deref() {
+                self.workflow_repo
+                    .workflow_ids_matching_execution_search(tenant_id, search)
+                    .await
+                    .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?
+            } else {
+                Vec::new()
+            };
+            let created_to_bound = match filters.created_to {
+                Some(dt) => Some(inclusive_execution_date_bound(dt)?),
+                None => None,
+            };
+            let total_elements = self
+                .outbox
+                .count_label_refused_requests(
+                    tenant_id,
+                    filters.workflow_id.as_deref(),
+                    filters.workflow_ids.as_deref(),
+                    normalized_label.as_deref(),
+                    filters.parent_instance_id.as_deref(),
+                    filters.created_from,
+                    created_to_bound,
+                    filters.search.as_deref(),
+                    &search_workflow_ids,
+                )
+                .await
+                .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
+            let rows = self
+                .outbox
+                .list_label_refused_requests(
+                    tenant_id,
+                    filters.workflow_id.as_deref(),
+                    filters.workflow_ids.as_deref(),
+                    normalized_label.as_deref(),
+                    filters.parent_instance_id.as_deref(),
+                    filters.created_from,
+                    created_to_bound,
+                    filters.search.as_deref(),
+                    &search_workflow_ids,
+                    i64::from(size),
+                    i64::from(page) * i64::from(size),
+                )
+                .await
+                .map_err(|e| ExecutionError::DatabaseError(e.to_string()))?;
+            let wf_ids: Vec<String> = rows
+                .iter()
+                .map(|(_, req)| req.workflow_id.clone())
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .collect();
+            let workflow_names: std::collections::HashMap<String, String> = if !wf_ids.is_empty() {
+                self.workflow_repo
+                    .get_workflow_names_bulk(tenant_id, &wf_ids)
+                    .await
+                    .map(|names| {
+                        names
+                            .into_iter()
+                            .filter(|(_, (name, _))| !name.is_empty())
+                            .map(|(sid, (name, _))| (sid, name))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                std::collections::HashMap::new()
+            };
+            let content: Vec<WorkflowInstanceDto> = rows
+                .into_iter()
+                .filter_map(|(instance_id, req)| {
+                    let mut dto = super::runtara_dto::request_instance_dto(&instance_id, req)?;
+                    if dto.workflow_name.is_none() {
+                        dto.workflow_name = workflow_names.get(&dto.workflow_id).cloned();
+                    }
+                    if dto.status_text.is_none() {
+                        dto.status_text = dto.error.clone();
+                    }
+                    Some(dto)
+                })
+                .collect();
+            let total_pages = if total_elements == 0 {
+                0
+            } else {
+                ((total_elements as f64) / (size as f64)).ceil() as i32
+            };
+            let number_of_elements = content.len() as i32;
+            return Ok(PageWorkflowInstanceHistoryDto {
+                content,
+                total_pages,
+                total_elements,
+                size,
+                number: page,
+                first: page == 0,
+                last: page >= total_pages.max(1) - 1,
+                number_of_elements,
+            });
+        }
 
         let client = self.require_runtime_client()?;
 

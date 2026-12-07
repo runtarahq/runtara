@@ -231,6 +231,7 @@ use runtime_client::RuntimeClient;
         api::handlers::people::get_people,
         api::handlers::people::create_invitations,
         api::handlers::people::delete_invitation,
+        api::handlers::people::renew_invitation,
         api::handlers::people::set_member_role,
         api::handlers::people::remove_member,
         api::handlers::people::leave_workspace,
@@ -1532,6 +1533,10 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/people/invitations/{id}",
             delete(api::handlers::people::delete_invitation),
+        )
+        .route(
+            "/api/runtime/people/invitations/{id}/renew",
+            post(api::handlers::people::renew_invitation),
         )
         .route(
             "/api/runtime/people/leave",

@@ -170,6 +170,18 @@ pub struct OrderBy {
     pub desc: bool,
 }
 
+/// Per-workflow summary of current (non-removed) records in `run_keys`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowRecordSummary {
+    /// Owning workflow ID.
+    pub workflow_id: String,
+    /// Number of active (non-removed) record labels for this workflow.
+    pub record_count: u64,
+    /// Timestamp of the most recent record state update (or run creation).
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
 /// What a query returned.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1685,6 +1697,31 @@ impl InstanceRepository {
         query: RunQuery,
     ) -> crate::error::Result<RunQueryResult> {
         self.answer(tenant, workflow, query, true).await
+    }
+
+    /// Count active (non-removed) records and most recent update timestamp per
+    /// workflow for `tenant` in a single query over `run_keys`.
+    pub async fn workflow_record_summaries(
+        &self,
+        tenant: &str,
+    ) -> crate::error::Result<Vec<WorkflowRecordSummary>> {
+        let rows: Vec<(String, i64, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT workflow_id, COUNT(*)::bigint, MAX(COALESCE(state_updated_at, run_created_at)) \
+             FROM run_keys \
+             WHERE removed_at IS NULL AND tenant_id = $1 \
+             GROUP BY workflow_id",
+        )
+        .bind(tenant)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(workflow_id, count, updated_at)| WorkflowRecordSummary {
+                workflow_id,
+                record_count: count.max(0) as u64,
+                updated_at,
+            })
+            .collect())
     }
 
     /// The latest run of `label`, as [`RunQuery::latest_per_label`] reads

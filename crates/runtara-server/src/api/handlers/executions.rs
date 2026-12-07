@@ -197,6 +197,7 @@ pub(crate) fn dto_to_run_summary(
         status_text: dto.status_text,
         decision_id: dto.decision_id,
         run_label: dto.run_label,
+        termination_type: dto.termination_type,
     }
 }
 
@@ -282,30 +283,33 @@ pub async fn list_all_executions_handler(
 
     // M4 Summary View (`view=summary`)
     // Sample starts (`Sample trigger`) are no runs: none is listed or counted.
-    let (display_statuses, exclude_label_refused) = match query
+    let (display_statuses, exclude_label_refused, only_label_refused) = match query
         .show
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        None | Some("all") => (None, false),
-        Some("completed") => (Some(vec!["completed".to_string()]), false),
-        Some("failed") => (Some(vec!["failed".to_string()]), true),
+        None | Some("all") => (None, false, false),
+        Some("completed") => (Some(vec!["completed".to_string()]), false, false),
+        Some("failed") => (Some(vec!["failed".to_string()]), true, false),
+        Some("turned_away") => (None, false, true),
         Some("suspended") => (
             Some(vec!["suspended".to_string(), "paused".to_string()]),
+            false,
             false,
         ),
         Some("running") => (
             Some(vec!["running".to_string(), "retrying".to_string()]),
             false,
+            false,
         ),
-        Some("cancelled") => (Some(vec!["cancelled".to_string()]), false),
+        Some("cancelled") => (Some(vec!["cancelled".to_string()]), false, false),
         Some(other) => {
             return api_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_show",
                 format!(
-                    "Invalid show '{other}'. Valid values: all, failed, suspended, running, completed, cancelled"
+                    "Invalid show '{other}'. Valid values: all, failed, turned_away, suspended, running, completed, cancelled"
                 ),
             );
         }
@@ -345,6 +349,7 @@ pub async fn list_all_executions_handler(
     filters.workflow_ids = wf_ids;
     filters.display_statuses = display_statuses;
     filters.exclude_label_refused = exclude_label_refused;
+    filters.only_label_refused = only_label_refused;
     // Activity reads newest first by when each run started, across workflows.
     if query.sort_by.is_none() {
         filters.sort_by = "started_at".to_string();
@@ -525,7 +530,7 @@ pub struct SearchQuery {
     pub q: Option<String>,
 }
 
-/// Search across spaces, workflows, and runs for global search (`GET /api/runtime/search?q=`).
+/// Search across spaces, workflows, connections, and runs for global search (`GET /api/runtime/search?q=`).
 #[utoipa::path(
     get,
     path = "/api/runtime/search",
@@ -551,6 +556,7 @@ pub async fn search_handler(
                 serde_json::to_value(ApiResponse::success(SearchResponse {
                     spaces: Vec::new(),
                     workflows: Vec::new(),
+                    connections: Vec::new(),
                     runs: Vec::new(),
                 }))
                 .unwrap(),
@@ -576,11 +582,11 @@ pub async fn search_handler(
         .cloned()
         .collect();
 
-    let workflows = match spaces_service
-        .search_workflows(&tenant_id, engine.as_ref(), &q_lower, 8)
+    let (workflows, connections) = match spaces_service
+        .search_workflows_and_connections(&tenant_id, engine.as_ref(), &q_lower, 8)
         .await
     {
-        Ok(w) => w,
+        Ok(pair) => pair,
         Err(e) => return space_error_response(e),
     };
 
@@ -624,6 +630,7 @@ pub async fn search_handler(
             serde_json::to_value(ApiResponse::success(SearchResponse {
                 spaces,
                 workflows,
+                connections,
                 runs,
             }))
             .unwrap(),
@@ -735,6 +742,7 @@ pub(crate) fn parse_filters(query: &ListAllExecutionsQuery) -> Result<ExecutionF
         display_statuses: None,
         workflow_ids: None,
         exclude_label_refused: false,
+        only_label_refused: false,
         exact_instance_id: None,
     })
 }

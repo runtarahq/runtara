@@ -452,6 +452,14 @@ pub fn parse_icon(input: Option<&str>) -> Result<Option<String>, SpaceError> {
     }
 }
 
+/// Space slugs reserved for console routes (`/s/.../activity`, `/s/.../library`).
+pub const RESERVED_SPACE_SLUGS: &[&str] = &["activity", "library"];
+
+/// Returns true when `name` slugifies to a reserved console route segment.
+pub fn is_reserved_space_slug(name: &str) -> bool {
+    RESERVED_SPACE_SLUGS.contains(&slugify(name).as_str())
+}
+
 /// Checks sibling duplicate and cross-dimension name clashes matching `validation.ts:15-52`.
 pub fn check_space_name(
     tree: &SpaceTree,
@@ -464,6 +472,13 @@ pub fn check_space_name(
         return Err(SpaceError::Validation {
             code: "invalid_name",
             message: "Give the space a name.".to_string(),
+        });
+    }
+
+    if is_reserved_space_slug(trimmed) {
+        return Err(SpaceError::Validation {
+            code: "reserved_name",
+            message: format!("{trimmed} is reserved for a Runtara view. Pick another name."),
         });
     }
 
@@ -978,6 +993,62 @@ impl SpaceService {
         })
     }
 
+    /// Search workflows and connections by case-insensitive substring on title/name, app, or ID,
+    /// returning up to `limit` full summary records of each in the workspace top space.
+    pub async fn search_workflows_and_connections(
+        &self,
+        tenant_id: &str,
+        engine: &dyn Engine,
+        query_lower: &str,
+        limit: usize,
+    ) -> Result<(Vec<WorkflowSummary>, Vec<ConnectionSummary>), SpaceError> {
+        let tree = self.load_tree(tenant_id).await?;
+        let top_id = tree.top.id.clone();
+        let top_scope = Scope {
+            space_id: top_id.clone(),
+            cut: None,
+        };
+        let data = self
+            .load_telemetry_context(tenant_id, engine, &top_id, None)
+            .await?;
+        let mut workflows = Vec::new();
+        for wf in &data.workflows {
+            if wf.record.name.to_lowercase().contains(query_lower)
+                || wf.record.workflow_id.to_lowercase().contains(query_lower)
+            {
+                workflows.push(build_workflow_summary(&data, wf, &top_id));
+                if workflows.len() >= limit {
+                    break;
+                }
+            }
+        }
+        let mut connections = Vec::new();
+        for conn in &data.connections {
+            let integration_matches = conn
+                .info
+                .integration_id
+                .as_deref()
+                .is_some_and(|id| id.to_lowercase().contains(query_lower));
+            let title_or_id_matches = conn.info.title.to_lowercase().contains(query_lower)
+                || conn.info.id.to_lowercase().contains(query_lower);
+            if title_or_id_matches || integration_matches {
+                connections.push(build_connection_summary(&data, conn, &top_scope));
+                if connections.len() >= limit {
+                    break;
+                }
+                continue;
+            }
+            let summary = build_connection_summary(&data, conn, &top_scope);
+            if summary.app.to_lowercase().contains(query_lower) {
+                connections.push(summary);
+                if connections.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok((workflows, connections))
+    }
+
     /// Search workflows by case-insensitive substring on name or ID, returning up to `limit`
     /// full [`WorkflowSummary`] records in the workspace top space.
     pub async fn search_workflows(
@@ -987,23 +1058,9 @@ impl SpaceService {
         query_lower: &str,
         limit: usize,
     ) -> Result<Vec<WorkflowSummary>, SpaceError> {
-        let tree = self.load_tree(tenant_id).await?;
-        let top_id = tree.top.id.clone();
-        let data = self
-            .load_telemetry_context(tenant_id, engine, &top_id, None)
-            .await?;
-        let mut out = Vec::new();
-        for wf in &data.workflows {
-            if wf.record.name.to_lowercase().contains(query_lower)
-                || wf.record.workflow_id.to_lowercase().contains(query_lower)
-            {
-                out.push(build_workflow_summary(&data, wf, &top_id));
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        Ok(out)
+        self.search_workflows_and_connections(tenant_id, engine, query_lower, limit)
+            .await
+            .map(|(workflows, _)| workflows)
     }
 
     pub async fn get_workspace(
@@ -1110,6 +1167,14 @@ impl SpaceService {
             return Err(SpaceError::Validation {
                 code: "invalid_name",
                 message: "Give the space a name.".to_string(),
+            });
+        }
+        if is_reserved_space_slug(&trimmed_name) {
+            return Err(SpaceError::Validation {
+                code: "reserved_name",
+                message: format!(
+                    "{trimmed_name} is reserved for a Runtara view. Pick another name."
+                ),
             });
         }
 
@@ -6435,6 +6500,23 @@ mod tests {
 
         // Reverse is allowed: creating function named DACH
         assert!(check_space_name(&tree, "DACH", "top", "d_fn").is_ok());
+
+        // Reserved console route segments are rejected regardless of casing or whitespace
+        for reserved in ["Activity", "library", "  ACTIVITY  ", "Library!"] {
+            let err = check_space_name(&tree, reserved, "top", "d_fn").unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    SpaceError::Validation {
+                        code: "reserved_name",
+                        ..
+                    }
+                ),
+                "expected reserved_name for {reserved:?}, got {err:?}"
+            );
+        }
+        assert!(check_space_name(&tree, "Activity Feed", "top", "d_fn").is_ok());
+        assert!(check_space_name(&tree, "Content Library", "top", "d_fn").is_ok());
     }
 
     #[test]
