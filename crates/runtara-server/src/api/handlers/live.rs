@@ -175,6 +175,7 @@ fn canonical_topic(parsed: &ParsedTopic) -> String {
         ParsedTopic::Run(id) => format!("run:{id}"),
         ParsedTopic::DecisionsMe => "decisions:me".to_string(),
         ParsedTopic::DecisionsTeam => "decisions:team".to_string(),
+        ParsedTopic::DecisionsAll => "decisions:all".to_string(),
         ParsedTopic::WaitingCount => "waiting-count".to_string(),
         ParsedTopic::OnboardingAiTool => "onboarding:ai-tool".to_string(),
         ParsedTopic::Start(id) => format!("start:{id}"),
@@ -500,7 +501,10 @@ pub async fn put_client_topics(
                 caller_has_permission(&auth, Permission::InvocationHistoryRead)
                     && run_exists_in_tenant(&pool, engine.as_ref(), &tenant_id, run_id).await
             }
-            ParsedTopic::DecisionsMe | ParsedTopic::DecisionsTeam | ParsedTopic::WaitingCount => {
+            ParsedTopic::DecisionsMe
+            | ParsedTopic::DecisionsTeam
+            | ParsedTopic::DecisionsAll
+            | ParsedTopic::WaitingCount => {
                 caller_has_permission(&auth, Permission::InvocationHistoryRead)
             }
             ParsedTopic::OnboardingAiTool => caller_has_permission(&auth, Permission::WorkflowRead),

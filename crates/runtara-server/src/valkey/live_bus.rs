@@ -94,6 +94,7 @@ pub enum ParsedTopic {
     Run(String),
     DecisionsMe,
     DecisionsTeam,
+    DecisionsAll,
     WaitingCount,
     OnboardingAiTool,
     Start(String),
@@ -115,6 +116,9 @@ pub fn parse_topic(raw: &str) -> Option<ParsedTopic> {
     }
     if trimmed == "decisions:team" {
         return Some(ParsedTopic::DecisionsTeam);
+    }
+    if trimmed == "decisions:all" {
+        return Some(ParsedTopic::DecisionsAll);
     }
     let (kind, arg) = trimmed.split_once(':')?;
     if arg.is_empty() {
@@ -188,6 +192,12 @@ impl WaitingCountSnapshot {
             total += self.by_team.get(tid).copied().unwrap_or(0);
         }
         total
+    }
+
+    pub fn all(&self) -> u64 {
+        self.unassigned
+            + self.by_person.values().copied().sum::<u64>()
+            + self.by_team.values().copied().sum::<u64>()
     }
 }
 
@@ -1537,6 +1547,9 @@ pub fn render_event_for_subscriber(
                             matched_topics.push(t.clone());
                         }
                     }
+                    Some(ParsedTopic::DecisionsAll) => {
+                        matched_topics.push(t.clone());
+                    }
                     _ => {}
                 }
             }
@@ -1647,6 +1660,7 @@ pub fn render_event_for_subscriber(
             json!({
                 "me": snapshot.me(user_id),
                 "team": snapshot.team(team_ids),
+                "all": snapshot.all(),
             }),
         ),
         LiveBusEventPayload::AiToolConnected { state } => {
@@ -2060,6 +2074,15 @@ mod tests {
             )
             .is_none()
         );
+        assert!(
+            render_event_for_subscriber(
+                &dec_team,
+                &["decisions:all".to_string()],
+                "u1",
+                &["sales".to_string()],
+            )
+            .is_some()
+        );
 
         let mut by_person = BTreeMap::new();
         by_person.insert("u1".to_string(), 2);
@@ -2086,7 +2109,7 @@ mod tests {
         )
         .unwrap();
         let v1: Value = serde_json::from_str(&rendered_u1.data_json).unwrap();
-        assert_eq!(v1["data"], json!({ "me": 2, "team": 7 }));
+        assert_eq!(v1["data"], json!({ "me": 2, "team": 7, "all": 9 }));
 
         let rendered_u2 = render_event_for_subscriber(
             &wc,
@@ -2096,7 +2119,7 @@ mod tests {
         )
         .unwrap();
         let v2: Value = serde_json::from_str(&rendered_u2.data_json).unwrap();
-        assert_eq!(v2["data"], json!({ "me": 0, "team": 4 }));
+        assert_eq!(v2["data"], json!({ "me": 0, "team": 4, "all": 9 }));
     }
 
     #[tokio::test]
