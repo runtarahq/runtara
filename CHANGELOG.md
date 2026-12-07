@@ -145,6 +145,15 @@ browser's validator.
 
 ### Fixed
 
+- **A run that waits for its workflow's compile starts when the compile
+  finishes.** A trigger that finds its workflow not yet compiled queues the
+  compile and, as before, leaves its event for the retry after
+  `TRIGGER_PENDING_RETRY_DELAY_MS` (10 seconds by default). It now also
+  waits for that compile, for up to half that delay, and retries the event
+  the moment it finishes: a first run after an edit or a deploy no longer
+  pays 10 seconds for a compile of well under one. Each delivery is retried
+  early at most once; a compile that takes longer is left to the ordinary
+  retry.
 - **An SMTP relay that cannot be reached no longer holds up an invitation.**
   Sending one invitation through `RUNTARA_SMTP_URL` gives up after 10
   seconds, connect included. Before, a relay that could not be reached held
