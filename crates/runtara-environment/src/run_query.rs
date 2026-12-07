@@ -174,8 +174,11 @@ pub struct OrderBy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowRecordSummary {
+    /// Owning workflow ID.
     pub workflow_id: String,
+    /// Number of active (non-removed) record labels for this workflow.
     pub record_count: u64,
+    /// Timestamp of the most recent record state update (or run creation).
     pub updated_at: Option<DateTime<Utc>>,
 }
 
