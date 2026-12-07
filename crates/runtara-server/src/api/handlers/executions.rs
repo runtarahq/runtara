@@ -525,7 +525,7 @@ pub struct SearchQuery {
     pub q: Option<String>,
 }
 
-/// Search across spaces, workflows, and runs for global search (`GET /api/runtime/search?q=`).
+/// Search across spaces, workflows, connections, and runs for global search (`GET /api/runtime/search?q=`).
 #[utoipa::path(
     get,
     path = "/api/runtime/search",
@@ -551,6 +551,7 @@ pub async fn search_handler(
                 serde_json::to_value(ApiResponse::success(SearchResponse {
                     spaces: Vec::new(),
                     workflows: Vec::new(),
+                    connections: Vec::new(),
                     runs: Vec::new(),
                 }))
                 .unwrap(),
@@ -576,11 +577,11 @@ pub async fn search_handler(
         .cloned()
         .collect();
 
-    let workflows = match spaces_service
-        .search_workflows(&tenant_id, engine.as_ref(), &q_lower, 8)
+    let (workflows, connections) = match spaces_service
+        .search_workflows_and_connections(&tenant_id, engine.as_ref(), &q_lower, 8)
         .await
     {
-        Ok(w) => w,
+        Ok(pair) => pair,
         Err(e) => return space_error_response(e),
     };
 
@@ -624,6 +625,7 @@ pub async fn search_handler(
             serde_json::to_value(ApiResponse::success(SearchResponse {
                 spaces,
                 workflows,
+                connections,
                 runs,
             }))
             .unwrap(),

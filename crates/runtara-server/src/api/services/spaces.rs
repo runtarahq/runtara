@@ -993,6 +993,62 @@ impl SpaceService {
         })
     }
 
+    /// Search workflows and connections by case-insensitive substring on title/name, app, or ID,
+    /// returning up to `limit` full summary records of each in the workspace top space.
+    pub async fn search_workflows_and_connections(
+        &self,
+        tenant_id: &str,
+        engine: &dyn Engine,
+        query_lower: &str,
+        limit: usize,
+    ) -> Result<(Vec<WorkflowSummary>, Vec<ConnectionSummary>), SpaceError> {
+        let tree = self.load_tree(tenant_id).await?;
+        let top_id = tree.top.id.clone();
+        let top_scope = Scope {
+            space_id: top_id.clone(),
+            cut: None,
+        };
+        let data = self
+            .load_telemetry_context(tenant_id, engine, &top_id, None)
+            .await?;
+        let mut workflows = Vec::new();
+        for wf in &data.workflows {
+            if wf.record.name.to_lowercase().contains(query_lower)
+                || wf.record.workflow_id.to_lowercase().contains(query_lower)
+            {
+                workflows.push(build_workflow_summary(&data, wf, &top_id));
+                if workflows.len() >= limit {
+                    break;
+                }
+            }
+        }
+        let mut connections = Vec::new();
+        for conn in &data.connections {
+            let integration_matches = conn
+                .info
+                .integration_id
+                .as_deref()
+                .is_some_and(|id| id.to_lowercase().contains(query_lower));
+            let title_or_id_matches = conn.info.title.to_lowercase().contains(query_lower)
+                || conn.info.id.to_lowercase().contains(query_lower);
+            if title_or_id_matches || integration_matches {
+                connections.push(build_connection_summary(&data, conn, &top_scope));
+                if connections.len() >= limit {
+                    break;
+                }
+                continue;
+            }
+            let summary = build_connection_summary(&data, conn, &top_scope);
+            if summary.app.to_lowercase().contains(query_lower) {
+                connections.push(summary);
+                if connections.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok((workflows, connections))
+    }
+
     /// Search workflows by case-insensitive substring on name or ID, returning up to `limit`
     /// full [`WorkflowSummary`] records in the workspace top space.
     pub async fn search_workflows(
@@ -1002,23 +1058,9 @@ impl SpaceService {
         query_lower: &str,
         limit: usize,
     ) -> Result<Vec<WorkflowSummary>, SpaceError> {
-        let tree = self.load_tree(tenant_id).await?;
-        let top_id = tree.top.id.clone();
-        let data = self
-            .load_telemetry_context(tenant_id, engine, &top_id, None)
-            .await?;
-        let mut out = Vec::new();
-        for wf in &data.workflows {
-            if wf.record.name.to_lowercase().contains(query_lower)
-                || wf.record.workflow_id.to_lowercase().contains(query_lower)
-            {
-                out.push(build_workflow_summary(&data, wf, &top_id));
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-        Ok(out)
+        self.search_workflows_and_connections(tenant_id, engine, query_lower, limit)
+            .await
+            .map(|(workflows, _)| workflows)
     }
 
     pub async fn get_workspace(

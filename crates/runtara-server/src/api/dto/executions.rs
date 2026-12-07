@@ -224,6 +224,8 @@ pub struct RunSummary {
 pub struct SearchResponse {
     pub spaces: Vec<crate::api::dto::spaces::Space>,
     pub workflows: Vec<crate::api::dto::spaces::WorkflowSummary>,
+    #[serde(default)]
+    pub connections: Vec<crate::api::dto::spaces::ConnectionSummary>,
     pub runs: Vec<RunSummary>,
 }
 
