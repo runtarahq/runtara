@@ -54,7 +54,8 @@ def write_crate(crate: Path, spec: dict, operations: list, integration_id="sampl
         "operations": operations,
         **config,
     }))
-    sliced = cg.slice_spec(spec, operations, config.get("model_names"), config.get("body_envelopes") or [])
+    sliced = cg.slice_spec(spec, operations, config.get("model_names"), config.get("body_envelopes") or [],
+                           input_names=config.get("input_names") or {})
     cg.describe_fields(sliced, config.get("labels") or {})
     cg.write_json(crate / "spec.slice.json", sliced)
     return sliced
@@ -2030,6 +2031,87 @@ class InputNameTest(unittest.TestCase):
         cg.describe_fields(sliced, {})
         parameter = sliced["paths"]["/calls"]["get"]["parameters"][0]
         self.assertEqual(parameter["x-runtara-label"], "Call ID")
+
+    def test_input_names_option_renames_parameters_and_unwrapped_envelope_fields(self):
+        spec = {
+            "openapi": "3.1.0",
+            "info": {"title": "Test", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {
+                "/actions": {
+                    "post": {
+                        "operationId": "createAction",
+                        "tags": ["actions"],
+                        "parameters": [
+                            {"name": "status[]", "in": "query", "schema": {"type": "array", "items": {"type": "string"}}},
+                        ],
+                        "requestBody": {"required": True, "content": {"application/json": {"schema": {
+                            "$ref": "#/components/schemas/CreateActionEnvelope",
+                        }}}},
+                        "responses": {"200": {"description": "ok"}},
+                    },
+                },
+            },
+            "components": {
+                "schemas": {
+                    "CreateActionEnvelope": {
+                        "type": "object",
+                        "required": ["data"],
+                        "properties": {"data": {"$ref": "#/components/schemas/CreateActionData"}},
+                    },
+                    "CreateActionData": {
+                        "type": "object",
+                        "required": ["action_key"],
+                        "properties": {
+                            "action_key": {"type": "string"},
+                            "connection_id": {"type": ["string", "null"], "format": "uuid"},
+                        },
+                    },
+                },
+            },
+        }
+        sliced = cg.slice_spec(
+            spec,
+            ["createAction"],
+            body_envelopes=["data"],
+            input_names={"connection_id": "app_connection_id", "status[]": "statuses"},
+        )
+        cg.retype_inputs(sliced, {"connection_id": {"type": "string", "format": "uuid"}})
+        cg.describe_fields(sliced, {})
+        op = sliced["paths"]["/actions"]["post"]
+        self.assertEqual(op["requestBody"]["x-runtara-body-envelope"], "data")
+        param = op["parameters"][0]
+        self.assertEqual(param["x-runtara-input-name"], "statuses")
+        self.assertEqual(param["x-runtara-label"], "Statuses")
+        prop = sliced["components"]["schemas"]["CreateActionData"]["properties"]["connection_id"]
+        self.assertEqual(prop["x-runtara-input-name"], "app_connection_id")
+        self.assertEqual(prop["x-runtara-label"], "App Connection ID")
+        # Caller's spec was not mutated in place.
+        self.assertNotIn("x-runtara-input-name", spec["components"]["schemas"]["CreateActionData"]["properties"]["connection_id"])
+
+    def test_input_names_option_rejects_unused_and_invalid_entries(self):
+        spec = input_names_spec()
+        with self.assertRaisesRegex(SystemExit, "input_names .* are no input"):
+            cg.slice_spec(spec, ["listCalls", "addCall"], input_names={"missing": "other"})
+        with self.assertRaisesRegex(SystemExit, "not a plain name"):
+            cg.slice_spec(spec, ["listCalls", "addCall"], input_names={"note": "type"})
+        with self.assertRaisesRegex(SystemExit, "platform sets"):
+            cg.slice_spec(spec, ["listCalls", "addCall"], input_names={"note": "connection_id"})
+        with self.assertRaisesRegex(SystemExit, "input_names maps"):
+            cg.slice_spec(spec, ["listCalls", "addCall"], input_names=["note"])
+
+    def test_drift_catches_stale_input_names(self):
+        spec = input_names_spec()
+        del spec["paths"]["/calls"]["post"]["requestBody"]["content"]["application/json"]["schema"]["properties"]["connection_id"]["x-runtara-input-name"]
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp)
+            write_crate(crate, spec, ["addCall"], input_names={"connection_id": "app_connection_id"})
+            self.assertEqual(cg.drift(crate), [])
+            config = cg.load_config(crate)
+            config["input_names"]["connection_id"] = "other_connection_id"
+            (crate / "connector.yaml").write_text(cg.yaml.safe_dump(config))
+            problems = cg.drift(crate)
+            self.assertTrue(any("other_connection_id" in p for p in problems), problems)
 
 
 class FreeFormQueryTest(unittest.TestCase):

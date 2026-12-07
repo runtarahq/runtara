@@ -451,3 +451,33 @@ fn encode_path_neutralizes_dot_segments_and_reserved_chars() {
         "safe-id_1.0~x"
     );
 }
+
+#[test]
+fn body_envelope_wraps_flattened_fields_and_preserves_explicit_nulls() {
+    let explicit_null: Option<Option<String>> = Some(None);
+    let absent: Option<String> = None;
+    let req = kit::Request::new("POST", "/actions/v1/stored-actions".to_string())
+        .json_body(
+            kit::Body::new()
+                .field("action_key", &"send_message")
+                .field_opt("connection_id", &explicit_null)
+                .field_opt("page", &absent)
+                .envelope("data"),
+            "ZAPIER",
+        )
+        .unwrap();
+    assert_eq!(
+        req.body_json(),
+        Some(json!({
+            "data": {
+                "action_key": "send_message",
+                "connection_id": null,
+            }
+        }))
+    );
+
+    let empty = kit::Request::new("POST", "/actions/v1/stored-actions/sa-1/run".to_string())
+        .json_body(kit::Body::new().envelope("data"), "ZAPIER")
+        .unwrap();
+    assert_eq!(empty.body_json(), Some(json!({ "data": {} })));
+}

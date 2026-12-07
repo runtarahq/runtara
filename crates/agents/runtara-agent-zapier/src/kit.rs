@@ -241,6 +241,14 @@ impl Body {
         }
     }
 
+    /// Moves the fields set so far into one object: `{"data": {...}}` for
+    /// Zapier's Stored Actions endpoints that wrap request bodies in `data`.
+    pub fn envelope(mut self, name: &str) -> Self {
+        let fields = std::mem::take(&mut self.fields);
+        self.fields.insert(name.to_string(), Value::Object(fields));
+        self
+    }
+
     fn build(self, prefix: &str) -> Result<Value, AgentError> {
         match self.error {
             Some(e) => Err(AgentError::permanent(

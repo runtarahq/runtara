@@ -300,12 +300,109 @@ fn metadata_lists_every_capability_and_side_effects() {
                 "{}: exposes Authorization input",
                 capability.id
             );
+            assert_ne!(
+                input.name, "connection_id",
+                "{}: exposes platform-reserved connection_id input",
+                capability.id
+            );
         }
         let texts = std::iter::once(&capability.description)
             .chain(capability.inputs.iter().map(|input| &input.description));
         for text in texts.flatten() {
             for tag in ["<code", "<br", "<li", "<td", "<a "] {
                 assert!(!text.contains(tag), "{}: {tag} in {text}", capability.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn stored_actions_metadata_unwraps_data_envelope_into_typed_inputs() {
+    let info = runtara_agent_zapier::agent_info();
+    let capability = |id: &str| {
+        info.capabilities
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("missing capability {id}"))
+    };
+    let summary = |id: &str| -> Vec<(&str, Option<&str>, &str, bool)> {
+        capability(id)
+            .inputs
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_str(),
+                    f.display_name.as_deref(),
+                    f.type_name.as_str(),
+                    f.required,
+                )
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        summary("create-stored-action"),
+        [
+            ("action_key", Some("Action Key"), "string", true),
+            ("action_type", Some("Action Type"), "string", true),
+            (
+                "app_connection_id",
+                Some("App Connection ID"),
+                "string",
+                false
+            ),
+            ("inputs", Some("Inputs"), "object", false),
+            ("selected_api", Some("Selected API"), "string", true),
+        ]
+    );
+    assert_eq!(
+        summary("run-stored-action"),
+        [
+            ("stored_action_id", Some("Stored Action ID"), "string", true),
+            (
+                "Zapier-Reference-Id",
+                Some("Zapier Reference ID"),
+                "string",
+                false
+            ),
+            ("callback_url", Some("Callback URL"), "string", false),
+            ("idempotency_id", Some("Idempotency ID"), "string", false),
+            ("inputs", Some("Inputs"), "object", false),
+            ("page", Some("Page"), "string", false),
+        ]
+    );
+    assert_eq!(
+        summary("update-stored-action"),
+        [
+            ("stored_action_id", Some("Stored Action ID"), "string", true),
+            ("action_key", Some("Action Key"), "string", false),
+            ("action_type", Some("Action Type"), "string", false),
+            ("inputs", Some("Inputs"), "object", false),
+        ]
+    );
+
+    // Every unwrapped body field must carry its description from Zapier's spec
+    // and never expose an opaque `data` wrapper or platform-reserved `connection_id`.
+    for id in [
+        "create-stored-action",
+        "run-stored-action",
+        "update-stored-action",
+    ] {
+        for field in &capability(id).inputs {
+            assert_ne!(field.name, "data", "{id}: must not expose `data` envelope");
+            assert_ne!(
+                field.name, "connection_id",
+                "{id}: must not expose platform-reserved `connection_id`"
+            );
+            if field.name != "stored_action_id" {
+                assert!(
+                    field
+                        .description
+                        .as_deref()
+                        .is_some_and(|d| !d.trim().is_empty()),
+                    "{id}.{}: expected non-empty description",
+                    field.name
+                );
             }
         }
     }
@@ -321,19 +418,67 @@ fn stored_actions_requests_build_expected_paths_headers_and_queries() {
     );
 
     let create: CreateStoredActionInput = serde_json::from_value(json!({
-        "data": {
-            "connection_id": "019320ab-0000-7000-8000-abcdef012345",
-            "selected_api": "SlackCLIAPI@1.0.0",
-            "action_key": "send_channel_message",
-            "action_type": "write",
-            "inputs": { "channel": "#ops" },
-        },
+        "app_connection_id": "019320ab-0000-7000-8000-abcdef012345",
+        "selected_api": "SlackCLIAPI@1.0.0",
+        "action_key": "send_channel_message",
+        "action_type": "write",
+        "inputs": { "channel": "#ops" },
     }))
     .unwrap();
     let req = create.request().unwrap();
     assert_eq!(
         (req.method(), req.path()),
         ("POST", "/actions/v1/stored-actions")
+    );
+    assert_eq!(
+        req.body_json(),
+        Some(json!({
+            "data": {
+                "connection_id": "019320ab-0000-7000-8000-abcdef012345",
+                "selected_api": "SlackCLIAPI@1.0.0",
+                "action_key": "send_channel_message",
+                "action_type": "write",
+                "inputs": { "channel": "#ops" },
+            }
+        }))
+    );
+
+    // Explicit `null` on `app_connection_id` is preserved as `"connection_id": null`
+    // for authless Zapier apps, while omitting it leaves `"connection_id"` absent.
+    let create_authless: CreateStoredActionInput = serde_json::from_value(json!({
+        "app_connection_id": null,
+        "selected_api": "FormatterCLIAPI@1.0.0",
+        "action_key": "text",
+        "action_type": "write",
+    }))
+    .unwrap();
+    assert_eq!(
+        create_authless.request().unwrap().body_json(),
+        Some(json!({
+            "data": {
+                "connection_id": null,
+                "selected_api": "FormatterCLIAPI@1.0.0",
+                "action_key": "text",
+                "action_type": "write",
+            }
+        }))
+    );
+
+    let create_omitted_conn: CreateStoredActionInput = serde_json::from_value(json!({
+        "selected_api": "FormatterCLIAPI@1.0.0",
+        "action_key": "text",
+        "action_type": "write",
+    }))
+    .unwrap();
+    assert_eq!(
+        create_omitted_conn.request().unwrap().body_json(),
+        Some(json!({
+            "data": {
+                "selected_api": "FormatterCLIAPI@1.0.0",
+                "action_key": "text",
+                "action_type": "write",
+            }
+        }))
     );
 
     let get: GetStoredActionInput =
@@ -346,13 +491,25 @@ fn stored_actions_requests_build_expected_paths_headers_and_queries() {
 
     let update: UpdateStoredActionInput = serde_json::from_value(json!({
         "stored_action_id": "sa-1",
-        "data": { "inputs": { "channel": "#alerts" } },
+        "action_key": "send_channel_message",
+        "action_type": "write",
+        "inputs": { "channel": "#alerts" },
     }))
     .unwrap();
     let req = update.request().unwrap();
     assert_eq!(
         (req.method(), req.path()),
         ("PATCH", "/actions/v1/stored-actions/sa-1")
+    );
+    assert_eq!(
+        req.body_json(),
+        Some(json!({
+            "data": {
+                "action_key": "send_channel_message",
+                "action_type": "write",
+                "inputs": { "channel": "#alerts" },
+            }
+        }))
     );
 
     let delete: DeleteStoredActionInput =
@@ -366,7 +523,10 @@ fn stored_actions_requests_build_expected_paths_headers_and_queries() {
     let run: RunStoredActionInput = serde_json::from_value(json!({
         "stored_action_id": "sa-1",
         "Zapier-Reference-Id": "019320ab-0000-7000-8000-abcdef012345",
-        "data": { "inputs": { "text": "hello" } },
+        "callback_url": "https://example.com/hooks/zapier",
+        "idempotency_id": "019320ab-0000-7000-8000-abcdef012399",
+        "inputs": { "text": "hello" },
+        "page": "cursor-2",
     }))
     .unwrap();
     let req = run.request().unwrap();
@@ -383,7 +543,14 @@ fn stored_actions_requests_build_expected_paths_headers_and_queries() {
     );
     assert_eq!(
         req.body_json(),
-        Some(json!({ "data": { "inputs": { "text": "hello" } } }))
+        Some(json!({
+            "data": {
+                "callback_url": "https://example.com/hooks/zapier",
+                "idempotency_id": "019320ab-0000-7000-8000-abcdef012399",
+                "inputs": { "text": "hello" },
+                "page": "cursor-2",
+            }
+        }))
     );
 
     let get_run: GetStoredActionRunInput = serde_json::from_value(json!({

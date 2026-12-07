@@ -282,9 +282,19 @@ spec:
 
 **An input cannot take the wire name.** The platform sets `connection_id` on every
 call, so `fetch` refuses an input with that name; and a name like `status[]` reads
-badly in the step editor. In the spec, give the parameter or body field its input
-name, which is also the generated Rust field's. The request still sends the wire
-name:
+badly in the step editor. For a remote spec, map the wire name to its step input
+name in `connector.yaml` with `input_names` (applied to matching parameters and
+writable request-body fields across listed operations; a name no listed operation
+takes is an error):
+
+```yaml
+input_names:
+  connection_id: app_connection_id
+```
+
+In a local spec, you can also set `x-runtara-input-name` directly on the parameter
+or body field. Either way, the step input and the generated Rust field take the new
+name while the request still sends the wire name:
 
 ```yaml
 parameters:

@@ -1129,19 +1129,6 @@
         },
         "type": "object"
       },
-      "PatchedStoredActionsUpdateRequest": {
-        "properties": {
-          "data": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/StoredActionUpdateRequestParams"
-              }
-            ],
-            "x-runtara-label": "Data"
-          }
-        },
-        "type": "object"
-      },
       "QueryFilter": {
         "description": "Represents a filter condition for querying records.",
         "examples": [
@@ -1549,48 +1536,28 @@
             "x-runtara-label": "Action Key"
           },
           "action_type": {
-            "allOf": [
-              {
-                "description": "* `read` - Read\n* `read_bulk` - Read Bulk\n* `write` - Write\n* `run` - Run\n* `search` - Search\n* `search_or_write` - Search Or Write\n* `search_and_write` - Search And Write\n* `filter` - Filter\n* `tool` - Tool",
-                "enum": [
-                  "read",
-                  "read_bulk",
-                  "write",
-                  "run",
-                  "search",
-                  "search_or_write",
-                  "search_and_write",
-                  "filter",
-                  "tool"
-                ],
-                "type": "string"
-              }
-            ],
             "description": "Specifies the type of action in the integration since some integrations could have similarly named actions with different actions types\n\n* `read` - Read\n* `read_bulk` - Read Bulk\n* `write` - Write\n* `run` - Run\n* `search` - Search\n* `search_or_write` - Search Or Write\n* `search_and_write` - Search And Write\n* `filter` - Filter\n* `tool` - Tool",
+            "enum": [
+              "read",
+              "read_bulk",
+              "write",
+              "run",
+              "search",
+              "search_or_write",
+              "search_and_write",
+              "filter",
+              "tool"
+            ],
+            "type": "string",
             "x-runtara-label": "Action Type"
           },
           "inputs": {
-            "default": {},
+            "additionalProperties": true,
             "description": "Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as \"needs\" in some documentation)",
+            "type": "object",
             "x-runtara-label": "Inputs"
           }
         },
-        "type": "object"
-      },
-      "StoredActionsCreateRequest": {
-        "properties": {
-          "data": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/StoredActionsCreateRequestParams"
-              }
-            ],
-            "x-runtara-label": "Data"
-          }
-        },
-        "required": [
-          "data"
-        ],
         "type": "object"
       },
       "StoredActionsCreateRequestParams": {
@@ -1602,24 +1569,19 @@
             "x-runtara-label": "Action Key"
           },
           "action_type": {
-            "allOf": [
-              {
-                "description": "* `read` - Read\n* `read_bulk` - Read Bulk\n* `write` - Write\n* `run` - Run\n* `search` - Search\n* `search_or_write` - Search Or Write\n* `search_and_write` - Search And Write\n* `filter` - Filter\n* `tool` - Tool",
-                "enum": [
-                  "read",
-                  "read_bulk",
-                  "write",
-                  "run",
-                  "search",
-                  "search_or_write",
-                  "search_and_write",
-                  "filter",
-                  "tool"
-                ],
-                "type": "string"
-              }
-            ],
             "description": "Specifies the type of action in the integration since some integrations could have similarly named actions with different actions types\n\n* `read` - Read\n* `read_bulk` - Read Bulk\n* `write` - Write\n* `run` - Run\n* `search` - Search\n* `search_or_write` - Search Or Write\n* `search_and_write` - Search And Write\n* `filter` - Filter\n* `tool` - Tool",
+            "enum": [
+              "read",
+              "read_bulk",
+              "write",
+              "run",
+              "search",
+              "search_or_write",
+              "search_and_write",
+              "filter",
+              "tool"
+            ],
+            "type": "string",
             "x-runtara-label": "Action Type"
           },
           "connection_id": {
@@ -1627,11 +1589,13 @@
             "format": "uuid",
             "nullable": true,
             "type": "string",
-            "x-runtara-label": "Connection ID"
+            "x-runtara-input-name": "app_connection_id",
+            "x-runtara-label": "App Connection ID"
           },
           "inputs": {
-            "default": {},
+            "additionalProperties": true,
             "description": "Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as \"needs\" in some documentation)",
+            "type": "object",
             "x-runtara-label": "Inputs"
           },
           "selected_api": {
@@ -1669,22 +1633,6 @@
         ],
         "type": "object"
       },
-      "StoredActionsRunRequest": {
-        "properties": {
-          "data": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/StoredActionsRunRequestInput"
-              }
-            ],
-            "x-runtara-label": "Data"
-          }
-        },
-        "required": [
-          "data"
-        ],
-        "type": "object"
-      },
       "StoredActionsRunRequestInput": {
         "description": "The shape of a request payload accepted when running a stored action.",
         "properties": {
@@ -1703,8 +1651,9 @@
             "x-zapier-idempotency-exempt": true
           },
           "inputs": {
-            "default": {},
+            "additionalProperties": true,
             "description": "Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as \"needs\" in some documentation) Specifically includes more \"dynamic\" information to execute such as a specific message when triggering an action that sends a Slack DM, for example.",
+            "type": "object",
             "x-runtara-label": "Inputs"
           },
           "page": {
@@ -6609,11 +6558,12 @@
                 }
               },
               "schema": {
-                "$ref": "#/components/schemas/StoredActionsCreateRequest"
+                "$ref": "#/components/schemas/StoredActionsCreateRequestParams"
               }
             }
           },
-          "required": true
+          "required": true,
+          "x-runtara-body-envelope": "data"
         },
         "responses": {
           "200": {
@@ -7590,10 +7540,11 @@
                 }
               },
               "schema": {
-                "$ref": "#/components/schemas/PatchedStoredActionsUpdateRequest"
+                "$ref": "#/components/schemas/StoredActionUpdateRequestParams"
               }
             }
-          }
+          },
+          "x-runtara-body-envelope": "data"
         },
         "responses": {
           "200": {
@@ -7935,11 +7886,12 @@
                 }
               },
               "schema": {
-                "$ref": "#/components/schemas/StoredActionsRunRequest"
+                "$ref": "#/components/schemas/StoredActionsRunRequestInput"
               }
             }
           },
-          "required": true
+          "required": true,
+          "x-runtara-body-envelope": "data"
         },
         "responses": {
           "202": {
@@ -14795,7 +14747,7 @@
         "x-runtara-summary": "Get Trigger Inbox"
       },
       "patch": {
-        "description": "Updates name, trigger inputs, or delivery settings on an existing Trigger Inbox.",
+        "description": "Updates delivery notification settings (`notification_url`) on an existing Trigger Inbox.",
         "operationId": "updateTriggerInbox",
         "parameters": [
           {

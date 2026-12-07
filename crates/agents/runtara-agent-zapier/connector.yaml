@@ -11,6 +11,34 @@ agent:
 # Querying table records is a POST request that only reads state.
 read_operations:
   - queryTableRecords
+# Stored Actions create/update/run wrap their request body inside a `data`
+# object; unwrap it so each field is exposed as its own typed step input and
+# re-wrapped into `{"data": ...}` on the wire.
+body_envelopes:
+  - data
+# `createStoredAction` takes a Zapier app connection UUID as `data.connection_id`,
+# which collides with Runtara's platform-reserved `connection_id` input.
+input_names:
+  connection_id: app_connection_id
+# Flatten `action_type`'s single-item `allOf` enum so its label and description
+# survive generation, and type `inputs` as a JSON object (the spec leaves its
+# type omitted beside `default: {}`).
+input_types:
+  action_type:
+    type: string
+    enum:
+      - read
+      - read_bulk
+      - write
+      - run
+      - search
+      - search_or_write
+      - search_and_write
+      - filter
+      - tool
+  inputs:
+    type: object
+    additionalProperties: true
 # QueryFilter and V2RecordFilter declare `title: Value` on a multi-type `oneOf`,
 # which collides with `serde_json::Value`; V2Field.source_field references
 # V2Field recursively (linked-record source field). Break the cycle on

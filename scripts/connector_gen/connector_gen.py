@@ -1355,7 +1355,7 @@ def check_input_names(sliced: dict) -> None:
                 if name in PLATFORM_INPUTS:
                     # A GraphQL operation's inputs are its variables, which are ours to name.
                     fix = ("rename the variable in the operation" if "x-runtara-graphql-document" in op
-                           else f"name it with {INPUT_NAME}")
+                           else f"name it with `input_names` in connector.yaml or {INPUT_NAME}")
                     sys.exit(
                         f"{op['operationId']}: the platform sets the input `{name}` on every call, "
                         f"which would overwrite the value; {fix}"
@@ -1387,6 +1387,7 @@ NAME_LISTS = {
     "omit_parameters": "are no header or query parameter",
     "read_operations": "are none",
     "query_objects": "start no query parameter",
+    "input_names": "are no input",
 }
 
 
@@ -1414,7 +1415,7 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                connection_headers: list = (), connection_parameters: list = (),
                pinned_path_parameters: list = (), omit_parameters: list = (),
                read_operations: list = (), connection_path_prefix: str = None,
-               query_objects: dict = (), opaque_records: bool = False,
+               query_objects: dict = (), input_names: dict = (), opaque_records: bool = False,
                path_parameters_win: bool = False, endpoint: str = None) -> dict:
     """Keep the listed operations and every component they reference.
 
@@ -1428,6 +1429,7 @@ def slice_spec(spec: dict, operation_ids: list, model_names: dict = None, body_e
                "omit_parameters": omit_parameters,
                "read_operations": read_operations,
                "query_objects": query_objects,
+               "input_names": input_names,
                "opaque_records": opaque_records,
                "path_parameters_win": path_parameters_win}
     sliced, used = slice_one(spec, operation_ids, operation_ids[0], model_names or {},
@@ -1481,7 +1483,7 @@ def slice_specs(specs: list, config: dict, reads: list = ()) -> dict:
 
 
 # What a retyped input keeps of the schema the vendor gave it.
-RETYPE_KEPT = ("description", "title", "deprecated", "nullable", "readOnly", "writeOnly")
+RETYPE_KEPT = ("description", "title", "deprecated", "nullable", "readOnly", "writeOnly", INPUT_NAME)
 
 
 def retyped_schema(schema: dict, new) -> dict:
@@ -1867,10 +1869,46 @@ def check_endpoint(endpoint) -> None:
         sys.exit(f"endpoint `{endpoint}` is no named endpoint identifier (letters, digits, `-`, `_`)")
 
 
+def rename_inputs(sliced: dict, names) -> set:
+    """`input_names`: wire input name -> step input name, applied to parameters
+    and writable request-body fields of every listed operation. Writes
+    `x-runtara-input-name` so remote specs can rename inputs that collide with
+    platform-reserved names (`connection_id`, `_connection`) or read poorly in
+    the step editor without keeping a local copy of the spec."""
+    if not names:
+        return set()
+    if not isinstance(names, dict) or any(
+        not isinstance(wire, str) or not isinstance(target, str)
+        for wire, target in names.items()
+    ):
+        sys.exit("input_names maps a wire input name to the step input name it is generated under")
+    used = set()
+    for item in sliced["paths"].values():
+        owners = [item] + [op for method, op in item.items() if method in HTTP_METHODS]
+        for owner in owners:
+            for parameter in owner.get("parameters") or []:
+                resolved = deref(sliced, parameter)
+                wire = resolved.get("name")
+                if wire in names and resolved.get("in") in ("path", "query", "header"):
+                    resolved[INPUT_NAME] = names[wire]
+                    used.add(wire)
+        for method, op in item.items():
+            if method not in HTTP_METHODS:
+                continue
+            body = deref(sliced, op.get("requestBody"))
+            for media in (body or {}).get("content", {}).values():
+                properties = deref(sliced, media.get("schema") or {}).get("properties") or {}
+                for wire, prop in properties.items():
+                    if wire in names and not deref(sliced, prop).get("readOnly"):
+                        prop[INPUT_NAME] = names[wire]
+                        used.add(wire)
+    return used
+
+
 def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, body_envelopes=(),
               connection_headers=(), connection_parameters=(), pinned_path_parameters=(),
               omit_parameters=(), read_operations=(), connection_path_prefix=None,
-              query_objects=(), opaque_records=False, path_parameters_win=False,
+              query_objects=(), input_names=(), opaque_records=False, path_parameters_win=False,
               endpoint=None) -> tuple:
     """The slice of one spec, and the listed names (`NAME_LISTS`) it used, with
     what the `FLAGS` changed under theirs. `first` is the operation that
@@ -1881,8 +1919,8 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
         spec = convert_swagger2(spec)
     if "openapi" not in spec:
         sys.exit("only OpenAPI 3.x and Swagger 2.0 specs are supported")
-    # Both options add to or change the spec's components.
-    spec = copy.deepcopy(spec) if opaque_records or path_parameters_win else spec
+    # These options add to or change the spec's components.
+    spec = copy.deepcopy(spec) if opaque_records or path_parameters_win or input_names else spec
     opaque = make_records_opaque(spec) if opaque_records else set()
 
     wanted = set(operation_ids)
@@ -1969,6 +2007,7 @@ def slice_one(spec: dict, operation_ids: list, first: str, model_names: dict, bo
     prune_components(sliced)
     rename_schemas(sliced, model_names)
     check_names(sliced, operation_ids, model_names)
+    used["input_names"] = rename_inputs(sliced, input_names)
     check_input_names(sliced)
     check_openapi_version(spec, sliced)
     return sliced, used
@@ -2724,6 +2763,16 @@ def drift(crate: Path) -> list:
     for name, label in (config.get("labels") or {}).items():
         if clean_text(label) not in applied:
             problems.append(f"label override `{name}: {label}` is not in spec.slice.json")
+
+    applied_input_names = set()
+    walk_schema(sliced, lambda node: applied_input_names.add(node.get(INPUT_NAME)))
+    configured_input_names = config.get("input_names") or {}
+    if not isinstance(configured_input_names, dict):
+        problems.append("input_names in connector.yaml is not a mapping")
+    else:
+        for wire, name in configured_input_names.items():
+            if name not in applied_input_names:
+                problems.append(f"input_names override `{wire}: {name}` is not in spec.slice.json")
 
     fixtures = crate / "tests" / "fixtures"
     actual = {p.stem: json.loads(p.read_text()) for p in fixtures.glob("*.json")} if fixtures.exists() else {}

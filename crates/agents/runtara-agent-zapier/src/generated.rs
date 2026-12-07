@@ -1118,18 +1118,6 @@ pub struct PatchedInboxPatch {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, CapabilityOutput)]
-#[capability_output(display_name = "PatchedStoredActionsUpdateRequest")]
-pub struct PatchedStoredActionsUpdateRequest {
-    #[field(display_name = r##"Data"##)]
-    #[serde(rename = "data", default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<StoredActionUpdateRequestParams>,
-    /// Fields the vendor returns but its spec does not declare; passed through unchanged.
-    #[field(skip)]
-    #[serde(flatten)]
-    pub __extra: HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, CapabilityOutput)]
 #[capability_output(display_name = "QueryFilter")]
 pub struct QueryFilter {
     #[field(
@@ -1482,8 +1470,10 @@ pub struct StoredActionUpdateRequestParams {
     )]
     pub action_key: Option<String>,
     #[field(
-        display_name = r##"action_type"##,
-        description = r##"* `read` - Read
+        display_name = r##"Action Type"##,
+        description = r##"Specifies the type of action in the integration since some integrations could have similarly named actions with different actions types
+
+* `read` - Read
 * `read_bulk` - Read Bulk
 * `write` - Write
 * `run` - Run
@@ -1503,25 +1493,8 @@ pub struct StoredActionUpdateRequestParams {
         display_name = r##"Inputs"##,
         description = r##"Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as "needs" in some documentation)"##
     )]
-    #[serde(
-        rename = "inputs",
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "kit::nullable"
-    )]
-    pub inputs: Option<Option<Value>>,
-    /// Fields the vendor returns but its spec does not declare; passed through unchanged.
-    #[field(skip)]
-    #[serde(flatten)]
-    pub __extra: HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, CapabilityOutput)]
-#[capability_output(display_name = "StoredActionsCreateRequest")]
-pub struct StoredActionsCreateRequest {
-    #[field(display_name = r##"Data"##)]
-    #[serde(rename = "data", default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<StoredActionsCreateRequestParams>,
+    #[serde(rename = "inputs", default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<HashMap<String, Value>>,
     /// Fields the vendor returns but its spec does not declare; passed through unchanged.
     #[field(skip)]
     #[serde(flatten)]
@@ -1542,8 +1515,10 @@ pub struct StoredActionsCreateRequestParams {
     )]
     pub action_key: Option<String>,
     #[field(
-        display_name = r##"action_type"##,
-        description = r##"* `read` - Read
+        display_name = r##"Action Type"##,
+        description = r##"Specifies the type of action in the integration since some integrations could have similarly named actions with different actions types
+
+* `read` - Read
 * `read_bulk` - Read Bulk
 * `write` - Write
 * `run` - Run
@@ -1560,7 +1535,7 @@ pub struct StoredActionsCreateRequestParams {
     )]
     pub action_type: Option<String>,
     #[field(
-        display_name = r##"Connection ID"##,
+        display_name = r##"App Connection ID"##,
         description = r##"UUID of the connection to use when executing the Stored Action. Can be any connection visible to the user (including shared). Use null for authless apps (e.g. by Zapier)."##
     )]
     #[serde(
@@ -1574,13 +1549,8 @@ pub struct StoredActionsCreateRequestParams {
         display_name = r##"Inputs"##,
         description = r##"Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as "needs" in some documentation)"##
     )]
-    #[serde(
-        rename = "inputs",
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "kit::nullable"
-    )]
-    pub inputs: Option<Option<Value>>,
+    #[serde(rename = "inputs", default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<HashMap<String, Value>>,
     #[field(
         display_name = r##"Selected API"##,
         description = r##"Something like `SlackAPI` (for Python apps) or `SplitwiseCLIAPI@1.0.0` (for CLI apps). Non-public apps are fine as long as the authed user can access them. If a version is included we attempt to use that version of the integration.  If no version is provided we attempt to use the latest version of the integration"##
@@ -1619,18 +1589,6 @@ pub struct StoredActionsCreateResponse {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, CapabilityOutput)]
-#[capability_output(display_name = "StoredActionsRunRequest")]
-pub struct StoredActionsRunRequest {
-    #[field(display_name = r##"Data"##)]
-    #[serde(rename = "data", default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<StoredActionsRunRequestInput>,
-    /// Fields the vendor returns but its spec does not declare; passed through unchanged.
-    #[field(skip)]
-    #[serde(flatten)]
-    pub __extra: HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, CapabilityOutput)]
 #[capability_output(display_name = "StoredActionsRunRequestInput")]
 pub struct StoredActionsRunRequestInput {
     #[field(
@@ -1657,13 +1615,8 @@ pub struct StoredActionsRunRequestInput {
         display_name = r##"Inputs"##,
         description = r##"Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as "needs" in some documentation) Specifically includes more "dynamic" information to execute such as a specific message when triggering an action that sends a Slack DM, for example."##
     )]
-    #[serde(
-        rename = "inputs",
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "kit::nullable"
-    )]
-    pub inputs: Option<Option<Value>>,
+    #[serde(rename = "inputs", default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<HashMap<String, Value>>,
     #[field(
         display_name = r##"Page"##,
         description = r##"When using bulk read action types, this denotes the state of the paging utilities. Pass it back into the stored-actions endpoint. "##
@@ -5272,7 +5225,7 @@ pub struct UpdateTriggerInboxInput {
     module = "zapier",
     id = "update-trigger-inbox",
     display_name = r##"Update Trigger Inbox"##,
-    description = r##"Updates name, trigger inputs, or delivery settings on an existing Trigger Inbox."##,
+    description = r##"Updates delivery notification settings (`notification_url`) on an existing Trigger Inbox."##,
     side_effects = true,
     rate_limited = true
 )]
@@ -5674,9 +5627,51 @@ pub struct CreateStoredActionInput {
     #[field(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub _connection: Option<RawConnection>,
-    #[field(display_name = r##"Data"##)]
-    #[serde(rename = "data")]
-    pub data: StoredActionsCreateRequestParams,
+    #[field(
+        display_name = r##"Action Key"##,
+        description = r##"Name of the action in the integration. Such as `new_contact`."##
+    )]
+    #[serde(rename = "action_key")]
+    pub action_key: String,
+    #[field(
+        display_name = r##"Action Type"##,
+        description = r##"Specifies the type of action in the integration since some integrations could have similarly named actions with different actions types
+
+* `read` - Read
+* `read_bulk` - Read Bulk
+* `write` - Write
+* `run` - Run
+* `search` - Search
+* `search_or_write` - Search Or Write
+* `search_and_write` - Search And Write
+* `filter` - Filter
+* `tool` - Tool One of: read, read_bulk, write, run, search, search_or_write, search_and_write, filter, tool."##
+    )]
+    #[serde(rename = "action_type")]
+    pub action_type: String,
+    #[field(
+        display_name = r##"App Connection ID"##,
+        description = r##"UUID of the connection to use when executing the Stored Action. Can be any connection visible to the user (including shared). Use null for authless apps (e.g. by Zapier)."##
+    )]
+    #[serde(
+        rename = "app_connection_id",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "kit::nullable"
+    )]
+    pub app_connection_id: Option<Option<String>>,
+    #[field(
+        display_name = r##"Inputs"##,
+        description = r##"Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as "needs" in some documentation)"##
+    )]
+    #[serde(rename = "inputs", default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<HashMap<String, Value>>,
+    #[field(
+        display_name = r##"Selected API"##,
+        description = r##"Something like `SlackAPI` (for Python apps) or `SplitwiseCLIAPI@1.0.0` (for CLI apps). Non-public apps are fine as long as the authed user can access them. If a version is included we attempt to use that version of the integration.  If no version is provided we attempt to use the latest version of the integration"##
+    )]
+    #[serde(rename = "selected_api")]
+    pub selected_api: String,
 }
 
 #[capability(
@@ -5699,7 +5694,16 @@ impl CreateStoredActionInput {
     pub fn request(&self) -> Result<kit::Request, AgentError> {
         let path = String::from("/actions/v1/stored-actions");
         let request = kit::Request::new("POST", path);
-        request.json_body(kit::Body::new().field("data", &self.data), "ZAPIER")
+        request.json_body(
+            kit::Body::new()
+                .field("action_key", &self.action_key)
+                .field("action_type", &self.action_type)
+                .field_opt("connection_id", &self.app_connection_id)
+                .field_opt("inputs", &self.inputs)
+                .field("selected_api", &self.selected_api)
+                .envelope("data"),
+            "ZAPIER",
+        )
     }
 }
 
@@ -5873,9 +5877,38 @@ pub struct RunStoredActionInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub zapier_reference_id: Option<String>,
-    #[field(display_name = r##"Data"##)]
-    #[serde(rename = "data")]
-    pub data: StoredActionsRunRequestInput,
+    #[field(
+        display_name = r##"Callback URL"##,
+        description = r##"An optional URL that Zapier will POST the results to when the action completes. The POST body will match the same format as the GET /stored-actions/{stored_action_id}/runs/{run_id} response."##
+    )]
+    #[serde(
+        rename = "callback_url",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub callback_url: Option<String>,
+    #[field(
+        display_name = r##"Idempotency ID"##,
+        description = r##"A client-provided UUID that identifies this specific request. If the same idempotency_id is used within 72 hours, the second request will be ignored and the original response returned."##
+    )]
+    #[serde(
+        rename = "idempotency_id",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub idempotency_id: Option<String>,
+    #[field(
+        display_name = r##"Inputs"##,
+        description = r##"Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as "needs" in some documentation) Specifically includes more "dynamic" information to execute such as a specific message when triggering an action that sends a Slack DM, for example."##
+    )]
+    #[serde(rename = "inputs", default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<HashMap<String, Value>>,
+    #[field(
+        display_name = r##"Page"##,
+        description = r##"When using bulk read action types, this denotes the state of the paging utilities. Pass it back into the stored-actions endpoint. "##
+    )]
+    #[serde(rename = "page", default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
 }
 
 #[capability(
@@ -5902,7 +5935,15 @@ impl RunStoredActionInput {
         );
         let request = kit::Request::new("POST", path)
             .header_opt("Zapier-Reference-Id", &self.zapier_reference_id);
-        request.json_body(kit::Body::new().field("data", &self.data), "ZAPIER")
+        request.json_body(
+            kit::Body::new()
+                .field_opt("callback_url", &self.callback_url)
+                .field_opt("idempotency_id", &self.idempotency_id)
+                .field_opt("inputs", &self.inputs)
+                .field_opt("page", &self.page)
+                .envelope("data"),
+            "ZAPIER",
+        )
     }
 }
 
@@ -5915,9 +5956,42 @@ pub struct UpdateStoredActionInput {
     #[field(display_name = r##"Stored Action ID"##)]
     #[serde(rename = "stored_action_id")]
     pub stored_action_id: String,
-    #[field(display_name = r##"Data"##)]
-    #[serde(rename = "data", default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<StoredActionUpdateRequestParams>,
+    #[field(
+        display_name = r##"Action Key"##,
+        description = r##"Name of the action in the integration. Such as `new_contact`."##
+    )]
+    #[serde(
+        rename = "action_key",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_key: Option<String>,
+    #[field(
+        display_name = r##"Action Type"##,
+        description = r##"Specifies the type of action in the integration since some integrations could have similarly named actions with different actions types
+
+* `read` - Read
+* `read_bulk` - Read Bulk
+* `write` - Write
+* `run` - Run
+* `search` - Search
+* `search_or_write` - Search Or Write
+* `search_and_write` - Search And Write
+* `filter` - Filter
+* `tool` - Tool One of: read, read_bulk, write, run, search, search_or_write, search_and_write, filter, tool."##
+    )]
+    #[serde(
+        rename = "action_type",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub action_type: Option<String>,
+    #[field(
+        display_name = r##"Inputs"##,
+        description = r##"Object that matches the input the action would normally get. Has all the same keys/types as the `input` of the action. (Formerly known as "needs" in some documentation)"##
+    )]
+    #[serde(rename = "inputs", default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<HashMap<String, Value>>,
 }
 
 #[capability(
@@ -5943,7 +6017,14 @@ impl UpdateStoredActionInput {
             stored_action_id = kit::encode_path(&self.stored_action_id)
         );
         let request = kit::Request::new("PATCH", path);
-        request.json_body(kit::Body::new().field_opt("data", &self.data), "ZAPIER")
+        request.json_body(
+            kit::Body::new()
+                .field_opt("action_key", &self.action_key)
+                .field_opt("action_type", &self.action_type)
+                .field_opt("inputs", &self.inputs)
+                .envelope("data"),
+            "ZAPIER",
+        )
     }
 }
 
@@ -6596,10 +6677,6 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             "PatchedInboxPatch",
             &__OUTPUT_META_PatchedInboxPatch as &OutputTypeMeta,
         ),
-        (
-            "PatchedStoredActionsUpdateRequest",
-            &__OUTPUT_META_PatchedStoredActionsUpdateRequest as &OutputTypeMeta,
-        ),
         ("QueryFilter", &__OUTPUT_META_QueryFilter as &OutputTypeMeta),
         ("QueryOrder", &__OUTPUT_META_QueryOrder as &OutputTypeMeta),
         ("RecordQuery", &__OUTPUT_META_RecordQuery as &OutputTypeMeta),
@@ -6636,20 +6713,12 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             &__OUTPUT_META_StoredActionUpdateRequestParams as &OutputTypeMeta,
         ),
         (
-            "StoredActionsCreateRequest",
-            &__OUTPUT_META_StoredActionsCreateRequest as &OutputTypeMeta,
-        ),
-        (
             "StoredActionsCreateRequestParams",
             &__OUTPUT_META_StoredActionsCreateRequestParams as &OutputTypeMeta,
         ),
         (
             "StoredActionsCreateResponse",
             &__OUTPUT_META_StoredActionsCreateResponse as &OutputTypeMeta,
-        ),
-        (
-            "StoredActionsRunRequest",
-            &__OUTPUT_META_StoredActionsRunRequest as &OutputTypeMeta,
         ),
         (
             "StoredActionsRunRequestInput",
