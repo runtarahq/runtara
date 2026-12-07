@@ -3399,6 +3399,78 @@ impl HttpConnectionExtractor for SendGridExtractor {
 }
 
 // ============================================================================
+// Zapier Connection Type
+// ============================================================================
+
+/// Zapier public API origin (`https://api.zapier.com`).
+pub const ZAPIER_BASE_URL: &str = "https://api.zapier.com";
+
+/// Zapier OAuth2 token endpoint (`https://zapier.com/oauth/token`).
+pub const ZAPIER_TOKEN_URL: &str = "https://zapier.com/oauth/token";
+
+/// Parameters for Zapier OAuth2 client-credentials authentication (SDK credentials).
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "zapier_client_credentials",
+    display_name = "Zapier (OAuth Client Credentials)",
+    description = "Connect to the Zapier public APIs (Tables, Stored Actions, Trigger Inboxes) using SDK OAuth client credentials",
+    category = "api",
+    auth_type = "oauth2_client_credentials"
+)]
+pub struct ZapierClientCredentialsParams {
+    /// OAuth client identifier
+    #[field(
+        display_name = "Client ID",
+        description = "Client ID from Zapier SDK credentials (zapier.com/app/assets/connections/sdk-credentials or `npx @zapier/zapier-sdk-cli create-client-credentials`)",
+        is_required,
+        trim
+    )]
+    pub client_id: String,
+
+    /// OAuth client secret
+    #[field(
+        display_name = "Client Secret",
+        description = "Client Secret paired with the Client ID (shown once at creation)",
+        secret,
+        is_required,
+        trim
+    )]
+    pub client_secret: String,
+}
+
+/// HTTP extractor for Zapier client-credentials connections.
+///
+/// The Bearer token is minted and attached at request time by `seal`
+/// (`describe_connection_auth`); this extractor validates non-secret fields
+/// only and pins the Zapier API origin.
+pub struct ZapierClientCredentialsExtractor;
+
+impl HttpConnectionExtractor for ZapierClientCredentialsExtractor {
+    fn integration_id(&self) -> &'static str {
+        "zapier_client_credentials"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        params
+            .get("client_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                "Invalid zapier_client_credentials connection parameters: missing client_id"
+                    .to_string()
+            })?;
+
+        Ok(HttpConnectionConfig {
+            headers: HashMap::new(),
+            query_parameters: HashMap::new(),
+            url_prefix: ZAPIER_BASE_URL.to_string(),
+            rate_limit_config: None,
+        })
+    }
+}
+
+// ============================================================================
 // MCP (Model Context Protocol) Connection Type
 // ============================================================================
 

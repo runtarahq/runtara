@@ -2274,6 +2274,319 @@ async fn a_twilio_credential_is_allowed_only_on_its_scoped_subpaths() {
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
 
+#[tokio::test]
+async fn a_zapier_client_secret_and_token_stay_on_allowed_endpoints() {
+    let server = MockServer::start().await;
+    let params = json!({
+        "client_id": "cid-zapier-test",
+        "client_secret": SECRET,
+    });
+
+    // Under production policy (no api_bases stand-in), client_secret is sealed,
+    // plaintext never leaks, and missing/blank client_id fails closed.
+    let real = SealedCredentials::in_process(
+        Arc::new(MemoryKeySource::default()),
+        &[11_u8; 32],
+        Allowances::default(),
+    )
+    .unwrap();
+    let stored = entered_and_saved(&real, CONNECTION, "zapier_client_credentials", &params)
+        .await
+        .unwrap();
+    assert!(is_sealed(&stored["client_secret"]));
+    assert!(!without_sealed(&stored).to_string().contains(SECRET));
+    assert_eq!(
+        request_fields("zapier_client_credentials", &stored),
+        Vec::<String>::new()
+    );
+
+    let blank_id_err = real
+        .seal_parameters(
+            TENANT,
+            CONNECTION,
+            "zapier_client_credentials",
+            &json!({"client_id": "   ", "client_secret": SECRET}),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(blank_id_err, SealingError::CannotSeal { .. }));
+
+    // seal refuses sending client_secret anywhere other than the exact
+    // Zapier OAuth token endpoint before touching the network.
+    for (case, url) in [
+        ("api_host", "https://api.zapier.com/v2/zaps"),
+        ("token_extra_path", "https://zapier.com/oauth/token/extra"),
+        ("oauth_authorize", "https://zapier.com/oauth/authorize"),
+        ("evil_host", "https://evil.example.com/oauth/token"),
+    ] {
+        let err = real
+            .token_request(
+                TENANT,
+                CONNECTION,
+                &stored,
+                &["client_secret"],
+                url,
+                "application/x-www-form-urlencoded",
+                None,
+                b"grant_type=client_credentials&client_id=cid-zapier-test&scope=external&audience=zapier.com"
+                    .to_vec(),
+            )
+            .await
+            .err()
+            .expect(case);
+        assert!(err.permanent, "{case}");
+        assert!(
+            err.message.contains(SealErrorCode::PolicyDenied.as_str()),
+            "{case}"
+        );
+        assert!(!err.message.contains(SECRET), "{case}");
+    }
+
+    // Seal a synthetic access_token under the exact `api` definition produced
+    // for `zapier_client_credentials` (matching what seal mints from the token
+    // endpoint response), and verify runtime path-prefix enforcement both
+    // against production URLs and against a local stand-in server.
+    async fn seal_minted_token(sealed: &SealedCredentials, params: &Value, token: &str) -> Value {
+        let policies =
+            policy::policies("zapier_client_credentials", params, &sealed.allowances).unwrap();
+        let api_def = policies["client_secret"]
+            .definitions
+            .get(&seal_format::PolicyName::new("api").unwrap())
+            .unwrap()
+            .clone();
+        let token_policy = seal_format::Policy {
+            rules: api_def.rules,
+            definitions: BTreeMap::new(),
+            shared: false,
+            verify: None,
+            intake: None,
+        };
+        let (keyset, kid, public) = sealed.sealing_key(TENANT).await.unwrap();
+        let item_id = seal_format::ItemId::new(CONNECTION).unwrap();
+        let field = seal_format::FieldName::new(policy::ACCESS_TOKEN_FIELD).unwrap();
+        let envelope = seal_format::seal(
+            &public,
+            &kid,
+            seal_format::Binding {
+                keyset: &keyset,
+                item: &item_id,
+                field: &field,
+            },
+            token.as_bytes(),
+            &token_policy,
+        )
+        .unwrap();
+        oauth::marker_of(&serde_json::to_string(&envelope).unwrap()).unwrap()
+    }
+
+    let minted_canary = "zapier-access-CANARY";
+    let mut real_presenting = stored.clone();
+    real_presenting[policy::ACCESS_TOKEN_FIELD] =
+        seal_minted_token(&real, &params, minted_canary).await;
+    assert_eq!(
+        request_fields("zapier_client_credentials", &real_presenting),
+        ["access_token"]
+    );
+
+    for (case, url, expected_code) in [
+        (
+            "workflow_profile_disallowed",
+            "https://api.zapier.com/v1/profiles/me",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "workflow_zaps_disallowed",
+            "https://api.zapier.com/v2/zaps",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "authentications",
+            "https://api.zapier.com/v2/authentications",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "authorize",
+            "https://api.zapier.com/v2/authorize",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "sdk_client_credentials",
+            "https://api.zapier.com/sdk/v1/client-credentials",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "connections_admin",
+            "https://api.zapier.com/connections/v1/webhooks",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "prefix_lookalike_inboxes",
+            "https://api.zapier.com/trigger-inbox/v1/inboxes_admin",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "prefix_lookalike_tables",
+            "https://api.zapier.com/tables/v2/tables_export",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "path_traversal",
+            "https://api.zapier.com/tables/v2/tables/../../../v2/authentications",
+            SealErrorCode::BadRequest,
+        ),
+        (
+            "token_host_not_api",
+            "https://zapier.com/oauth/token",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "other_host",
+            "https://elsewhere.example.com/tables/v2/tables",
+            SealErrorCode::PolicyDenied,
+        ),
+    ] {
+        let error = real
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "zapier_client_credentials",
+                &real_presenting,
+                "GET",
+                url,
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(minted_canary), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    // Against a local stand-in server, allowed operational routes get the
+    // sealed Bearer token (replacing any agent-supplied Authorization header),
+    // while disallowed routes on the same host are denied by seal.
+    for (verb, allowed_path) in [
+        ("GET", "/actions/v1/stored-actions"),
+        ("GET", "/actions/v2/runs/r1"),
+        ("GET", "/tables/v2/tables"),
+        ("POST", "/tables/v2/tables/t1/records/query"),
+        ("GET", "/trigger-inbox/v1/inboxes"),
+    ] {
+        Mock::given(method(verb))
+            .and(path(allowed_path))
+            .and(header(
+                "Authorization",
+                format!("Bearer {minted_canary}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let stand_in = sealed_standing_in(&server, &["zapier_client_credentials"]);
+    let mut stand_in_presenting =
+        entered_and_saved(&stand_in, CONNECTION, "zapier_client_credentials", &params)
+            .await
+            .unwrap();
+    stand_in_presenting[policy::ACCESS_TOKEN_FIELD] =
+        seal_minted_token(&stand_in, &params, minted_canary).await;
+
+    for (verb, allowed_path) in [
+        ("GET", "/actions/v1/stored-actions"),
+        ("GET", "/actions/v2/runs/r1"),
+        ("GET", "/tables/v2/tables"),
+        ("POST", "/tables/v2/tables/t1/records/query"),
+        ("GET", "/trigger-inbox/v1/inboxes"),
+    ] {
+        let response = stand_in
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "zapier_client_credentials",
+                &stand_in_presenting,
+                verb,
+                &format!("{}{allowed_path}", server.uri()),
+                headers(&[("Authorization", "Bearer agent-forged")]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect("allowed Zapier path should succeed");
+        assert_eq!(response.status, 200);
+    }
+
+    for (case, verb, refused_path, expected_code) in [
+        (
+            "stand_in_zaps",
+            "GET",
+            "/v2/zaps",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_authentications",
+            "GET",
+            "/v2/authentications",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_authorize",
+            "POST",
+            "/v2/authorize",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_client_credentials",
+            "POST",
+            "/sdk/v1/client-credentials",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_traversal",
+            "GET",
+            "/tables/v2/tables/../../../v2/authentications",
+            SealErrorCode::BadRequest,
+        ),
+        (
+            "stand_in_lookalike",
+            "GET",
+            "/tables/v2/tables_export",
+            SealErrorCode::PolicyDenied,
+        ),
+    ] {
+        let error = stand_in
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "zapier_client_credentials",
+                &stand_in_presenting,
+                verb,
+                &format!("{}{refused_path}", server.uri()),
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(minted_canary), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 5);
+}
+
 /// What the repository refuses to store: a secret in any form but seal's
 /// marker, by parameter name.
 #[test]

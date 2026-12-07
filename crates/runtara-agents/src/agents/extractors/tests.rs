@@ -2141,6 +2141,64 @@ fn test_sendgrid_connection_type_is_registered() {
 }
 
 // ============================================================================
+// ZapierClientCredentialsExtractor Tests
+// ============================================================================
+
+#[test]
+fn test_zapier_extractor_pins_api_host_and_leaves_auth_to_seal() {
+    let config = extract_http_config(
+        "zapier_client_credentials",
+        &json!({
+            "client_id": "  zapier-client-1  ",
+            "client_secret": { "$sealed": { "envelope": {} } },
+        }),
+        None,
+    )
+    .expect("sealed client_secret should extract cleanly");
+
+    assert_eq!(config.url_prefix, connection_types::ZAPIER_BASE_URL);
+    assert!(
+        config.headers.is_empty(),
+        "extractor must leave Bearer injection to seal: {:?}",
+        config.headers
+    );
+}
+
+#[test]
+fn test_zapier_extractor_rejects_missing_or_blank_client_id() {
+    for params in [
+        json!({}),
+        json!({ "client_id": "" }),
+        json!({ "client_id": "   " }),
+        json!({ "client_id": 12345 }),
+    ] {
+        let err = extract_http_config("zapier_client_credentials", &params, None)
+            .expect_err("missing or invalid client_id should fail");
+        assert!(err.contains("zapier_client_credentials"), "{err}");
+    }
+}
+
+#[test]
+fn test_zapier_connection_type_is_registered() {
+    assert!(get_http_extractor_ids().contains(&"zapier_client_credentials"));
+    let meta = crate::registry::find_connection_type("zapier_client_credentials")
+        .expect("zapier_client_credentials is in the static registry");
+    assert_eq!(meta.display_name, "Zapier (OAuth Client Credentials)");
+    assert!(matches!(
+        meta.auth_type,
+        Some(runtara_dsl::agent_meta::ConnectionAuthType::Oauth2ClientCredentials)
+    ));
+    let field = |name: &str| meta.fields.iter().find(|f| f.name == name).unwrap();
+    assert!(!field("client_id").is_secret);
+    assert!(field("client_id").trims);
+    assert!(field("client_id").is_required);
+    assert!(field("client_secret").is_secret);
+    assert!(field("client_secret").trims);
+    assert!(field("client_secret").is_required);
+    assert_eq!(meta.fields.len(), 2, "the Zapier host must stay pinned");
+}
+
+// ============================================================================
 // GeminiExtractor Tests
 // ============================================================================
 

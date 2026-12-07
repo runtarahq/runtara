@@ -70,6 +70,7 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("xero", runtara_agent_xero::agent_info()),
         ("xlsx", runtara_agent_xlsx::agent_info()),
         ("xml", runtara_agent_xml::agent_info()),
+        ("zapier", runtara_agent_zapier::agent_info()),
         ("zendesk", runtara_agent_zendesk::agent_info()),
         ("zoho-crm", runtara_agent_zoho_crm::agent_info()),
         // Subsequent agents are added here as they migrate to the macro-derived

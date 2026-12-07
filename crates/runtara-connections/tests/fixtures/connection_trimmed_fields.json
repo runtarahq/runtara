@@ -326,6 +326,15 @@
     ]
   },
   {
+    "integrationId": "zapier_client_credentials",
+    "trimmedByTheServer": [
+      "client_id"
+    ],
+    "trimmedFields": [
+      "client_secret"
+    ]
+  },
+  {
     "integrationId": "zendesk_client_credentials",
     "trimmedByTheServer": [
       "client_id"
