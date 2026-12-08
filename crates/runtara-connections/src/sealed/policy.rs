@@ -1342,29 +1342,113 @@ fn sendgrid_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret
 /// `Companion` secret without ever exposing it outside `seal`.
 pub const FRESHDESK_BASIC_PASSWORD_FIELD: &str = "basic_password";
 
-/// Freshdesk API v2 operational path prefixes the `freshdesk` agent uses.
+/// Freshdesk API v2 operational path prefixes that require numeric-ID subpaths
+/// (`/api/v2/{resource}/{id}`, plus ticket conversations/reply/notes).
 ///
 /// Freshdesk hosts privilege-escalation and admin endpoints (`/api/v2/agents`,
 /// `/api/v2/roles`, `/api/v2/automations`, `/api/v2/settings`,
 /// `/api/v2/email_configs`, `/api/v2/sla_policies`, `/api/v2/account`) on the
-/// same `<subdomain>.freshdesk.com` origin. Allowlisting only the operational
-/// prefixes (plus exact `/api/v2/agents/me`) keeps the sealed key off every
-/// agent-management and helpdesk-admin route even through the generic `http`
-/// agent.
-const FRESHDESK_ALLOWED_PREFIXES: &[&str] = &[
-    "/api/v2/tickets",
+/// same `<subdomain>.freshdesk.com` origin. `seal` enforces host pinning,
+/// exact-path matching on [`FRESHDESK_EXACT_PATHS`], and segment-boundary
+/// prefix matching here; [`check_request`] additionally enforces the exact
+/// `(method, path-shape)` allowlist before transmission to exclude contact
+/// agent-creation (`PUT /api/v2/contacts/{id}/make_agent`), other unlisted
+/// sub-actions, and non-`GET` methods on read-only endpoints.
+const FRESHDESK_ALLOWED_PREFIXES: &[&str] =
+    &["/api/v2/tickets", "/api/v2/contacts", "/api/v2/companies"];
+
+/// Exact read-only Freshdesk paths that must not match sibling or child routes
+/// (for example `/api/v2/agents/me` without opening `/api/v2/agents`, and
+/// `/api/v2/groups` / `/api/v2/ticket_fields` without opening `/{id}` admin
+/// routes).
+const FRESHDESK_EXACT_PATHS: &[&str] = &[
     "/api/v2/search/tickets",
-    "/api/v2/contacts",
     "/api/v2/search/contacts",
-    "/api/v2/companies",
     "/api/v2/search/companies",
     "/api/v2/groups",
     "/api/v2/ticket_fields",
+    "/api/v2/agents/me",
 ];
 
-/// Exact Freshdesk paths that must not match sibling or child routes (e.g.
-/// `/api/v2/agents/me` without opening `/api/v2/agents` or `/api/v2/agents/{id}`).
-const FRESHDESK_EXACT_PATHS: &[&str] = &["/api/v2/agents/me"];
+fn freshdesk_crud_methods() -> Vec<Method> {
+    vec![Method::Get, Method::Post, Method::Put, Method::Delete]
+}
+
+fn freshdesk_read_methods() -> Vec<Method> {
+    vec![Method::Get]
+}
+
+/// Reason an outbound request was refused before being handed to `seal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RequestRefusal {
+    /// The request URL is invalid or its path would change under normalization.
+    BadRequest(&'static str),
+    /// The request method or route is outside the connection type's allowed operations.
+    PolicyDenied(&'static str),
+}
+
+fn is_freshdesk_id(segment: &str) -> bool {
+    !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn freshdesk_request_allowed(method: &str, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let segments: Vec<&str> = rest.split('/').collect();
+    match (method, segments.as_slice()) {
+        // Tickets and ticket conversations
+        ("GET" | "POST", ["api", "v2", "tickets"]) => true,
+        ("GET" | "PUT" | "DELETE", ["api", "v2", "tickets", id]) if is_freshdesk_id(id) => true,
+        ("GET", ["api", "v2", "tickets", id, "conversations"]) if is_freshdesk_id(id) => true,
+        ("POST", ["api", "v2", "tickets", id, "reply" | "notes"]) if is_freshdesk_id(id) => true,
+        // Contacts — intentionally allows only collection and single-contact CRUD,
+        // excluding `PUT /api/v2/contacts/{id}/make_agent` and all other sub-actions.
+        ("GET" | "POST", ["api", "v2", "contacts"]) => true,
+        ("GET" | "PUT" | "DELETE", ["api", "v2", "contacts", id]) if is_freshdesk_id(id) => true,
+        // Companies
+        ("GET" | "POST", ["api", "v2", "companies"]) => true,
+        ("GET" | "PUT" | "DELETE", ["api", "v2", "companies", id]) if is_freshdesk_id(id) => true,
+        // Search and read-only reference metadata
+        ("GET", ["api", "v2", "search", "tickets" | "contacts" | "companies"]) => true,
+        ("GET", ["api", "v2", "groups"]) => true,
+        ("GET", ["api", "v2", "ticket_fields"]) => true,
+        ("GET", ["api", "v2", "agents", "me"]) => true,
+        _ => false,
+    }
+}
+
+/// Checks per-integration route and HTTP method restrictions that `seal`'s
+/// `path`/`path_prefix` rules cannot express alone (such as excluding
+/// `PUT /api/v2/contacts/{id}/make_agent` under `/api/v2/contacts` and
+/// restricting read-only metadata endpoints to `GET`).
+pub(super) fn check_request(
+    integration_id: &str,
+    method: &str,
+    raw_url: &str,
+    written_path: &str,
+) -> Result<(), RequestRefusal> {
+    if integration_id != "freshdesk_api_key" {
+        return Ok(());
+    }
+    let parsed = url::Url::parse(raw_url).map_err(|_| RequestRefusal::BadRequest("invalid URL"))?;
+    if parsed.fragment().is_some() {
+        return Err(RequestRefusal::BadRequest(
+            "URL must not contain a fragment",
+        ));
+    }
+    if parsed.path() != written_path {
+        return Err(RequestRefusal::BadRequest(
+            "URL path would change when normalised",
+        ));
+    }
+    if !freshdesk_request_allowed(method, written_path) {
+        return Err(RequestRefusal::PolicyDenied(
+            "request method or path is not allowed by the freshdesk_api_key policy",
+        ));
+    }
+    Ok(())
+}
 
 /// Server-managed companion secrets `(field_name, trigger_field, literal_value)`
 /// sealed automatically whenever `trigger_field` is sealed.
@@ -1397,14 +1481,14 @@ fn freshdesk_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secre
                 base_url: format!("{base_url}{path}"),
                 inject: inject.clone(),
                 exact_path: false,
-                methods: None,
+                methods: Some(freshdesk_crud_methods()),
                 plain: Vec::new(),
             })
             .chain(FRESHDESK_EXACT_PATHS.iter().map(|path| Target {
                 base_url: format!("{base_url}{path}"),
                 inject: inject.clone(),
                 exact_path: true,
-                methods: None,
+                methods: Some(freshdesk_read_methods()),
                 plain: Vec::new(),
             }))
             .collect()
@@ -4781,6 +4865,7 @@ mod tests {
                             "host": "acme.freshdesk.com",
                             "path_prefix": path,
                         },
+                        "methods": ["GET", "POST", "PUT", "DELETE"],
                         "inject": inject,
                     })
                 })
@@ -4792,6 +4877,7 @@ mod tests {
                         "host": "acme.freshdesk.com",
                         "path": path,
                     },
+                    "methods": ["GET"],
                     "inject": inject,
                 }));
             }
@@ -4823,6 +4909,77 @@ mod tests {
                         || r["destination"]["path"].as_str() == Some(forbidden)
                 }),
                 "forbidden destination {forbidden} present"
+            );
+        }
+
+        // check_request allows all 24 Freshdesk capability route/method pairs
+        // and refuses contact agent promotion and mutating metadata calls.
+        for (method, path) in [
+            ("GET", "/api/v2/tickets"),
+            ("POST", "/api/v2/tickets"),
+            ("GET", "/api/v2/tickets/42"),
+            ("PUT", "/api/v2/tickets/42"),
+            ("DELETE", "/api/v2/tickets/42"),
+            ("GET", "/api/v2/tickets/42/conversations"),
+            ("POST", "/api/v2/tickets/42/reply"),
+            ("POST", "/api/v2/tickets/42/notes"),
+            ("GET", "/api/v2/search/tickets"),
+            ("GET", "/api/v2/contacts"),
+            ("POST", "/api/v2/contacts"),
+            ("GET", "/api/v2/contacts/42"),
+            ("PUT", "/api/v2/contacts/42"),
+            ("DELETE", "/api/v2/contacts/42"),
+            ("GET", "/api/v2/search/contacts"),
+            ("GET", "/api/v2/companies"),
+            ("POST", "/api/v2/companies"),
+            ("GET", "/api/v2/companies/42"),
+            ("PUT", "/api/v2/companies/42"),
+            ("DELETE", "/api/v2/companies/42"),
+            ("GET", "/api/v2/search/companies"),
+            ("GET", "/api/v2/groups"),
+            ("GET", "/api/v2/ticket_fields"),
+            ("GET", "/api/v2/agents/me"),
+        ] {
+            let url = format!("https://acme.freshdesk.com{path}");
+            assert!(
+                check_request("freshdesk_api_key", method, &url, path).is_ok(),
+                "expected {method} {path} to be allowed"
+            );
+        }
+        for (method, path) in [
+            ("PUT", "/api/v2/contacts/42/make_agent"),
+            ("POST", "/api/v2/contacts/42/make_agent"),
+            ("PUT", "/api/v2/contacts/42/make_agent/"),
+            ("PUT", "/api/v2/contacts/42/%6dake_agent"),
+            ("PUT", "/api/v2/contacts/42%2fmake_agent"),
+            ("POST", "/api/v2/contacts/42/send_invite"),
+            ("DELETE", "/api/v2/contacts/42/hard_delete"),
+            ("PUT", "/api/v2/contacts/42/restore"),
+            ("POST", "/api/v2/contacts/merge"),
+            ("POST", "/api/v2/groups"),
+            ("PUT", "/api/v2/groups/1"),
+            ("DELETE", "/api/v2/groups/1"),
+            ("GET", "/api/v2/groups/1"),
+            ("POST", "/api/v2/ticket_fields"),
+            ("PUT", "/api/v2/ticket_fields/1"),
+            ("DELETE", "/api/v2/ticket_fields/1"),
+            ("GET", "/api/v2/ticket_fields/1"),
+            ("POST", "/api/v2/agents/me"),
+            ("PUT", "/api/v2/agents/me"),
+            ("DELETE", "/api/v2/agents/me"),
+            ("POST", "/api/v2/search/tickets"),
+            ("PUT", "/api/v2/search/contacts"),
+            ("DELETE", "/api/v2/search/companies"),
+            ("GET", "/api/v2/tickets/42/reply"),
+            ("POST", "/api/v2/tickets/42/conversations"),
+        ] {
+            let url = format!("https://acme.freshdesk.com{path}");
+            assert!(
+                matches!(
+                    check_request("freshdesk_api_key", method, &url, path),
+                    Err(RequestRefusal::PolicyDenied(_))
+                ),
+                "expected {method} {path} to be denied"
             );
         }
 

@@ -925,6 +925,23 @@ impl SealedCredentials {
         parameters: &Value,
         request: http::Request<Option<Vec<u8>>>,
     ) -> Result<SealedResponse, SealError> {
+        if let Err(refusal) = policy::check_request(
+            integration_id,
+            request.method().as_str(),
+            &request.uri().to_string(),
+            request.uri().path(),
+        ) {
+            return Err(match refusal {
+                policy::RequestRefusal::BadRequest(detail) => SealError {
+                    code: SealErrorCode::BadRequest,
+                    detail: detail.to_owned(),
+                },
+                policy::RequestRefusal::PolicyDenied(detail) => SealError {
+                    code: SealErrorCode::PolicyDenied,
+                    detail: detail.to_owned(),
+                },
+            });
+        }
         let mut sealed = BTreeMap::new();
         for name in request_fields(integration_id, parameters) {
             let (field, value) = presented(parameters, &name)?;

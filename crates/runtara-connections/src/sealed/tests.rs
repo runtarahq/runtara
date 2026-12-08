@@ -2624,6 +2624,20 @@ async fn a_freshdesk_api_key_is_sent_as_basic_username_only_to_allowed_paths() {
         .expect(1)
         .mount(&server)
         .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v2/contacts/42"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id":42}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/ticket_fields"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let standing_in = sealed_standing_in(&server, &["freshdesk_api_key"]);
     let stored = entered_and_saved(
@@ -2710,9 +2724,162 @@ async fn a_freshdesk_api_key_is_sent_as_basic_username_only_to_allowed_paths() {
         .unwrap();
     assert_eq!(search_response.status, 200);
 
-    // Agent-management, admin, traversal, lookalike, and child-of-exact paths
-    // on the same host are refused by seal before leaving the host.
+    let contact_update = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "PUT",
+            &format!("{}/api/v2/contacts/42", server.uri()),
+            headers(&[("content-type", "application/json")]),
+            Some(br#"{"job_title":"Support"}"#.to_vec()),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(contact_update.status, 200);
+
+    let fields_response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "GET",
+            &format!("{}/api/v2/ticket_fields?type=default_status", server.uri()),
+            headers(&[]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fields_response.status, 200);
+
+    // Agent-management (including contact-to-agent promotion), mutating
+    // metadata requests, admin routes, traversal, lookalike, and child-of-exact
+    // paths on the same host are refused before leaving the host.
     for (case, method_name, suffix, expected_code) in [
+        (
+            "contact_make_agent",
+            "PUT",
+            "/api/v2/contacts/42/make_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_post",
+            "POST",
+            "/api/v2/contacts/42/make_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_trailing_slash",
+            "PUT",
+            "/api/v2/contacts/42/make_agent/",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_encoded_char",
+            "PUT",
+            "/api/v2/contacts/42/%6dake_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_encoded_slash",
+            "PUT",
+            "/api/v2/contacts/42%2fmake_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_send_invite",
+            "POST",
+            "/api/v2/contacts/42/send_invite",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_hard_delete",
+            "DELETE",
+            "/api/v2/contacts/42/hard_delete",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_merge",
+            "POST",
+            "/api/v2/contacts/merge",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_create",
+            "POST",
+            "/api/v2/groups",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_update",
+            "PUT",
+            "/api/v2/groups/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_delete",
+            "DELETE",
+            "/api/v2/groups/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_child",
+            "GET",
+            "/api/v2/groups/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_fields_create",
+            "POST",
+            "/api/v2/ticket_fields",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_fields_update",
+            "PUT",
+            "/api/v2/ticket_fields/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_fields_delete",
+            "DELETE",
+            "/api/v2/ticket_fields/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_put",
+            "PUT",
+            "/api/v2/agents/me",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_delete",
+            "DELETE",
+            "/api/v2/agents/me",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "search_tickets_post",
+            "POST",
+            "/api/v2/search/tickets",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "search_tickets_child",
+            "GET",
+            "/api/v2/search/tickets/extra",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_reply_wrong_method",
+            "GET",
+            "/api/v2/tickets/42/reply",
+            SealErrorCode::PolicyDenied,
+        ),
         (
             "list_agents",
             "GET",
@@ -2815,7 +2982,7 @@ async fn a_freshdesk_api_key_is_sent_as_basic_username_only_to_allowed_paths() {
         }
     }
 
-    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
 
     // Unchanged update preserves both sealed markers cleanly.
     let kept = standing_in
