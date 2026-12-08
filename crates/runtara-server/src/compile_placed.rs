@@ -15,7 +15,7 @@
 //!
 //! What comes back is input ([`crate::compile_executor::Untrusted`]).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -36,8 +36,10 @@ const MEMORY_BYTES: u64 = 3 * 1024 * 1024 * 1024;
 /// How long a compile may run: as in the sandbox.
 const TIMEOUT: Duration = Duration::from_secs(300);
 
-/// How many agent catalogs are kept as files for placed compilers to fetch:
-/// one per catalog in use (a tenant with workflow-agents has its own).
+/// How many agent catalogs (each every agent's metadata, megabytes) are kept
+/// as files for placed compilers to fetch once no compile uses them: tenants
+/// share one, and a tenant with workflow-agents has its own. One a compile
+/// still uses is never removed, however many there are.
 const CATALOGS_KEPT: usize = 16;
 
 /// Where the compiler to place is: what [`COMPILE_GUEST_ENV`] names, or
@@ -92,12 +94,15 @@ pub(crate) struct PlacedCompiler {
 #[derive(Default)]
 struct CatalogFiles {
     dir: Option<PathBuf>,
-    /// The digests kept, oldest first.
+    /// The digests kept, least recently used first.
     kept: VecDeque<String>,
+    /// How many compiles placed now use each: such a file stays.
+    in_use: HashMap<String, usize>,
 }
 
 impl CatalogFiles {
-    /// The file holding `bytes`, whose SHA-256 is `digest`, written once.
+    /// The file holding `bytes`, whose SHA-256 is `digest`, written once and
+    /// in use by one more compile until [`Self::release`].
     fn file(&mut self, digest: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
         let dir = match &self.dir {
             Some(dir) => dir.clone(),
@@ -119,25 +124,72 @@ impl CatalogFiles {
             std::fs::rename(&partial, &path)?;
         }
         self.kept.push_back(digest.to_owned());
+        *self.in_use.entry(digest.to_owned()).or_default() += 1;
+        self.evict();
+        Ok(path)
+    }
+
+    /// A compile that used `digest`'s file is over.
+    fn release(&mut self, digest: &str) {
+        if let Some(count) = self.in_use.get_mut(digest) {
+            *count -= 1;
+            if *count == 0 {
+                self.in_use.remove(digest);
+            }
+        }
+        self.evict();
+    }
+
+    /// Removes the least recently used files no compile uses, down to
+    /// [`CATALOGS_KEPT`]: one a compile may still fetch stays.
+    fn evict(&mut self) {
+        let Some(dir) = &self.dir else { return };
         while self.kept.len() > CATALOGS_KEPT {
-            if let Some(old) = self.kept.pop_front() {
+            let Some(at) = self
+                .kept
+                .iter()
+                .position(|kept| !self.in_use.contains_key(kept))
+            else {
+                break;
+            };
+            if let Some(old) = self.kept.remove(at) {
                 let _ = std::fs::remove_file(dir.join(format!("{old}.json")));
             }
         }
-        Ok(path)
+    }
+}
+
+/// A placed compile's hold on its catalog's file, given back when dropped.
+struct CatalogLease<'a> {
+    catalogs: &'a Mutex<CatalogFiles>,
+    digest: String,
+}
+
+impl Drop for CatalogLease<'_> {
+    fn drop(&mut self) {
+        self.catalogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release(&self.digest);
     }
 }
 
 impl PlacedCompiler {
     /// `request` as it is placed: its agent catalog named by SHA-256 rather
-    /// than inline, with the files it may fetch, that catalog's among them.
+    /// than inline, with the files it may fetch, that catalog's among them,
+    /// and the hold that keeps that file while the compile runs.
     fn by_digest(
         &self,
         request: &CompileRequest,
         files: &std::collections::BTreeMap<String, PathBuf>,
-    ) -> std::io::Result<(CompileRequest, std::collections::BTreeMap<String, PathBuf>)> {
+    ) -> std::io::Result<(
+        CompileRequest,
+        std::collections::BTreeMap<String, PathBuf>,
+        Option<CatalogLease<'_>>,
+    )> {
         let mut request = request.clone();
         let mut files = files.clone();
+        let mut lease = None;
         if let Some((digest, bytes)) =
             runtara_workflows::compile_request::catalog_by_digest(&mut request)?
         {
@@ -146,9 +198,13 @@ impl PlacedCompiler {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .file(&digest, &bytes)?;
-            files.insert(digest, path);
+            files.insert(digest.clone(), path);
+            lease = Some(CatalogLease {
+                catalogs: &self.catalogs,
+                digest,
+            });
         }
-        Ok((request, files))
+        Ok((request, files, lease))
     }
 }
 
@@ -204,7 +260,8 @@ impl Compiler for Arc<PlacedCompiler> {
             .placement
             .get()
             .ok_or_else(|| failed("the runner that places it is not up yet"))?;
-        let (request, components) = self.by_digest(request, &shown.by_digest)?;
+        // Held until the compile is answered: its catalog's file stays.
+        let (request, components, _catalog) = self.by_digest(request, &shown.by_digest)?;
         let compile = CompileElsewhere {
             tenant_id: tenant.to_owned(),
             compiler: placement.compiler.clone(),
@@ -356,7 +413,7 @@ mod tests {
         let mut inline = request();
         inline.agent_catalog = Some(runtara_dsl::agent_meta::AgentCatalog::default());
         let files = BTreeMap::from([("a".repeat(64), PathBuf::from("/components/a.wasm"))]);
-        let (placed, may_fetch) = compiler.by_digest(&inline, &files).unwrap();
+        let (placed, may_fetch, lease) = compiler.by_digest(&inline, &files).unwrap();
         assert!(placed.agent_catalog.is_none(), "not sent inline");
         let digest = placed
             .agent_catalog_sha256
@@ -370,26 +427,44 @@ mod tests {
         assert_eq!(named, digest);
         assert_eq!(may_fetch.len(), 2, "the components as they were, and it");
         // The same catalog again is the same file, written once.
-        let (again, _) = compiler.by_digest(&inline, &files).unwrap();
-        assert_eq!(again.agent_catalog_sha256, Some(digest));
+        let (again, _, lease_again) = compiler.by_digest(&inline, &files).unwrap();
+        assert_eq!(again.agent_catalog_sha256, Some(digest.clone()));
         assert_eq!(compiler.catalogs.lock().unwrap().kept.len(), 1);
+        assert_eq!(compiler.catalogs.lock().unwrap().in_use[&digest], 2);
+        drop((lease, lease_again));
+        assert!(compiler.catalogs.lock().unwrap().in_use.is_empty());
         // A request with no catalog is placed as it is.
-        let (bare, kept) = compiler.by_digest(&request(), &files).unwrap();
+        let (bare, kept, none) = compiler.by_digest(&request(), &files).unwrap();
         assert!(bare.agent_catalog_sha256.is_none());
+        assert!(none.is_none());
         assert_eq!(kept, files);
     }
 
     #[test]
-    fn only_the_newest_catalogs_are_kept_as_files() {
+    fn only_the_newest_catalogs_no_compile_uses_are_removed() {
         let mut catalogs = CatalogFiles::default();
-        let mut first = None;
+        let digest = |n: usize| format!("{n:064x}");
+        let mut paths = Vec::new();
+        // More catalogs than are kept, each still used by its compile.
         for n in 0..=CATALOGS_KEPT {
-            let digest = format!("{n:064x}");
-            let path = catalogs.file(&digest, b"{}").unwrap();
-            first.get_or_insert(path);
+            paths.push(catalogs.file(&digest(n), b"{}").unwrap());
+        }
+        assert!(
+            paths.iter().all(|path| path.exists()),
+            "none is removed in use"
+        );
+        assert_eq!(catalogs.kept.len(), CATALOGS_KEPT + 1);
+        // The second's compile ends: it is now the oldest unused, and goes.
+        catalogs.release(&digest(1));
+        assert!(!paths[1].exists());
+        assert!(paths[0].exists(), "the oldest is still in use");
+        assert_eq!(catalogs.kept.len(), CATALOGS_KEPT);
+        // Released below the bound, the rest stay for compiles to come.
+        for n in 0..=CATALOGS_KEPT {
+            catalogs.release(&digest(n));
         }
         assert_eq!(catalogs.kept.len(), CATALOGS_KEPT);
-        assert!(!first.unwrap().exists(), "the oldest is gone");
+        assert!(catalogs.in_use.is_empty());
     }
 
     #[test]
