@@ -2141,6 +2141,114 @@ fn test_sendgrid_connection_type_is_registered() {
 }
 
 // ============================================================================
+// FreshdeskExtractor Tests
+// ============================================================================
+
+#[test]
+fn test_freshdesk_extractor_pins_subdomain_and_leaves_auth_to_seal() {
+    let sealed_marker = json!({ "$sealed": { "envelope": {} } });
+    for (case, subdomain, expected_url) in [
+        ("bare", "acme", "https://acme.freshdesk.com"),
+        (
+            "upper_trimmed",
+            "  ACME-Help  ",
+            "https://acme-help.freshdesk.com",
+        ),
+        (
+            "full_host",
+            "acme.freshdesk.com",
+            "https://acme.freshdesk.com",
+        ),
+        (
+            "https_url",
+            "https://acme.freshdesk.com/",
+            "https://acme.freshdesk.com",
+        ),
+        (
+            "browser_url_with_path",
+            "https://acme.freshdesk.com/a/tickets/123",
+            "https://acme.freshdesk.com",
+        ),
+    ] {
+        let config = extract_http_config(
+            "freshdesk_api_key",
+            &json!({
+                "subdomain": subdomain,
+                "api_key": sealed_marker,
+            }),
+            None,
+        )
+        .expect(case);
+        assert_eq!(config.url_prefix, expected_url, "{case}");
+        assert!(
+            config.headers.is_empty(),
+            "{case}: auth must be left to seal"
+        );
+    }
+}
+
+#[test]
+fn test_freshdesk_extractor_rejects_invalid_or_myfreshworks_subdomains() {
+    for (case, params) in [
+        ("missing", json!({})),
+        ("blank", json!({ "subdomain": "   " })),
+        ("non_string", json!({ "subdomain": 42 })),
+        (
+            "myfreshworks",
+            json!({ "subdomain": "acme.myfreshworks.com" }),
+        ),
+        (
+            "https_myfreshworks",
+            json!({ "subdomain": "https://acme.myfreshworks.com" }),
+        ),
+        ("other_host", json!({ "subdomain": "evil.example.com" })),
+        (
+            "http_scheme",
+            json!({ "subdomain": "http://acme.freshdesk.com" }),
+        ),
+        (
+            "userinfo",
+            json!({ "subdomain": "user@acme.freshdesk.com" }),
+        ),
+        ("port", json!({ "subdomain": "acme.freshdesk.com:8443" })),
+        ("bare_path", json!({ "subdomain": "acme/evil" })),
+        ("leading_hyphen", json!({ "subdomain": "-acme" })),
+        ("trailing_hyphen", json!({ "subdomain": "acme-" })),
+        (
+            "nested_subdomain",
+            json!({ "subdomain": "a.b.freshdesk.com" }),
+        ),
+    ] {
+        assert!(
+            extract_http_config("freshdesk_api_key", &params, None).is_err(),
+            "must reject {case}"
+        );
+    }
+    for neo_url in [
+        "acme.myfreshworks.com",
+        "https://acme.myfreshworks.com",
+        "https://acme.myfreshworks.com/a/tickets",
+    ] {
+        let err = extract_http_config("freshdesk_api_key", &json!({ "subdomain": neo_url }), None)
+            .expect_err("myfreshworks.com URL must be rejected");
+        assert!(err.contains("myfreshworks.com"), "for {neo_url}: {err}");
+    }
+}
+
+#[test]
+fn test_freshdesk_connection_type_is_registered() {
+    assert!(get_http_extractor_ids().contains(&"freshdesk_api_key"));
+    let meta = crate::registry::find_connection_type("freshdesk_api_key")
+        .expect("freshdesk_api_key is in the static registry");
+    assert_eq!(meta.display_name, "Freshdesk");
+    let field = |name: &str| meta.fields.iter().find(|f| f.name == name).unwrap();
+    assert!(!field("subdomain").is_secret);
+    assert!(field("subdomain").trims);
+    assert!(field("api_key").is_secret);
+    assert!(field("api_key").trims);
+}
+
+// ============================================================================
 // ZapierClientCredentialsExtractor Tests
 // ============================================================================
 

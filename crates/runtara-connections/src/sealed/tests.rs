@@ -2587,6 +2587,667 @@ async fn a_zapier_client_secret_and_token_stay_on_allowed_endpoints() {
     assert_eq!(server.received_requests().await.unwrap().len(), 5);
 }
 
+#[tokio::test]
+async fn a_freshdesk_api_key_is_sent_as_basic_username_only_to_allowed_paths() {
+    use base64::Engine as _;
+
+    let server = MockServer::start().await;
+    let expected_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{SECRET}:X"))
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/v2/tickets"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v2/tickets/42/reply"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(201).set_body_string(r#"{"id":1}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/agents/me"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id":7}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/search/tickets"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"results":[],"total":0}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v2/contacts/42"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id":42}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/ticket_fields"))
+        .and(header("Authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let standing_in = sealed_standing_in(&server, &["freshdesk_api_key"]);
+    let stored = entered_and_saved(
+        &standing_in,
+        CONNECTION,
+        "freshdesk_api_key",
+        &json!({
+            "subdomain": "acme",
+            "api_key": SECRET,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(is_sealed(&stored["api_key"]));
+    assert!(is_sealed(&stored[policy::FRESHDESK_BASIC_PASSWORD_FIELD]));
+    assert!(!without_sealed(&stored).to_string().contains(SECRET));
+
+    // Allowed prefix and exact endpoints receive seal-injected Basic auth
+    // (`api_key:X`), overriding any agent-supplied Authorization header.
+    let list_response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "GET",
+            &format!("{}/api/v2/tickets", server.uri()),
+            headers(&[("authorization", "Basic Zm9yZ2VkOmZvcmdlZA==")]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_response.status, 200);
+
+    let reply_response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "POST",
+            &format!("{}/api/v2/tickets/42/reply", server.uri()),
+            headers(&[("content-type", "application/json")]),
+            Some(br#"{"body":"hello"}"#.to_vec()),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply_response.status, 201);
+
+    let me_response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "GET",
+            &format!("{}/api/v2/agents/me", server.uri()),
+            headers(&[]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(me_response.status, 200);
+
+    let search_response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "GET",
+            &format!(
+                "{}/api/v2/search/tickets?query=%22status%3A2%22",
+                server.uri()
+            ),
+            headers(&[]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(search_response.status, 200);
+
+    let contact_update = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "PUT",
+            &format!("{}/api/v2/contacts/42", server.uri()),
+            headers(&[("content-type", "application/json")]),
+            Some(br#"{"job_title":"Support"}"#.to_vec()),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(contact_update.status, 200);
+
+    let fields_response = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            "GET",
+            &format!("{}/api/v2/ticket_fields?type=default_status", server.uri()),
+            headers(&[]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(fields_response.status, 200);
+
+    // Agent-management (including contact-to-agent promotion), mutating
+    // metadata requests, admin routes, traversal, lookalike, and child-of-exact
+    // paths on the same host are refused before leaving the host.
+    for (case, method_name, suffix, expected_code) in [
+        (
+            "contact_make_agent",
+            "PUT",
+            "/api/v2/contacts/42/make_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_post",
+            "POST",
+            "/api/v2/contacts/42/make_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_trailing_slash",
+            "PUT",
+            "/api/v2/contacts/42/make_agent/",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_encoded_char",
+            "PUT",
+            "/api/v2/contacts/42/%6dake_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_make_agent_encoded_slash",
+            "PUT",
+            "/api/v2/contacts/42%2fmake_agent",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_send_invite",
+            "POST",
+            "/api/v2/contacts/42/send_invite",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_hard_delete",
+            "DELETE",
+            "/api/v2/contacts/42/hard_delete",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "contact_merge",
+            "POST",
+            "/api/v2/contacts/merge",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_create",
+            "POST",
+            "/api/v2/groups",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_update",
+            "PUT",
+            "/api/v2/groups/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_delete",
+            "DELETE",
+            "/api/v2/groups/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "groups_child",
+            "GET",
+            "/api/v2/groups/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_fields_create",
+            "POST",
+            "/api/v2/ticket_fields",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_fields_update",
+            "PUT",
+            "/api/v2/ticket_fields/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_fields_delete",
+            "DELETE",
+            "/api/v2/ticket_fields/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_put",
+            "PUT",
+            "/api/v2/agents/me",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_delete",
+            "DELETE",
+            "/api/v2/agents/me",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "search_tickets_post",
+            "POST",
+            "/api/v2/search/tickets",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "search_tickets_child",
+            "GET",
+            "/api/v2/search/tickets/extra",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "ticket_reply_wrong_method",
+            "GET",
+            "/api/v2/tickets/42/reply",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "list_agents",
+            "GET",
+            "/api/v2/agents",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "create_agent",
+            "POST",
+            "/api/v2/agents",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "update_agent",
+            "PUT",
+            "/api/v2/agents/1",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_child",
+            "GET",
+            "/api/v2/agents/me/extra",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_trailing_slash",
+            "GET",
+            "/api/v2/agents/me/",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "agents_me_lookalike",
+            "GET",
+            "/api/v2/agents/me_evil",
+            SealErrorCode::PolicyDenied,
+        ),
+        ("roles", "GET", "/api/v2/roles", SealErrorCode::PolicyDenied),
+        (
+            "automations",
+            "POST",
+            "/api/v2/automations/1/rules",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "settings",
+            "GET",
+            "/api/v2/settings/helpdesk",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "email_configs",
+            "GET",
+            "/api/v2/email_configs",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "sla_policies",
+            "GET",
+            "/api/v2/sla_policies",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "account",
+            "GET",
+            "/api/v2/account",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "traversal_agents",
+            "POST",
+            "/api/v2/tickets/../agents",
+            SealErrorCode::BadRequest,
+        ),
+        (
+            "prefix_lookalike",
+            "GET",
+            "/api/v2/tickets_evil",
+            SealErrorCode::PolicyDenied,
+        ),
+    ] {
+        let outcome = standing_in
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "freshdesk_api_key",
+                &stored,
+                method_name,
+                &format!("{}{suffix}", server.uri()),
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await;
+        match outcome {
+            Err(SendError::Seal(e)) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(SECRET), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
+
+    // Unchanged update preserves both sealed markers cleanly.
+    let kept = standing_in
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &stored,
+            Some(&stored),
+            None,
+        )
+        .await
+        .expect("unchanged update should preserve sealed values")
+        .unwrap();
+    assert_eq!(kept["api_key"], stored["api_key"]);
+    assert_eq!(
+        kept[policy::FRESHDESK_BASIC_PASSWORD_FIELD],
+        stored[policy::FRESHDESK_BASIC_PASSWORD_FIELD]
+    );
+
+    // Rotating api_key on the same subdomain reuses basic_password's sealed
+    // envelope and sends the rotated `new_key:X` Basic header.
+    const ROTATED_SECRET: &str = "fd_rotated_api_key_fixture";
+    let rotated_auth = format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(format!("{ROTATED_SECRET}:X"))
+    );
+    let mut same_sub = stored.clone();
+    same_sub["api_key"] = json!(ROTATED_SECRET);
+    let (same_sub_params, same_sub_secrets) = testing::enter("freshdesk_api_key", &same_sub);
+    let same_sub_offer = standing_in
+        .offer(TENANT, CONNECTION, "freshdesk_api_key", &same_sub_params)
+        .await
+        .unwrap()
+        .expect("rotating api_key produces an offer");
+    let same_sub_intake = testing::seal_under(
+        &serde_json::to_value(&same_sub_offer.offer).unwrap(),
+        &same_sub_offer.fields,
+        &same_sub_secrets,
+    );
+    let rotated_same_sub = standing_in
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &same_sub_params,
+            Some(&stored),
+            Some(&same_sub_intake),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(rotated_same_sub["api_key"], stored["api_key"]);
+    assert_eq!(
+        rotated_same_sub[policy::FRESHDESK_BASIC_PASSWORD_FIELD],
+        stored[policy::FRESHDESK_BASIC_PASSWORD_FIELD]
+    );
+    Mock::given(method("GET"))
+        .and(path("/api/v2/groups"))
+        .and(header("Authorization", rotated_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let rotated_resp = standing_in
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &rotated_same_sub,
+            "GET",
+            &format!("{}/api/v2/groups", server.uri()),
+            headers(&[]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rotated_resp.status, 200);
+
+    // Callers can never enter, supply readable, or forge basic_password —
+    // whether the subdomain is valid or invalid/missing.
+    let offer_synth = standing_in
+        .offer(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &json!({
+                "subdomain": "acme",
+                "api_key": entered(),
+                policy::FRESHDESK_BASIC_PASSWORD_FIELD: entered(),
+            }),
+        )
+        .await;
+    assert!(matches!(offer_synth, Err(SealingError::CannotSeal { .. })));
+
+    let forged_marker = json!({ SEALED_MARKER: { "envelope": {}, "policy": "forged" } });
+    for (case, subdomain, supplied_synth) in [
+        ("readable_valid_subdomain", "acme", json!("forged")),
+        (
+            "forged_marker_valid_subdomain",
+            "acme",
+            forged_marker.clone(),
+        ),
+        ("readable_invalid_subdomain", "", json!("forged")),
+        ("forged_marker_invalid_subdomain", "", forged_marker),
+    ] {
+        let params = json!({
+            "subdomain": subdomain,
+            policy::FRESHDESK_BASIC_PASSWORD_FIELD: supplied_synth,
+        });
+        let admit_err = standing_in
+            .admit_parameters(TENANT, CONNECTION, "freshdesk_api_key", &params, None, None)
+            .await;
+        assert!(
+            matches!(admit_err, Err(SealingError::CannotSeal { .. })),
+            "admit_parameters must refuse {case}"
+        );
+        let seal_err = standing_in
+            .seal_parameters(TENANT, CONNECTION, "freshdesk_api_key", &params, None)
+            .await;
+        assert!(
+            matches!(seal_err, Err(SealingError::CannotSeal { .. })),
+            "seal_parameters must refuse {case}"
+        );
+    }
+
+    // Against real host policies (no stand-in host override), cross-host and
+    // alternate-port destinations are refused by seal, and changing subdomain
+    // without re-entering api_key fails closed.
+    let real = SealedCredentials::in_process(
+        Arc::new(MemoryKeySource::default()),
+        &[7_u8; 32],
+        Allowances::default(),
+    )
+    .unwrap();
+    let real_stored = entered_and_saved(
+        &real,
+        CONNECTION,
+        "freshdesk_api_key",
+        &json!({
+            "subdomain": "acme",
+            "api_key": SECRET,
+        }),
+    )
+    .await
+    .unwrap();
+    for (case, url) in [
+        (
+            "other_subdomain",
+            "https://other-acme.freshdesk.com/api/v2/tickets",
+        ),
+        (
+            "myfreshworks_host",
+            "https://acme.myfreshworks.com/api/v2/tickets",
+        ),
+        (
+            "alternate_port",
+            "https://acme.freshdesk.com:8443/api/v2/tickets",
+        ),
+    ] {
+        let outcome = real
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "freshdesk_api_key",
+                &real_stored,
+                "GET",
+                url,
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await;
+        match outcome {
+            Err(SendError::Seal(e)) => {
+                assert_eq!(e.code, SealErrorCode::PolicyDenied, "{case}");
+                assert!(!e.detail.contains(SECRET), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    let mut moved = real_stored.clone();
+    moved["subdomain"] = json!("other-acme");
+    let err = real
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &moved,
+            Some(&real_stored),
+            None,
+        )
+        .await
+        .expect_err("subdomain change must require re-entering api_key");
+    assert!(
+        matches!(err, SealingError::SecretRequired { ref field } if field == "api_key"),
+        "expected SecretRequired for api_key"
+    );
+
+    // If api_key is absent and subdomain becomes unsealable while an old
+    // stored synthetic marker remains, store_parameters strips the orphan.
+    let orphan_params = json!({
+        "subdomain": "",
+        policy::FRESHDESK_BASIC_PASSWORD_FIELD: real_stored[policy::FRESHDESK_BASIC_PASSWORD_FIELD].clone(),
+    });
+    let cleaned = real
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &orphan_params,
+            Some(&real_stored),
+            None,
+        )
+        .await
+        .expect("orphaned synthetic marker should be stripped")
+        .expect("returns cleaned parameter object");
+    assert!(
+        cleaned
+            .get(policy::FRESHDESK_BASIC_PASSWORD_FIELD)
+            .is_none()
+    );
+
+    // Changing subdomain AND re-entering api_key re-seals both api_key and
+    // basic_password for the new helpdesk origin.
+    let mut rotated = real_stored.clone();
+    rotated["subdomain"] = json!("other-acme");
+    rotated["api_key"] = json!(SECRET);
+    let (rotated_params, rotated_secrets) = testing::enter("freshdesk_api_key", &rotated);
+    let offered = real
+        .offer(TENANT, CONNECTION, "freshdesk_api_key", &rotated_params)
+        .await
+        .unwrap()
+        .expect("re-entering api_key produces an offer");
+    assert_eq!(offered.fields.len(), 1);
+    assert!(offered.fields.contains_key("api_key"));
+    let intake = testing::seal_under(
+        &serde_json::to_value(&offered.offer).unwrap(),
+        &offered.fields,
+        &rotated_secrets,
+    );
+    let reentered = real
+        .admit_parameters(
+            TENANT,
+            CONNECTION,
+            "freshdesk_api_key",
+            &rotated_params,
+            Some(&real_stored),
+            Some(&intake),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        reentered["api_key"][SEALED_MARKER]["policy"],
+        real_stored["api_key"][SEALED_MARKER]["policy"]
+    );
+    assert_ne!(
+        reentered[policy::FRESHDESK_BASIC_PASSWORD_FIELD][SEALED_MARKER]["policy"],
+        real_stored[policy::FRESHDESK_BASIC_PASSWORD_FIELD][SEALED_MARKER]["policy"]
+    );
+}
+
 /// What the repository refuses to store: a secret in any form but seal's
 /// marker, by parameter name.
 #[test]
@@ -2644,6 +3305,30 @@ fn unsealed_secrets_are_every_secret_that_is_not_a_marker() {
             &json!({"url": "https://m.example", "extra_headers": {"X-Key": "k", "X-Sealed": marker}}),
         ),
         ["extra_headers.X-Key"]
+    );
+
+    // Server-managed synthetic secrets must also be sealed before persistence.
+    assert_eq!(
+        unsealed_secrets(
+            "freshdesk_api_key",
+            &json!({
+                "subdomain": "acme",
+                "api_key": marker,
+                policy::FRESHDESK_BASIC_PASSWORD_FIELD: "X",
+            }),
+        ),
+        [policy::FRESHDESK_BASIC_PASSWORD_FIELD]
+    );
+    assert!(
+        unsealed_secrets(
+            "freshdesk_api_key",
+            &json!({
+                "subdomain": "acme",
+                "api_key": marker,
+                policy::FRESHDESK_BASIC_PASSWORD_FIELD: marker,
+            }),
+        )
+        .is_empty()
     );
 
     // A type this build does not know: every readable parameter.

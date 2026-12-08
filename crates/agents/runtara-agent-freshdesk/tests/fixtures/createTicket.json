@@ -1,0 +1,33 @@
+{
+  "attachments": [],
+  "cc_emails": [],
+  "company_id": 5001,
+  "created_at": "2026-06-08T09:00:00Z",
+  "custom_fields": {},
+  "description": "<div>Need invoice copy for May.</div>",
+  "description_text": "Need invoice copy for May.",
+  "due_by": "2026-06-12T18:00:00Z",
+  "email_config_id": null,
+  "fr_due_by": "2026-06-09T12:00:00Z",
+  "fr_escalated": false,
+  "fwd_emails": [],
+  "group_id": 4001,
+  "id": 102,
+  "is_escalated": false,
+  "priority": 1,
+  "product_id": null,
+  "reply_cc_emails": [],
+  "requester_id": 2001,
+  "responder_id": null,
+  "source": 2,
+  "spam": false,
+  "status": 2,
+  "subject": "Billing question",
+  "support_email": "support@example.com",
+  "tags": [
+    "billing"
+  ],
+  "ticket_cc_emails": [],
+  "type": "Question",
+  "updated_at": "2026-06-08T09:00:00Z"
+}

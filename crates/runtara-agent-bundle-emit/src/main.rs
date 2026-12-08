@@ -37,6 +37,7 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("dropbox", runtara_agent_dropbox::agent_info()),
         ("ebay", runtara_agent_ebay::agent_info()),
         ("freshbooks", runtara_agent_freshbooks::agent_info()),
+        ("freshdesk", runtara_agent_freshdesk::agent_info()),
         ("http", runtara_agent_http::agent_info()),
         ("hubspot", runtara_agent_hubspot::agent_info()),
         ("quickbooks", runtara_agent_quickbooks::agent_info()),

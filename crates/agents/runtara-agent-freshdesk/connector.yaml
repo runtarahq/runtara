@@ -1,0 +1,51 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: freshdesk
+  name: Freshdesk
+  description: >-
+    Freshdesk Support — tickets, conversations, contacts, companies, groups,
+    ticket fields, and current agent metadata.
+  integration_id: freshdesk_api_key
+  error_prefix: FRESHDESK
+  rate_limited: true
+# Freshworks publishes no official OpenAPI document for Freshdesk API v2;
+# `openapi.yaml` is ours, authored from the API v2 reference and verified
+# against a live Freshdesk account.
+spec:
+  path: openapi.yaml
+  sha256: 98f4f8cbe753751d6032b3a9747d5882eeeeb8aa04a502a988dd2932dd2fd020
+labels:
+  cc_emails: CC Emails
+  bcc_emails: BCC Emails
+  fwd_emails: Forwarded Emails
+  reply_cc_emails: Reply CC Emails
+  ticket_cc_emails: Ticket CC Emails
+  fr_due_by: First Response Due By
+  fr_escalated: First Response Escalated
+  per_page: Per Page
+  responder_id: Assigned Agent ID
+operations:
+  - listTickets
+  - getTicket
+  - createTicket
+  - updateTicket
+  - deleteTicket
+  - searchTickets
+  - listTicketConversations
+  - replyToTicket
+  - addTicketNote
+  - listContacts
+  - getContact
+  - createContact
+  - updateContact
+  - deleteContact
+  - searchContacts
+  - listCompanies
+  - getCompany
+  - createCompany
+  - updateCompany
+  - deleteCompany
+  - searchCompanies
+  - listGroups
+  - listTicketFields
+  - getCurrentAgent

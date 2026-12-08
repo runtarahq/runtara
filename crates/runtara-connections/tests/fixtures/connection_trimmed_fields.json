@@ -63,6 +63,15 @@
     ]
   },
   {
+    "integrationId": "freshdesk_api_key",
+    "trimmedByTheServer": [
+      "subdomain"
+    ],
+    "trimmedFields": [
+      "api_key"
+    ]
+  },
+  {
     "integrationId": "gemini_api_key",
     "trimmedByTheServer": [],
     "trimmedFields": [

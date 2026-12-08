@@ -1,0 +1,21 @@
+{
+  "attachments": [],
+  "bcc_emails": [],
+  "body": "<div>We have reset your session; please try again.</div>",
+  "body_text": "We have reset your session; please try again.",
+  "category": 3,
+  "cc_emails": [],
+  "created_at": "2026-06-08T09:20:00Z",
+  "from_email": "support@example.com",
+  "id": 7002,
+  "incoming": false,
+  "private": false,
+  "source": 0,
+  "support_email": "support@example.com",
+  "ticket_id": 101,
+  "to_emails": [
+    "alice@example.com"
+  ],
+  "updated_at": "2026-06-08T09:20:00Z",
+  "user_id": 3001
+}

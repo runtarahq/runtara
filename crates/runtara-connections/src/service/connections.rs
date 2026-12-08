@@ -87,6 +87,14 @@ fn validate_connection_parameters(
     if integration_id == "http_mtls" {
         validate_http_mtls_parameters(params)?;
     }
+    if integration_id == "freshdesk_api_key"
+        && let Some(subdomain) = params
+            .and_then(|p| p.get("subdomain"))
+            .and_then(|v| v.as_str())
+    {
+        runtara_agents::extractors::connection_types::freshdesk_base_url(subdomain)
+            .map_err(ServiceError::ValidationError)?;
+    }
     for field in meta.fields {
         if !(field.is_required || field.is_url) {
             continue;
@@ -2768,6 +2776,21 @@ mod tests {
         );
         // Unknown integration_id → no meta → no-op.
         assert!(validate_connection_parameters("totally_unknown", Some(&json!({}))).is_ok());
+    }
+
+    #[test]
+    fn freshdesk_connection_params_validate_subdomain() {
+        assert!(
+            validate_connection_parameters(
+                "freshdesk_api_key",
+                Some(&json!({"subdomain": "acme", "api_key": "placeholder"}))
+            )
+            .is_ok()
+        );
+        assert!(is_validation_err(validate_connection_parameters(
+            "freshdesk_api_key",
+            Some(&json!({"subdomain": "acme.myfreshworks.com", "api_key": "placeholder"}))
+        )));
     }
 
     fn valid() -> RateLimitConfigDto {

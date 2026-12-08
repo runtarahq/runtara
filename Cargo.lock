@@ -4923,6 +4923,7 @@ dependencies = [
  "runtara-agent-dropbox",
  "runtara-agent-ebay",
  "runtara-agent-freshbooks",
+ "runtara-agent-freshdesk",
  "runtara-agent-http",
  "runtara-agent-hubspot",
  "runtara-agent-jira",
@@ -5073,6 +5074,18 @@ dependencies = [
 
 [[package]]
 name = "runtara-agent-freshbooks"
+version = "16.0.0"
+dependencies = [
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-http",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
+name = "runtara-agent-freshdesk"
 version = "16.0.0"
 dependencies = [
  "runtara-agent-macro",

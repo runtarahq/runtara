@@ -344,6 +344,17 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // Freshdesk API v2 enforces per-account minute buckets: 50/min on trial,
+        // 100/min on Growth, 400/min on Pro, and 700/min on Enterprise.
+        // 1 req/s with burst 5 stays safe even on Growth/trial accounts and
+        // retries 429s using Retry-After.
+        "freshdesk_api_key" => Some(RateLimitConfigDto {
+            requests_per_second: 1,
+            burst_size: 5,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         _ => None,
     }
 }
@@ -589,6 +600,14 @@ mod tests {
         let cfg = get_default_rate_limit_config("sendgrid_api_key").unwrap();
         assert_eq!(cfg.requests_per_second, 5);
         assert_eq!(cfg.burst_size, 10);
+        assert!(cfg.retry_on_limit);
+    }
+
+    #[test]
+    fn test_freshdesk_defaults() {
+        let cfg = get_default_rate_limit_config("freshdesk_api_key").unwrap();
+        assert_eq!(cfg.requests_per_second, 1);
+        assert_eq!(cfg.burst_size, 5);
         assert!(cfg.retry_on_limit);
     }
 
