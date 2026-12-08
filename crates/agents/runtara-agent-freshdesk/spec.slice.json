@@ -1,0 +1,3065 @@
+{
+  "components": {
+    "parameters": {
+      "company_search_query": {
+        "description": "Freshdesk company search filter expression (e.g. `domain:'example.com'` or `name:'Acme'`). Surrounding double quotes required by Freshdesk are added automatically if omitted.",
+        "in": "query",
+        "name": "query",
+        "required": true,
+        "schema": {
+          "example": "domain:'example.com'",
+          "type": "string"
+        },
+        "x-runtara-example": "domain:'example.com'",
+        "x-runtara-label": "Query"
+      },
+      "contact_search_query": {
+        "description": "Freshdesk contact search filter expression (e.g. `email:'alice@example.com'`, `company_id:5001`, or `name:'Alice'`). Surrounding double quotes required by Freshdesk are added automatically if omitted.",
+        "in": "query",
+        "name": "query",
+        "required": true,
+        "schema": {
+          "example": "email:'alice@example.com'",
+          "type": "string"
+        },
+        "x-runtara-example": "email:'alice@example.com'",
+        "x-runtara-label": "Query"
+      },
+      "id": {
+        "description": "Numeric Freshdesk record ID.",
+        "in": "path",
+        "name": "id",
+        "required": true,
+        "schema": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "x-runtara-label": "ID"
+      },
+      "page": {
+        "description": "Page number (1-indexed; up to 300 pages).",
+        "in": "query",
+        "name": "page",
+        "schema": {
+          "default": 1,
+          "format": "int64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "x-runtara-default": "1",
+        "x-runtara-label": "Page"
+      },
+      "per_page": {
+        "description": "Records per page (default 30, maximum 100).",
+        "in": "query",
+        "name": "per_page",
+        "schema": {
+          "default": 30,
+          "format": "int64",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "x-runtara-default": "30",
+        "x-runtara-label": "Per Page"
+      },
+      "search_page": {
+        "description": "Search result page (1 to 10; fixed 30 results per page).",
+        "in": "query",
+        "name": "page",
+        "schema": {
+          "default": 1,
+          "format": "int64",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "x-runtara-default": "1",
+        "x-runtara-label": "Page"
+      },
+      "ticket_search_query": {
+        "description": "Freshdesk ticket search filter expression (e.g. `status:2 AND priority:3` or `tag:'billing'`). Surrounding double quotes required by Freshdesk are added automatically if omitted.",
+        "in": "query",
+        "name": "query",
+        "required": true,
+        "schema": {
+          "example": "status:2",
+          "type": "string"
+        },
+        "x-runtara-example": "status:2",
+        "x-runtara-label": "Query"
+      }
+    },
+    "schemas": {
+      "AddTicketNoteRequest": {
+        "properties": {
+          "body": {
+            "description": "HTML content of the note.",
+            "type": "string",
+            "x-runtara-label": "Body"
+          },
+          "incoming": {
+            "description": "Set `true` if the note should appear as incoming from outside.",
+            "type": "boolean",
+            "x-runtara-label": "Incoming"
+          },
+          "notify_emails": {
+            "description": "Agent email addresses to notify about this note.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Notify Emails"
+          },
+          "private": {
+            "default": true,
+            "description": "Set `true` (default) for an internal agent-only note, or `false` for a public note.",
+            "type": "boolean",
+            "x-runtara-default": "true",
+            "x-runtara-label": "Private"
+          },
+          "user_id": {
+            "description": "ID of the agent or user authoring the note.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "User ID"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "Agent": {
+        "properties": {
+          "available": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Available"
+          },
+          "contact": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AgentContact"
+              }
+            ],
+            "x-runtara-label": "Contact"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "focus_mode": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Focus Mode"
+          },
+          "group_ids": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Group IDs"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "occasional": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Occasional"
+          },
+          "role_ids": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Role IDs"
+          },
+          "signature": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Signature"
+          },
+          "skill_ids": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Skill IDs"
+          },
+          "ticket_scope": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Ticket Scope"
+          },
+          "type": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "AgentContact": {
+        "properties": {
+          "active": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Active"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "email": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "job_title": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Job Title"
+          },
+          "language": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Language"
+          },
+          "last_login_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Last Login At"
+          },
+          "mobile": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Mobile"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Phone"
+          },
+          "time_zone": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Time Zone"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "Attachment": {
+        "properties": {
+          "attachment_url": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Attachment URL"
+          },
+          "content_type": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Content Type"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "size": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Size"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "Company": {
+        "properties": {
+          "account_tier": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Account Tier"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Domains"
+          },
+          "health_score": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Health Score"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "industry": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Industry"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Note"
+          },
+          "renewal_date": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Renewal Date"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "CompanySearchResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Company"
+            },
+            "type": "array",
+            "x-runtara-label": "Results"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Total"
+          }
+        },
+        "type": "object"
+      },
+      "Contact": {
+        "properties": {
+          "active": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Active"
+          },
+          "address": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Address"
+          },
+          "company_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Company ID"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "deleted": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Deleted"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "email": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "job_title": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Job Title"
+          },
+          "language": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Language"
+          },
+          "mobile": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Mobile"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "other_companies": {
+            "description": "Additional companies linked to the contact (IDs or company link objects).",
+            "nullable": true,
+            "x-runtara-label": "Other Companies"
+          },
+          "other_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Other Emails"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Phone"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Tags"
+          },
+          "time_zone": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Time Zone"
+          },
+          "twitter_id": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Twitter ID"
+          },
+          "unique_external_id": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Unique External ID"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          },
+          "view_all_tickets": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "View All Tickets"
+          }
+        },
+        "type": "object"
+      },
+      "ContactSearchResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Contact"
+            },
+            "type": "array",
+            "x-runtara-label": "Results"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Total"
+          }
+        },
+        "type": "object"
+      },
+      "Conversation": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Attachments"
+          },
+          "bcc_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "BCC Emails"
+          },
+          "body": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Body"
+          },
+          "body_text": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Body Text"
+          },
+          "category": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Category"
+          },
+          "cc_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "CC Emails"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "from_email": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "From Email"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "incoming": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Incoming"
+          },
+          "private": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Private"
+          },
+          "source": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Source"
+          },
+          "support_email": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Support Email"
+          },
+          "ticket_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Ticket ID"
+          },
+          "to_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "To Emails"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          },
+          "user_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "User ID"
+          }
+        },
+        "type": "object"
+      },
+      "CreateCompanyRequest": {
+        "properties": {
+          "account_tier": {
+            "description": "Account tier label (e.g. `Basic`, `Premium`, `Enterprise`).",
+            "type": "string",
+            "x-runtara-label": "Account Tier"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom company field values keyed by `cf_*` API name.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "description": "Description of the company.",
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "domains": {
+            "description": "Email domains associated with the company (e.g. `[\"example.com\"]`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Domains"
+          },
+          "health_score": {
+            "description": "Customer health score label (e.g. `Happy`, `Doing okay`, `At risk`).",
+            "type": "string",
+            "x-runtara-label": "Health Score"
+          },
+          "industry": {
+            "description": "Industry name.",
+            "type": "string",
+            "x-runtara-label": "Industry"
+          },
+          "name": {
+            "description": "Unique company name.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "note": {
+            "description": "Internal notes about the company.",
+            "type": "string",
+            "x-runtara-label": "Note"
+          },
+          "renewal_date": {
+            "description": "Contract renewal timestamp (ISO-8601 UTC).",
+            "type": "string",
+            "x-runtara-label": "Renewal Date"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateContactRequest": {
+        "properties": {
+          "address": {
+            "description": "Mailing address.",
+            "type": "string",
+            "x-runtara-label": "Address"
+          },
+          "company_id": {
+            "description": "Primary company ID.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Company ID"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom contact field values keyed by `cf_*` API name.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "description": "Short notes about the contact.",
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "email": {
+            "description": "Primary email address. Provide at least one of `email`, `phone`, `mobile`, `twitter_id`, or `unique_external_id`.",
+            "format": "email",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "job_title": {
+            "description": "Contact job title.",
+            "type": "string",
+            "x-runtara-label": "Job Title"
+          },
+          "language": {
+            "description": "Language code (e.g. `en`).",
+            "type": "string",
+            "x-runtara-label": "Language"
+          },
+          "mobile": {
+            "description": "Mobile phone number.",
+            "type": "string",
+            "x-runtara-label": "Mobile"
+          },
+          "name": {
+            "description": "Contact full name.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "other_emails": {
+            "description": "Secondary email addresses.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Other Emails"
+          },
+          "phone": {
+            "description": "Work phone number.",
+            "type": "string",
+            "x-runtara-label": "Phone"
+          },
+          "tags": {
+            "description": "Tags attached to the contact.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Tags"
+          },
+          "time_zone": {
+            "description": "Freshdesk time zone name (e.g. `UTC`).",
+            "type": "string",
+            "x-runtara-label": "Time Zone"
+          },
+          "twitter_id": {
+            "description": "Twitter handle.",
+            "type": "string",
+            "x-runtara-label": "Twitter ID"
+          },
+          "unique_external_id": {
+            "description": "External identifier for syncing with another system.",
+            "type": "string",
+            "x-runtara-label": "Unique External ID"
+          },
+          "view_all_tickets": {
+            "description": "Whether the contact can view all tickets for their company.",
+            "type": "boolean",
+            "x-runtara-label": "View All Tickets"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "CreateTicketRequest": {
+        "properties": {
+          "cc_emails": {
+            "description": "Email addresses to add in CC.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "CC Emails"
+          },
+          "company_id": {
+            "description": "ID of the company associated with the ticket.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Company ID"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom ticket field values keyed by `cf_*` API name.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "description": "HTML or plain-text content of the ticket.",
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "due_by": {
+            "description": "Resolution SLA deadline (ISO-8601 UTC timestamp).",
+            "type": "string",
+            "x-runtara-label": "Due By"
+          },
+          "email": {
+            "description": "Requester email address. Freshdesk auto-creates a contact if none matches. Provide at least one of `email`, `requester_id`, `phone`, or `unique_external_id`.",
+            "format": "email",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "email_config_id": {
+            "description": "ID of the support email config used for outbound replies.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Email Config ID"
+          },
+          "fr_due_by": {
+            "description": "First-response SLA deadline (ISO-8601 UTC timestamp).",
+            "type": "string",
+            "x-runtara-label": "First Response Due By"
+          },
+          "group_id": {
+            "description": "ID of the support group assigned to the ticket.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Group ID"
+          },
+          "name": {
+            "description": "Requester display name (used when auto-creating a contact).",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "phone": {
+            "description": "Requester phone number.",
+            "type": "string",
+            "x-runtara-label": "Phone"
+          },
+          "priority": {
+            "description": "Ticket priority: 1 Low, 2 Medium, 3 High, 4 Urgent.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Priority"
+          },
+          "product_id": {
+            "description": "ID of the product associated with the ticket.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Product ID"
+          },
+          "requester_id": {
+            "description": "Existing requester contact ID.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Requester ID"
+          },
+          "responder_id": {
+            "description": "ID of the agent assigned to the ticket.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Assigned Agent ID"
+          },
+          "source": {
+            "description": "Ticket source channel (e.g. 1 Email, 2 Portal, 3 Phone, 7 Chat, 9 Feedback Widget, 10 Outbound Email).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Source"
+          },
+          "status": {
+            "description": "Ticket status: 2 Open, 3 Pending, 4 Resolved, 5 Closed.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Status"
+          },
+          "subject": {
+            "description": "Short summary of the ticket.",
+            "type": "string",
+            "x-runtara-label": "Subject"
+          },
+          "tags": {
+            "description": "Tags attached to the ticket.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Tags"
+          },
+          "type": {
+            "description": "Ticket type configured in Freshdesk (e.g. Question, Incident, Problem, Feature Request).",
+            "type": "string",
+            "x-runtara-input-name": "ticket_type",
+            "x-runtara-label": "Ticket Type"
+          },
+          "unique_external_id": {
+            "description": "Requester external ID.",
+            "type": "string",
+            "x-runtara-label": "Unique External ID"
+          }
+        },
+        "required": [
+          "subject",
+          "description",
+          "status",
+          "priority"
+        ],
+        "type": "object"
+      },
+      "Group": {
+        "properties": {
+          "business_hours_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Business Hours ID"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "escalate_to": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Escalate To"
+          },
+          "group_type": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Group Type"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "unassigned_for": {
+            "description": "Escalation wait duration for unassigned tickets.",
+            "nullable": true,
+            "x-runtara-label": "Unassigned For"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "ReplyToTicketRequest": {
+        "properties": {
+          "bcc_emails": {
+            "description": "Email addresses to BCC on the reply.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "BCC Emails"
+          },
+          "body": {
+            "description": "HTML content of the public reply.",
+            "type": "string",
+            "x-runtara-label": "Body"
+          },
+          "cc_emails": {
+            "description": "Email addresses to CC on the reply.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "CC Emails"
+          },
+          "from_email": {
+            "description": "Support email address used as the sender.",
+            "format": "email",
+            "type": "string",
+            "x-runtara-label": "From Email"
+          },
+          "user_id": {
+            "description": "Agent ID posting the reply (defaults to the API key owner).",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "User ID"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "type": "object"
+      },
+      "Ticket": {
+        "properties": {
+          "association_type": {
+            "description": "Association classification when linked to a parent/child or tracker ticket.",
+            "nullable": true,
+            "x-runtara-label": "Association Type"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/Attachment"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Attachments"
+          },
+          "cc_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "CC Emails"
+          },
+          "company": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Company"
+          },
+          "company_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Company ID"
+          },
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/Conversation"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Conversations"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "description_text": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description Text"
+          },
+          "due_by": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Due By"
+          },
+          "email_config_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Email Config ID"
+          },
+          "fr_due_by": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "First Response Due By"
+          },
+          "fr_escalated": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "First Response Escalated"
+          },
+          "fwd_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Forwarded Emails"
+          },
+          "group_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Group ID"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "is_escalated": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Is Escalated"
+          },
+          "priority": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Priority"
+          },
+          "product_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Product ID"
+          },
+          "reply_cc_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Reply CC Emails"
+          },
+          "requester": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Requester"
+          },
+          "requester_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Requester ID"
+          },
+          "responder_id": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Assigned Agent ID"
+          },
+          "source": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Source"
+          },
+          "spam": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Spam"
+          },
+          "stats": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object",
+            "x-runtara-label": "Stats"
+          },
+          "status": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Status"
+          },
+          "subject": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Subject"
+          },
+          "support_email": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Support Email"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Tags"
+          },
+          "ticket_cc_emails": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array",
+            "x-runtara-label": "Ticket CC Emails"
+          },
+          "type": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "TicketField": {
+        "properties": {
+          "choices": {
+            "description": "Option mapping or list for dropdown/status/priority fields.",
+            "nullable": true,
+            "x-runtara-label": "Choices"
+          },
+          "created_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Created At"
+          },
+          "customers_can_edit": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Customers Can Edit"
+          },
+          "default": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Default"
+          },
+          "description": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "displayed_to_customers": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Displayed To Customers"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "ID"
+          },
+          "label": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Label"
+          },
+          "label_for_customers": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Label For Customers"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "portal_cc": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Portal CC"
+          },
+          "position": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Position"
+          },
+          "required_for_agents": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Required For Agents"
+          },
+          "required_for_closure": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Required For Closure"
+          },
+          "required_for_customers": {
+            "nullable": true,
+            "type": "boolean",
+            "x-runtara-label": "Required For Customers"
+          },
+          "type": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Type"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Updated At"
+          }
+        },
+        "type": "object"
+      },
+      "TicketSearchResponse": {
+        "properties": {
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/Ticket"
+            },
+            "type": "array",
+            "x-runtara-label": "Results"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Total"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateCompanyRequest": {
+        "properties": {
+          "account_tier": {
+            "description": "Updated account tier (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Account Tier"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom company field values keyed by `cf_*` API name.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "description": "Updated description (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "domains": {
+            "description": "Replaces associated email domains.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Domains"
+          },
+          "health_score": {
+            "description": "Updated health score (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Health Score"
+          },
+          "industry": {
+            "description": "Updated industry (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Industry"
+          },
+          "name": {
+            "description": "Updated company name.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "note": {
+            "description": "Updated internal note (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Note"
+          },
+          "renewal_date": {
+            "description": "Updated renewal date (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Renewal Date"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateContactRequest": {
+        "properties": {
+          "address": {
+            "description": "Updated mailing address (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Address"
+          },
+          "company_id": {
+            "description": "Primary company ID (`null` clears the primary company).",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Company ID"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom contact field values keyed by `cf_*` API name.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "description": "Updated notes about the contact (`null` clears them).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "email": {
+            "description": "Updated primary email address.",
+            "format": "email",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "job_title": {
+            "description": "Updated job title (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Job Title"
+          },
+          "language": {
+            "description": "Updated language code.",
+            "type": "string",
+            "x-runtara-label": "Language"
+          },
+          "mobile": {
+            "description": "Updated mobile phone number (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Mobile"
+          },
+          "name": {
+            "description": "Updated full name.",
+            "type": "string",
+            "x-runtara-label": "Name"
+          },
+          "other_emails": {
+            "description": "Replaces secondary email addresses.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Other Emails"
+          },
+          "phone": {
+            "description": "Updated work phone number (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Phone"
+          },
+          "tags": {
+            "description": "Replaces the contact's tag list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Tags"
+          },
+          "time_zone": {
+            "description": "Updated Freshdesk time zone name.",
+            "type": "string",
+            "x-runtara-label": "Time Zone"
+          },
+          "twitter_id": {
+            "description": "Updated Twitter handle (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Twitter ID"
+          },
+          "unique_external_id": {
+            "description": "Updated external ID (`null` clears it).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-label": "Unique External ID"
+          },
+          "view_all_tickets": {
+            "description": "Whether the contact can view all tickets for their company.",
+            "type": "boolean",
+            "x-runtara-label": "View All Tickets"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateTicketRequest": {
+        "properties": {
+          "company_id": {
+            "description": "Associated company ID (`null` clears the company).",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Company ID"
+          },
+          "custom_fields": {
+            "additionalProperties": true,
+            "description": "Custom ticket field values keyed by `cf_*` API name.",
+            "type": "object",
+            "x-runtara-label": "Custom Fields"
+          },
+          "description": {
+            "description": "Updated HTML or plain-text description.",
+            "type": "string",
+            "x-runtara-label": "Description"
+          },
+          "due_by": {
+            "description": "Updated resolution SLA deadline (ISO-8601 UTC timestamp).",
+            "type": "string",
+            "x-runtara-label": "Due By"
+          },
+          "email": {
+            "description": "Requester email address.",
+            "format": "email",
+            "type": "string",
+            "x-runtara-label": "Email"
+          },
+          "fr_due_by": {
+            "description": "Updated first-response SLA deadline (ISO-8601 UTC timestamp).",
+            "type": "string",
+            "x-runtara-label": "First Response Due By"
+          },
+          "group_id": {
+            "description": "Assigned group ID (`null` clears the group).",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Group ID"
+          },
+          "phone": {
+            "description": "Requester phone number.",
+            "type": "string",
+            "x-runtara-label": "Phone"
+          },
+          "priority": {
+            "description": "Ticket priority: 1 Low, 2 Medium, 3 High, 4 Urgent.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Priority"
+          },
+          "product_id": {
+            "description": "Associated product ID (`null` clears the product).",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Product ID"
+          },
+          "requester_id": {
+            "description": "Requester contact ID.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Requester ID"
+          },
+          "responder_id": {
+            "description": "Assigned agent ID (`null` unassigns the agent).",
+            "format": "int64",
+            "nullable": true,
+            "type": "integer",
+            "x-runtara-label": "Assigned Agent ID"
+          },
+          "source": {
+            "description": "Ticket source channel integer.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Source"
+          },
+          "status": {
+            "description": "Ticket status: 2 Open, 3 Pending, 4 Resolved, 5 Closed.",
+            "format": "int64",
+            "type": "integer",
+            "x-runtara-label": "Status"
+          },
+          "subject": {
+            "description": "Updated ticket subject.",
+            "type": "string",
+            "x-runtara-label": "Subject"
+          },
+          "tags": {
+            "description": "Replaces the ticket's tag list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "x-runtara-label": "Tags"
+          },
+          "type": {
+            "description": "Ticket type (`null` clears the type).",
+            "nullable": true,
+            "type": "string",
+            "x-runtara-input-name": "ticket_type",
+            "x-runtara-label": "Ticket Type"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "Freshdesk helpdesk tickets, conversations, contacts, companies, groups, ticket fields, and current agent metadata.",
+    "title": "Freshdesk Support API v2",
+    "version": "2.0.0"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/api/v2/agents/me": {
+      "get": {
+        "description": "Returns the agent profile owning the API key configured on the Freshdesk connection.",
+        "operationId": "getCurrentAgent",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "available": true,
+                  "contact": {
+                    "active": true,
+                    "created_at": "2024-01-10T08:00:00Z",
+                    "email": "agent@example.com",
+                    "job_title": "Support Specialist",
+                    "language": "en",
+                    "last_login_at": "2026-06-08T08:00:00Z",
+                    "mobile": null,
+                    "name": "Support Agent",
+                    "phone": null,
+                    "time_zone": "UTC",
+                    "updated_at": "2026-06-08T08:00:00Z"
+                  },
+                  "created_at": "2024-01-10T08:00:00Z",
+                  "focus_mode": false,
+                  "group_ids": [
+                    4001
+                  ],
+                  "id": 3001,
+                  "occasional": false,
+                  "role_ids": [
+                    9001
+                  ],
+                  "signature": "<p>Support Team</p>",
+                  "skill_ids": [],
+                  "ticket_scope": 1,
+                  "type": "support_agent",
+                  "updated_at": "2026-06-08T08:00:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            },
+            "description": "The authenticated agent."
+          }
+        },
+        "summary": "Get Current Agent",
+        "tags": [
+          "Agents"
+        ],
+        "x-runtara-summary": "Get Current Agent"
+      }
+    },
+    "/api/v2/companies": {
+      "get": {
+        "description": "Lists customer companies on the helpdesk.",
+        "operationId": "listCompanies",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/per_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "account_tier": "Enterprise",
+                    "created_at": "2025-11-15T08:30:00Z",
+                    "custom_fields": {},
+                    "description": "Cloud software provider",
+                    "domains": [
+                      "example.com"
+                    ],
+                    "health_score": "Happy",
+                    "id": 5001,
+                    "industry": "Technology",
+                    "name": "Acme Corp",
+                    "note": "Key customer",
+                    "renewal_date": "2026-12-31T00:00:00Z",
+                    "updated_at": "2026-05-10T14:20:00Z"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Company"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "A page of companies."
+          }
+        },
+        "summary": "List Companies",
+        "tags": [
+          "Companies"
+        ],
+        "x-runtara-summary": "List Companies"
+      },
+      "post": {
+        "description": "Creates a new customer company in Freshdesk.",
+        "operationId": "createCompany",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCompanyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_tier": null,
+                  "created_at": "2026-06-08T09:40:00Z",
+                  "custom_fields": {},
+                  "description": "Regional freight carrier",
+                  "domains": [
+                    "beta.example.com"
+                  ],
+                  "health_score": null,
+                  "id": 5002,
+                  "industry": "Logistics",
+                  "name": "Beta Logistics",
+                  "note": null,
+                  "renewal_date": null,
+                  "updated_at": "2026-06-08T09:40:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Company"
+                }
+              }
+            },
+            "description": "The created company."
+          }
+        },
+        "summary": "Create Company",
+        "tags": [
+          "Companies"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Company"
+      }
+    },
+    "/api/v2/companies/{id}": {
+      "delete": {
+        "description": "Deletes a Freshdesk company by ID.",
+        "operationId": "deleteCompany",
+        "responses": {
+          "204": {
+            "description": "Company deleted."
+          }
+        },
+        "summary": "Delete Company",
+        "tags": [
+          "Companies"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Company"
+      },
+      "get": {
+        "description": "Fetches a single Freshdesk company by ID.",
+        "operationId": "getCompany",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_tier": "Enterprise",
+                  "created_at": "2025-11-15T08:30:00Z",
+                  "custom_fields": {},
+                  "description": "Cloud software provider",
+                  "domains": [
+                    "example.com"
+                  ],
+                  "health_score": "Happy",
+                  "id": 5001,
+                  "industry": "Technology",
+                  "name": "Acme Corp",
+                  "note": "Key customer",
+                  "renewal_date": "2026-12-31T00:00:00Z",
+                  "updated_at": "2026-05-10T14:20:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Company"
+                }
+              }
+            },
+            "description": "The company."
+          }
+        },
+        "summary": "Get Company",
+        "tags": [
+          "Companies"
+        ],
+        "x-runtara-summary": "Get Company"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "put": {
+        "description": "Updates fields of an existing Freshdesk company.",
+        "operationId": "updateCompany",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCompanyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "account_tier": "Enterprise",
+                  "created_at": "2025-11-15T08:30:00Z",
+                  "custom_fields": {},
+                  "description": "Enterprise cloud software provider",
+                  "domains": [
+                    "example.com"
+                  ],
+                  "health_score": "Happy",
+                  "id": 5001,
+                  "industry": "Technology",
+                  "name": "Acme Corp",
+                  "note": "Renewed",
+                  "renewal_date": "2027-12-31T00:00:00Z",
+                  "updated_at": "2026-06-08T10:05:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Company"
+                }
+              }
+            },
+            "description": "The updated company."
+          }
+        },
+        "summary": "Update Company",
+        "tags": [
+          "Companies"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Company"
+      }
+    },
+    "/api/v2/contacts": {
+      "get": {
+        "description": "Lists customer contacts with optional attribute filters.",
+        "operationId": "listContacts",
+        "parameters": [
+          {
+            "description": "Filter contacts by email address.",
+            "in": "query",
+            "name": "email",
+            "schema": {
+              "format": "email",
+              "type": "string"
+            },
+            "x-runtara-label": "Email"
+          },
+          {
+            "description": "Filter contacts by mobile phone number.",
+            "in": "query",
+            "name": "mobile",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Mobile"
+          },
+          {
+            "description": "Filter contacts by work phone number.",
+            "in": "query",
+            "name": "phone",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Phone"
+          },
+          {
+            "description": "Filter contacts associated with this company ID.",
+            "in": "query",
+            "name": "company_id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Company ID"
+          },
+          {
+            "description": "Filter contacts by state (`blocked`, `deleted`, `unverified`, or `verified`).",
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "enum": [
+                "blocked",
+                "deleted",
+                "unverified",
+                "verified"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "State"
+          },
+          {
+            "description": "ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).",
+            "in": "query",
+            "name": "updated_since",
+            "schema": {
+              "example": "2026-01-01T00:00:00Z",
+              "type": "string"
+            },
+            "x-runtara-example": "2026-01-01T00:00:00Z",
+            "x-runtara-label": "Updated Since"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/per_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "active": true,
+                    "address": "100 Main St",
+                    "company_id": 5001,
+                    "created_at": "2026-01-10T10:00:00Z",
+                    "custom_fields": {},
+                    "deleted": false,
+                    "description": "Primary technical contact",
+                    "email": "alice@example.com",
+                    "id": 2001,
+                    "job_title": "Operations Manager",
+                    "language": "en",
+                    "mobile": null,
+                    "name": "Alice Example",
+                    "other_companies": [],
+                    "other_emails": [],
+                    "phone": "+15550100",
+                    "tags": [
+                      "vip"
+                    ],
+                    "time_zone": "UTC",
+                    "twitter_id": null,
+                    "unique_external_id": "EXT-2001",
+                    "updated_at": "2026-06-01T12:30:00Z",
+                    "view_all_tickets": false
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Contact"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "A page of contacts."
+          }
+        },
+        "summary": "List Contacts",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-summary": "List Contacts"
+      },
+      "post": {
+        "description": "Creates a Freshdesk contact. Supply `name` and at least one unique identifier (`email`, `phone`, `mobile`, `twitter_id`, or `unique_external_id`).",
+        "operationId": "createContact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "active": false,
+                  "address": null,
+                  "company_id": 5001,
+                  "created_at": "2026-06-08T09:30:00Z",
+                  "custom_fields": {},
+                  "deleted": false,
+                  "description": null,
+                  "email": "bob@example.com",
+                  "id": 2002,
+                  "job_title": "Engineer",
+                  "language": "en",
+                  "mobile": null,
+                  "name": "Bob Example",
+                  "other_companies": [],
+                  "other_emails": [],
+                  "phone": null,
+                  "tags": [],
+                  "time_zone": "UTC",
+                  "twitter_id": null,
+                  "unique_external_id": null,
+                  "updated_at": "2026-06-08T09:30:00Z",
+                  "view_all_tickets": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            },
+            "description": "The created contact."
+          }
+        },
+        "summary": "Create Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Contact"
+      }
+    },
+    "/api/v2/contacts/{id}": {
+      "delete": {
+        "description": "Soft-deletes a Freshdesk contact.",
+        "operationId": "deleteContact",
+        "responses": {
+          "204": {
+            "description": "Contact soft-deleted."
+          }
+        },
+        "summary": "Delete Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Contact"
+      },
+      "get": {
+        "description": "Fetches a single Freshdesk contact by ID.",
+        "operationId": "getContact",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "active": true,
+                  "address": "100 Main St",
+                  "company_id": 5001,
+                  "created_at": "2026-01-10T10:00:00Z",
+                  "custom_fields": {},
+                  "deleted": false,
+                  "description": "Primary technical contact",
+                  "email": "alice@example.com",
+                  "id": 2001,
+                  "job_title": "Operations Manager",
+                  "language": "en",
+                  "mobile": null,
+                  "name": "Alice Example",
+                  "other_companies": [],
+                  "other_emails": [],
+                  "phone": "+15550100",
+                  "tags": [
+                    "vip"
+                  ],
+                  "time_zone": "UTC",
+                  "twitter_id": null,
+                  "unique_external_id": "EXT-2001",
+                  "updated_at": "2026-06-01T12:30:00Z",
+                  "view_all_tickets": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            },
+            "description": "The contact."
+          }
+        },
+        "summary": "Get Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-summary": "Get Contact"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "put": {
+        "description": "Updates fields of an existing Freshdesk contact.",
+        "operationId": "updateContact",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateContactRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "active": true,
+                  "address": "100 Main St",
+                  "company_id": 5001,
+                  "created_at": "2026-01-10T10:00:00Z",
+                  "custom_fields": {},
+                  "deleted": false,
+                  "description": "Primary technical contact",
+                  "email": "alice@example.com",
+                  "id": 2001,
+                  "job_title": "VP Operations",
+                  "language": "en",
+                  "mobile": null,
+                  "name": "Alice Example",
+                  "other_companies": [],
+                  "other_emails": [],
+                  "phone": "+15550100",
+                  "tags": [
+                    "vip"
+                  ],
+                  "time_zone": "UTC",
+                  "twitter_id": null,
+                  "unique_external_id": "EXT-2001",
+                  "updated_at": "2026-06-08T10:00:00Z",
+                  "view_all_tickets": true
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            },
+            "description": "The updated contact."
+          }
+        },
+        "summary": "Update Contact",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Contact"
+      }
+    },
+    "/api/v2/groups": {
+      "get": {
+        "description": "Lists support agent groups configured on the helpdesk.",
+        "operationId": "listGroups",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/per_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "business_hours_id": 6001,
+                    "created_at": "2024-01-10T08:00:00Z",
+                    "description": "Frontline customer support queue",
+                    "escalate_to": null,
+                    "group_type": "support_agent_group",
+                    "id": 4001,
+                    "name": "Tier 1 Support",
+                    "unassigned_for": "30m",
+                    "updated_at": "2026-02-15T10:30:00Z"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Group"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "A page of groups."
+          }
+        },
+        "summary": "List Groups",
+        "tags": [
+          "Groups"
+        ],
+        "x-runtara-summary": "List Groups"
+      }
+    },
+    "/api/v2/search/companies": {
+      "get": {
+        "description": "Searches companies using Freshdesk's filter syntax (e.g. `domain:'example.com'` or `name:'Acme'`). Returns up to 30 results per page and at most 10 pages (300 records).",
+        "operationId": "searchCompanies",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/company_search_query"
+          },
+          {
+            "$ref": "#/components/parameters/search_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "results": [
+                    {
+                      "created_at": "2025-11-15T08:30:00Z",
+                      "domains": [
+                        "example.com"
+                      ],
+                      "id": 5001,
+                      "name": "Acme Corp",
+                      "updated_at": "2026-05-10T14:20:00Z"
+                    }
+                  ],
+                  "total": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/CompanySearchResponse"
+                }
+              }
+            },
+            "description": "Matching companies and global match count."
+          }
+        },
+        "summary": "Search Companies",
+        "tags": [
+          "Companies"
+        ],
+        "x-runtara-summary": "Search Companies"
+      }
+    },
+    "/api/v2/search/contacts": {
+      "get": {
+        "description": "Searches contacts using Freshdesk's filter syntax (e.g. `company_id:5001` or `name:'Alice'`). Returns up to 30 results per page and at most 10 pages (300 records).",
+        "operationId": "searchContacts",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/contact_search_query"
+          },
+          {
+            "$ref": "#/components/parameters/search_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "results": [
+                    {
+                      "active": true,
+                      "company_id": 5001,
+                      "created_at": "2026-01-10T10:00:00Z",
+                      "deleted": false,
+                      "email": "alice@example.com",
+                      "id": 2001,
+                      "name": "Alice Example",
+                      "updated_at": "2026-06-01T12:30:00Z"
+                    }
+                  ],
+                  "total": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ContactSearchResponse"
+                }
+              }
+            },
+            "description": "Matching contacts and global match count."
+          }
+        },
+        "summary": "Search Contacts",
+        "tags": [
+          "Contacts"
+        ],
+        "x-runtara-summary": "Search Contacts"
+      }
+    },
+    "/api/v2/search/tickets": {
+      "get": {
+        "description": "Searches tickets using Freshdesk's filter syntax (e.g. `status:2 AND priority:3` or `tag:'billing'`). Returns up to 30 results per page and at most 10 pages (300 records).",
+        "operationId": "searchTickets",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ticket_search_query"
+          },
+          {
+            "$ref": "#/components/parameters/search_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "results": [
+                    {
+                      "company_id": 5001,
+                      "created_at": "2026-06-07T10:30:00Z",
+                      "group_id": 4001,
+                      "id": 101,
+                      "priority": 3,
+                      "requester_id": 2001,
+                      "responder_id": 3001,
+                      "source": 2,
+                      "status": 2,
+                      "subject": "Unable to sign in",
+                      "tags": [
+                        "auth"
+                      ],
+                      "updated_at": "2026-06-07T11:15:00Z"
+                    }
+                  ],
+                  "total": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/TicketSearchResponse"
+                }
+              }
+            },
+            "description": "Matching tickets and global match count."
+          }
+        },
+        "summary": "Search Tickets",
+        "tags": [
+          "Tickets"
+        ],
+        "x-runtara-summary": "Search Tickets"
+      }
+    },
+    "/api/v2/ticket_fields": {
+      "get": {
+        "description": "Lists default and custom ticket fields configured on the helpdesk, including `cf_*` API names and choice mappings.",
+        "operationId": "listTicketFields",
+        "parameters": [
+          {
+            "description": "Optional field type filter (e.g. `default_status`, `custom_dropdown`).",
+            "in": "query",
+            "name": "type",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-input-name": "field_type",
+            "x-runtara-label": "Field Type"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "choices": {
+                      "2": [
+                        "Open",
+                        "Being Processed"
+                      ],
+                      "3": [
+                        "Pending",
+                        "Awaiting your Reply"
+                      ],
+                      "4": [
+                        "Resolved",
+                        "This ticket has been Resolved"
+                      ],
+                      "5": [
+                        "Closed",
+                        "This ticket has been Closed"
+                      ]
+                    },
+                    "created_at": "2024-01-01T00:00:00Z",
+                    "customers_can_edit": false,
+                    "default": true,
+                    "description": "Ticket status",
+                    "displayed_to_customers": true,
+                    "id": 8001,
+                    "label": "Status",
+                    "label_for_customers": "Status",
+                    "name": "status",
+                    "portal_cc": false,
+                    "position": 1,
+                    "required_for_agents": true,
+                    "required_for_closure": false,
+                    "required_for_customers": false,
+                    "type": "default_status",
+                    "updated_at": "2024-01-01T00:00:00Z"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TicketField"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Ticket fields configured on the helpdesk."
+          }
+        },
+        "summary": "List Ticket Fields",
+        "tags": [
+          "Ticket Fields"
+        ],
+        "x-runtara-summary": "List Ticket Fields"
+      }
+    },
+    "/api/v2/tickets": {
+      "get": {
+        "description": "Lists tickets on the helpdesk. By default Freshdesk returns tickets created or updated in the last 30 days; pass `updated_since` to fetch older tickets.",
+        "operationId": "listTickets",
+        "parameters": [
+          {
+            "description": "Predefined Freshdesk ticket view filter (`new_and_my_open`, `watching`, `spam`, or `deleted`).",
+            "in": "query",
+            "name": "filter",
+            "schema": {
+              "enum": [
+                "new_and_my_open",
+                "watching",
+                "spam",
+                "deleted"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Filter"
+          },
+          {
+            "description": "Filter tickets by requester contact ID.",
+            "in": "query",
+            "name": "requester_id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Requester ID"
+          },
+          {
+            "description": "Filter tickets by requester email address.",
+            "in": "query",
+            "name": "email",
+            "schema": {
+              "format": "email",
+              "type": "string"
+            },
+            "x-runtara-label": "Email"
+          },
+          {
+            "description": "Filter tickets by requester unique external ID.",
+            "in": "query",
+            "name": "unique_external_id",
+            "schema": {
+              "type": "string"
+            },
+            "x-runtara-label": "Unique External ID"
+          },
+          {
+            "description": "Filter tickets by company ID.",
+            "in": "query",
+            "name": "company_id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "x-runtara-label": "Company ID"
+          },
+          {
+            "description": "ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`). Returns tickets updated on or after this time.",
+            "in": "query",
+            "name": "updated_since",
+            "schema": {
+              "example": "2026-01-01T00:00:00Z",
+              "type": "string"
+            },
+            "x-runtara-example": "2026-01-01T00:00:00Z",
+            "x-runtara-label": "Updated Since"
+          },
+          {
+            "description": "Field used to sort returned tickets.",
+            "in": "query",
+            "name": "order_by",
+            "schema": {
+              "enum": [
+                "created_at",
+                "due_by",
+                "updated_at",
+                "status"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Order By"
+          },
+          {
+            "description": "Sort direction (`asc` or `desc`).",
+            "in": "query",
+            "name": "order_type",
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            },
+            "x-runtara-label": "Order Type"
+          },
+          {
+            "description": "Comma-separated related fields to embed (`description`, `requester`, `stats`, `company`).",
+            "in": "query",
+            "name": "include",
+            "schema": {
+              "example": "description,requester",
+              "type": "string"
+            },
+            "x-runtara-example": "description,requester",
+            "x-runtara-label": "Include"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/per_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "cc_emails": [],
+                    "company_id": 5001,
+                    "created_at": "2026-06-07T10:30:00Z",
+                    "custom_fields": {
+                      "cf_tier": "Standard"
+                    },
+                    "description": "<div>Getting 500 on login.</div>",
+                    "description_text": "Getting 500 on login.",
+                    "due_by": "2026-06-10T18:00:00Z",
+                    "email_config_id": null,
+                    "fr_due_by": "2026-06-08T12:00:00Z",
+                    "fr_escalated": false,
+                    "fwd_emails": [],
+                    "group_id": 4001,
+                    "id": 101,
+                    "is_escalated": false,
+                    "priority": 3,
+                    "product_id": null,
+                    "reply_cc_emails": [],
+                    "requester_id": 2001,
+                    "responder_id": 3001,
+                    "source": 2,
+                    "spam": false,
+                    "status": 2,
+                    "subject": "Unable to sign in",
+                    "support_email": "support@example.com",
+                    "tags": [
+                      "auth",
+                      "urgent"
+                    ],
+                    "ticket_cc_emails": [],
+                    "type": "Incident",
+                    "updated_at": "2026-06-07T11:15:00Z"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Ticket"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "A page of tickets."
+          }
+        },
+        "summary": "List Tickets",
+        "tags": [
+          "Tickets"
+        ],
+        "x-runtara-first": true,
+        "x-runtara-summary": "List Tickets"
+      },
+      "post": {
+        "description": "Creates a new Freshdesk ticket. Supply `subject`, `description`, `status`, `priority`, and at least one requester identifier (`email`, `requester_id`, `phone`, or `unique_external_id`).",
+        "operationId": "createTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attachments": [],
+                  "cc_emails": [],
+                  "company_id": 5001,
+                  "created_at": "2026-06-08T09:00:00Z",
+                  "custom_fields": {},
+                  "description": "<div>Need invoice copy for May.</div>",
+                  "description_text": "Need invoice copy for May.",
+                  "due_by": "2026-06-12T18:00:00Z",
+                  "email_config_id": null,
+                  "fr_due_by": "2026-06-09T12:00:00Z",
+                  "fr_escalated": false,
+                  "fwd_emails": [],
+                  "group_id": 4001,
+                  "id": 102,
+                  "is_escalated": false,
+                  "priority": 1,
+                  "product_id": null,
+                  "reply_cc_emails": [],
+                  "requester_id": 2001,
+                  "responder_id": null,
+                  "source": 2,
+                  "spam": false,
+                  "status": 2,
+                  "subject": "Billing question",
+                  "support_email": "support@example.com",
+                  "tags": [
+                    "billing"
+                  ],
+                  "ticket_cc_emails": [],
+                  "type": "Question",
+                  "updated_at": "2026-06-08T09:00:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            },
+            "description": "The created ticket."
+          }
+        },
+        "summary": "Create Ticket",
+        "tags": [
+          "Tickets"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Create Ticket"
+      }
+    },
+    "/api/v2/tickets/{id}": {
+      "delete": {
+        "description": "Soft-deletes a Freshdesk ticket (moves it to Trash).",
+        "operationId": "deleteTicket",
+        "responses": {
+          "204": {
+            "description": "Ticket moved to Trash."
+          }
+        },
+        "summary": "Delete Ticket",
+        "tags": [
+          "Tickets"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Delete Ticket"
+      },
+      "get": {
+        "description": "Fetches a single ticket by ID. Pass `include` to embed `conversations`, `requester`, `company`, or `stats`.",
+        "operationId": "getTicket",
+        "parameters": [
+          {
+            "description": "Comma-separated related fields to embed (`conversations`, `requester`, `company`, `stats`).",
+            "in": "query",
+            "name": "include",
+            "schema": {
+              "example": "requester,company,stats",
+              "type": "string"
+            },
+            "x-runtara-example": "requester,company,stats",
+            "x-runtara-label": "Include"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attachments": [],
+                  "cc_emails": [],
+                  "company": {
+                    "id": 5001,
+                    "name": "Acme Corp"
+                  },
+                  "company_id": 5001,
+                  "created_at": "2026-06-07T10:30:00Z",
+                  "custom_fields": {},
+                  "description": "<div>Getting 500 on login.</div>",
+                  "description_text": "Getting 500 on login.",
+                  "due_by": "2026-06-10T18:00:00Z",
+                  "email_config_id": null,
+                  "fr_due_by": "2026-06-08T12:00:00Z",
+                  "fr_escalated": false,
+                  "fwd_emails": [],
+                  "group_id": 4001,
+                  "id": 101,
+                  "is_escalated": false,
+                  "priority": 3,
+                  "product_id": null,
+                  "reply_cc_emails": [],
+                  "requester": {
+                    "email": "alice@example.com",
+                    "id": 2001,
+                    "name": "Alice Example"
+                  },
+                  "requester_id": 2001,
+                  "responder_id": 3001,
+                  "source": 2,
+                  "spam": false,
+                  "stats": {
+                    "agent_responded_at": null,
+                    "closed_at": null,
+                    "first_responded_at": null,
+                    "pending_since": null,
+                    "reopened_at": null,
+                    "requester_responded_at": null,
+                    "resolved_at": null,
+                    "status_updated_at": "2026-06-07T10:30:00Z"
+                  },
+                  "status": 2,
+                  "subject": "Unable to sign in",
+                  "support_email": "support@example.com",
+                  "tags": [
+                    "auth"
+                  ],
+                  "ticket_cc_emails": [],
+                  "type": "Incident",
+                  "updated_at": "2026-06-07T11:15:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            },
+            "description": "The ticket."
+          }
+        },
+        "summary": "Get Ticket",
+        "tags": [
+          "Tickets"
+        ],
+        "x-runtara-summary": "Get Ticket"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "put": {
+        "description": "Updates fields of an existing Freshdesk ticket.",
+        "operationId": "updateTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attachments": [],
+                  "cc_emails": [],
+                  "company_id": 5001,
+                  "created_at": "2026-06-07T10:30:00Z",
+                  "custom_fields": {},
+                  "description": "<div>Getting 500 on login.</div>",
+                  "description_text": "Getting 500 on login.",
+                  "due_by": "2026-06-10T18:00:00Z",
+                  "email_config_id": null,
+                  "fr_due_by": "2026-06-08T12:00:00Z",
+                  "fr_escalated": false,
+                  "fwd_emails": [],
+                  "group_id": 4001,
+                  "id": 101,
+                  "is_escalated": false,
+                  "priority": 2,
+                  "product_id": null,
+                  "reply_cc_emails": [],
+                  "requester_id": 2001,
+                  "responder_id": 3001,
+                  "source": 2,
+                  "spam": false,
+                  "status": 4,
+                  "subject": "Unable to sign in",
+                  "support_email": "support@example.com",
+                  "tags": [
+                    "auth",
+                    "resolved"
+                  ],
+                  "ticket_cc_emails": [],
+                  "type": "Incident",
+                  "updated_at": "2026-06-08T10:00:00Z"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            },
+            "description": "The updated ticket."
+          }
+        },
+        "summary": "Update Ticket",
+        "tags": [
+          "Tickets"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Update Ticket"
+      }
+    },
+    "/api/v2/tickets/{id}/conversations": {
+      "get": {
+        "description": "Lists replies and notes on a ticket.",
+        "operationId": "listTicketConversations",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/per_page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "attachments": [],
+                    "bcc_emails": [],
+                    "body": "<div>Internal triage note.</div>",
+                    "body_text": "Internal triage note.",
+                    "category": 2,
+                    "cc_emails": [],
+                    "created_at": "2026-06-08T09:10:00Z",
+                    "from_email": null,
+                    "id": 7001,
+                    "incoming": false,
+                    "private": true,
+                    "source": 2,
+                    "support_email": null,
+                    "ticket_id": 101,
+                    "to_emails": [],
+                    "updated_at": "2026-06-08T09:10:00Z",
+                    "user_id": 3001
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Conversation"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "A page of ticket conversations."
+          }
+        },
+        "summary": "List Ticket Conversations",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-summary": "List Ticket Conversations"
+      },
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ]
+    },
+    "/api/v2/tickets/{id}/notes": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "description": "Adds a note to a ticket. Notes are private (internal to agents) by default; set `private` to `false` to make a public note.",
+        "operationId": "addTicketNote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTicketNoteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attachments": [],
+                  "bcc_emails": [],
+                  "body": "<div>Checked logs — root cause identified.</div>",
+                  "body_text": "Checked logs — root cause identified.",
+                  "category": 2,
+                  "cc_emails": [],
+                  "created_at": "2026-06-08T09:25:00Z",
+                  "from_email": null,
+                  "id": 7003,
+                  "incoming": false,
+                  "private": true,
+                  "source": 2,
+                  "support_email": null,
+                  "ticket_id": 101,
+                  "to_emails": [],
+                  "updated_at": "2026-06-08T09:25:00Z",
+                  "user_id": 3001
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "The created note conversation."
+          }
+        },
+        "summary": "Add Ticket Note",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Add Ticket Note"
+      }
+    },
+    "/api/v2/tickets/{id}/reply": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "post": {
+        "description": "Sends a public reply on a ticket. Freshdesk emails the reply to the ticket requester (and any CC/BCC recipients).",
+        "operationId": "replyToTicket",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyToTicketRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "attachments": [],
+                  "bcc_emails": [],
+                  "body": "<div>We have reset your session; please try again.</div>",
+                  "body_text": "We have reset your session; please try again.",
+                  "category": 3,
+                  "cc_emails": [],
+                  "created_at": "2026-06-08T09:20:00Z",
+                  "from_email": "support@example.com",
+                  "id": 7002,
+                  "incoming": false,
+                  "private": false,
+                  "source": 0,
+                  "support_email": "support@example.com",
+                  "ticket_id": 101,
+                  "to_emails": [
+                    "alice@example.com"
+                  ],
+                  "updated_at": "2026-06-08T09:20:00Z",
+                  "user_id": 3001
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Conversation"
+                }
+              }
+            },
+            "description": "The created reply conversation."
+          }
+        },
+        "summary": "Reply to Ticket",
+        "tags": [
+          "Conversations"
+        ],
+        "x-runtara-side-effects": true,
+        "x-runtara-summary": "Reply to Ticket"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "https://example.freshdesk.com"
+    }
+  ]
+}

@@ -3399,6 +3399,130 @@ impl HttpConnectionExtractor for SendGridExtractor {
 }
 
 // ============================================================================
+// Freshdesk Connection Type
+// ============================================================================
+
+/// The `https://{subdomain}.freshdesk.com` origin of a Freshdesk helpdesk.
+///
+/// Accepts the bare subdomain (`acme`), the host (`acme.freshdesk.com`), or a
+/// Freshdesk browser URL (`https://acme.freshdesk.com/a/tickets`). Whatever is
+/// left must be a single DNS label, so credentialed requests can only ever go
+/// to a host under `freshdesk.com`. Freshworks portal domains
+/// (`*.myfreshworks.com`) are rejected explicitly because Freshdesk API v2
+/// only routes on `*.freshdesk.com`.
+pub fn freshdesk_base_url(subdomain: &str) -> Result<String, String> {
+    let raw = subdomain.trim().to_ascii_lowercase();
+    let without_scheme = raw.strip_prefix("https://").unwrap_or(&raw);
+    if without_scheme.contains("://")
+        || without_scheme.contains('@')
+        || without_scheme.contains(':')
+        || without_scheme.contains('?')
+        || without_scheme.contains('#')
+    {
+        return Err(
+            "Invalid Freshdesk subdomain: use the part before .freshdesk.com, e.g. `acme` for acme.freshdesk.com"
+                .to_string(),
+        );
+    }
+    let trimmed = without_scheme.trim_end_matches('/');
+    let (host, has_path) = match trimmed.split_once('/') {
+        Some((host, _)) => (host, true),
+        None => (trimmed, false),
+    };
+    if host.ends_with(".myfreshworks.com") || host == "myfreshworks.com" {
+        return Err(
+            "Invalid Freshdesk subdomain: use your Freshdesk helpdesk subdomain (e.g. `acme` for acme.freshdesk.com), not a myfreshworks.com domain"
+                .to_string(),
+        );
+    }
+    if has_path && !host.ends_with(".freshdesk.com") {
+        return Err(
+            "Invalid Freshdesk subdomain: use the part before .freshdesk.com, e.g. `acme` for acme.freshdesk.com"
+                .to_string(),
+        );
+    }
+    let label = host.strip_suffix(".freshdesk.com").unwrap_or(host);
+    let valid = !label.is_empty()
+        && label.len() <= 63
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !valid {
+        return Err(
+            "Invalid Freshdesk subdomain: use the part before .freshdesk.com, e.g. `acme` for acme.freshdesk.com"
+                .to_string(),
+        );
+    }
+    Ok(format!("https://{label}.freshdesk.com"))
+}
+
+/// Parameters for Freshdesk API v2 key authentication.
+///
+/// Freshdesk authenticates API v2 requests with HTTP Basic where the agent API
+/// key is the username and `X` is a fixed dummy password.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "freshdesk_api_key",
+    display_name = "Freshdesk",
+    description = "Connect to the Freshdesk API v2 for tickets, conversations, contacts, companies, and groups",
+    category = "crm",
+    auth_type = "api_key"
+)]
+pub struct FreshdeskApiKeyParams {
+    /// Freshdesk helpdesk subdomain
+    #[field(
+        display_name = "Subdomain",
+        description = "Your Freshdesk helpdesk subdomain: 'acme' for acme.freshdesk.com (not myfreshworks.com)",
+        placeholder = "acme",
+        is_required,
+        trim
+    )]
+    pub subdomain: String,
+
+    /// Freshdesk agent API key
+    #[field(
+        display_name = "API Key",
+        description = "Agent API key from Freshdesk Profile Settings → View API Key. For least-privilege production setups, use a non-Admin agent API key.",
+        placeholder = "your-freshdesk-api-key",
+        secret,
+        is_required,
+        trim
+    )]
+    pub api_key: String,
+}
+
+/// HTTP extractor for Freshdesk connections.
+///
+/// Authentication is attached by `seal`, never read here, so a real saved
+/// connection whose `api_key` is stored sealed extracts its pinned helpdesk
+/// origin cleanly.
+pub struct FreshdeskExtractor;
+
+impl HttpConnectionExtractor for FreshdeskExtractor {
+    fn integration_id(&self) -> &'static str {
+        "freshdesk_api_key"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        let subdomain = params
+            .get("subdomain")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "Invalid freshdesk_api_key connection parameters: missing subdomain".to_string()
+            })?;
+
+        Ok(HttpConnectionConfig {
+            headers: HashMap::new(),
+            query_parameters: HashMap::new(),
+            url_prefix: freshdesk_base_url(subdomain)?,
+            rate_limit_config: None,
+        })
+    }
+}
+
+// ============================================================================
 // Zapier Connection Type
 // ============================================================================
 

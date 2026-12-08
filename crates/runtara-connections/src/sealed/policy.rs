@@ -22,9 +22,10 @@ use seal_format::{FieldName, PolicyName};
 use serde_json::{Value, json};
 
 use crate::auth::provider_auth::{
-    bigcommerce_store_url, braintree_environment_url, first_string_param, jira_account_url,
-    magento_store_url, normalize_endpoint, openai_proxy_base_url, resolve_azure_blob_base_url,
-    resolve_named_endpoint, sendgrid_region_url, twilio_account_url, woocommerce_store_url,
+    bigcommerce_store_url, braintree_environment_url, first_string_param, freshdesk_account_url,
+    jira_account_url, magento_store_url, normalize_endpoint, openai_proxy_base_url,
+    resolve_azure_blob_base_url, resolve_named_endpoint, sendgrid_region_url, twilio_account_url,
+    woocommerce_store_url,
 };
 
 /// Destinations a deployment lets credentials go to that seal refuses by
@@ -486,6 +487,9 @@ pub struct TokenGrant {
 struct Target {
     base_url: String,
     inject: Inject,
+    /// When `true`, match only this exact path (`endpoint_rule_for`) rather than
+    /// the path and everything below it (`rule_for`).
+    exact_path: bool,
     /// The methods the secret may be used with there; any, if `None`.
     methods: Option<Vec<Method>>,
     /// Parts of the credential that are not secret and that each request
@@ -728,6 +732,7 @@ fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
             key_targets.push(Target {
                 base_url: base_url.clone(),
                 inject: sigv4(*service, true)?,
+                exact_path: false,
                 methods: Some(presign_methods()),
                 plain: plain.clone(),
             });
@@ -735,6 +740,7 @@ fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
         key_targets.push(Target {
             base_url: base_url.clone(),
             inject: sigv4(*service, false)?,
+            exact_path: false,
             methods: None,
             plain,
         });
@@ -745,6 +751,7 @@ fn aws_secrets(integration_id: &str, params: &Value) -> Option<Vec<Secret>> {
             inject: Inject::Companion {
                 allow_presign: storage,
             },
+            exact_path: false,
             methods: None,
             plain: Vec::new(),
         });
@@ -779,12 +786,14 @@ fn azure_blob_secrets(params: &Value) -> Option<Vec<Secret>> {
             Target {
                 base_url: base_url.clone(),
                 inject: shared_key(true)?,
+                exact_path: false,
                 methods: Some(presign_methods()),
                 plain: Vec::new(),
             },
             Target {
                 base_url,
                 inject: shared_key(false)?,
+                exact_path: false,
                 methods: None,
                 plain: Vec::new(),
             },
@@ -1313,6 +1322,7 @@ fn sendgrid_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret
         .map(|path| Target {
             base_url: format!("{base_url}{path}"),
             inject: bearer(),
+            exact_path: false,
             methods: None,
             plain: Vec::new(),
         })
@@ -1321,6 +1331,99 @@ fn sendgrid_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret
         field: "api_key",
         usage: Usage::Targets(targets),
     }])
+}
+
+/// Server-managed companion field sealed with the fixed Freshdesk Basic Auth
+/// dummy password (`"X"`). Freshdesk API v2 authenticates with
+/// `Authorization: Basic base64(<api_key>:X)`; because `seal`'s
+/// `Inject::Basic` places the rule's own value in the password position and
+/// reads the username from a `Part::Field`, sealing `"X"` here with
+/// `username: Part::Field("api_key")` lets `api_key` stay sealed as a
+/// `Companion` secret without ever exposing it outside `seal`.
+pub const FRESHDESK_BASIC_PASSWORD_FIELD: &str = "basic_password";
+
+/// Freshdesk API v2 operational path prefixes the `freshdesk` agent uses.
+///
+/// Freshdesk hosts privilege-escalation and admin endpoints (`/api/v2/agents`,
+/// `/api/v2/roles`, `/api/v2/automations`, `/api/v2/settings`,
+/// `/api/v2/email_configs`, `/api/v2/sla_policies`, `/api/v2/account`) on the
+/// same `<subdomain>.freshdesk.com` origin. Allowlisting only the operational
+/// prefixes (plus exact `/api/v2/agents/me`) keeps the sealed key off every
+/// agent-management and helpdesk-admin route even through the generic `http`
+/// agent.
+const FRESHDESK_ALLOWED_PREFIXES: &[&str] = &[
+    "/api/v2/tickets",
+    "/api/v2/search/tickets",
+    "/api/v2/contacts",
+    "/api/v2/search/contacts",
+    "/api/v2/companies",
+    "/api/v2/search/companies",
+    "/api/v2/groups",
+    "/api/v2/ticket_fields",
+];
+
+/// Exact Freshdesk paths that must not match sibling or child routes (e.g.
+/// `/api/v2/agents/me` without opening `/api/v2/agents` or `/api/v2/agents/{id}`).
+const FRESHDESK_EXACT_PATHS: &[&str] = &["/api/v2/agents/me"];
+
+/// Server-managed companion secrets `(field_name, trigger_field, literal_value)`
+/// sealed automatically whenever `trigger_field` is sealed.
+pub fn synthetic_secrets(
+    integration_id: &str,
+) -> &'static [(&'static str, &'static str, &'static str)] {
+    match integration_id {
+        "freshdesk_api_key" => &[(FRESHDESK_BASIC_PASSWORD_FIELD, "api_key", "X")],
+        _ => &[],
+    }
+}
+
+/// Whether `field` is a server-managed synthetic companion secret for
+/// `integration_id`.
+pub fn is_synthetic_secret(integration_id: &str, field: &str) -> bool {
+    synthetic_secrets(integration_id)
+        .iter()
+        .any(|(name, _, _)| *name == field)
+}
+
+fn freshdesk_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>> {
+    let default_base = freshdesk_account_url(params)?;
+    let base_url = api_base
+        .map(|stand_in| stand_in.trim_end_matches('/').to_owned())
+        .unwrap_or(default_base);
+    let targets_for = |inject: Inject| {
+        FRESHDESK_ALLOWED_PREFIXES
+            .iter()
+            .map(|path| Target {
+                base_url: format!("{base_url}{path}"),
+                inject: inject.clone(),
+                exact_path: false,
+                methods: None,
+                plain: Vec::new(),
+            })
+            .chain(FRESHDESK_EXACT_PATHS.iter().map(|path| Target {
+                base_url: format!("{base_url}{path}"),
+                inject: inject.clone(),
+                exact_path: true,
+                methods: None,
+                plain: Vec::new(),
+            }))
+            .collect()
+    };
+    let api_key_field = FieldName::new("api_key").ok()?;
+    Some(vec![
+        Secret {
+            field: "api_key",
+            usage: Usage::Targets(targets_for(Inject::Companion {
+                allow_presign: false,
+            })),
+        },
+        Secret {
+            field: FRESHDESK_BASIC_PASSWORD_FIELD,
+            usage: Usage::Targets(targets_for(Inject::Basic {
+                username: Part::Field(api_key_field),
+            })),
+        },
+    ])
 }
 
 /// An MCP server's secrets. The one its `auth_mode` names is sent; the other,
@@ -1409,6 +1512,7 @@ fn twilio_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>>
     .map(|suffix| Target {
         base_url: format!("{base_url}{suffix}"),
         inject: inject.clone(),
+        exact_path: false,
         methods: None,
         plain: Vec::new(),
     })
@@ -1419,6 +1523,7 @@ fn twilio_secrets(params: &Value, api_base: Option<&str>) -> Option<Vec<Secret>>
                 targets.push(Target {
                     base_url: resolved.base_url,
                     inject: inject.clone(),
+                    exact_path: false,
                     methods: None,
                     plain: Vec::new(),
                 });
@@ -1554,6 +1659,7 @@ fn secrets_for(
             ])
         }
         "sendgrid_api_key" => sendgrid_secrets(params, api_base),
+        "freshdesk_api_key" => freshdesk_secrets(params, api_base),
         "mcp" => mcp_secrets(params),
         // The private key of a client certificate. The certificate, and any
         // CA the server is checked with, are public: they are part of the
@@ -1570,6 +1676,7 @@ fn secrets_for(
                     ca: filled(params, "server_ca_pem").map(|ca| ca.trim().to_owned()),
                     server_name: None,
                 },
+                exact_path: false,
                 methods: None,
                 plain: Vec::new(),
             }]),
@@ -1869,6 +1976,11 @@ pub fn unsealed_secrets(integration_id: &str, params: &Value) -> Vec<String> {
                 ]
                 .map(str::to_owned),
             );
+            names.extend(
+                synthetic_secrets(integration_id)
+                    .iter()
+                    .map(|(name, _, _)| (*name).to_owned()),
+            );
             names.sort_unstable();
             names.dedup();
             names
@@ -2001,6 +2113,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "slack_bot",
     "mailgun",
     "sendgrid_api_key",
+    "freshdesk_api_key",
     "mcp",
     "aws_credentials",
     "s3_compatible",
@@ -2212,7 +2325,11 @@ pub fn policies(
             Usage::Targets(targets) => {
                 let mut rules = Vec::new();
                 for target in targets {
-                    let mut rule = rule_for(&target.base_url, &target.inject, false, allowances)?;
+                    let mut rule = if target.exact_path {
+                        endpoint_rule_for(&target.base_url, &target.inject, allowances)?
+                    } else {
+                        rule_for(&target.base_url, &target.inject, false, allowances)?
+                    };
                     rule.methods = target.methods.clone();
                     for field in &target.plain {
                         rule.plain.push(FieldName::new(*field).ok()?);
@@ -2796,6 +2913,7 @@ mod tests {
         for (integration_id, expected) in [
             ("woocommerce_api_key", vec!["consumer_secret"]),
             ("jira_api_token", vec!["api_token"]),
+            ("freshdesk_api_key", vec!["api_key"]),
             ("http_bearer", vec!["token"]),
             ("http_basic", vec![]),
             ("postgres", vec![]),
@@ -2870,6 +2988,14 @@ mod tests {
             if meta.oauth_config.is_some() {
                 secrets = vec!["access_token", "client_secret", "refresh_token"];
             }
+            // Server-managed synthetic secrets (such as a fixed Basic Auth
+            // password sentinel paired with a companion username secret) are
+            // sealed alongside the user's secrets rather than shown on the form.
+            secrets.extend(
+                synthetic_secrets(integration_id)
+                    .iter()
+                    .map(|(name, _, _)| *name),
+            );
             secrets.sort_unstable();
             let sealed: Vec<String> = policies(integration_id, &params, &Allowances::default())
                 .unwrap_or_else(|| panic!("{integration_id} is sealed"))
@@ -4632,6 +4758,90 @@ mod tests {
             assert!(
                 policies("zapier_client_credentials", &params, &Allowances::default()).is_none()
             );
+        }
+    }
+
+    #[test]
+    fn a_freshdesk_api_key_goes_only_to_its_helpdesks_allowed_paths() {
+        let params = json!({"subdomain": "acme", "api_key": "k"});
+        let all = policies("freshdesk_api_key", &params, &Allowances::default())
+            .expect("freshdesk_api_key is sealed");
+        assert!(all.contains_key("api_key"));
+        assert!(all.contains_key(FRESHDESK_BASIC_PASSWORD_FIELD));
+
+        let api_key_policy = canonical(&all["api_key"]);
+        let password_policy = canonical(&all[FRESHDESK_BASIC_PASSWORD_FIELD]);
+        let expected_rules = |inject: Value| -> Value {
+            let mut rules: Vec<Value> = FRESHDESK_ALLOWED_PREFIXES
+                .iter()
+                .map(|path| {
+                    json!({
+                        "destination": {
+                            "scheme": "https",
+                            "host": "acme.freshdesk.com",
+                            "path_prefix": path,
+                        },
+                        "inject": inject,
+                    })
+                })
+                .collect();
+            for path in FRESHDESK_EXACT_PATHS {
+                rules.push(json!({
+                    "destination": {
+                        "scheme": "https",
+                        "host": "acme.freshdesk.com",
+                        "path": path,
+                    },
+                    "inject": inject,
+                }));
+            }
+            Value::Array(rules)
+        };
+        assert_eq!(
+            api_key_policy["rules"],
+            expected_rules(json!({"companion": {}}))
+        );
+        assert_eq!(
+            password_policy["rules"],
+            expected_rules(json!({"basic": {"username": {"field": "api_key"}}}))
+        );
+
+        // No rule opens agent administration or helpdesk settings.
+        let destinations = password_policy["rules"].as_array().unwrap();
+        for forbidden in [
+            "/api/v2/agents",
+            "/api/v2/roles",
+            "/api/v2/automations",
+            "/api/v2/settings",
+            "/api/v2/email_configs",
+            "/api/v2/sla_policies",
+            "/api/v2/account",
+        ] {
+            assert!(
+                !destinations.iter().any(|r| {
+                    r["destination"]["path_prefix"].as_str() == Some(forbidden)
+                        || r["destination"]["path"].as_str() == Some(forbidden)
+                }),
+                "forbidden destination {forbidden} present"
+            );
+        }
+
+        assert_eq!(
+            injected_headers("freshdesk_api_key", &json!({"subdomain": "acme"})),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_fields("freshdesk_api_key", &json!({"subdomain": "acme"})),
+            ["api_key", FRESHDESK_BASIC_PASSWORD_FIELD]
+        );
+
+        // Invalid or Freshworks portal subdomains produce no policy.
+        for bad in [
+            json!({"api_key": "k"}),
+            json!({"subdomain": "acme.myfreshworks.com", "api_key": "k"}),
+            json!({"subdomain": "evil.example.com", "api_key": "k"}),
+        ] {
+            assert!(policies("freshdesk_api_key", &bad, &Allowances::default()).is_none());
         }
     }
 }

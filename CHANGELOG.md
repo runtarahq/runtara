@@ -164,6 +164,16 @@ browser's validator.
 
 ### Added
 
+- **Freshdesk workflow agent (`freshdesk`) and `freshdesk_api_key` connection
+  type.** Generated via `scripts/connector_gen` with 24 capabilities covering
+  Freshdesk API v2 tickets, ticket conversations (list, reply, private/public
+  notes), contacts, companies, groups, ticket fields, search, and current agent
+  lookup. Authenticates over HTTP Basic (`<api_key>:X`) via `seal` with a
+  server-managed companion password sentinel and path-prefix allowlisting
+  (plus exact `/api/v2/agents/me`) keeping API keys off admin, role,
+  automation, and agent-management endpoints on `<subdomain>.freshdesk.com`,
+  with a default rate limit of 1 req/s (burst 5).
+
 - **Zapier workflow agent (`zapier`) and `zapier_client_credentials` connection
   type.** Generated from Zapier's official OpenAPI 3.1 specifications (Tables,
   Stored Actions, and Trigger Inbox APIs) with 34 capabilities covering Zapier

@@ -439,6 +439,11 @@ impl SealedCredentials {
             policy::policies(integration_id, parameters, &self.allowances).ok_or_else(cannot)?;
         let mut entered = Vec::new();
         for name in named {
+            if policy::is_synthetic_secret(integration_id, name) {
+                return Err(SealingError::CannotSeal {
+                    reason: format!("`{name}` is managed by the server and cannot be entered"),
+                });
+            }
             let policy = policies.get(name).ok_or_else(|| SealingError::CannotSeal {
                 reason: format!("`{name}` is a secret this connection has no use for"),
             })?;
@@ -544,6 +549,24 @@ impl SealedCredentials {
             return Ok(None);
         };
 
+        // Server-managed synthetic companion secrets (e.g. Freshdesk's fixed
+        // Basic password "X") are never supplied by callers: refuse entered,
+        // readable, or forged markers before admitting any intake envelope or
+        // resolving policies, keeping only a previously stored sealed marker.
+        for (synth_field, _, _) in policy::synthetic_secrets(integration_id) {
+            if let Some(supplied) = fields.get(*synth_field) {
+                let kept_stored = stored.and_then(|s| s.get(*synth_field)) == Some(supplied)
+                    && is_sealed(supplied);
+                if !kept_stored {
+                    return Err(SealingError::CannotSeal {
+                        reason: format!(
+                            "`{synth_field}` is managed by the server and cannot be supplied"
+                        ),
+                    });
+                }
+            }
+        }
+
         // Secrets sealed where they were entered: seal makes their values.
         let entered = self.entered(integration_id, parameters)?;
         let mut admitted = match (source, entered.is_empty()) {
@@ -585,14 +608,33 @@ impl SealedCredentials {
             .map(|(name, _)| name)
             .collect();
         let Some(policies) = policy::policies(integration_id, parameters, &self.allowances) else {
-            return match kept.first() {
+            return match kept
+                .iter()
+                .find(|name| !policy::is_synthetic_secret(integration_id, name))
+            {
                 Some(field) => Err(SealingError::SecretRequired {
                     field: (*field).clone(),
                 }),
-                None if policy::readable_secrets(integration_id, parameters).is_empty() => Ok(None),
-                None => Err(SealingError::CannotSeal {
-                    reason: policy::why_unsealable(integration_id, parameters, &self.allowances),
-                }),
+                None if !policy::readable_secrets(integration_id, parameters).is_empty() => {
+                    Err(SealingError::CannotSeal {
+                        reason: policy::why_unsealable(
+                            integration_id,
+                            parameters,
+                            &self.allowances,
+                        ),
+                    })
+                }
+                None if !kept.is_empty() => {
+                    // Only a previously stored synthetic marker remained while
+                    // the parameters became unsealable: drop it rather than
+                    // leaving an orphaned sealed value behind.
+                    let mut cleaned = fields.clone();
+                    for (synth_field, _, _) in policy::synthetic_secrets(integration_id) {
+                        cleaned.remove(*synth_field);
+                    }
+                    Ok(Some(Value::Object(cleaned)))
+                }
+                None => Ok(None),
             };
         };
         // A marker anywhere but a secret's own field is not one this made.
@@ -605,6 +647,9 @@ impl SealedCredentials {
         let mut sealed = fields.clone();
         let mut key = None;
         for (field, policy) in &policies {
+            if policy::is_synthetic_secret(integration_id, field) {
+                continue;
+            }
             let fingerprint = policy_fingerprint(policy)?;
             match fields.get(field) {
                 Some(value @ Value::String(secret)) if !secret.is_empty() => {
@@ -638,6 +683,33 @@ impl SealedCredentials {
                 }
                 // Not entered yet, or cleared: nothing to seal.
                 _ => {}
+            }
+        }
+        // Seal server-managed companion secrets whenever their trigger secret
+        // is sealed, reusing an existing stored envelope if its policy matches.
+        for (synth_field, trigger_field, literal) in policy::synthetic_secrets(integration_id) {
+            if sealed.get(*trigger_field).is_some_and(is_sealed) {
+                if let Some(policy) = policies.get(*synth_field) {
+                    let fingerprint = policy_fingerprint(policy)?;
+                    let existing = stored.and_then(|s| s.get(*synth_field)).filter(|value| {
+                        is_sealed(value)
+                            && value[SEALED_MARKER]["policy"].as_str() == Some(fingerprint.as_str())
+                    });
+                    if let Some(existing) = existing {
+                        sealed.insert((*synth_field).to_owned(), existing.clone());
+                    } else {
+                        if key.is_none() {
+                            key = Some(self.sealing_key(tenant_id).await.map_err(seal_failed)?);
+                        }
+                        let key = key.as_ref().expect("the key was just set");
+                        sealed.insert(
+                            (*synth_field).to_owned(),
+                            seal_one(key, connection_id, synth_field, literal, policy)?,
+                        );
+                    }
+                }
+            } else {
+                sealed.remove(*synth_field);
             }
         }
         // Each extra header of an MCP connection is a secret of its own,

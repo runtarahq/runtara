@@ -1,9 +1,9 @@
 use runtara_agents::extractors::connection_types::{
     GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZAPIER_BASE_URL,
     ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url, braintree_base_url,
-    connection_environment, freshbooks_account_id, jira_base_url, magento_base_url,
-    paypal_base_url, sendgrid_base_url, sendgrid_region, shopware_base_url, twilio_base_url,
-    ups_base_url, woocommerce_base_url, zendesk_base_url,
+    connection_environment, freshbooks_account_id, freshdesk_base_url, jira_base_url,
+    magento_base_url, paypal_base_url, sendgrid_base_url, sendgrid_region, shopware_base_url,
+    twilio_base_url, ups_base_url, woocommerce_base_url, zendesk_base_url,
 };
 use runtara_agents::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -359,6 +359,14 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        // Freshdesk: HTTP Basic (`api_key:X`) attached by seal, pinned to the
+        // helpdesk's `*.freshdesk.com` host; an invalid subdomain leaves no base URL.
+        "freshdesk_api_key" => ConnectionAuthDescriptor {
+            base_url: freshdesk_account_url(params),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: None,
+        },
         // Zapier: OAuth2 client credentials (SDK credentials) exchanged as a
         // form body at zapier.com/oauth/token, pinned to api.zapier.com.
         "zapier_client_credentials" => ConnectionAuthDescriptor {
@@ -692,6 +700,10 @@ pub(crate) fn braintree_environment_url(params: &Value) -> Option<String> {
 pub(crate) fn sendgrid_region_url(params: &Value) -> Option<String> {
     let region = sendgrid_region(params).ok()?;
     sendgrid_base_url(region).ok().map(str::to_string)
+}
+
+pub(crate) fn freshdesk_account_url(params: &Value) -> Option<String> {
+    freshdesk_base_url(params["subdomain"].as_str()?).ok()
 }
 
 /// PayPal mints client-credentials tokens on the environment's own host from a
@@ -1537,6 +1549,34 @@ mod tests {
             assert!(!headers.contains_key("Authorization"));
             assert_eq!(descriptor.base_url.as_deref(), expected, "{region}");
             assert!(descriptor.deferred_auth.is_none());
+        }
+    }
+
+    #[test]
+    fn freshdesk_auth_pins_subdomain_base_url_and_leaves_api_key_to_seal() {
+        for (case, subdomain, expected) in [
+            ("bare", json!("acme"), Some("https://acme.freshdesk.com")),
+            (
+                "full_url",
+                json!("https://acme.freshdesk.com/a/tickets"),
+                Some("https://acme.freshdesk.com"),
+            ),
+            ("myfreshworks", json!("acme.myfreshworks.com"), None),
+            ("other_host", json!("evil.example"), None),
+            ("blank", json!("   "), None),
+            ("null", Value::Null, None),
+            ("number", json!(123), None),
+        ] {
+            let mut headers = HashMap::new();
+            let descriptor = describe_connection_auth(
+                "conn-fd",
+                "freshdesk_api_key",
+                &json!({"subdomain": subdomain, "api_key": {"$sealed": {"envelope": {}}}}),
+                &mut headers,
+            );
+            assert!(!headers.contains_key("Authorization"), "{case}");
+            assert_eq!(descriptor.base_url.as_deref(), expected, "{case}");
+            assert!(descriptor.deferred_auth.is_none(), "{case}");
         }
     }
 

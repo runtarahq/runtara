@@ -1,0 +1,14 @@
+{
+  "results": [
+    {
+      "created_at": "2025-11-15T08:30:00Z",
+      "domains": [
+        "example.com"
+      ],
+      "id": 5001,
+      "name": "Acme Corp",
+      "updated_at": "2026-05-10T14:20:00Z"
+    }
+  ],
+  "total": 1
+}
