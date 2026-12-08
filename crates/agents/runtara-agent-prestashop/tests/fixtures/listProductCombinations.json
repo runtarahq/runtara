@@ -1,0 +1,28 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "attributes": [
+        {
+          "attributeGroupId": 1,
+          "attributeGroupName": "Size",
+          "attributeId": 1,
+          "attributeName": "S"
+        }
+      ],
+      "combinationId": 1,
+      "default": true,
+      "ecoTax": 0.0,
+      "imageUrl": "https://shop.example.com/img/p/2/2-small_default.jpg",
+      "impactOnPriceTaxExcluded": 0.0,
+      "name": "Size - S, Color - White",
+      "productId": 1,
+      "quantity": 300,
+      "reference": "demo_1"
+    }
+  ],
+  "limit": 2,
+  "orderBy": "id_product_attribute",
+  "sortOrder": "asc",
+  "totalItems": 8
+}

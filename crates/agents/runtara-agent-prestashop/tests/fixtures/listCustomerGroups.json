@@ -1,0 +1,15 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "customerGroupId": 3,
+      "customers": 2,
+      "name": "Customer",
+      "reductionPercent": 0.0,
+      "showPrice": true
+    }
+  ],
+  "limit": 2,
+  "sortOrder": "asc",
+  "totalItems": 3
+}

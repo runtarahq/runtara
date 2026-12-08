@@ -1,0 +1,86 @@
+{
+  "additionalShippingCost": 0.0,
+  "availableForOrder": true,
+  "availableLaterLabels": {
+    "en-US": ""
+  },
+  "availableNowLabels": {
+    "en-US": ""
+  },
+  "carrierReferenceIds": [],
+  "categories": [
+    {
+      "categoryId": 2,
+      "displayName": "Home",
+      "name": "Home"
+    }
+  ],
+  "condition": "new",
+  "coverThumbnailUrl": "",
+  "defaultCategoryId": 2,
+  "deliveryTimeInStockNotes": {
+    "en-US": ""
+  },
+  "deliveryTimeNoteType": 1,
+  "deliveryTimeOutOfStockNotes": {
+    "en-US": ""
+  },
+  "depth": 0.0,
+  "descriptions": {
+    "en-US": ""
+  },
+  "ecotaxTaxExcluded": 0.0,
+  "ecotaxTaxIncluded": 0.0,
+  "enabled": false,
+  "gtin": "",
+  "height": 0.0,
+  "isbn": "",
+  "linkRewrites": {
+    "en-US": "sample-widget"
+  },
+  "location": "",
+  "lowStockAlertEnabled": false,
+  "lowStockThreshold": 0,
+  "manufacturerId": 0,
+  "metaDescriptions": {
+    "en-US": ""
+  },
+  "metaTitles": {
+    "en-US": ""
+  },
+  "minimalQuantity": 1,
+  "mpn": "",
+  "names": {
+    "en-US": "Sample Widget"
+  },
+  "onSale": false,
+  "onlineOnly": false,
+  "outOfStockType": 2,
+  "packStockType": 3,
+  "priceTaxExcluded": 0.0,
+  "priceTaxIncluded": 0.0,
+  "productId": 20,
+  "quantity": 0,
+  "redirectType": "default",
+  "reference": "",
+  "shopIds": [
+    1
+  ],
+  "shortDescriptions": {
+    "en-US": ""
+  },
+  "showCondition": false,
+  "showPrice": true,
+  "tags": [],
+  "taxRulesGroupId": 0,
+  "type": "standard",
+  "unitPriceRatio": 0.0,
+  "unitPriceTaxExcluded": 0.0,
+  "unitPriceTaxIncluded": 0.0,
+  "unity": "",
+  "upc": "",
+  "visibility": "both",
+  "weight": 0.0,
+  "wholesalePrice": 0.0,
+  "width": 0.0
+}

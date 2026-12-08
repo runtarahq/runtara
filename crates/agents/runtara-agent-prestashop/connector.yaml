@@ -1,0 +1,306 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: prestashop
+  name: PrestaShop
+  description: >-
+    PrestaShop 9 Admin API — products and combinations, categories, customers
+    and addresses, order returns and order messages, and catalog lookups
+    (languages, carriers, countries, tax rules groups, manufacturers and
+    suppliers). Orders CRUD and stock quantity updates are not yet exposed by
+    PrestaShop 9.2.1's Admin API.
+  integration_id: prestashop_client_credentials
+  error_prefix: PRESTASHOP
+# Exported from a stock PrestaShop 9.2.1 install (`ps_apiresources 0.9.0`) via
+# `php bin/console api:openapi:export`, with minimal live-verified corrections
+# where API Platform's exporter disagrees with PrestaShop's runtime behavior:
+# - PHP Value Object schemas (`Email`, `FirstName`, `LastName`, `Password`,
+#   `Birthday`, `ApeCode`, `CategoryId`, `CurrencyId`, `CustomerId`,
+#   `StateIdInterface`, `DecimalNumber`, `Money`) replaced with their JSON wire
+#   types instead of readOnly structs.
+# - `PaginatedList` collection endpoints updated to match `PaginationElements`
+#   (`{totalItems, orderBy, sortOrder, limit, offset, filters, items}`) and
+#   `QueryListProvider` parameters (`limit`, `offset`, `orderBy`, `sortOrder`,
+#   `filters` deepObject).
+# - `Category.AddCategoryCommand` includes required `isActive`;
+#   `ProductCategory.SetAssociatedProductCategoriesCommand.categoryIds` takes
+#   integers and returns HTTP 204 without a body; `Customer.allowedOutstandingAmount`
+#   is a number; `CustomerAddress.AddCustomerAddressCommand.postCode` is a string;
+#   `CustomerDetails` sections are objects / arrays of objects;
+#   `OrderAddress.EditOrderAddressCommand.addressType` enumerates
+#   `delivery_address` and `invoice_address`.
+# - Live-captured 2xx response examples added for fixture tests.
+# The connection's base URL is the store's address alone; the spec's server is
+# `/admin-api`, so every generated path goes to `<store URL>/admin-api/…`.
+spec:
+  path: prestashop-9.2.1-openapi.json
+  sha256: f45e3cea6aef822ac1e5a704adcf4192c0e6f16a55e5969f59e3df11012a47cd
+# Update and sub-resource commands repeat the path identifier in the JSON body;
+# the path parameter wins as the single step input.
+path_parameters_win: true
+# API Platform exports most path IDs as strings; PrestaShop IDs are integers.
+input_types:
+  productId: {type: integer, format: int64}
+  combinationId: {type: integer, format: int64}
+  categoryId: {type: integer, format: int64}
+  customerId: {type: integer, format: int64}
+  addressId: {type: integer, format: int64}
+  orderId: {type: integer, format: int64}
+  orderReturnId: {type: integer, format: int64}
+  orderMessageId: {type: integer, format: int64}
+# API Platform generates path-derived operationIds and generic summaries
+# ("Retrieves the collection of ProductList resources."). Give each step a
+# clear name, label and description.
+operation_names:
+  api_products_get_collection:
+    name: listProducts
+    label: List Products
+    description: >-
+      Lists products with pagination (`limit`, `offset`), sorting (`orderBy`,
+      `sortOrder`) and grid `filters` (for example `{"name": "t-shirt"}` or
+      `{"reference": "demo_1"}`).
+  api_products_productId_get:
+    name: getProduct
+    label: Get Product
+    description: >-
+      Reads a product by its ID, including localized names and descriptions,
+      prices, reference, categories, stock quantity and visibility settings.
+  api_products_post:
+    name: createProduct
+    label: Create Product
+    description: >-
+      Creates a new product of the given `type` (`standard`, `combinations`,
+      `pack`, `virtual`) and localized `names` (keyed by locale such as
+      `{"en-US": "Sample Widget"}`). Answers the created product.
+  api_products_productId_patch:
+    name: updateProduct
+    label: Update Product
+    description: >-
+      Partially updates a product by its ID with the fields given (prices,
+      enabled status, reference, localized names/descriptions, tax rules group,
+      shipping dimensions, etc.). Answers the updated product.
+  api_products_productId_delete:
+    name: deleteProduct
+    label: Delete Product
+    description: Permanently deletes a product by its ID.
+  api_products_productIdcombinations_get_collection:
+    name: listProductCombinations
+    label: List Product Combinations
+    description: >-
+      Lists the combinations (variants) of a product with pagination, sorting
+      and optional `filters`.
+  api_productscombinations_combinationId_get:
+    name: getProductCombination
+    label: Get Product Combination
+    description: >-
+      Reads one product combination by its combination ID, including reference,
+      price and weight impacts, image IDs and quantity.
+  api_products_productIdcategories_post:
+    name: setProductCategories
+    label: Set Product Categories
+    description: >-
+      Replaces the categories associated with a product (`categoryIds`) and sets
+      its `defaultCategoryId` (which must be included in `categoryIds`).
+  api_categories_get_collection:
+    name: listCategories
+    label: List Categories
+    description: >-
+      Lists categories with pagination, sorting and optional `filters` (for
+      example `{"name": "Men"}`).
+  api_categories_categoryId_get:
+    name: getCategory
+    label: Get Category
+    description: >-
+      Reads a category by its ID, including localized names, descriptions,
+      link rewrites, parent category ID and enabled status.
+  api_categories_post:
+    name: createCategory
+    label: Create Category
+    description: >-
+      Creates a category under `parentCategoryId` with localized `names`,
+      `linkRewrites` and `isActive`. Answers the created category.
+  api_categories_categoryId_patch:
+    name: updateCategory
+    label: Update Category
+    description: >-
+      Partially updates a category by its ID with the fields given. Answers the
+      updated category.
+  api_categories_categoryIdstatus_patch:
+    name: updateCategoryStatus
+    label: Update Category Status
+    description: Enables or disables a category by its ID. Answers the updated category.
+  api_categories_categoryId_mode_delete:
+    name: deleteCategory
+    label: Delete Category
+    description: >-
+      Deletes a category using the chosen `mode` (`associate_and_disable`,
+      `associate_only`, or `remove_associated`) to control how its products are
+      handled.
+  api_customers_customerId_get:
+    name: getCustomer
+    label: Get Customer
+    description: >-
+      Reads a customer account by its ID, including name, email, groups,
+      enabled status and B2B fields.
+  api_customers_customerIddetails_get:
+    name: getCustomerDetails
+    label: Get Customer Details
+    description: >-
+      Reads the full customer profile by ID, including personal information,
+      order summary, carts, products, messages, groups and addresses.
+  api_customers_post:
+    name: createCustomer
+    label: Create Customer
+    description: >-
+      Creates a customer account with `firstName`, `lastName`, `email`,
+      `password`, `defaultGroupId` and `groupIds`. Answers the created customer.
+  api_customers_customerId_patch:
+    name: updateCustomer
+    label: Update Customer
+    description: >-
+      Partially updates a customer account by its ID with the fields given.
+      Answers the updated customer.
+  api_customersgroups_get_collection:
+    name: listCustomerGroups
+    label: List Customer Groups
+    description: Lists customer groups with pagination, sorting and optional `filters`.
+  api_addresses_get_collection:
+    name: listAddresses
+    label: List Addresses
+    description: Lists addresses with pagination, sorting and optional `filters`.
+  api_addressescustomers_addressId_get:
+    name: getCustomerAddress
+    label: Get Customer Address
+    description: Reads a customer address by its address ID.
+  api_addressescustomers_post:
+    name: createCustomerAddress
+    label: Create Customer Address
+    description: >-
+      Creates an address for `customerId` with `addressAlias`, recipient name,
+      street `address`, `city`, `postCode` and `countryId`. Answers the created
+      address.
+  api_addressescustomers_addressId_patch:
+    name: updateCustomerAddress
+    label: Update Customer Address
+    description: >-
+      Partially updates a customer address by its ID with the fields given.
+      Answers the updated address.
+  api_addresses_addressId_delete:
+    name: deleteAddress
+    label: Delete Address
+    description: Deletes an address by its ID.
+  api_addressesorders_orderId_patch:
+    name: updateOrderAddress
+    label: Update Order Address
+    description: >-
+      Updates the `delivery_address` or `invoice_address` (`addressType`) of an
+      order by `orderId`. Answers the updated order address.
+  api_order-returns_orderReturnId_get:
+    name: getOrderReturn
+    label: Get Order Return
+    description: >-
+      Reads an order return (RMA) by its ID, including customer, order, state
+      and return reason.
+  api_order-returns_orderReturnId_patch:
+    name: updateOrderReturn
+    label: Update Order Return
+    description: >-
+      Updates the status (`orderReturnStateId`) of an order return by its ID.
+      Answers the updated order return.
+  api_order-return-states_get_collection:
+    name: listOrderReturnStates
+    label: List Order Return States
+    description: Lists the store's order return states and their IDs.
+  api_order-messages_get_collection:
+    name: listOrderMessages
+    label: List Order Messages
+    description: Lists predefined order message templates with pagination and `filters`.
+  api_order-messages_orderMessageId_get:
+    name: getOrderMessage
+    label: Get Order Message
+    description: Reads a predefined order message template by its ID.
+  api_order-messages_post:
+    name: createOrderMessage
+    label: Create Order Message
+    description: >-
+      Creates a predefined order message template with localized `names` and
+      `messages`. Answers the created order message ID.
+  api_order-messages_orderMessageId_patch:
+    name: updateOrderMessage
+    label: Update Order Message
+    description: >-
+      Updates a predefined order message template by its ID. Answers the
+      updated order message.
+  api_order-messages_orderMessageId_delete:
+    name: deleteOrderMessage
+    label: Delete Order Message
+    description: Deletes a predefined order message template by its ID.
+  api_languages_get_collection:
+    name: listLanguages
+    label: List Languages
+    description: >-
+      Lists the store's languages and their locale codes (`en-US`, `fr-FR`, …)
+      needed for localized fields like `names` and `descriptions`.
+  api_carriers_get_collection:
+    name: listCarriers
+    label: List Carriers
+    description: Lists shipping carriers configured in the store.
+  api_countries_get_collection:
+    name: listCountries
+    label: List Countries
+    description: Lists countries and their IDs (used when creating addresses).
+  api_tax-rules-groups_get_collection:
+    name: listTaxRulesGroups
+    label: List Tax Rules Groups
+    description: Lists tax rules groups and their IDs (used on products).
+  api_manufacturers_get_collection:
+    name: listManufacturers
+    label: List Manufacturers
+    description: Lists manufacturers (brands) and their IDs.
+  api_suppliers_get_collection:
+    name: listSuppliers
+    label: List Suppliers
+    description: Lists suppliers and their IDs.
+custom_capabilities:
+  - function: search_customers
+    input: SearchCustomersInput
+    outputs: [SearchCustomersOutput, FoundCustomerItem]
+operations:
+  - api_products_get_collection
+  - api_products_productId_get
+  - api_products_post
+  - api_products_productId_patch
+  - api_products_productId_delete
+  - api_products_productIdcombinations_get_collection
+  - api_productscombinations_combinationId_get
+  - api_products_productIdcategories_post
+  - api_categories_get_collection
+  - api_categories_categoryId_get
+  - api_categories_post
+  - api_categories_categoryId_patch
+  - api_categories_categoryIdstatus_patch
+  - api_categories_categoryId_mode_delete
+  - api_customers_customerId_get
+  - api_customers_customerIddetails_get
+  - api_customers_post
+  - api_customers_customerId_patch
+  - api_customersgroups_get_collection
+  - api_addresses_get_collection
+  - api_addressescustomers_addressId_get
+  - api_addressescustomers_post
+  - api_addressescustomers_addressId_patch
+  - api_addresses_addressId_delete
+  - api_addressesorders_orderId_patch
+  - api_order-returns_orderReturnId_get
+  - api_order-returns_orderReturnId_patch
+  - api_order-return-states_get_collection
+  - api_order-messages_get_collection
+  - api_order-messages_orderMessageId_get
+  - api_order-messages_post
+  - api_order-messages_orderMessageId_patch
+  - api_order-messages_orderMessageId_delete
+  - api_languages_get_collection
+  - api_carriers_get_collection
+  - api_countries_get_collection
+  - api_tax-rules-groups_get_collection
+  - api_manufacturers_get_collection
+  - api_suppliers_get_collection

@@ -1,0 +1,23 @@
+{
+  "allowedOutstandingAmount": 0.0,
+  "apeCode": "",
+  "birthday": "0000-00-00",
+  "companyName": "",
+  "customerId": 3,
+  "defaultGroupId": 3,
+  "email": "ada@example.com",
+  "enabled": true,
+  "firstName": "Augusta",
+  "genderId": 0,
+  "groupIds": [
+    3
+  ],
+  "guest": false,
+  "lastName": "Lovelace",
+  "maxPaymentDays": 0,
+  "newsletterSubscribed": false,
+  "partnerOffersSubscribed": false,
+  "riskId": 0,
+  "siretCode": "",
+  "website": ""
+}

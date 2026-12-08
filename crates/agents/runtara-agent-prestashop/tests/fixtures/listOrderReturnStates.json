@@ -1,0 +1,14 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "color": "#4169E1",
+      "name": "Waiting for confirmation",
+      "orderReturnStateId": 1
+    }
+  ],
+  "limit": 2,
+  "orderBy": "id_order_return_state",
+  "sortOrder": "asc",
+  "totalItems": 5
+}

@@ -1,0 +1,22 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "addressesCount": 1,
+      "enabled": true,
+      "logo": "/img/tmp/manufacturer_mini_1_1.jpg",
+      "manufacturerId": 1,
+      "name": "Studio Design"
+    },
+    {
+      "addressesCount": "--",
+      "enabled": true,
+      "logo": "/img/tmp/manufacturer_mini_2_1.jpg",
+      "manufacturerId": 2,
+      "name": "Graphic Corner"
+    }
+  ],
+  "limit": 2,
+  "sortOrder": "asc",
+  "totalItems": 2
+}

@@ -4934,6 +4934,7 @@ dependencies = [
  "runtara-agent-openai",
  "runtara-agent-paypal",
  "runtara-agent-pipedrive",
+ "runtara-agent-prestashop",
  "runtara-agent-quickbooks",
  "runtara-agent-s3-storage",
  "runtara-agent-sendgrid",
@@ -5237,6 +5238,18 @@ dependencies = [
 
 [[package]]
 name = "runtara-agent-pipedrive"
+version = "16.0.0"
+dependencies = [
+ "runtara-agent-macro",
+ "runtara-dsl",
+ "runtara-http",
+ "serde",
+ "serde_json",
+ "wit-bindgen 0.58.0",
+]
+
+[[package]]
+name = "runtara-agent-prestashop"
 version = "16.0.0"
 dependencies = [
  "runtara-agent-macro",

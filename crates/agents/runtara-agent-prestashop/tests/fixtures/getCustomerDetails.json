@@ -1,0 +1,42 @@
+{
+  "addressesInformation": [],
+  "cartsInformation": [],
+  "customerId": 2,
+  "discountsInformation": [],
+  "generalInformation": {
+    "customerBySameEmailExists": false,
+    "privateNote": ""
+  },
+  "groupsInformation": [
+    {
+      "default": true,
+      "groupId": 3,
+      "name": "Customer"
+    }
+  ],
+  "lastConnectionsInformation": [],
+  "messagesInformation": [],
+  "ordersInformation": {
+    "invalidOrders": [
+      {
+        "id_order": 1,
+        "total_paid_tax_incl": "68.200000",
+        "valid": 0
+      }
+    ],
+    "totalSpent": "€0.00",
+    "validOrders": []
+  },
+  "personalInformation": {
+    "active": true,
+    "email": "john@example.com",
+    "firstName": "John",
+    "guest": false,
+    "lastName": "Doe"
+  },
+  "productsInformation": {
+    "boughtProductsInformation": [],
+    "viewedProductsInformation": []
+  },
+  "sentEmailsInformation": []
+}

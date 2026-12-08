@@ -2587,6 +2587,134 @@ impl HttpConnectionExtractor for ShopwareClientCredentialsExtractor {
 }
 
 // ============================================================================
+// PrestaShop Connection Type
+// ============================================================================
+
+/// The base URL of a PrestaShop 9 store, which its Admin API is under: the
+/// store's address (`https://shop.example.com`), or with the path PrestaShop
+/// lives under (`https://example.com/shop`). A trailing `/` and an Admin API
+/// path pasted after it (`/admin-api/…`) are dropped. Requests and the token
+/// request go to `<base>/admin-api/…`, and the proxy keeps them under the
+/// base. What passes is what [`magento_base_url`] lets pass.
+pub fn prestashop_base_url(store_url: &str) -> Result<String, String> {
+    store_base_url(store_url, "/admin-api").ok_or_else(|| {
+        "Invalid PrestaShop store URL: use the store's address, e.g. https://shop.example.com or https://example.com/shop"
+            .to_string()
+    })
+}
+
+/// The scopes a PrestaShop Admin API token is requested with when the
+/// connection sets none: only the operational commerce scopes the PrestaShop
+/// agent uses (never credential-minting or store-admin scopes such as
+/// `api_client_*`, `webservice_key_*`, `module_*`, `employee_*`, or
+/// `profile_*`). The `scope` field's form default repeats it as a literal; a
+/// test keeps the two equal.
+pub const PRESTASHOP_DEFAULT_SCOPE: &str = "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read";
+
+/// Parameters for a PrestaShop 9 Admin API client, which gets its access
+/// tokens with the OAuth2 client-credentials grant at `<store>/admin-api/access_token`.
+#[derive(Debug, Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "prestashop_client_credentials",
+    display_name = "PrestaShop",
+    description = "Connect to a PrestaShop 9 store's Admin API with an OAuth2 API client",
+    category = "ecommerce",
+    auth_type = "oauth2_client_credentials"
+)]
+pub struct PrestaShopClientCredentialsParams {
+    /// The store's address
+    #[field(
+        display_name = "Store URL",
+        description = "The store's address: https://shop.example.com, or with the path PrestaShop lives under (https://example.com/shop). Steps reach the Admin API under <store URL>/admin-api",
+        placeholder = "https://shop.example.com",
+        is_required,
+        is_url
+    )]
+    pub store_url: String,
+
+    /// The API client's identifier
+    #[field(
+        display_name = "Client ID",
+        description = "The Client ID of an API client from Advanced Parameters → Admin API → Add new API Client",
+        is_required,
+        trim
+    )]
+    pub client_id: String,
+
+    /// The API client's secret
+    #[field(
+        display_name = "Client Secret",
+        description = "The Client Secret of the same API client (shown once when created)",
+        secret,
+        is_required,
+        trim
+    )]
+    pub client_secret: String,
+
+    /// Space-separated scopes requested for the token
+    #[serde(default = "default_prestashop_scope")]
+    #[field(
+        display_name = "Scope",
+        description = "Space-separated scopes requested from /admin-api/access_token. PrestaShop requires scopes to be listed explicitly and rejects any scope not enabled on the API client; narrow this if your client has a smaller set of scopes",
+        default = "product_read product_write category_read category_write customer_read customer_write address_read address_write order_return_read order_return_write order_return_state_read order_message_read order_message_write carrier_read country_read tax_rules_group_read manufacturer_read supplier_read",
+        trim
+    )]
+    pub scope: String,
+}
+
+fn default_prestashop_scope() -> String {
+    PRESTASHOP_DEFAULT_SCOPE.to_string()
+}
+
+/// HTTP extractor for PrestaShop client-credentials connections.
+///
+/// The Bearer token is minted and attached at request time by `seal`
+/// (`describe_connection_auth`); this extractor validates non-secret fields
+/// only and pins the store's address.
+pub struct PrestaShopClientCredentialsExtractor;
+
+impl HttpConnectionExtractor for PrestaShopClientCredentialsExtractor {
+    fn integration_id(&self) -> &'static str {
+        "prestashop_client_credentials"
+    }
+
+    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
+        let store_url = params
+            .get("store_url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "Invalid prestashop_client_credentials connection parameters: missing store_url"
+                    .to_string()
+            })?;
+        params
+            .get("client_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                "Invalid prestashop_client_credentials connection parameters: missing client_id"
+                    .to_string()
+            })?;
+        if let Some(scope) = params.get("scope")
+            && !scope.is_null()
+            && !scope.is_string()
+        {
+            return Err(
+                "Invalid prestashop_client_credentials connection parameters: scope must be a string"
+                    .to_string(),
+            );
+        }
+
+        Ok(HttpConnectionConfig {
+            headers: HashMap::new(),
+            query_parameters: HashMap::new(),
+            url_prefix: prestashop_base_url(store_url)?,
+            rate_limit_config: None,
+        })
+    }
+}
+
+// ============================================================================
 // Zendesk Connection Types
 // ============================================================================
 

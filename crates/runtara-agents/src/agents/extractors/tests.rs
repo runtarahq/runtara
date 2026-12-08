@@ -2375,3 +2375,139 @@ fn test_http_basic_requires_username_and_password() {
     let params = json!({"username": "a", "base_url": "https://api.example.com"});
     assert!(extract_http_config("http_basic", &params, None).is_err());
 }
+
+// ============================================================================
+// PrestaShop Extractor Tests
+// ============================================================================
+
+#[test]
+fn test_prestashop_base_url_normalizes_root_subpath_and_admin_api_suffix() {
+    use connection_types::prestashop_base_url;
+    assert_eq!(
+        prestashop_base_url("https://shop.example.com/"),
+        Ok("https://shop.example.com".to_string())
+    );
+    assert_eq!(
+        prestashop_base_url("https://shop.example.com/admin-api/products"),
+        Ok("https://shop.example.com".to_string())
+    );
+    assert_eq!(
+        prestashop_base_url("https://example.com/shop/admin-api"),
+        Ok("https://example.com/shop".to_string())
+    );
+    assert_eq!(
+        prestashop_base_url("http://localhost:8090/"),
+        Ok("http://localhost:8090".to_string())
+    );
+    for (case, bad) in [
+        ("empty", ""),
+        ("missing_scheme", "shop.example.com"),
+        ("non_http_scheme", "ftp://shop.example.com"),
+        ("userinfo", "https://user:pass@shop.example.com"),
+        ("query_string", "https://shop.example.com?x=1"),
+        ("fragment", "https://shop.example.com#frag"),
+        ("dot_segments", "https://shop.example.com/../evil"),
+    ] {
+        let err = prestashop_base_url(bad).expect_err(case);
+        assert!(
+            !err.contains("user:pass"),
+            "{case}: error must not echo embedded credentials"
+        );
+    }
+}
+
+#[test]
+fn test_prestashop_extractor_validates_non_secret_fields_with_sealed_secret() {
+    let sealed_marker = json!({ "$sealed": { "envelope": {} } });
+    let config = extract_http_config(
+        "prestashop_client_credentials",
+        &json!({
+            "store_url": "https://example.com/shop/admin-api/",
+            "client_id": " prestashop-client\n",
+            "client_secret": sealed_marker,
+        }),
+        None,
+    )
+    .expect("Should extract PrestaShop config with sealed client_secret");
+
+    assert_eq!(config.url_prefix, "https://example.com/shop");
+    assert!(config.headers.is_empty());
+    assert!(config.query_parameters.is_empty());
+}
+
+#[test]
+fn test_prestashop_extractor_rejects_invalid_or_missing_fields() {
+    for (case, params) in [
+        ("missing_store_url", json!({"client_id": "cid"})),
+        (
+            "invalid_store_url",
+            json!({"store_url": "shop.example.com", "client_id": "cid"}),
+        ),
+        (
+            "missing_client_id",
+            json!({"store_url": "https://shop.example.com"}),
+        ),
+        (
+            "blank_client_id",
+            json!({"store_url": "https://shop.example.com", "client_id": "   "}),
+        ),
+        (
+            "non_string_scope",
+            json!({"store_url": "https://shop.example.com", "client_id": "cid", "scope": 42}),
+        ),
+    ] {
+        assert!(
+            extract_http_config("prestashop_client_credentials", &params, None).is_err(),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn test_prestashop_connection_type_is_registered_and_scope_default_matches() {
+    assert!(get_http_extractor_ids().contains(&"prestashop_client_credentials"));
+    let meta = crate::registry::find_connection_type("prestashop_client_credentials")
+        .expect("prestashop_client_credentials is in the static registry");
+    assert_eq!(meta.display_name, "PrestaShop");
+    assert_eq!(
+        meta.auth_type,
+        Some(runtara_dsl::agent_meta::ConnectionAuthType::Oauth2ClientCredentials)
+    );
+    let field = |name: &str| meta.fields.iter().find(|f| f.name == name).unwrap();
+    assert!(field("store_url").is_url);
+    assert!(field("store_url").is_required);
+    assert!(!field("client_id").is_secret);
+    assert!(field("client_id").trims);
+    assert!(field("client_id").is_required);
+    assert!(field("client_secret").is_secret);
+    assert!(field("client_secret").trims);
+    assert!(field("client_secret").is_required);
+    assert!(!field("scope").is_secret);
+    assert!(field("scope").trims);
+    assert_eq!(
+        field("scope").default_value,
+        Some(connection_types::PRESTASHOP_DEFAULT_SCOPE)
+    );
+    let params: connection_types::PrestaShopClientCredentialsParams =
+        serde_json::from_value(json!({
+            "store_url": "https://shop.example.com",
+            "client_id": "cid",
+            "client_secret": "s"
+        }))
+        .unwrap();
+    assert_eq!(params.scope, connection_types::PRESTASHOP_DEFAULT_SCOPE);
+    for forbidden in [
+        "api_client",
+        "webservice_key",
+        "module_",
+        "employee_",
+        "profile_",
+        "hook_",
+        "tab_",
+    ] {
+        assert!(
+            !connection_types::PRESTASHOP_DEFAULT_SCOPE.contains(forbidden),
+            "default scope must not include privileged scope {forbidden}"
+        );
+    }
+}

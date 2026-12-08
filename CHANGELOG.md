@@ -164,6 +164,19 @@ browser's validator.
 
 ### Added
 
+- **PrestaShop 9 workflow agent (`prestashop`) and `prestashop_client_credentials`
+  connection type.** Generated via `scripts/connector_gen` from PrestaShop
+  9.2.1's Admin API OpenAPI 3.1 spec with 40 capabilities covering products and
+  combinations, categories, customers and addresses (including hand-written
+  `search-customers` for PrestaShop's `phrases[i]` query format and polymorphic
+  result shape), order returns and order messages, and catalog lookups
+  (languages, carriers, countries, tax rules groups, manufacturers, and
+  suppliers). Uses sealed OAuth 2.0 `client_credentials` against
+  `/admin-api/access_token`, with `seal` scoping the client secret strictly to
+  the token endpoint and the minted Bearer token to the 13 commerce API path
+  prefixes (blocking admin, employee, module-upload, and credential-minting
+  endpoints on the same host).
+
 - **Freshdesk workflow agent (`freshdesk`) and `freshdesk_api_key` connection
   type.** Generated via `scripts/connector_gen` with 24 capabilities covering
   Freshdesk API v2 tickets, ticket conversations (list, reply, private/public

@@ -1,0 +1,19 @@
+{
+  "address": "10 Main St",
+  "address2": "",
+  "addressAlias": "Home",
+  "addressId": 7,
+  "city": "London",
+  "company": "",
+  "countryId": 17,
+  "customerId": 3,
+  "dni": "",
+  "firstName": "Augusta",
+  "homePhone": "",
+  "lastName": "Lovelace",
+  "mobilePhone": "",
+  "other": "",
+  "postCode": "SW1A 2AA",
+  "stateId": 0,
+  "vatNumber": ""
+}
