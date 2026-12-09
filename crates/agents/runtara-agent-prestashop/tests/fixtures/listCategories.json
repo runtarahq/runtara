@@ -1,0 +1,19 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "categoryId": 1,
+      "enabled": true,
+      "name": "Root"
+    },
+    {
+      "categoryId": 2,
+      "enabled": true,
+      "name": "Home"
+    }
+  ],
+  "limit": 2,
+  "orderBy": "position",
+  "sortOrder": "asc",
+  "totalItems": 9
+}

@@ -3337,3 +3337,300 @@ fn unsealed_secrets_are_every_secret_that_is_not_a_marker() {
         ["anything"]
     );
 }
+
+#[tokio::test]
+async fn a_prestashop_client_secret_and_token_stay_on_allowed_endpoints() {
+    let server = MockServer::start().await;
+    let params = json!({
+        "store_url": "https://example.com/shop",
+        "client_id": "ps-client-test",
+        "client_secret": SECRET,
+    });
+
+    let real = SealedCredentials::in_process(
+        Arc::new(MemoryKeySource::default()),
+        &[19_u8; 32],
+        Allowances::default(),
+    )
+    .unwrap();
+    let stored = entered_and_saved(&real, CONNECTION, "prestashop_client_credentials", &params)
+        .await
+        .unwrap();
+    assert!(is_sealed(&stored["client_secret"]));
+    assert!(!without_sealed(&stored).to_string().contains(SECRET));
+
+    // seal refuses sending client_secret anywhere except the exact token endpoint.
+    for (case, url) in [
+        (
+            "api_products",
+            "https://example.com/shop/admin-api/products",
+        ),
+        (
+            "token_extra_path",
+            "https://example.com/shop/admin-api/access_token/extra",
+        ),
+        (
+            "root_token_path",
+            "https://example.com/admin-api/access_token",
+        ),
+        (
+            "api_clients",
+            "https://example.com/shop/admin-api/api-clients",
+        ),
+        (
+            "evil_host",
+            "https://evil.example.com/shop/admin-api/access_token",
+        ),
+    ] {
+        let err = real
+            .token_request(
+                TENANT,
+                CONNECTION,
+                &stored,
+                &["client_secret"],
+                url,
+                "application/x-www-form-urlencoded",
+                None,
+                b"grant_type=client_credentials&client_id=ps-client-test&scope=product_read"
+                    .to_vec(),
+            )
+            .await
+            .err()
+            .expect(case);
+        assert!(err.permanent, "{case}");
+        assert!(
+            err.message.contains(SealErrorCode::PolicyDenied.as_str()),
+            "{case}"
+        );
+        assert!(!err.message.contains(SECRET), "{case}");
+    }
+
+    async fn seal_minted_token(sealed: &SealedCredentials, params: &Value, token: &str) -> Value {
+        let policies =
+            policy::policies("prestashop_client_credentials", params, &sealed.allowances).unwrap();
+        let api_def = policies["client_secret"]
+            .definitions
+            .get(&seal_format::PolicyName::new("api").unwrap())
+            .unwrap()
+            .clone();
+        let token_policy = seal_format::Policy {
+            rules: api_def.rules,
+            definitions: BTreeMap::new(),
+            shared: false,
+            verify: None,
+            intake: None,
+        };
+        let (keyset, kid, public) = sealed.sealing_key(TENANT).await.unwrap();
+        let item_id = seal_format::ItemId::new(CONNECTION).unwrap();
+        let field = seal_format::FieldName::new(policy::ACCESS_TOKEN_FIELD).unwrap();
+        let envelope = seal_format::seal(
+            &public,
+            &kid,
+            seal_format::Binding {
+                keyset: &keyset,
+                item: &item_id,
+                field: &field,
+            },
+            token.as_bytes(),
+            &token_policy,
+        )
+        .unwrap();
+        oauth::marker_of(&serde_json::to_string(&envelope).unwrap()).unwrap()
+    }
+
+    let minted_canary = "ps-minted-token-canary";
+    let mut real_presenting = stored.clone();
+    real_presenting[policy::ACCESS_TOKEN_FIELD] =
+        seal_minted_token(&real, &params, minted_canary).await;
+
+    // Disallowed same-host credential-minting, admin, module RCE, prefix
+    // lookalike, traversal, and wrong-host URLs are refused by seal.
+    for (case, url, expected_code) in [
+        (
+            "api_clients",
+            "https://example.com/shop/admin-api/api-clients",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "webservice_keys",
+            "https://example.com/shop/admin-api/webservice-keys",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "employees",
+            "https://example.com/shop/admin-api/employees/send-password-reset-email",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "profiles",
+            "https://example.com/shop/admin-api/profiles",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "modules_upload",
+            "https://example.com/shop/admin-api/modules/upload-archive",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "hooks",
+            "https://example.com/shop/admin-api/hooks",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "tabs",
+            "https://example.com/shop/admin-api/tabs/AdminDashboard",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "token_endpoint",
+            "https://example.com/shop/admin-api/access_token",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "prefix_lookalike",
+            "https://example.com/shop/admin-api/products-evil",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "path_traversal",
+            "https://example.com/shop/admin-api/products/../api-clients",
+            SealErrorCode::BadRequest,
+        ),
+        (
+            "other_subpath",
+            "https://example.com/other/admin-api/products",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "other_host",
+            "https://elsewhere.example.com/shop/admin-api/products",
+            SealErrorCode::PolicyDenied,
+        ),
+    ] {
+        let error = real
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "prestashop_client_credentials",
+                &real_presenting,
+                "GET",
+                url,
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(minted_canary), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    // Against a local stand-in server, allowed operational routes receive the
+    // sealed Bearer token while credential/admin routes are refused.
+    let allowed = [
+        ("GET", "/admin-api/products"),
+        ("PATCH", "/admin-api/products/1"),
+        ("GET", "/admin-api/categories"),
+        ("GET", "/admin-api/customers/1/details"),
+        ("POST", "/admin-api/addresses/customers"),
+        ("GET", "/admin-api/order-returns/1"),
+        ("GET", "/admin-api/suppliers"),
+        ("GET", "/admin-api/carriers"),
+    ];
+    for (verb, allowed_path) in allowed {
+        Mock::given(method(verb))
+            .and(path(allowed_path))
+            .and(header(
+                "Authorization",
+                format!("Bearer {minted_canary}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let stand_in = sealed_standing_in(&server, &["prestashop_client_credentials"]);
+    let mut stand_in_presenting = entered_and_saved(
+        &stand_in,
+        CONNECTION,
+        "prestashop_client_credentials",
+        &params,
+    )
+    .await
+    .unwrap();
+    stand_in_presenting[policy::ACCESS_TOKEN_FIELD] =
+        seal_minted_token(&stand_in, &params, minted_canary).await;
+
+    for (verb, allowed_path) in allowed {
+        let response = stand_in
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "prestashop_client_credentials",
+                &stand_in_presenting,
+                verb,
+                &format!("{}{allowed_path}", server.uri()),
+                headers(&[("Authorization", "Bearer agent-forged")]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect("allowed PrestaShop path should succeed");
+        assert_eq!(response.status, 200);
+    }
+
+    for (case, verb, refused_path, expected_code) in [
+        (
+            "stand_in_api_clients",
+            "POST",
+            "/admin-api/api-clients",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_webservice_keys",
+            "POST",
+            "/admin-api/webservice-keys",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_modules",
+            "POST",
+            "/admin-api/modules/upload-archive",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "stand_in_traversal",
+            "GET",
+            "/admin-api/products/../api-clients",
+            SealErrorCode::BadRequest,
+        ),
+    ] {
+        let error = stand_in
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "prestashop_client_credentials",
+                &stand_in_presenting,
+                verb,
+                &format!("{}{refused_path}", server.uri()),
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(minted_canary), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+}

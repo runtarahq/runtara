@@ -809,6 +809,7 @@ const CLIENT_CREDENTIALS_TYPES: &[(&str, &str)] = &[
     ("http_oauth2_client_credentials", "client_secret"),
     ("zendesk_client_credentials", "client_secret"),
     ("shopware_client_credentials", "client_secret"),
+    ("prestashop_client_credentials", "client_secret"),
     ("ups_client_credentials", "client_secret"),
     ("paypal_client_credentials", "client_secret"),
     ("zapier_client_credentials", "client_secret"),
@@ -828,6 +829,32 @@ const ZAPIER_ALLOWED_PATHS: &[&str] = &[
     "/actions/v2/runs",
     "/tables/v2/tables",
     "/trigger-inbox/v1/inboxes",
+];
+
+/// PrestaShop 9 Admin API path prefixes the `prestashop` agent uses.
+///
+/// PrestaShop serves credential-minting (`/admin-api/api-clients`,
+/// `/admin-api/webservice-keys`), admin/RBAC (`/admin-api/employees`,
+/// `/admin-api/profiles`), and code-execution module management
+/// (`/admin-api/modules`, `/admin-api/hooks`, `/admin-api/tabs`) on the same
+/// `/admin-api` host as products, categories, customers, and discounts.
+/// Allowlisting only these operational commerce prefixes keeps the sealed
+/// Bearer token off credential-minting and store-admin routes even when the
+/// connection is used through the generic `http` agent.
+const PRESTASHOP_ALLOWED_PATHS: &[&str] = &[
+    "/admin-api/products",
+    "/admin-api/categories",
+    "/admin-api/customers",
+    "/admin-api/addresses",
+    "/admin-api/order-returns",
+    "/admin-api/order-return-states",
+    "/admin-api/order-messages",
+    "/admin-api/languages",
+    "/admin-api/carriers",
+    "/admin-api/countries",
+    "/admin-api/tax-rules-groups",
+    "/admin-api/manufacturers",
+    "/admin-api/suppliers",
 ];
 
 /// The Bot Connector hosts, where a Teams bot's replies go: the ones a
@@ -910,6 +937,14 @@ fn token_grant(integration_id: &str, params: &Value) -> Option<TokenGrant> {
             let base = base_url?;
             let base = base.trim_end_matches('/');
             ZAPIER_ALLOWED_PATHS
+                .iter()
+                .map(|path| (format!("{base}{path}"), false))
+                .collect()
+        }
+        "prestashop_client_credentials" => {
+            let base = base_url?;
+            let base = base.trim_end_matches('/');
+            PRESTASHOP_ALLOWED_PATHS
                 .iter()
                 .map(|path| (format!("{base}{path}"), false))
                 .collect()
@@ -2208,6 +2243,7 @@ pub const SEALABLE_TYPES: &[&str] = &[
     "http_oauth2_client_credentials",
     "zendesk_client_credentials",
     "shopware_client_credentials",
+    "prestashop_client_credentials",
     "ups_client_credentials",
     "paypal_client_credentials",
     "zapier_client_credentials",
@@ -2380,6 +2416,12 @@ pub fn policies(
                     if integration_id == "zapier_client_credentials" {
                         let base = api_base.trim_end_matches('/');
                         grant.api = ZAPIER_ALLOWED_PATHS
+                            .iter()
+                            .map(|path| (format!("{base}{path}"), false))
+                            .collect();
+                    } else if integration_id == "prestashop_client_credentials" {
+                        let base = api_base.trim_end_matches('/');
+                        grant.api = PRESTASHOP_ALLOWED_PATHS
                             .iter()
                             .map(|path| (format!("{base}{path}"), false))
                             .collect();
@@ -4999,6 +5041,203 @@ mod tests {
             json!({"subdomain": "evil.example.com", "api_key": "k"}),
         ] {
             assert!(policies("freshdesk_api_key", &bad, &Allowances::default()).is_none());
+        }
+    }
+
+    #[test]
+    fn a_prestashop_client_secret_and_token_stay_on_allowed_paths() {
+        let (field, policy) = client_secret(
+            "prestashop_client_credentials",
+            json!({
+                "store_url": "https://example.com/shop/admin-api",
+                "client_id": "ps-client",
+                "client_secret": "s"
+            }),
+        );
+        assert_eq!(field, "client_secret");
+        assert_eq!(
+            policy["rules"],
+            json!([{
+                "destination": {
+                    "scheme": "https",
+                    "host": "example.com",
+                    "path": "/shop/admin-api/access_token",
+                },
+                "inject": {"form_field": {"name": "client_secret"}},
+                "seal_response": sealed_access_token(),
+            }])
+        );
+
+        fn expected_api_rules(
+            scheme: &str,
+            host: &str,
+            port: Option<u16>,
+            prefix: &str,
+            allow_local: bool,
+        ) -> Value {
+            Value::Array(
+                PRESTASHOP_ALLOWED_PATHS
+                    .iter()
+                    .map(|path_prefix| {
+                        let mut dest = json!({
+                            "scheme": scheme,
+                            "host": host,
+                            "path_prefix": format!("{prefix}{path_prefix}"),
+                        });
+                        if let Some(p) = port {
+                            dest["port"] = json!(p);
+                        }
+                        let mut rule = json!({
+                            "destination": dest,
+                            "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+                        });
+                        if allow_local {
+                            rule["allow_plain_http"] = json!(true);
+                            rule["allow_private_destination"] = json!(true);
+                        }
+                        rule
+                    })
+                    .collect(),
+            )
+        }
+
+        assert_eq!(
+            policy["definitions"]["api"]["rules"],
+            expected_api_rules("https", "example.com", None, "/shop", false)
+        );
+        let prefixes: Vec<&str> = policy["definitions"]["api"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r["destination"]["path_prefix"]
+                    .as_str()
+                    .expect("every PrestaShop API rule must scope path_prefix")
+            })
+            .collect();
+        for forbidden in [
+            "api-client",
+            "webservice-key",
+            "employee",
+            "profile",
+            "module",
+            "hook",
+            "tab",
+            "access_token",
+        ] {
+            assert!(
+                !prefixes.iter().any(|p| p.contains(forbidden)),
+                "forbidden prefix {forbidden} present in {prefixes:?}"
+            );
+        }
+
+        // Plain HTTP local store requires deployment allowances and keeps every path prefix.
+        let local_params = json!({
+            "store_url": "http://localhost:8090",
+            "client_id": "ps-client",
+            "client_secret": "s"
+        });
+        assert!(
+            policies(
+                "prestashop_client_credentials",
+                &local_params,
+                &Allowances::default()
+            )
+            .is_none()
+        );
+        let local_allowances = Allowances {
+            private_hosts: vec!["localhost:8090".to_owned()],
+            plain_http_hosts: vec!["localhost".to_owned()],
+            ..Allowances::default()
+        };
+        let local_policy = canonical(
+            &policies(
+                "prestashop_client_credentials",
+                &local_params,
+                &local_allowances,
+            )
+            .expect("local PrestaShop policy builds with allowances")["client_secret"],
+        );
+        assert_eq!(
+            local_policy["rules"][0]["destination"],
+            json!({
+                "scheme": "http",
+                "host": "localhost",
+                "port": 8090,
+                "path": "/admin-api/access_token",
+            })
+        );
+        assert_eq!(
+            local_policy["definitions"]["api"]["rules"],
+            expected_api_rules("http", "localhost", Some(8090), "", true)
+        );
+
+        // Stand-in api_bases preserve every path prefix rather than widening to the whole host.
+        let stand_in_allowances = Allowances {
+            private_hosts: vec!["127.0.0.1:9999".to_owned()],
+            plain_http_hosts: vec!["127.0.0.1".to_owned()],
+            api_bases: [(
+                "prestashop_client_credentials".to_owned(),
+                "http://127.0.0.1:9999".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let stand_in = canonical(
+            &policies(
+                "prestashop_client_credentials",
+                &json!({
+                    "store_url": "https://shop.example.com",
+                    "client_id": "ps-client",
+                    "client_secret": "s"
+                }),
+                &stand_in_allowances,
+            )
+            .expect("stand-in PrestaShop policy builds")["client_secret"],
+        );
+        assert_eq!(
+            stand_in["definitions"]["api"]["rules"],
+            expected_api_rules("http", "127.0.0.1", Some(9999), "", true)
+        );
+
+        assert_eq!(
+            injected_headers(
+                "prestashop_client_credentials",
+                &json!({
+                    "store_url": "https://shop.example.com",
+                    "client_id": "ps-client",
+                    "client_secret": {"$sealed": {}}
+                })
+            ),
+            ["Authorization"]
+        );
+        assert_eq!(
+            request_fields(
+                "prestashop_client_credentials",
+                &json!({
+                    "store_url": "https://shop.example.com",
+                    "client_id": "ps-client",
+                    "client_secret": {"$sealed": {}}
+                })
+            ),
+            ["access_token"]
+        );
+
+        // Invalid store URL or blank client_id produces no policy.
+        for bad in [
+            json!({"client_id": "cid", "client_secret": "s"}),
+            json!({"store_url": "shop.example.com", "client_id": "cid", "client_secret": "s"}),
+            json!({"store_url": "https://shop.example.com", "client_id": "   ", "client_secret": "s"}),
+        ] {
+            assert!(
+                policies(
+                    "prestashop_client_credentials",
+                    &bad,
+                    &Allowances::default()
+                )
+                .is_none()
+            );
         }
     }
 }

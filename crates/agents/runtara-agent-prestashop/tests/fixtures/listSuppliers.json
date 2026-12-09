@@ -1,0 +1,15 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "enabled": true,
+      "name": "Accessories supplier",
+      "productsCount": 17,
+      "supplierId": 2
+    }
+  ],
+  "limit": 2,
+  "orderBy": "name",
+  "sortOrder": "asc",
+  "totalItems": 2
+}

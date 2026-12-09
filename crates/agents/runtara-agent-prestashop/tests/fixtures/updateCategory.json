@@ -1,0 +1,24 @@
+{
+  "additionalDescriptions": {
+    "en-US": ""
+  },
+  "categoryId": 10,
+  "descriptions": {
+    "en-US": ""
+  },
+  "enabled": true,
+  "linkRewrites": {
+    "en-US": "seasonal"
+  },
+  "metaDescriptions": {
+    "en-US": ""
+  },
+  "metaTitles": {
+    "en-US": ""
+  },
+  "names": {
+    "en-US": "Seasonal Picks"
+  },
+  "parentCategoryId": 2,
+  "redirectType": "301"
+}

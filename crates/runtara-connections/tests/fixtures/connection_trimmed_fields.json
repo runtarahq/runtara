@@ -206,6 +206,16 @@
     "trimmedFields": []
   },
   {
+    "integrationId": "prestashop_client_credentials",
+    "trimmedByTheServer": [
+      "client_id",
+      "scope"
+    ],
+    "trimmedFields": [
+      "client_secret"
+    ]
+  },
+  {
     "integrationId": "quickbooks_online",
     "trimmedByTheServer": [
       "client_id"

@@ -1,9 +1,10 @@
 use runtara_agents::extractors::connection_types::{
-    GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZAPIER_BASE_URL,
-    ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url, braintree_base_url,
-    connection_environment, freshbooks_account_id, freshdesk_base_url, jira_base_url,
-    magento_base_url, paypal_base_url, sendgrid_base_url, sendgrid_region, shopware_base_url,
-    twilio_base_url, ups_base_url, woocommerce_base_url, zendesk_base_url,
+    GEMINI_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION,
+    ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url,
+    braintree_base_url, connection_environment, freshbooks_account_id, freshdesk_base_url,
+    jira_base_url, magento_base_url, paypal_base_url, prestashop_base_url, sendgrid_base_url,
+    sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url,
+    zendesk_base_url,
 };
 use runtara_agents::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -296,6 +297,14 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: describe_shopware_client_credentials_auth(connection_id, params),
         },
+        // PrestaShop 9: every store is a host of its own, and its Admin API
+        // OAuth2 token endpoint lives at `<store>/admin-api/access_token`.
+        "prestashop_client_credentials" => ConnectionAuthDescriptor {
+            base_url: prestashop_store_url(params),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: describe_prestashop_client_credentials_auth(connection_id, params),
+        },
         // Zendesk: every account has its own host. An invalid subdomain leaves no
         // base URL, so a credentialed request fails closed at the proxy's pin step.
         "zendesk_client_credentials" => ConnectionAuthDescriptor {
@@ -571,6 +580,10 @@ pub(crate) fn shopware_store_url(params: &Value) -> Option<String> {
     shopware_base_url(params["store_url"].as_str()?).ok()
 }
 
+pub(crate) fn prestashop_store_url(params: &Value) -> Option<String> {
+    prestashop_base_url(params["store_url"].as_str()?).ok()
+}
+
 pub(crate) fn twilio_account_url(params: &Value) -> Option<String> {
     twilio_base_url(params["account_sid"].as_str()?).ok()
 }
@@ -603,6 +616,52 @@ fn describe_shopware_client_credentials_auth(
             "client_id": client_id,
             "client_secret": client_secret,
         })),
+        basic_auth: None,
+        default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
+    })
+}
+
+/// PrestaShop 9 mints Admin API client-credentials JWTs on the store's own
+/// host (`<store>/admin-api/access_token`) from a form-encoded body. Scopes
+/// must be sent explicitly: omitting `scope` mints a zero-scope token that
+/// every scoped endpoint rejects with 403.
+fn describe_prestashop_client_credentials_auth(
+    connection_id: &str,
+    params: &Value,
+) -> Option<DeferredAuth> {
+    let base_url = prestashop_store_url(params)?;
+    let client_id = params["client_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    let client_secret = params["client_secret"].as_str()?;
+    let scope = match params.get("scope") {
+        None | Some(Value::Null) => PRESTASHOP_DEFAULT_SCOPE,
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                PRESTASHOP_DEFAULT_SCOPE
+            } else {
+                trimmed
+            }
+        }
+        Some(_) => return None,
+    };
+
+    Some(DeferredAuth::OAuth2ClientCredentials {
+        cache_key: token_cache::build_token_cache_key(
+            connection_id,
+            &["prestashop_client_credentials", &base_url, client_id, scope],
+        ),
+        token_url: format!("{base_url}/admin-api/access_token"),
+        header_name: "Authorization".to_string(),
+        header_value_prefix: Some("Bearer ".to_string()),
+        request_body: TokenRequestBody::FormUrlEncoded(vec![
+            ("grant_type".to_string(), "client_credentials".to_string()),
+            ("client_id".to_string(), client_id.to_string()),
+            ("client_secret".to_string(), client_secret.to_string()),
+            ("scope".to_string(), scope.to_string()),
+        ]),
         basic_auth: None,
         default_ttl_seconds: DEFAULT_CLIENT_CREDENTIALS_TTL_SECONDS,
     })
@@ -2043,6 +2102,95 @@ mod tests {
                 &mut HashMap::new(),
             );
             assert!(descriptor.deferred_auth.is_none(), "{params}");
+        }
+    }
+
+    #[test]
+    fn prestashop_client_credentials_mint_a_bearer_token_on_the_store() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "prestashop_client_credentials",
+            &json!({
+                "store_url": "https://example.com/shop/admin-api/",
+                "client_id": " ps-client\n",
+                "client_secret": "csec"
+            }),
+            &mut headers,
+        );
+        assert!(headers.is_empty());
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://example.com/shop")
+        );
+        match descriptor.deferred_auth {
+            Some(DeferredAuth::OAuth2ClientCredentials {
+                token_url,
+                header_name,
+                header_value_prefix,
+                request_body: TokenRequestBody::FormUrlEncoded(fields),
+                basic_auth,
+                ..
+            }) => {
+                assert_eq!(token_url, "https://example.com/shop/admin-api/access_token");
+                assert_eq!(header_name, "Authorization");
+                assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
+                assert!(basic_auth.is_none());
+                assert_eq!(
+                    fields,
+                    vec![
+                        ("grant_type".to_string(), "client_credentials".to_string()),
+                        ("client_id".to_string(), "ps-client".to_string()),
+                        ("client_secret".to_string(), "csec".to_string()),
+                        ("scope".to_string(), PRESTASHOP_DEFAULT_SCOPE.to_string()),
+                    ]
+                );
+            }
+            _ => panic!("expected a form-urlencoded client-credentials token request"),
+        }
+    }
+
+    #[test]
+    fn prestashop_client_credentials_honors_custom_scope_and_rejects_invalid_params() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "prestashop_client_credentials",
+            &json!({
+                "store_url": "https://shop.example.com",
+                "client_id": "cid",
+                "client_secret": "csec",
+                "scope": " product_read category_read "
+            }),
+            &mut headers,
+        );
+        match descriptor.deferred_auth {
+            Some(DeferredAuth::OAuth2ClientCredentials {
+                request_body: TokenRequestBody::FormUrlEncoded(fields),
+                ..
+            }) => {
+                assert!(fields.contains(&(
+                    "scope".to_string(),
+                    "product_read category_read".to_string()
+                )));
+            }
+            _ => panic!("expected a form-urlencoded client-credentials token request"),
+        }
+
+        for params in [
+            json!({"store_url": "https://shop.example.com?x=1", "client_id": "cid", "client_secret": "s"}),
+            json!({"store_url": "shop.example.com", "client_id": "cid", "client_secret": "s"}),
+            json!({"store_url": "https://shop.example.com", "client_id": " ", "client_secret": "s"}),
+            json!({"store_url": "https://shop.example.com", "client_secret": "s"}),
+            json!({"store_url": "https://shop.example.com", "client_id": "cid", "client_secret": "s", "scope": 123}),
+        ] {
+            let descriptor = describe_connection_auth(
+                "conn-1",
+                "prestashop_client_credentials",
+                &params,
+                &mut HashMap::new(),
+            );
+            assert!(descriptor.deferred_auth.is_none());
         }
     }
 

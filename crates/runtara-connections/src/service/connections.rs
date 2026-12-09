@@ -95,6 +95,14 @@ fn validate_connection_parameters(
         runtara_agents::extractors::connection_types::freshdesk_base_url(subdomain)
             .map_err(ServiceError::ValidationError)?;
     }
+    if integration_id == "prestashop_client_credentials"
+        && let Some(store_url) = params
+            .and_then(|p| p.get("store_url"))
+            .and_then(|v| v.as_str())
+    {
+        runtara_agents::extractors::connection_types::prestashop_base_url(store_url)
+            .map_err(ServiceError::ValidationError)?;
+    }
     for field in meta.fields {
         if !(field.is_required || field.is_url) {
             continue;
@@ -2790,6 +2798,29 @@ mod tests {
         assert!(is_validation_err(validate_connection_parameters(
             "freshdesk_api_key",
             Some(&json!({"subdomain": "acme.myfreshworks.com", "api_key": "placeholder"}))
+        )));
+    }
+
+    #[test]
+    fn prestashop_connection_params_validate_store_url() {
+        assert!(
+            validate_connection_parameters(
+                "prestashop_client_credentials",
+                Some(&json!({
+                    "store_url": "https://shop.example.com/admin-api",
+                    "client_id": "cid",
+                    "client_secret": "placeholder"
+                }))
+            )
+            .is_ok()
+        );
+        assert!(is_validation_err(validate_connection_parameters(
+            "prestashop_client_credentials",
+            Some(&json!({
+                "store_url": "https://shop.example.com?extra=1",
+                "client_id": "cid",
+                "client_secret": "placeholder"
+            }))
         )));
     }
 

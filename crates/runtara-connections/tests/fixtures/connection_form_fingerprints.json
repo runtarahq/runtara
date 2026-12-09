@@ -156,6 +156,12 @@
     "fnv1a64": "8343227d3a476d3b"
   },
   {
+    "integrationId": "prestashop_client_credentials",
+    "fieldCount": 4,
+    "serializedBytes": 1978,
+    "fnv1a64": "64fc9715de50a7e2"
+  },
+  {
     "integrationId": "quickbooks_online",
     "fieldCount": 5,
     "serializedBytes": 2113,

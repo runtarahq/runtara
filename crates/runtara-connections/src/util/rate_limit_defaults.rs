@@ -324,6 +324,17 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // PrestaShop 9 sets no Admin API rate limit of its own, and a store is
+        // a PHP server that also serves its shoppers: the same conservative
+        // 5 req/s with burst 10 as Magento, WooCommerce and Shopware, retrying
+        // any 429 from a reverse proxy or host limiter.
+        "prestashop_client_credentials" => Some(RateLimitConfigDto {
+            requests_per_second: 5,
+            burst_size: 10,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         // Mailgun: per-plan sending/API limits vary; 5 req/s with burst 10 is a
         // conservative floor that suits transactional sending without 429s.
         "mailgun" => Some(RateLimitConfigDto {
@@ -540,6 +551,14 @@ mod tests {
     #[test]
     fn test_shopware_defaults() {
         let config = get_default_rate_limit_config("shopware_client_credentials").unwrap();
+        assert_eq!(config.requests_per_second, 5);
+        assert_eq!(config.burst_size, 10);
+        assert!(config.retry_on_limit);
+    }
+
+    #[test]
+    fn test_prestashop_defaults() {
+        let config = get_default_rate_limit_config("prestashop_client_credentials").unwrap();
         assert_eq!(config.requests_per_second, 5);
         assert_eq!(config.burst_size, 10);
         assert!(config.retry_on_limit);

@@ -1,0 +1,18 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "category": "Men",
+      "enabled": true,
+      "name": "Hummingbird printed t-shirt",
+      "priceTaxExcluded": 23.9,
+      "priceTaxIncluded": 23.9,
+      "productId": 1,
+      "quantity": 2400
+    }
+  ],
+  "limit": 2,
+  "orderBy": "productId",
+  "sortOrder": "asc",
+  "totalItems": 19
+}

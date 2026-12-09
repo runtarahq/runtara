@@ -49,6 +49,7 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("openai", runtara_agent_openai::agent_info()),
         ("paypal", runtara_agent_paypal::agent_info()),
         ("pipedrive", runtara_agent_pipedrive::agent_info()),
+        ("prestashop", runtara_agent_prestashop::agent_info()),
         ("s3-storage", runtara_agent_s3_storage::agent_info()),
         ("sendgrid", runtara_agent_sendgrid::agent_info()),
         ("sqs", runtara_agent_sqs::agent_info()),

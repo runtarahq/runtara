@@ -336,3 +336,112 @@ async fn a_teams_bots_app_password_gets_a_token_for_the_bot_connector() {
         .unwrap();
     assert_eq!(response.status, 201);
 }
+
+#[tokio::test]
+async fn a_prestashop_client_secret_mints_a_subpath_scoped_token() {
+    allow_loopback();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/shop/admin-api/access_token"))
+        .and(body_string_contains("grant_type=client_credentials"))
+        .and(body_string_contains("client_id=ps-client"))
+        .and(body_string_contains(
+            format!("client_secret={SECRET}").as_str(),
+        ))
+        .and(body_string_contains("scope=product_read%20category_read"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": TOKEN,
+            "token_type": "Bearer",
+            "expires_in": 3600
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/shop/admin-api/products"))
+        .and(header("Authorization", format!("Bearer {TOKEN}").as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"items":[]}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let sealed = sealed_for(&server, &[]);
+    let connection = "conn-sealed-prestashop";
+    let stored = sealed
+        .seal_parameters(
+            TENANT,
+            connection,
+            "prestashop_client_credentials",
+            &json!({
+                "store_url": format!("{}/shop/admin-api/", server.uri()),
+                "client_id": "ps-client",
+                "client_secret": SECRET,
+                "scope": "product_read category_read",
+            }),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("prestashop_client_credentials is sealed");
+    assert!(is_sealed(&stored["client_secret"]));
+    assert!(!without_sealed(&stored).to_string().contains(SECRET));
+
+    // Minting goes through seal's form-body client_secret injection, and the
+    // returned access token stays sealed inside seal.
+    let parameters = presenting(
+        &sealed,
+        connection,
+        "prestashop_client_credentials",
+        &stored,
+    )
+    .await
+    .unwrap();
+    assert!(!without_sealed(&parameters).to_string().contains(TOKEN));
+
+    // Allowed commerce subpath receives the minted Bearer token.
+    let response = sealed
+        .send_bounded(
+            TENANT,
+            connection,
+            "prestashop_client_credentials",
+            &parameters,
+            "GET",
+            &format!("{}/shop/admin-api/products", server.uri()),
+            [],
+            None,
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+
+    // Same-host credential/admin routes and wrong subpaths are refused by seal.
+    for (case, disallowed_path) in [
+        ("api_clients", "/shop/admin-api/api-clients"),
+        ("modules_upload", "/shop/admin-api/modules/upload-archive"),
+        ("wrong_subpath", "/admin-api/products"),
+        ("prefix_lookalike", "/shop/admin-api/products-evil"),
+    ] {
+        let error = sealed
+            .send_bounded(
+                TENANT,
+                connection,
+                "prestashop_client_credentials",
+                &parameters,
+                "GET",
+                &format!("{}{disallowed_path}", server.uri()),
+                [],
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert!(!e.detail.contains(TOKEN), "{case}");
+                assert!(!e.detail.contains(SECRET), "{case}");
+            }
+            other => panic!("{case}: expected seal policy refusal, got {other:?}"),
+        }
+    }
+}

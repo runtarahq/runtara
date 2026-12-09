@@ -1,0 +1,26 @@
+{
+  "combinationId": 1,
+  "coverThumbnailUrl": "https://shop.example.com/img/p/2/2-cart_default.jpg",
+  "default": true,
+  "ecotaxTaxExcluded": 0.0,
+  "ecotaxTaxIncluded": 0.0,
+  "gtin": "",
+  "imageIds": [
+    2
+  ],
+  "impactOnPriceTaxExcluded": 0.0,
+  "impactOnPriceTaxIncluded": 0.0,
+  "impactOnUnitPriceTaxIncluded": 0.0,
+  "impactOnWeight": 0.0,
+  "isbn": "",
+  "mpn": "",
+  "name": "Size - S, Color - White",
+  "productEcotaxTaxExcluded": 0.0,
+  "productId": 1,
+  "productPriceTaxExcluded": 23.9,
+  "productTaxRate": 0.0,
+  "quantity": 300,
+  "reference": "demo_1",
+  "upc": "",
+  "wholesalePrice": 0.0
+}

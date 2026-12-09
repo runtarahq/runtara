@@ -1,0 +1,17 @@
+{
+  "filters": [],
+  "items": [
+    {
+      "callPrefix": 49,
+      "countryId": 1,
+      "enabled": false,
+      "isoCode": "DE",
+      "name": "Germany",
+      "zoneName": "Europe"
+    }
+  ],
+  "limit": 2,
+  "orderBy": "countryId",
+  "sortOrder": "asc",
+  "totalItems": 241
+}
