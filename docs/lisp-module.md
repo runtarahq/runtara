@@ -96,7 +96,7 @@ Each has a test in `crates/runtara-workflows/tests/lisp_module/mod.rs`.
 | `try` | Compiled code |
 | Loops and mapping forms | Compiled code; each pass has its own place in the run's record |
 | Futures and `pmap` | The calls are started ahead of their turn and overlap |
-| A wait for a signal | `runtara.core/wait-for-signal`: a managed input; the run suspends on it. `:on-wait (fn [request] ..)` and `:on-timeout (fn [] ..)` are a form: someone is told once the request is made, and the timeout's value is the wait's when nobody answered |
+| A wait for a signal | `runtara.core/wait-for-signal`: a managed input; the run suspends on it. `:on-wait (fn [request] ..)` and `:on-timeout (fn [] ..)` are a form: someone is told once the request is made, and the timeout's value is the wait's when nobody answered. `:message` (any expression) is what whoever answers is shown: the pending input's `message` |
 | A wait for other runs | `runtara.core/wait-for-instances`: the run suspends until the runs it names have ended, or any of them under `:mode :any`. The wait is reported beside the run's other wakes |
 | A child workflow | A form: the child's body in place, with the call's input as its input |
 | A pause | Seen where the run records an outcome; the run suspends until it is resumed |

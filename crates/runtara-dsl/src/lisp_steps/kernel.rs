@@ -27,6 +27,7 @@ use super::model::{
     WaitForSignalExpr, WhileExpr,
 };
 use super::read::{read_fail, read_step};
+use runtara_lisp::Diagnostic;
 use runtara_lisp::span::{Span, Spanned};
 
 /// A literal value.
@@ -286,6 +287,7 @@ impl KExpr {
             Self::Await(Await::Delay(d)) => out.push(&d.duration_ms),
             Self::Await(Await::WaitForSignal(w)) => {
                 opt(&mut out, &w.timeout_ms);
+                opt(&mut out, &w.message);
                 if let Some(act) = &w.action {
                     out.extend(act.correlation.values());
                     out.extend(act.context.values());
@@ -696,9 +698,10 @@ fn expand_node(e: &Expr, span: Span) -> KExpr {
 /// The code of the error step a call Runtara cannot make a step of becomes.
 pub const INVALID_STEP_CODE: &str = "INVALID_STEP";
 
-/// The calls in `e` that Runtara could not make a step of, each with why and where:
-/// what a workflow's check reports before the workflow is compiled.
-pub fn invalid_steps(e: &Spanned<KExpr>, out: &mut Vec<(String, Span)>) {
+/// The calls in `e` that Runtara could not make a step of, each as the refusal
+/// it was read with (its code, why, how to fix it) and where: what a workflow's
+/// check reports before the workflow is compiled.
+pub fn invalid_steps(e: &Spanned<KExpr>, out: &mut Vec<Diagnostic>) {
     let mut each = |items: &mut dyn Iterator<Item = &Spanned<KExpr>>| {
         for item in items {
             invalid_steps(item, out);
@@ -707,7 +710,16 @@ pub fn invalid_steps(e: &Spanned<KExpr>, out: &mut Vec<(String, Span)>) {
     match &e.node {
         KExpr::Effect(Effect::Fail(err)) if err.code == INVALID_STEP_CODE => {
             if let KExpr::Lit(Lit::Str(why)) = &err.message.node {
-                out.push((why.clone(), e.span));
+                let text = |key: &str| match err.context.get(key).map(|v| &v.node) {
+                    Some(KExpr::Lit(Lit::Str(text))) => Some(text.clone()),
+                    _ => None,
+                };
+                let code = text("code").unwrap_or_else(|| "L021".to_string());
+                let mut found = Diagnostic::error(code, why.clone(), e.span);
+                if let Some(hint) = text("hint") {
+                    found = found.with_hint(hint);
+                }
+                out.push(found);
             }
         }
         KExpr::Effect(Effect::Fail(err)) => each(&mut err.context.values()),
@@ -771,6 +783,20 @@ fn invalid_step(message: String, span: Span) -> KExpr {
     }))
 }
 
+/// The step a refused call becomes, keeping the refusal's code and hint (the
+/// options a call accepts, say) for the check that reports it.
+fn refused_step(refusal: Diagnostic, span: Span) -> KExpr {
+    let mut step = invalid_step(refusal.message, span);
+    if let KExpr::Effect(Effect::Fail(err)) = &mut step {
+        let text = |value: String| Spanned::new(KExpr::Lit(Lit::Str(value)), span);
+        err.context.insert("code".to_string(), text(refusal.code));
+        if let Some(hint) = refusal.hint {
+            err.context.insert("hint".to_string(), text(hint));
+        }
+    }
+    step
+}
+
 /// `(fail {...})`: the error step it is.
 fn expand_fail(argument: &Spanned<Expr>, span: Span) -> KExpr {
     match read_fail(argument, span) {
@@ -787,7 +813,7 @@ fn expand_fail(argument: &Spanned<Expr>, span: Span) -> KExpr {
                 breakpoint: err.breakpoint,
             }))
         }
-        Err(refusal) => invalid_step(refusal.message, span),
+        Err(refusal) => refused_step(refusal, span),
     }
 }
 
@@ -795,7 +821,7 @@ fn expand_fail(argument: &Spanned<Expr>, span: Span) -> KExpr {
 fn expand_call(call: &EffectCallExpr, span: Span) -> KExpr {
     let step = match read_step(call, span) {
         Ok(step) => step,
-        Err(refusal) => return invalid_step(refusal.message, span),
+        Err(refusal) => return refused_step(refusal, span),
     };
     match &step {
         // A call is never the error step: that is `fail`, which is read apart.
@@ -839,6 +865,7 @@ fn expand_call(call: &EffectCallExpr, span: Span) -> KExpr {
                 id: w.id.clone(),
                 name: w.name.clone(),
                 timeout_ms: ex_opt(&w.timeout_ms),
+                message: ex_opt(&w.message),
                 response_schema: w.response_schema.clone(),
                 action: w.action.as_ref().map(expand_action),
                 on_wait: w.on_wait.as_ref().map(|o| OnWaitClause {

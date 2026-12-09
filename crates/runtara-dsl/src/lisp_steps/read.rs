@@ -962,6 +962,7 @@ fn wait_for_signal<E: StepExpr>(
         id: options.id,
         name: options.name,
         timeout_ms: None,
+        message: None,
         response_schema: BTreeMap::new(),
         action: None,
         on_wait: None,
@@ -971,6 +972,7 @@ fn wait_for_signal<E: StepExpr>(
     for (key, value) in options.rest {
         match key {
             "timeout-ms" => wait.timeout_ms = Some(boxed(value)),
+            "message" => wait.message = Some(boxed(value)),
             "response-schema" => wait.response_schema = schema_map(value, ":response-schema")?,
             "action" => wait.action = Some(wait_action(value)?),
             "on-wait" => {
@@ -1014,6 +1016,7 @@ fn wait_for_signal<E: StepExpr>(
                         "id",
                         "name",
                         "timeout-ms",
+                        "message",
                         "response-schema",
                         "action",
                         "on-wait",
@@ -1542,6 +1545,17 @@ mod tests {
             refused("(wf/wait-for-signal {:timeout-ms 1} {:on-wait 5})").code,
             "L023"
         );
+
+        // What whoever answers is told: any expression.
+        let StepNode::Await(Await::WaitForSignal(wait)) = step(
+            r#"(wf/wait-for-signal {:message (str "Number is " (:n data)) :timeout-ms 1000})"#,
+        ) else {
+            panic!()
+        };
+        assert!(wait.message.is_some());
+        let unknown = refused(r#"(wf/wait-for-signal {:prompt "Go?"})"#);
+        assert_eq!(unknown.code, "L021");
+        assert!(unknown.hint.unwrap().contains("`:message`"));
     }
 
     #[test]

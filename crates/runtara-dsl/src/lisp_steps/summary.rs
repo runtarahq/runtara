@@ -102,6 +102,9 @@ pub fn each_spanned_node<'a>(
             Effect::AiAgent(_) | Effect::GetState(_) | Effect::Journal(_) => {}
         },
         KExpr::Await(Await::WaitForSignal(w)) => {
+            if let Some(message) = &w.message {
+                each_spanned_node(message, None, f);
+            }
             if let Some(on_wait) = &w.on_wait {
                 each_spanned_node(&on_wait.body, None, f);
             }

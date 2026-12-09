@@ -514,6 +514,7 @@ impl RuntaraModuleHost {
                 "signal_id": signal_id,
                 "step_id": step.map(|s| s.step_id.as_str()).unwrap_or("wait"),
                 "step_name": step.and_then(|s| s.name.as_deref()).unwrap_or("Unnamed"),
+                "message": call.input["message"].as_str(),
                 "response_schema": call.input["response-schema"],
                 "action_key": action["key"],
                 "correlation": action["correlation"],
