@@ -56,11 +56,7 @@ fn check(wf: &LispWorkflow) -> Vec<Diagnostic> {
     }
     let mut invalid = Vec::new();
     invalid_steps(&expand(&wf.body), &mut invalid);
-    found.extend(
-        invalid
-            .into_iter()
-            .map(|(why, at)| Diagnostic::error("L021", why, at)),
-    );
+    found.extend(invalid);
     found
 }
 
@@ -3552,6 +3548,36 @@ fn a_form_written_with_one_map_keeps_what_the_edit_left_where_it_stood() {
         ),
         "{created}"
     );
+}
+
+/// A check reports every step it cannot read, each with the refusal's own code
+/// and hint: an option it does not know comes with the options it takes.
+#[test]
+fn a_check_reports_each_refused_step_with_its_hint() {
+    let src = r#"(ns demo.refused
+  (:require [runtara.core :as wf]))
+
+(defn run [data]
+  (let [a (wf/wait-for-signal {:prompt "Go?" :timeout-ms 1000})
+        b (wf/log :loud "x")]
+    {:a a :b b}))"#;
+    let wf = parse_workflow(src).unwrap();
+    let found = check(&wf);
+    let unknown = found
+        .iter()
+        .find(|d| d.message.contains("`:prompt`"))
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(unknown.code, "L021");
+    let hint = unknown.hint.as_deref().unwrap_or_default();
+    assert!(
+        hint.contains("`:message`") && hint.contains("`:action`"),
+        "{hint}"
+    );
+    let level = found
+        .iter()
+        .find(|d| d.message.contains("a log level"))
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(level.code, "L023");
 }
 
 #[test]

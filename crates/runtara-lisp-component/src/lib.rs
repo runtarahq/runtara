@@ -1255,6 +1255,7 @@ mod module {
                     Some(name) => name,
                     None => call.input["name"].as_str().unwrap_or("Unnamed"),
                 },
+                "message": call.input["message"].as_str(),
                 "response_schema": call.input["response-schema"],
                 "action_key": action["key"],
                 "correlation": action["correlation"],

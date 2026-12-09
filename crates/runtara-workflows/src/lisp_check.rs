@@ -67,11 +67,7 @@ pub fn check_lisp_workflow_against(
     found.extend(steps_against_settings(workflow, catalog));
     let mut invalid = Vec::new();
     invalid_steps(&expand(&workflow.body), &mut invalid);
-    found.extend(
-        invalid
-            .into_iter()
-            .map(|(why, at)| Diagnostic::error("L021", why, at)),
-    );
+    found.extend(invalid);
     if catalog.is_some_and(AgentCatalog::is_partial) {
         found.retain(|diagnostic| !not_loaded_yet(diagnostic));
     }

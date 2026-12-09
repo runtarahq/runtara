@@ -1036,6 +1036,19 @@ impl WorkflowService {
             .get_lisp_source(tenant_id, workflow_id, None)
             .await
             .map_err(|e| ServiceError::DatabaseError(format!("Failed to read source: {e}")))?;
+        // A workflow whose only version is the empty one it was created with
+        // has nothing to lose: no base is asked for, and the save is checked
+        // against that empty version, so a writer who got there first still
+        // conflicts.
+        let base = base.or_else(|| {
+            latest
+                .as_ref()
+                .filter(|stored| is_unwritten(stored))
+                .map(|stored| SourceBase {
+                    version: stored.version,
+                    checksum: stored.checksum.clone(),
+                })
+        });
         if !self
             .repository
             .exists(tenant_id, workflow_id)
@@ -1763,6 +1776,11 @@ impl std::fmt::Display for ServiceError {
 }
 
 impl std::error::Error for ServiceError {}
+
+/// The empty first version a workflow is created with, still unwritten.
+fn is_unwritten(stored: &StoredLispSource) -> bool {
+    stored.version == 1 && stored.latest_version == 1 && stored.source.trim().is_empty()
+}
 
 #[cfg(test)]
 mod tests {

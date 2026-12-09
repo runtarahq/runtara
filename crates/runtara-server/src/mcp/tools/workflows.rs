@@ -280,7 +280,7 @@ pub struct CreateWorkflowParams {
     )]
     pub slug: Option<String>,
     #[schemars(
-        description = "The workflow's Lisp source. Saved as version 1 through the same validation as write_source; omit to create the workflow without a version."
+        description = "The workflow's Lisp source, saved as version 1 through the same validation as write_source. A source that does not validate creates no workflow, and its diagnostics are returned. Omitted, version 1 is empty, and the first write_source needs no base."
     )]
     pub source: Option<String>,
 }
@@ -612,6 +612,30 @@ pub async fn get_workflow(
                 "lines": d["source"].as_str().map(|s| s.lines().count()),
             }),
         );
+        // `source` is the latest version's; what runs is the current one,
+        // which a save after a deploy leaves behind. Say how that one stands.
+        if d["isCurrent"] == serde_json::json!(false)
+            && let Some(current) = d["currentVersion"].as_i64()
+        {
+            let compiled = api_get(
+                server,
+                &format!(
+                    "/api/runtime/workflows/{}/source?version={current}",
+                    params.workflow_id
+                ),
+            )
+            .await
+            .ok()
+            .map(|current| current["data"]["compiled"].clone());
+            data.insert(
+                "deployed".to_string(),
+                serde_json::json!({
+                    "version": current,
+                    "compiled": compiled,
+                    "note": "`source` describes the latest version, which is not the one deployed; deploy_latest deploys it",
+                }),
+            );
+        }
     }
     json_result(result)
 }
@@ -629,54 +653,54 @@ pub async fn create_workflow(
     {
         obj.insert("slug".to_string(), serde_json::json!(slug));
     }
-    let result = api_post(server, "/api/runtime/workflows/create", Some(body)).await?;
-    let Some(source) = params.source else {
+    // The source goes with the create, through the gate a save's goes
+    // through: a source that does not validate creates no workflow.
+    let with_source = params.source.is_some();
+    if let Some(source) = params.source {
+        body["lispSource"] = serde_json::json!(source);
+    }
+    let (status, result) = super::internal_api::api_request_raw(
+        server,
+        axum::http::Method::POST,
+        "/api/runtime/workflows/create",
+        Some(body),
+    )
+    .await?;
+    if status == axum::http::StatusCode::BAD_REQUEST && result.get("validationErrors").is_some() {
+        return answer_result(serde_json::json!({
+            "success": false,
+            "error": "invalid",
+            "message": "The source does not validate: no workflow was created. Fix it and call create_workflow again.",
+            "diagnostics": result["validationErrors"],
+        }));
+    }
+    if !status.is_success() {
+        let mut refusal = result;
+        refusal["success"] = serde_json::json!(false);
+        return answer_result(refusal);
+    }
+    if !with_source {
         return json_result(result);
-    };
+    }
     let workflow_id = result
         .pointer("/data/id")
         .or_else(|| result.pointer("/data/workflowId"))
-        .or_else(|| result.pointer("/data/workflow_id"))
         .and_then(|v| v.as_str())
         .ok_or_else(|| err("create returned no workflow id"))?
         .to_string();
-    // Creating a workflow stores an empty first version: the source replaces
-    // it, with that version as its base.
-    let mut body = serde_json::json!({ "source": source });
-    if let Ok(stored) = api_get(
+    // The base the next write_source or edit_source names.
+    let stored = api_get(
         server,
         &format!("/api/runtime/workflows/{}/source", workflow_id),
     )
     .await
-        && let (Some(version), Some(checksum)) = (
-            stored.pointer("/data/version").and_then(|v| v.as_i64()),
-            stored.pointer("/data/checksum").and_then(|v| v.as_str()),
-        )
-    {
-        body["base"] = serde_json::json!({ "version": version, "checksum": checksum });
-    }
-    let (status, saved) = super::internal_api::api_request_raw(
-        server,
-        axum::http::Method::PUT,
-        &format!("/api/runtime/workflows/{}/source", workflow_id),
-        Some(body),
-    )
-    .await?;
-    if !status.is_success() {
-        return answer_result(serde_json::json!({
-            "success": false,
-            "workflowId": workflow_id,
-            "message": "The workflow was created, but its source was not saved: it does not validate. Fix it and save it with write_source (read_source gives the base).",
-            "diagnostics": saved.get("validationErrors").cloned().unwrap_or(saved),
-        }));
-    }
+    .ok();
     json_result(serde_json::json!({
         "success": true,
         "workflowId": workflow_id,
         "workflow": result.get("data"),
-        "version": saved.pointer("/data/version"),
-        "checksum": saved.pointer("/data/checksum"),
-        "warnings": saved.pointer("/data/warnings"),
+        "version": stored.as_ref().and_then(|s| s.pointer("/data/version")).cloned(),
+        "checksum": stored.as_ref().and_then(|s| s.pointer("/data/checksum")).cloned(),
     }))
 }
 

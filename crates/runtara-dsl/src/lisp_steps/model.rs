@@ -278,6 +278,8 @@ pub struct WaitForSignalExpr<E = Expr> {
     pub id: Option<String>,
     pub name: Option<String>,
     pub timeout_ms: Option<Box<Spanned<E>>>,
+    /// `:message`: what whoever answers is told, shown as the pending input's message.
+    pub message: Option<Box<Spanned<E>>>,
     pub response_schema: BTreeMap<String, LispSchemaField>,
     pub action: Option<LispWaitForSignalAction<E>>,
     pub on_wait: Option<OnWaitClause<E>>,
