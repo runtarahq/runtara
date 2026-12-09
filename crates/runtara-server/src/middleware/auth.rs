@@ -134,6 +134,41 @@ pub(crate) async fn verify(
     auth_state: &AuthState,
     presented: &Presented,
 ) -> Result<AuthContext, Response> {
+    verify_inner(auth_state, presented)
+        .await
+        .map_err(|response| {
+            attach_mcp_www_authenticate(
+                presented.door,
+                presented.requested_tenant.as_deref(),
+                response,
+            )
+        })
+}
+
+/// Attach `WWW-Authenticate: Bearer resource_metadata="…"` (RFC 9728 §5.1,
+/// MCP Authorization 2025-06-18) to 401 responses on the MCP door when
+/// protected-resource metadata is configured.
+fn attach_mcp_www_authenticate(
+    door: crate::auth::presented::Door,
+    requested_tenant: Option<&str>,
+    mut response: Response,
+) -> Response {
+    if door == crate::auth::presented::Door::Mcp
+        && response.status() == StatusCode::UNAUTHORIZED
+        && let Some(value) =
+            crate::api::handlers::oidc_discovery::www_authenticate_header(requested_tenant)
+    {
+        response
+            .headers_mut()
+            .insert(axum::http::header::WWW_AUTHENTICATE, value);
+    }
+    response
+}
+
+async fn verify_inner(
+    auth_state: &AuthState,
+    presented: &Presented,
+) -> Result<AuthContext, Response> {
     let headers = presented.headers();
     let requested_tenant = presented.requested_tenant.clone();
     let enforce_membership_here = presented.as_a_member;
@@ -167,28 +202,13 @@ pub(crate) async fn verify(
     // Fast path: RUNTARA-issued API key. Works in every provider mode.
     if let Some(token) = api_key_token(&headers) {
         let api_key = validate_api_key(token, auth_state).await?;
-        // A key is its tenant's: one issued for a tenant this process does not
-        // serve authenticates nobody here.
-        if !crate::config::is_served_tenant(&api_key.org_id) {
-            return Err(
-                crate::auth::provider::AuthError::TenantMismatch(api_key.org_id)
-                    .into_http_response(),
-            );
-        }
-        // …and acts only there, whatever tenant the path names.
-        if let Some(requested) = requested_tenant.filter(|t| *t != api_key.org_id) {
-            return Err(
-                crate::auth::provider::AuthError::TenantMismatch(requested).into_http_response()
-            );
-        }
-        let mut auth_context = api_key_context(&api_key);
-        if enforce_membership_here {
-            enforce_tenant_status(auth_state, &auth_context.org_id).await?;
-            // The key inherits the issuing user's current role from Valkey and
-            // is subject to the same revocation denylist.
-            enforce_api_key_membership(auth_state, &api_key, &mut auth_context).await?;
-        }
-        return Ok(auth_context);
+        return authenticate_api_key_row(
+            auth_state,
+            &api_key,
+            requested_tenant.as_deref(),
+            enforce_membership_here,
+        )
+        .await;
     }
 
     // Delegate everything else to the configured provider.
@@ -371,6 +391,54 @@ static KEYS_ELSEWHERE: std::sync::OnceLock<std::sync::Arc<dyn crate::engine::Eng
 /// it across tenants itself.
 pub fn ask_engine_elsewhere(engine: std::sync::Arc<dyn crate::engine::Engine>) {
     let _ = KEYS_ELSEWHERE.set(engine);
+}
+
+async fn authenticate_api_key_row(
+    auth_state: &AuthState,
+    api_key: &ApiKey,
+    requested_tenant: Option<&str>,
+    enforce_membership_here: bool,
+) -> Result<AuthContext, Response> {
+    authenticate_api_key_row_with(
+        auth_state,
+        api_key,
+        requested_tenant,
+        enforce_membership_here,
+        crate::config::is_served_tenant,
+    )
+    .await
+}
+
+async fn authenticate_api_key_row_with(
+    auth_state: &AuthState,
+    api_key: &ApiKey,
+    requested_tenant: Option<&str>,
+    enforce_membership_here: bool,
+    is_served: impl Fn(&str) -> bool,
+) -> Result<AuthContext, Response> {
+    // A key is its tenant's: one issued for a tenant this process does not
+    // serve authenticates nobody here.
+    if !is_served(&api_key.org_id) {
+        return Err(
+            crate::auth::provider::AuthError::TenantMismatch(api_key.org_id.clone())
+                .into_http_response(),
+        );
+    }
+    // …and acts only there, whatever tenant the path names.
+    if let Some(requested) = requested_tenant.filter(|t| *t != api_key.org_id) {
+        return Err(
+            crate::auth::provider::AuthError::TenantMismatch(requested.to_owned())
+                .into_http_response(),
+        );
+    }
+    let mut auth_context = api_key_context(api_key);
+    if enforce_membership_here {
+        enforce_tenant_status(auth_state, &auth_context.org_id).await?;
+        // The key inherits the issuing user's current role from the tenant's
+        // member records.
+        enforce_api_key_membership(auth_state, api_key, &mut auth_context).await?;
+    }
+    Ok(auth_context)
 }
 
 /// Build the `AuthContext` for an API-key request. The key acts as its issuing user — role
@@ -803,5 +871,195 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(ctx.role, Some(Role::Owner));
+    }
+
+    // --- MCP WWW-Authenticate header (RFC 9728 §5.1) ---
+
+    fn state_for_door(
+        door: crate::auth::presented::Door,
+        provider: Arc<dyn AuthProvider>,
+    ) -> AuthState {
+        let mut st = state_with_provider(provider, None);
+        st.door = door;
+        st
+    }
+
+    struct RejectingProvider(AuthError);
+
+    #[async_trait::async_trait]
+    impl AuthProvider for RejectingProvider {
+        async fn authenticate(
+            &self,
+            _headers: &axum::http::HeaderMap,
+            _requested_tenant: Option<&str>,
+        ) -> Result<AuthContext, AuthError> {
+            Err(match &self.0 {
+                AuthError::MissingToken => AuthError::MissingToken,
+                AuthError::EmptyToken => AuthError::EmptyToken,
+                AuthError::InvalidToken => AuthError::InvalidToken,
+                AuthError::TenantMismatch(t) => AuthError::TenantMismatch(t.clone()),
+            })
+        }
+
+        fn kind(&self) -> AuthProviderKind {
+            AuthProviderKind::Oidc
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_401_carries_www_authenticate_when_configured() {
+        use axum::{Router, body::Body, middleware::from_fn_with_state, routing::post};
+        use tower::ServiceExt;
+
+        let _lock = crate::test_env::ENV_MUTEX.lock().await;
+        let mut guard = crate::test_env::EnvGuard::new();
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+
+        let mcp_state = state_for_door(
+            crate::auth::presented::Door::Mcp,
+            Arc::new(RejectingProvider(AuthError::MissingToken)),
+        );
+        let api_state = state_for_door(
+            crate::auth::presented::Door::Api,
+            Arc::new(RejectingProvider(AuthError::MissingToken)),
+        );
+
+        let mcp_router = Router::new()
+            .route("/", post(|| async { "ok" }))
+            .layer(from_fn_with_state(mcp_state, authenticate));
+        let api_router = Router::new()
+            .route("/api/runtime/workflows", post(|| async { "ok" }))
+            .route_layer(from_fn_with_state(api_state, authenticate));
+        let app = Router::new().merge(api_router).nest("/mcp", mcp_router);
+        let app = tower::Layer::layer(
+            &tower::util::MapRequestLayer::new(|req: axum::http::Request<Body>| {
+                crate::middleware::tenant_path::strip_tenant_segment_with(req, |t| t == "acme")
+            }),
+            app,
+        );
+
+        // /mcp/{tenant} without credentials → 401 with WWW-Authenticate.
+        let mcp_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/mcp/acme")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            mcp_resp
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some(
+                r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp/acme""#
+            )
+        );
+
+        // /api/runtime/{tenant}/workflows without credentials → 401 WITHOUT WWW-Authenticate.
+        let api_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/runtime/acme/workflows")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(api_resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            api_resp
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .is_none(),
+            "API routes must not carry MCP WWW-Authenticate"
+        );
+
+        // Unconfigured (MCP_RESOURCE_BASE_URL unset) → 401 WITHOUT WWW-Authenticate.
+        guard.remove("MCP_RESOURCE_BASE_URL");
+        let unconfigured_resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/mcp/acme")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unconfigured_resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            unconfigured_resp
+                .headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_403_omits_www_authenticate() {
+        let _lock = crate::test_env::ENV_MUTEX.lock().await;
+        let mut guard = crate::test_env::EnvGuard::new();
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+
+        let st = state_for_door(
+            crate::auth::presented::Door::Mcp,
+            Arc::new(RejectingProvider(AuthError::TenantMismatch("other".into()))),
+        );
+        let presented = Presented::of(
+            crate::auth::presented::Door::Mcp,
+            &axum::http::HeaderMap::new(),
+            &[],
+            Some("acme".into()),
+            true,
+        );
+        let resp = verify(&st, &presented).await.unwrap_err();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert!(
+            resp.headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn api_key_on_mcp_tenant_path_still_authenticates_and_checks_tenant() {
+        let mut key = api_key_row("operator", Some("jti-mcp"));
+        key.org_id = "acme".to_string();
+        let local = Arc::new(LocalProvider::new("acme".to_string())) as Arc<dyn AuthProvider>;
+        let st = state_for_door(crate::auth::presented::Door::Mcp, local);
+
+        // Matching tenant in /mcp/acme → authenticates as ApiKey.
+        let ctx = authenticate_api_key_row_with(&st, &key, Some("acme"), true, |t| {
+            t == "acme" || t == "beta"
+        })
+        .await
+        .expect("API key for /mcp/acme must authenticate");
+        assert_eq!(ctx.org_id, "acme");
+        assert_eq!(ctx.auth_method, AuthMethod::ApiKey);
+        assert_eq!(ctx.role, Some(Role::Owner));
+
+        // Same key presented on /mcp/beta → 403 TenantMismatch.
+        let err = authenticate_api_key_row_with(&st, &key, Some("beta"), true, |t| {
+            t == "acme" || t == "beta"
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        // Key for an unserved tenant → 403 TenantMismatch.
+        let err = authenticate_api_key_row_with(&st, &key, Some("acme"), true, |t| t == "beta")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
     }
 }

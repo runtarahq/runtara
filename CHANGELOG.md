@@ -31,6 +31,15 @@ browser's validator.
 
 ### Changed
 
+- **A compile placed on an executor names its agent catalog instead of
+  carrying it.** The request held the whole catalog inline (about 6.8 MB
+  of JSON with the bundled agents), which every compile sent and its
+  compiler parsed again; on a node that meters fuel, the parse alone ran
+  out of it. The placed compiler now hands the catalog as a file its
+  compile may fetch by SHA-256 (`agent_catalog_sha256`, as #371 made
+  possible), kept for the 16 catalogs in use, and a warm compiler fetches
+  each once for all its compiles. Compiles in this process are unchanged.
+
 - **One durability key scheme.** Every record of a run (a step's result, an
   effect's outcome, a retry attempt, a delay, a wait, a state write, an
   agent's operation and deadline) is keyed `frame(.frame)*[_record]`: the
@@ -176,6 +185,19 @@ browser's validator.
   the token endpoint and the minted Bearer token to the 13 commerce API path
   prefixes (blocking admin, employee, module-upload, and credential-minting
   endpoints on the same host).
+
+- **Per-tenant MCP OAuth protected-resource discovery (RFC 9728).**
+  `GET /.well-known/oauth-protected-resource/mcp/{tenant}` serves protected
+  resource metadata for each served tenant when `MCP_RESOURCE_BASE_URL` and
+  `OAUTH2_ISSUER` are set (`resource: <base>/mcp/{tenant}`,
+  `authorization_servers: [<issuer>]`, `bearer_methods_supported: ["header"]`,
+  `scopes_supported: ["openid", "profile", "email"]`), answering 404 for
+  unserved tenants or when unconfigured. Unauthenticated requests to MCP
+  routes (401) carry `WWW-Authenticate: Bearer resource_metadata="…"` pointing
+  at the tenant's metadata URL (or the root metadata URL when `MCP_RESOURCE_URI`
+  is set on a tenant-less route), omitted on non-MCP routes, non-401 responses
+  and unconfigured deployments. The host of `MCP_RESOURCE_BASE_URL` and
+  `MCP_RESOURCE_URI` is also added to MCP's allowed hosts automatically.
 
 - **Freshdesk workflow agent (`freshdesk`) and `freshdesk_api_key` connection
   type.** Generated via `scripts/connector_gen` with 24 capabilities covering

@@ -67,9 +67,12 @@ fn pending_input(request: runtara_core::persistence::inputs::InputRequest) -> Pe
             .get("tool_name")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        // The wait's `:message`, else a `message` its action's context
+        // carries, else what names the step.
         message: metadata
             .get("message")
             .and_then(Value::as_str)
+            .or_else(|| metadata.pointer("/context/message").and_then(Value::as_str))
             .map(str::to_owned)
             .or_else(|| runtara_core::persistence::inputs::action_title(metadata))
             .unwrap_or_else(|| "External input requested".to_owned()),
@@ -141,6 +144,21 @@ mod tests {
             input.context,
             Some(json!({"tool_name": "slugify", "agent_id": "text"}))
         );
+
+        // A wait's `:message` is its message, ahead of the step's name; a
+        // message its action's context carries comes next.
+        let told = pending_input(request(json!({
+            "step_name": "Ask",
+            "message": "Random number is 63. Enter a multiplier.",
+            "context": {"message": "other"},
+        })));
+        assert_eq!(told.message, "Random number is 63. Enter a multiplier.");
+        let in_context = pending_input(request(json!({
+            "step_name": "Ask",
+            "message": null,
+            "context": {"message": "Random number is 63."},
+        })));
+        assert_eq!(in_context.message, "Random number is 63.");
 
         let plain = pending_input(request(json!({"message": "Continue?", "context": null})));
         assert_eq!(plain.action_key, None);
