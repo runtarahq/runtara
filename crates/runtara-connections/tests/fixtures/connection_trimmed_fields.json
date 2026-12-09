@@ -1,5 +1,21 @@
 [
   {
+    "integrationId": "asana_access_token",
+    "trimmedByTheServer": [],
+    "trimmedFields": [
+      "access_token"
+    ]
+  },
+  {
+    "integrationId": "asana_oauth",
+    "trimmedByTheServer": [
+      "client_id"
+    ],
+    "trimmedFields": [
+      "client_secret"
+    ]
+  },
+  {
     "integrationId": "aws_credentials",
     "trimmedByTheServer": [
       "aws_access_key_id"

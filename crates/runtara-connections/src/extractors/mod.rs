@@ -55,6 +55,8 @@ pub const HTTP_INTEGRATION_IDS: &[&str] = &[
     "twilio_credentials",
     "sendgrid_api_key",
     "freshdesk_api_key",
+    "asana_access_token",
+    "asana_oauth",
     "zapier_client_credentials",
     "mcp",
 ];

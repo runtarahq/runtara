@@ -787,14 +787,22 @@ def unwrap_envelope(spec: dict, name: str, body: dict, media: dict, envelopes: l
     envelope = deref(spec, properties[key])
     schema = properties[key]
     alternatives = union_shapes(envelope)
-    flat = flat_body(spec, name, {"schema": schema}, f"`{key}`") if envelope.get("properties") else None
+    flat = (
+        flat_body(spec, name, {"schema": schema}, f"`{key}`")
+        if envelope.get("properties") or envelope.get("allOf")
+        else None
+    )
     if flat and not flat.get("properties"):
         media["schema"] = {**wrapper, "properties": {**properties, key: flat}}
         return key
-    fields = None if envelope.get("properties") else shape_fields(spec, name, alternatives)[0]
+    if envelope.get("allOf") and flat is None:
+        if envelope.get("properties"):
+            media["schema"] = {**wrapper, "properties": {**properties, key: {"type": "object"}}}
+        return key
+    fields = None if envelope.get("properties") or flat else shape_fields(spec, name, alternatives)[0]
     if fields and required_names(spec, envelope) - set(fields):
         fields = None
-    if not envelope.get("properties") and not fields:
+    if not envelope.get("properties") and not flat and not fields:
         print(f"note: {name}: `{key}` declares no fields, so it stays one `{key}` input")
         return key
     dropped = [other for other in properties if other != key]

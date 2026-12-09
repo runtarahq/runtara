@@ -1186,3 +1186,65 @@ fn test_prestashop_connection_type_is_registered_and_scope_default_matches() {
         );
     }
 }
+
+#[test]
+fn test_asana_connection_types_are_registered_and_least_privilege() {
+    let ids = get_http_extractor_ids();
+    assert!(ids.contains(&"asana_access_token"));
+    assert!(ids.contains(&"asana_oauth"));
+
+    let pat = crate::registry::find_connection_type("asana_access_token")
+        .expect("asana_access_token is in the static registry");
+    assert_eq!(pat.display_name, "Asana (Access Token)");
+    let token_field = pat
+        .fields
+        .iter()
+        .find(|f| f.name == "access_token")
+        .unwrap();
+    assert!(token_field.is_secret);
+    assert!(token_field.trims);
+    assert!(token_field.is_required);
+
+    let oauth = crate::registry::find_connection_type("asana_oauth")
+        .expect("asana_oauth is in the static registry");
+    assert_eq!(oauth.display_name, "Asana (OAuth 2.0)");
+    let cfg = oauth
+        .oauth_config
+        .expect("asana_oauth declares oauth_config");
+    assert_eq!(cfg.auth_url, "https://app.asana.com/-/oauth_authorize");
+    assert_eq!(cfg.token_url, "https://app.asana.com/-/oauth_token");
+    assert_eq!(cfg.base_url, "https://app.asana.com");
+    assert_eq!(
+        cfg.token_endpoint_auth,
+        runtara_dsl::agent_meta::TokenEndpointAuth::FormBody
+    );
+    assert!(!cfg.refresh_token_rotates);
+    assert!(cfg.revocation_endpoint.is_empty());
+    assert_eq!(cfg.reauth_on_error_codes, &["invalid_grant"]);
+    assert_eq!(cfg.default_scopes, connection_types::ASANA_DEFAULT_SCOPES);
+
+    let params: connection_types::AsanaOAuthParams = serde_json::from_value(json!({
+        "client_id": "120001",
+        "client_secret": "s"
+    }))
+    .unwrap();
+    assert_eq!(params.scopes, connection_types::ASANA_DEFAULT_SCOPES);
+
+    for forbidden in [
+        "default",
+        "openid",
+        "webhooks:",
+        "organization_exports:",
+        "audit_logs:",
+        "teams:write",
+        "workspaces:write",
+        "users:write",
+    ] {
+        assert!(
+            !connection_types::ASANA_DEFAULT_SCOPES
+                .split_whitespace()
+                .any(|s| s == forbidden || s.starts_with(forbidden)),
+            "default scopes must not include privileged scope {forbidden}"
+        );
+    }
+}
