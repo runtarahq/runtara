@@ -1831,6 +1831,10 @@ fn api_app(parts: ApiParts) -> Router {
             get(api::handlers::oidc_discovery::oauth_protected_resource_handler),
         )
         .route(
+            "/.well-known/oauth-protected-resource/mcp/{tenant}",
+            get(api::handlers::oidc_discovery::oauth_protected_resource_tenant_handler),
+        )
+        .route(
             "/.well-known/openid-configuration",
             get(api::handlers::oidc_discovery::openid_configuration_handler),
         )

@@ -173,6 +173,19 @@ browser's validator.
 
 ### Added
 
+- **Per-tenant MCP OAuth protected-resource discovery (RFC 9728).**
+  `GET /.well-known/oauth-protected-resource/mcp/{tenant}` serves protected
+  resource metadata for each served tenant when `MCP_RESOURCE_BASE_URL` and
+  `OAUTH2_ISSUER` are set (`resource: <base>/mcp/{tenant}`,
+  `authorization_servers: [<issuer>]`, `bearer_methods_supported: ["header"]`,
+  `scopes_supported: ["openid", "profile", "email"]`), answering 404 for
+  unserved tenants or when unconfigured. Unauthenticated requests to MCP
+  routes (401) carry `WWW-Authenticate: Bearer resource_metadata="…"` pointing
+  at the tenant's metadata URL (or the root metadata URL when `MCP_RESOURCE_URI`
+  is set on a tenant-less route), omitted on non-MCP routes, non-401 responses
+  and unconfigured deployments. The host of `MCP_RESOURCE_BASE_URL` and
+  `MCP_RESOURCE_URI` is also added to MCP's allowed hosts automatically.
+
 - **Freshdesk workflow agent (`freshdesk`) and `freshdesk_api_key` connection
   type.** Generated via `scripts/connector_gen` with 24 capabilities covering
   Freshdesk API v2 tickets, ticket conversations (list, reply, private/public

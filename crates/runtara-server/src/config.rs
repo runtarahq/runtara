@@ -266,9 +266,16 @@ impl Config {
                 .or(agent_components_dir.as_deref()),
         );
 
-        let mcp_allowed_hosts = mcp_allowed_hosts_from_raw(
+        let mut mcp_allowed_hosts = mcp_allowed_hosts_from_raw(
             std::env::var(RUNTARA_MCP_ALLOWED_HOSTS_ENV).ok().as_deref(),
         );
+        for var in ["MCP_RESOURCE_BASE_URL", "MCP_RESOURCE_URI"] {
+            if let Ok(raw) = std::env::var(var)
+                && let Some(host) = mcp_host_from_url(&raw)
+            {
+                push_unique(&mut mcp_allowed_hosts, host);
+            }
+        }
         let mcp_session_store = mcp_session_store_from_raw(
             std::env::var(RUNTARA_MCP_SESSION_STORE_ENV).ok().as_deref(),
         )?;
@@ -534,6 +541,15 @@ fn mcp_allowed_hosts_from_raw(raw: Option<&str>) -> Vec<String> {
     }
 
     hosts
+}
+
+fn mcp_host_from_url(raw: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let host = parsed.host_str()?;
+    match parsed.port() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host.to_owned()),
+    }
 }
 
 fn push_unique(values: &mut Vec<String>, value: String) {
@@ -978,6 +994,23 @@ mod tests {
                 "staging.example.com:8443"
             ]
         );
+    }
+
+    #[test]
+    fn mcp_host_from_url_extracts_host_and_explicit_port() {
+        assert_eq!(
+            mcp_host_from_url("https://mcp.example.com"),
+            Some("mcp.example.com".to_string())
+        );
+        assert_eq!(
+            mcp_host_from_url("https://mcp.example.com/mcp"),
+            Some("mcp.example.com".to_string())
+        );
+        assert_eq!(
+            mcp_host_from_url("https://mcp.example.com:8443/mcp"),
+            Some("mcp.example.com:8443".to_string())
+        );
+        assert_eq!(mcp_host_from_url("not a url"), None);
     }
 
     #[test]

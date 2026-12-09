@@ -382,3 +382,110 @@ async fn a_request_for_a_tenant_this_process_does_not_serve_is_refused() {
         other => panic!("expected TenantMismatch, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn accepts_token_with_audience_array_for_requested_tenant_under_strict_audience() {
+    // Auth0 emits `aud` as an array `[mcp_audience, userinfo_endpoint]` when
+    // `openid` is requested. Strict MCP audience enforcement must accept any
+    // token whose `aud` array contains `OAUTH2_MCP_AUDIENCE`.
+    let idp = TestIdp::start().await;
+    let provider = build_provider_full(&idp, "org_123", Some(MCP_AUDIENCE), true).await;
+
+    let token = idp.sign(&json!({
+        "sub": "auth0|user-1",
+        "aud": [MCP_AUDIENCE, format!("{}userinfo", idp.issuer)],
+        "iss": idp.issuer,
+        "exp": chrono::Utc::now().timestamp() + 3600,
+    }));
+
+    let ctx = provider
+        .authenticate(&bearer(&token), Some("org_123"))
+        .await
+        .unwrap();
+    assert_eq!(ctx.org_id, "org_123");
+    assert_eq!(ctx.user_id, "auth0|user-1");
+}
+
+#[tokio::test]
+async fn rejects_token_with_non_matching_audience_array_under_strict_audience() {
+    let idp = TestIdp::start().await;
+    let provider = build_provider_full(&idp, "org_123", Some(MCP_AUDIENCE), true).await;
+
+    let token = idp.sign(&json!({
+        "sub": "auth0|user-1",
+        "aud": ["https://api.example.com", format!("{}userinfo", idp.issuer)],
+        "iss": idp.issuer,
+        "exp": chrono::Utc::now().timestamp() + 3600,
+    }));
+
+    match provider
+        .authenticate(&bearer(&token), Some("org_123"))
+        .await
+    {
+        Err(AuthError::InvalidToken) => {}
+        other => panic!("expected InvalidToken for wrong aud array, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn authorization_server_discovery_proxy_works_behind_tenant_stripper() {
+    use axum::{Router, body::Body, http::Request, routing::get};
+    use runtara_server::api::handlers::oidc_discovery::{
+        OidcDiscoveryCache, openid_configuration_handler,
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let idp = TestIdp::start().await;
+    let discovery_doc = json!({
+        "issuer": idp.issuer,
+        "authorization_endpoint": format!("{}authorize", idp.issuer),
+        "token_endpoint": format!("{}oauth/token", idp.issuer),
+        "registration_endpoint": format!("{}oidc/register", idp.issuer),
+        "code_challenge_methods_supported": ["S256", "plain"],
+    });
+    Mock::given(method("GET"))
+        .and(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&discovery_doc))
+        .mount(&idp.server)
+        .await;
+
+    let cache = Arc::new(OidcDiscoveryCache::new(idp.issuer.clone()));
+    let app = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(openid_configuration_handler),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(openid_configuration_handler),
+        )
+        .with_state(cache);
+    let app = tower::Layer::layer(
+        &tower::util::MapRequestLayer::new(
+            runtara_server::middleware::tenant_path::strip_tenant_segment::<Body>,
+        ),
+        app,
+    );
+
+    for uri in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), axum::http::StatusCode::OK, "GET {uri}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["issuer"], idp.issuer);
+        assert_eq!(
+            body["registration_endpoint"],
+            format!("{}oidc/register", idp.issuer)
+        );
+    }
+}

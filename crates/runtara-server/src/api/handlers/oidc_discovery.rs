@@ -1,7 +1,7 @@
 use axum::{
     Json,
-    extract::State,
-    http::{StatusCode, header},
+    extract::{Path, State},
+    http::{HeaderValue, StatusCode, header},
     response::IntoResponse,
 };
 use serde_json::json;
@@ -77,28 +77,24 @@ impl OidcDiscoveryCache {
     }
 }
 
-/// GET /.well-known/oauth-protected-resource
-///
-/// Returns OAuth 2.0 Protected Resource Metadata (RFC 9728) for MCP clients.
-/// Requires `MCP_RESOURCE_URI` and `OAUTH2_ISSUER` env vars to be set; when
-/// either is missing the metadata simply doesn't exist for this deployment,
-/// so respond 404 instead of panicking the worker (SYN-523).
-pub async fn oauth_protected_resource_handler() -> axum::response::Response {
-    let Ok(resource_uri) = std::env::var("MCP_RESOURCE_URI") else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "OAuth protected resource metadata is not configured (MCP_RESOURCE_URI unset)"})),
-        )
-            .into_response();
-    };
-    let Ok(issuer_uri) = std::env::var("OAUTH2_ISSUER") else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "OAuth protected resource metadata is not configured (OAUTH2_ISSUER unset)"})),
-        )
-            .into_response();
-    };
+fn non_empty_env(name: &str) -> Option<String> {
+    let raw = std::env::var(name).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
 
+/// Configured `MCP_RESOURCE_BASE_URL` with any trailing slash stripped, e.g.
+/// `https://mcp.example.com`.
+pub(crate) fn mcp_resource_base_url() -> Option<String> {
+    let raw = non_empty_env("MCP_RESOURCE_BASE_URL")?;
+    let trimmed = raw.trim_end_matches('/');
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn protected_resource_response(
+    resource_uri: String,
+    issuer_uri: String,
+) -> axum::response::Response {
     let body = json!({
         "resource": resource_uri,
         "authorization_servers": [issuer_uri],
@@ -111,6 +107,110 @@ pub async fn oauth_protected_resource_handler() -> axum::response::Response {
         Json(body),
     )
         .into_response()
+}
+
+/// Build the RFC 9728 protected-resource metadata URL advertised in
+/// `WWW-Authenticate` on MCP 401 responses, or `None` when the matching
+/// metadata endpoint is not configured (so the header never points at a 404).
+pub(crate) fn mcp_resource_metadata_url(requested_tenant: Option<&str>) -> Option<String> {
+    non_empty_env("OAUTH2_ISSUER")?;
+    match requested_tenant {
+        Some(tenant) if !tenant.is_empty() => {
+            let base = mcp_resource_base_url()?;
+            Some(format!(
+                "{base}/.well-known/oauth-protected-resource/mcp/{tenant}"
+            ))
+        }
+        None => {
+            let resource_uri = non_empty_env("MCP_RESOURCE_URI")?;
+            let parsed = url::Url::parse(&resource_uri).ok()?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return None;
+            }
+            let origin = parsed.origin().ascii_serialization();
+            if origin == "null" {
+                return None;
+            }
+            Some(format!("{origin}/.well-known/oauth-protected-resource"))
+        }
+        Some(_) => None,
+    }
+}
+
+/// Build the `WWW-Authenticate` header value for an unauthenticated MCP
+/// request (RFC 9728 §5.1, MCP Authorization 2025-06-18), or `None` when
+/// protected-resource metadata is not configured for this request.
+pub(crate) fn www_authenticate_header(requested_tenant: Option<&str>) -> Option<HeaderValue> {
+    let url = mcp_resource_metadata_url(requested_tenant)?;
+    if url.contains(['"', '\\']) || url.chars().any(char::is_whitespace) {
+        return None;
+    }
+    HeaderValue::from_str(&format!(r#"Bearer resource_metadata="{url}""#)).ok()
+}
+
+/// GET /.well-known/oauth-protected-resource
+///
+/// Returns OAuth 2.0 Protected Resource Metadata (RFC 9728) for MCP clients.
+/// Requires `MCP_RESOURCE_URI` and `OAUTH2_ISSUER` env vars to be set; when
+/// either is missing the metadata simply doesn't exist for this deployment,
+/// so respond 404 instead of panicking the worker (SYN-523).
+pub async fn oauth_protected_resource_handler() -> axum::response::Response {
+    let Some(resource_uri) = non_empty_env("MCP_RESOURCE_URI") else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "OAuth protected resource metadata is not configured (MCP_RESOURCE_URI unset)"})),
+        )
+            .into_response();
+    };
+    let Some(issuer_uri) = non_empty_env("OAUTH2_ISSUER") else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "OAuth protected resource metadata is not configured (OAUTH2_ISSUER unset)"})),
+        )
+            .into_response();
+    };
+
+    protected_resource_response(resource_uri, issuer_uri)
+}
+
+/// GET /.well-known/oauth-protected-resource/mcp/{tenant}
+///
+/// Returns per-tenant OAuth 2.0 Protected Resource Metadata (RFC 9728 §3.1
+/// path-inserted form) for a served tenant. Unserved tenants and unconfigured
+/// deployments (`MCP_RESOURCE_BASE_URL` or `OAUTH2_ISSUER` unset) answer 404.
+pub async fn oauth_protected_resource_tenant_handler(
+    Path(tenant): Path<String>,
+) -> axum::response::Response {
+    oauth_protected_resource_for_tenant(&tenant, crate::config::is_served_tenant)
+}
+
+pub(crate) fn oauth_protected_resource_for_tenant(
+    tenant: &str,
+    is_served: impl Fn(&str) -> bool,
+) -> axum::response::Response {
+    if tenant.is_empty() || !is_served(tenant) {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "Tenant not found"})),
+        )
+            .into_response();
+    }
+    let Some(base_url) = mcp_resource_base_url() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "OAuth protected resource metadata is not configured (MCP_RESOURCE_BASE_URL unset)"})),
+        )
+            .into_response();
+    };
+    let Some(issuer_uri) = non_empty_env("OAUTH2_ISSUER") else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "OAuth protected resource metadata is not configured (OAUTH2_ISSUER unset)"})),
+        )
+            .into_response();
+    };
+
+    protected_resource_response(format!("{base_url}/mcp/{tenant}"), issuer_uri)
 }
 
 /// GET /.well-known/openid-configuration
@@ -184,5 +284,97 @@ mod tests {
         let body = body_json(resp).await;
         assert_eq!(body["resource"], "https://mcp.example.com/mcp");
         assert_eq!(body["authorization_servers"][0], "https://idp.example.com/");
+    }
+
+    #[tokio::test]
+    async fn per_tenant_protected_resource_returns_metadata_for_served_tenant() {
+        let _lock = ENV_MUTEX.lock().await;
+        let mut guard = EnvGuard::new();
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com/");
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+
+        let resp = oauth_protected_resource_for_tenant("acme", |t| t == "acme" || t == "beta");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=3600")
+        );
+        let body = body_json(resp).await;
+        assert_eq!(body["resource"], "https://mcp.example.com/mcp/acme");
+        assert_eq!(
+            body["authorization_servers"],
+            json!(["https://idp.example.com/"])
+        );
+        assert_eq!(body["bearer_methods_supported"], json!(["header"]));
+        assert_eq!(
+            body["scopes_supported"],
+            json!(["openid", "profile", "email"])
+        );
+    }
+
+    #[tokio::test]
+    async fn per_tenant_protected_resource_returns_404_for_unserved_tenant() {
+        let _lock = ENV_MUTEX.lock().await;
+        let mut guard = EnvGuard::new();
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+
+        let resp = oauth_protected_resource_for_tenant("other", |t| t == "acme");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn per_tenant_protected_resource_returns_404_when_unconfigured() {
+        let _lock = ENV_MUTEX.lock().await;
+        let mut guard = EnvGuard::new();
+        guard.remove("MCP_RESOURCE_BASE_URL");
+        guard.remove("OAUTH2_ISSUER");
+
+        let resp = oauth_protected_resource_for_tenant("acme", |_| true);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
+        let resp = oauth_protected_resource_for_tenant("acme", |_| true);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+        guard.set("MCP_RESOURCE_BASE_URL", "   ");
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+        let resp = oauth_protected_resource_for_tenant("acme", |_| true);
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn www_authenticate_header_follows_configuration() {
+        let _lock = ENV_MUTEX.lock().await;
+        let mut guard = EnvGuard::new();
+        guard.remove("MCP_RESOURCE_BASE_URL");
+        guard.remove("MCP_RESOURCE_URI");
+        guard.remove("OAUTH2_ISSUER");
+
+        assert!(www_authenticate_header(Some("acme")).is_none());
+        assert!(www_authenticate_header(None).is_none());
+
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com/");
+        // Still absent without OAUTH2_ISSUER.
+        assert!(www_authenticate_header(Some("acme")).is_none());
+
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+        assert_eq!(
+            www_authenticate_header(Some("acme"))
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp/acme""#
+        );
+        // Without MCP_RESOURCE_URI, tenantless requests emit no header pointing at a 404.
+        assert!(www_authenticate_header(None).is_none());
+
+        guard.set("MCP_RESOURCE_URI", "https://mcp.example.com/mcp");
+        assert_eq!(
+            www_authenticate_header(None).unwrap().to_str().unwrap(),
+            r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource""#
+        );
     }
 }
