@@ -11,7 +11,9 @@ name: Promote
 
 on:
   release:
-    types: [prereleased, released]
+    # `published` too: a pre-release published from a draft (as `gh release
+    # create` with files makes one) sends no `prereleased` event.
+    types: [prereleased, published, released]
   workflow_dispatch:
     inputs:
       version:
@@ -70,7 +72,8 @@ jobs:
     name: Tag the release's image
     runs-on: ubuntu-latest
     if: >-
-      github.event_name == 'release' && github.event.action == 'prereleased' &&
+      github.event_name == 'release' && github.event.release.prerelease &&
+      (github.event.action == 'prereleased' || github.event.action == 'published') &&
       startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '-')
     steps:
       - uses: docker/setup-buildx-action@v3
