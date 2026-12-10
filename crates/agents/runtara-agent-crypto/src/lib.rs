@@ -210,8 +210,6 @@ pub struct HashResult {
 #[capability(
     id = "hash",
     module = "crypto",
-    module_display_name = "Crypto",
-    module_description = "Hashing and HMAC primitives.",
     display_name = "Hash",
     description = "Hash data using SHA-256, SHA-512, SHA-1, or MD5. Accepts strings or base64-encoded files."
 )]

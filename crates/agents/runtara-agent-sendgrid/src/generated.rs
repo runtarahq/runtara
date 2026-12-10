@@ -2565,13 +2565,7 @@ pub struct ListTemplatesInput {
     id = "list-templates",
     display_name = r##"List Templates"##,
     description = r##"Lists transactional email templates (legacy and/or dynamic). Pass `page_size` (1-200) and optionally `generations` (`legacy`, `dynamic`, or `legacy,dynamic`) and `page_token`."##,
-    rate_limited = true,
-    module_display_name = r##"SendGrid"##,
-    module_description = r##"Twilio SendGrid — transactional and dynamic-template email sending, templates and versions, verified senders, bounces and global suppressions, and Marketing Campaigns contacts and lists."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "sendgrid_api_key",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn list_templates(
     input: ListTemplatesInput,

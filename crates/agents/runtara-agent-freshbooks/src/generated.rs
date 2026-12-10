@@ -5439,13 +5439,7 @@ pub struct ListClientsInput {
     id = "list-clients",
     display_name = r##"List Clients"##,
     description = r##"Lists the account's clients, active and archived (not deleted ones, unless `search` asks for `vis_state` 1), a page at a time."##,
-    rate_limited = true,
-    module_display_name = r##"FreshBooks"##,
-    module_description = r##"FreshBooks accounting — clients, invoices, payments, items, taxes, expenses, estimates and credit notes."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "freshbooks_oauth",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn list_clients(input: ListClientsInput) -> Result<ClientListResponse, AgentError> {
     let connection = kit::require_connection(&input._connection, "FRESHBOOKS")?;

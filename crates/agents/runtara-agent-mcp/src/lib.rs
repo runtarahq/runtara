@@ -206,12 +206,6 @@ pub struct McpToolSearchOutput {
     module = "mcp",
     display_name = "MCP Tool Search",
     description = "Discover relevant tools from a connected MCP server using a free-text query. Returns the top-K ranked by token overlap with tool names, descriptions, and configured hints.",
-    module_display_name = "MCP (Model Context Protocol)",
-    module_description = "Connect to external MCP servers and discover/invoke their tools dynamically. Use through the AI Agent step's `mcp.<toolset>` edges.",
-    module_has_side_effects = false,
-    module_supports_connections = true,
-    module_integration_ids = "mcp",
-    module_secure = true,
     side_effects = false,
     tags = "mcp:search"
 )]

@@ -227,10 +227,6 @@ fn default_compression_level() -> u8 {
     module = "compression",
     display_name = "Create Archive",
     description = "Create an archive from one or more files.",
-    module_display_name = "Compression",
-    module_description = "ZIP archive create/extract/list operations.",
-    module_has_side_effects = false,
-    module_supports_connections = false,
     errors(
         permanent(
             "ARCHIVE_NO_FILES",

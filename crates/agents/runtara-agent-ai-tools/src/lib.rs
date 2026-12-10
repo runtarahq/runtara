@@ -381,13 +381,7 @@ pub struct TextCompletionOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm"
 )]
 pub async fn text_completion(
     input: TextCompletionInput,
@@ -726,13 +720,7 @@ pub struct ChatCompletionOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm,internal",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm,internal"
 )]
 pub async fn chat_completion(
     input: ChatCompletionInput,
@@ -933,13 +921,7 @@ pub struct ChatTurnOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm,internal",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm,internal"
 )]
 pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentError> {
     use runtara_ai::OneOrMany;
@@ -1144,13 +1126,7 @@ pub struct SummarizeMemoryOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm,internal",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm,internal"
 )]
 pub async fn summarize_memory(
     input: SummarizeMemoryInput,

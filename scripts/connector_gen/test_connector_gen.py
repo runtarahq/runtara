@@ -1624,7 +1624,6 @@ class RenderTest(unittest.TestCase):
 
     def test_text_is_printed_as_written(self):
         self.assertIn('r##"Shown as "Name" & stored as is"##', self.text)
-        self.assertIn('module_display_name = r##"Sample & Co"##', self.text)
         self.assertIn('display_name = r##"Delete Item"##', self.text)
         self.assertNotIn("&amp;", self.text)
         self.assertNotIn('\\"', self.text)
@@ -1662,7 +1661,6 @@ class EnvelopeRenderTest(unittest.TestCase):
         self.assertIn('.query_opt("page[size]", &self.page_size)', self.text)
 
     def test_several_integrations(self):
-        self.assertIn('module_integration_ids = "sample_oauth,sample_token"', self.text)
         self.assertIn('integration_ids: vec!["sample_oauth".to_string(), "sample_token".to_string()]', self.text)
 
 

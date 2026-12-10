@@ -41,8 +41,6 @@ fn default_code_type() -> String {
 
 #[capability(
     module = "utils",
-    module_display_name = "Utils",
-    module_description = "Utility operations: country codes.",
     display_name = "Country to ISO Code",
     description = "Convert country name to ISO code"
 )]

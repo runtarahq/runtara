@@ -447,13 +447,7 @@ fn send_message_body(input: &SendMessageInput) -> Value {
     display_name = "Send Message",
     description = "Send a message to an SQS queue.",
     side_effects = true,
-    idempotent = false,
-    module_display_name = "SQS",
-    module_description = "AWS SQS: send, receive, and manage messages and queues, including SSE-KMS queue encryption. Credentials are injected server-side by the runtara HTTP proxy.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "aws_credentials",
-    module_secure = true
+    idempotent = false
 )]
 pub async fn queue_send_message(input: SendMessageInput) -> Result<SendMessageOutput, AgentError> {
     let connection = require_connection(&input._connection)?;

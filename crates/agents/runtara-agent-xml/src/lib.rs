@@ -156,8 +156,6 @@ fn default_true() -> bool {
 #[capability(
     id = "from-xml",
     module = "xml",
-    module_display_name = "XML",
-    module_description = "XML parsing.",
     display_name = "Parse XML",
     description = "Parse XML bytes into a JSON structure",
     errors(

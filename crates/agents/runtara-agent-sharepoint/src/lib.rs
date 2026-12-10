@@ -539,13 +539,7 @@ pub struct ListDrivesOutput {
 #[capability(
     module = "sharepoint",
     display_name = "List Drives",
-    description = "List document libraries (drives) for a SharePoint site",
-    module_display_name = "Microsoft SharePoint",
-    module_description = "Microsoft SharePoint — file management over Microsoft Graph",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "microsoft_entra_client_credentials",
-    module_secure = true
+    description = "List document libraries (drives) for a SharePoint site"
 )]
 pub async fn sharepoint_list_drives(
     input: ListDrivesInput,

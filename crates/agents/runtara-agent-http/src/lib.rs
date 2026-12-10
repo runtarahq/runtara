@@ -359,12 +359,7 @@ pub enum HttpResponseBody {
     display_name = "HTTP Request",
     description = "Execute an HTTP request with the specified method, URL, headers, and body. \
                    When a connection is configured, credentials are injected server-side by the \
-                   runtara HTTP proxy; otherwise the request is sent directly to the URL.",
-    module_display_name = "HTTP",
-    module_description = "Generic HTTP client.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_secure = true
+                   runtara HTTP proxy; otherwise the request is sent directly to the URL."
 )]
 pub async fn http_request(input: HttpRequestInput) -> Result<HttpResponse, AgentError> {
     let mut hop = Hop::first(&input);

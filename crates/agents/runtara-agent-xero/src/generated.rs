@@ -5275,13 +5275,7 @@ pub struct GetOrganisationsInput {
 #[capability(
     module = "xero",
     id = "get-organisations",
-    display_name = r##"Retrieves Xero organisation details"##,
-    module_display_name = r##"Xero"##,
-    module_description = r##"Xero Accounting — invoices, credit notes, payments, contacts, items, accounts and tax rates."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "xero_oauth",
-    module_secure = true
+    display_name = r##"Retrieves Xero organisation details"##
 )]
 pub async fn get_organisations(input: GetOrganisationsInput) -> Result<Organisations, AgentError> {
     let connection = kit::require_connection(&input._connection, "XERO")?;

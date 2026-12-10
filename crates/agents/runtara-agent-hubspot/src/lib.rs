@@ -415,13 +415,7 @@ pub struct ListBusinessUnitsOutput {
 #[capability(
     module = "hubspot",
     display_name = "List Brands",
-    description = "List HubSpot brands/business units available to a specific user",
-    module_display_name = "HubSpot",
-    module_description = "HubSpot CRM — manage contacts, companies, deals, quotes, and pipelines",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "hubspot_private_app,hubspot_access_token",
-    module_secure = true
+    description = "List HubSpot brands/business units available to a specific user"
 )]
 pub async fn list_business_units(
     input: ListBusinessUnitsInput,

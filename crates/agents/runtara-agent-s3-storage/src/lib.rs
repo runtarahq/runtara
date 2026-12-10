@@ -226,13 +226,7 @@ pub struct CreateBucketOutput {
     display_name = "Create Bucket",
     description = "Create a new bucket in S3-compatible storage",
     side_effects = true,
-    idempotent = false,
-    module_display_name = "S3 Storage",
-    module_description = "S3-compatible object storage: bucket and file management, plus presigned URL generation. Requests use host-managed connections; presigning runs in an isolated trusted capability.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "s3_compatible",
-    module_secure = true
+    idempotent = false
 )]
 pub async fn storage_create_bucket(
     input: CreateBucketInput,

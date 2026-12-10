@@ -252,12 +252,6 @@ pub struct CreateBucketOutput {
     module = "azure_blob_storage",
     display_name = "Create Container",
     description = "Create a new container in Azure Blob Storage",
-    module_display_name = "Azure Blob Storage",
-    module_description = "Azure Blob Storage: container and blob management, plus SAS URL generation. Requests use host-managed connections; SAS generation runs in an isolated trusted capability.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
-    module_secure = true,
     side_effects = true
 )]
 pub async fn storage_create_bucket(
@@ -319,10 +313,7 @@ pub struct ListBucketsOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "List Containers",
-    description = "List all containers in the storage account",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "List all containers in the storage account"
 )]
 pub async fn storage_list_buckets(
     input: ListBucketsInput,
@@ -385,9 +376,6 @@ pub struct DeleteBucketOutput {
     module = "azure_blob_storage",
     display_name = "Delete Container",
     description = "Delete an empty container from Azure Blob Storage",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_delete_bucket(
@@ -491,9 +479,6 @@ pub struct UploadFileOutput {
     module = "azure_blob_storage",
     display_name = "Upload Blob",
     description = "Upload a blob to Azure Blob Storage. Content can be base64-encoded binary or plain text.",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_upload_file(input: UploadFileInput) -> Result<UploadFileOutput, AgentError> {
@@ -625,10 +610,7 @@ pub struct DownloadFileOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "Download Blob",
-    description = "Download a blob from Azure Blob Storage. Returns base64-encoded content by default, or UTF-8 text if as_text is true.",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "Download a blob from Azure Blob Storage. Returns base64-encoded content by default, or UTF-8 text if as_text is true."
 )]
 pub async fn storage_download_file(
     input: DownloadFileInput,
@@ -755,10 +737,7 @@ pub struct ListFilesOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "List Blobs",
-    description = "List blobs in a container with optional prefix filter and pagination",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "List blobs in a container with optional prefix filter and pagination"
 )]
 pub async fn storage_list_files(input: ListFilesInput) -> Result<ListFilesOutput, AgentError> {
     let conn = require_connection(&input._connection)?;
@@ -848,10 +827,7 @@ pub struct GetFileInfoOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "Get Blob Info",
-    description = "Get metadata about a blob without downloading it (content type, size, last modified)",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "Get metadata about a blob without downloading it (content type, size, last modified)"
 )]
 pub async fn storage_get_file_info(
     input: GetFileInfoInput,
@@ -925,9 +901,6 @@ pub struct DeleteFileOutput {
     module = "azure_blob_storage",
     display_name = "Delete Blob",
     description = "Delete a blob from Azure Blob Storage",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_delete_file(input: DeleteFileInput) -> Result<DeleteFileOutput, AgentError> {
@@ -990,9 +963,6 @@ pub struct CopyFileOutput {
     module = "azure_blob_storage",
     display_name = "Copy Blob",
     description = "Copy a blob within or across containers in the same Azure Blob Storage account",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_copy_file(input: CopyFileInput) -> Result<CopyFileOutput, AgentError> {
@@ -1094,10 +1064,7 @@ pub struct GeneratePresignedUrlOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "Generate Presigned URL",
-    description = "Generate a time-limited Shared Access Signature URL for downloading, uploading, or deleting a blob. Callers consume the URL directly without going through runtara.",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "Generate a time-limited Shared Access Signature URL for downloading, uploading, or deleting a blob. Callers consume the URL directly without going through runtara."
 )]
 pub async fn storage_generate_presigned_url(
     input: GeneratePresignedUrlInput,

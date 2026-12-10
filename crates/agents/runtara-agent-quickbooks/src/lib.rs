@@ -319,13 +319,7 @@ pub struct QueryOutput {
 #[capability(
     module = "quickbooks",
     display_name = "Query",
-    description = "Run a QuickBooks query (SELECT … FROM Entity) and return the matching rows",
-    module_display_name = "QuickBooks Online",
-    module_description = "QuickBooks Online (Intuit) Accounting API — query, read, create, update, delete, and report on customers, invoices, bills, payments, items, and more",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "quickbooks_online",
-    module_secure = true
+    description = "Run a QuickBooks query (SELECT … FROM Entity) and return the matching rows"
 )]
 pub async fn query(input: QueryInput) -> Result<QueryOutput, AgentError> {
     let connection = require_connection(&input._connection)?;

@@ -6013,13 +6013,7 @@ This operation can be accessed anonymously.
 **[Permissions](#permissions) required:**
 
  *  *Browse projects* [project permission](https://confluence.atlassian.com/x/yodKLg) for the project that the issue is in.
- *  If [issue-level security](https://confluence.atlassian.com/x/J4lKLg) is configured, issue-level security permission to view the issue."##,
-    module_display_name = r##"Jira"##,
-    module_description = r##"Jira Cloud — issues, JQL search, transitions, comments, worklogs, links, watchers, projects and users."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "jira_api_token",
-    module_secure = true
+ *  If [issue-level security](https://confluence.atlassian.com/x/J4lKLg) is configured, issue-level security permission to view the issue."##
 )]
 pub async fn get_issue(input: GetIssueInput) -> Result<IssueBean, AgentError> {
     let connection = kit::require_connection(&input._connection, "JIRA")?;

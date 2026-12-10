@@ -1684,13 +1684,7 @@ pub struct GetDealsInput {
     module = "pipedrive",
     id = "get-deals",
     display_name = r##"Get all deals"##,
-    description = r##"Returns data about all not archived deals."##,
-    module_display_name = r##"Pipedrive"##,
-    module_description = r##"Pipedrive CRM — deals."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "pipedrive_api_token",
-    module_secure = true
+    description = r##"Returns data about all not archived deals."##
 )]
 pub async fn get_deals(input: GetDealsInput) -> Result<GetDealsResponse, AgentError> {
     let connection = kit::require_connection(&input._connection, "PIPEDRIVE")?;

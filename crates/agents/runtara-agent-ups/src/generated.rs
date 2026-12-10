@@ -13496,13 +13496,7 @@ pub struct GetSingleTrackResponseUsingGetInput {
     module = "ups",
     id = "get-single-track-response-using-get",
     display_name = r##"Tracking"##,
-    description = r##""##,
-    module_display_name = r##"UPS"##,
-    module_description = r##"UPS — track packages, create shipments and labels, void shipments and recover labels."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "ups_client_credentials",
-    module_secure = true
+    description = r##""##
 )]
 pub async fn get_single_track_response_using_get(
     input: GetSingleTrackResponseUsingGetInput,

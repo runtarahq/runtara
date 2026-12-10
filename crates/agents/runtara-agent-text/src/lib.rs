@@ -923,8 +923,6 @@ pub struct DetectEncodingOutput {
 #[capability(
     id = "render-template",
     module = "text",
-    module_display_name = "Text",
-    module_description = "Text capabilities for string manipulation, formatting, and text processing",
     display_name = "Render Template",
     description = "Render a Jinja2-style template with provided variables",
     errors(

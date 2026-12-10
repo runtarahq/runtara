@@ -4654,13 +4654,7 @@ pub struct SendMessageInput {
     display_name = r##"Send Message"##,
     description = r##"Send a message"##,
     side_effects = true,
-    rate_limited = true,
-    module_display_name = r##"Twilio"##,
-    module_description = r##"Twilio communications — SMS, MMS, WhatsApp, voice calls, incoming phone numbers, Lookup v2 phone validation, and Verify v2 OTP verification."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "twilio_credentials",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn send_message(input: SendMessageInput) -> Result<ApiV2010AccountMessage, AgentError> {
     let connection = kit::require_connection(&input._connection, "TWILIO")?;

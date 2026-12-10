@@ -343,13 +343,7 @@ pub struct SendMessageOutput {
     description = "Send a message to a Microsoft Teams conversation. Supports plain text and an optional Adaptive Card, and can reply to a specific activity.",
     side_effects = true,
     idempotent = false,
-    rate_limited = true,
-    module_display_name = "Microsoft Teams",
-    module_description = "Microsoft Teams messaging via the Bot Framework Connector",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "teams_bot",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn send_message(input: SendMessageInput) -> Result<SendMessageOutput, AgentError> {
     let connection = input._connection.as_ref().ok_or_else(|| {

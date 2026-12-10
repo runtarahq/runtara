@@ -7959,13 +7959,7 @@ Postal code of an Address. When creating a Quote Address, sending a ZIP is optio
     id = "create-address",
     display_name = r##"Create a new address"##,
     description = r##"Creates a new address object. You can use address objects to create new shipments, calculate rates, and to create orders."##,
-    side_effects = true,
-    module_display_name = r##"Shippo"##,
-    module_description = r##"Shippo — multi-carrier rates, labels, tracking, refunds, orders and address validation."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "shippo_api_token",
-    module_secure = true
+    side_effects = true
 )]
 pub async fn create_address(input: CreateAddressInput) -> Result<Address, AgentError> {
     let connection = kit::require_connection(&input._connection, "SHIPPO")?;

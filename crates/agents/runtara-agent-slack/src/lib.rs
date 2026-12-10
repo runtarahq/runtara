@@ -278,13 +278,7 @@ pub struct SendMessageOutput {
 #[capability(
     module = "slack",
     display_name = "Send Message",
-    description = "Send a message to a Slack channel or user. Supports plain text with mrkdwn formatting and Block Kit for rich layouts.",
-    module_display_name = "Slack",
-    module_description = "Slack messaging for sending messages, files, and reactions",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "slack_bot",
-    module_secure = true
+    description = "Send a message to a Slack channel or user. Supports plain text with mrkdwn formatting and Block Kit for rich layouts."
 )]
 pub async fn send_message(input: SendMessageInput) -> Result<SendMessageOutput, AgentError> {
     let connection = input._connection.as_ref().ok_or_else(|| {
@@ -388,13 +382,7 @@ pub struct AddReactionOutput {
     description = "Add an emoji reaction to a Slack message. Requires the reactions:write scope.",
     side_effects = true,
     idempotent = false,
-    rate_limited = true,
-    module_display_name = "Slack",
-    module_description = "Slack messaging for sending messages, files, and reactions",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "slack_bot",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn add_reaction(input: AddReactionInput) -> Result<AddReactionOutput, AgentError> {
     let connection = input._connection.as_ref().ok_or_else(|| {
@@ -508,13 +496,7 @@ pub struct UploadFileOutput {
 #[capability(
     module = "slack",
     display_name = "Upload File",
-    description = "Upload a file to a Slack channel. Accepts base64-encoded content. Uses the Slack V2 upload API (files.getUploadURLExternal → raw POST → files.completeUploadExternal).",
-    module_display_name = "Slack",
-    module_description = "Slack messaging for sending messages, files, and reactions",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "slack_bot",
-    module_secure = true
+    description = "Upload a file to a Slack channel. Accepts base64-encoded content. Uses the Slack V2 upload API (files.getUploadURLExternal → raw POST → files.completeUploadExternal)."
 )]
 pub async fn upload_file(input: UploadFileInput) -> Result<UploadFileOutput, AgentError> {
     use base64::Engine as _;

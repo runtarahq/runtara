@@ -12491,13 +12491,7 @@ pub struct GetRecordsInput {
     module = "zoho-crm",
     id = "get-records",
     display_name = r##"Get records from a specified module"##,
-    description = r##"Retrieves records from the specified module in your Zoho CRM organization. Use the [Get Modules API](modules.yaml#$.paths./settings/modules.get) to retrieve the module ID and API name. Use "sort_by" and "sort_order" to control the sorting of records. To fetch up to 2000 records, use "page" (1-10) and "per_page" (maximum 200). To fetch more than 2000 records, use the "page_token" returned in the response. Consecutive page tokens can be used to navigate through up to 100,000 records. The "$has_more" key is returned when fetching a specific record and indicates whether more records are available in subforms, multi-select lookup fields, and multi-user lookup fields. To retrieve details of a related list, use the [Get Related Records API](related_records.yaml#$.paths./{parentRecordModule}/{parentRecord}/{relatedList}.get)."##,
-    module_display_name = r##"Zoho CRM"##,
-    module_description = r##"Zoho CRM — records of any module (leads, contacts, deals, …), search, COQL queries, users and modules."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "zoho_crm_oauth",
-    module_secure = true
+    description = r##"Retrieves records from the specified module in your Zoho CRM organization. Use the [Get Modules API](modules.yaml#$.paths./settings/modules.get) to retrieve the module ID and API name. Use "sort_by" and "sort_order" to control the sorting of records. To fetch up to 2000 records, use "page" (1-10) and "per_page" (maximum 200). To fetch more than 2000 records, use the "page_token" returned in the response. Consecutive page tokens can be used to navigate through up to 100,000 records. The "$has_more" key is returned when fetching a specific record and indicates whether more records are available in subforms, multi-select lookup fields, and multi-user lookup fields. To retrieve details of a related list, use the [Get Related Records API](related_records.yaml#$.paths./{parentRecordModule}/{parentRecord}/{relatedList}.get)."##
 )]
 pub async fn get_records(input: GetRecordsInput) -> Result<RecordGetSuccessResponse, AgentError> {
     let connection = kit::require_connection(&input._connection, "ZOHO")?;

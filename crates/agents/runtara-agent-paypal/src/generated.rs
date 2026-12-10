@@ -14642,13 +14642,7 @@ payment_source.paypal 2.9"##
     id = "orders-create",
     display_name = r##"Create order"##,
     description = r##"Creates an order. Merchants and partners can add Level 2 and 3 data to payments to reduce risk and payment processing costs. For more information about processing payments, see checkout or multiparty checkout.Note: For error handling and troubleshooting, see Orders v2 errors."##,
-    side_effects = true,
-    module_display_name = r##"PayPal"##,
-    module_description = r##"PayPal — orders, captures, authorizations and refunds, shipment tracking, transaction search and balances, and disputes."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "paypal_client_credentials",
-    module_secure = true
+    side_effects = true
 )]
 pub async fn orders_create(input: OrdersCreateInput) -> Result<Order, AgentError> {
     let connection = kit::require_connection(&input._connection, "PAYPAL")?;

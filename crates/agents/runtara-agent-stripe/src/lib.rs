@@ -343,13 +343,7 @@ pub struct ListCustomersOutput {
 #[capability(
     module = "stripe",
     display_name = "List Customers",
-    description = "List customers from your Stripe account with optional filtering",
-    module_display_name = "Stripe",
-    module_description = "Stripe payment platform — manage customers, payments, invoices, and subscriptions.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "stripe_api_key",
-    module_secure = true
+    description = "List customers from your Stripe account with optional filtering"
 )]
 pub async fn list_customers(input: ListCustomersInput) -> Result<ListCustomersOutput, AgentError> {
     let connection = require_connection(&input._connection)?;

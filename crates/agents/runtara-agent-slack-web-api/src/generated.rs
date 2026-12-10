@@ -5874,13 +5874,7 @@ pub struct ChatPostMessageInput {
     id = "chat-post-message",
     display_name = r##"Chat Post Message"##,
     description = r##"Sends a message to a channel."##,
-    side_effects = true,
-    module_display_name = r##"Slack Web API"##,
-    module_description = r##"Slack Web API — messages, conversations, users, reactions, files and pins."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "slack_bot",
-    module_secure = true
+    side_effects = true
 )]
 pub async fn chat_post_message(
     input: ChatPostMessageInput,

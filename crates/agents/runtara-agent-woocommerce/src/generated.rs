@@ -5934,13 +5934,7 @@ pub struct ListOrdersInput {
     module = "woocommerce",
     id = "list-orders",
     display_name = r##"List Orders"##,
-    description = r##"Lists orders, newest first, a page at a time (`per_page` up to 100, `page` from 1), by `status`, `customer`, `product`, dates (`after`, `before`, `modified_after`, …) or `search`. A page of fewer than `per_page` orders is the last."##,
-    module_display_name = r##"WooCommerce"##,
-    module_description = r##"WooCommerce stores — orders, notes and refunds; products, variations and categories; customers."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "woocommerce_api_key",
-    module_secure = true
+    description = r##"Lists orders, newest first, a page at a time (`per_page` up to 100, `page` from 1), by `status`, `customer`, `product`, dates (`after`, `before`, `modified_after`, …) or `search`. A page of fewer than `per_page` orders is the last."##
 )]
 pub async fn list_orders(input: ListOrdersInput) -> Result<Vec<ShopOrder>, AgentError> {
     let connection = kit::require_connection(&input._connection, "WOOCOMMERCE")?;

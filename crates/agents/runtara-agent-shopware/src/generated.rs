@@ -7619,13 +7619,7 @@ pub struct SearchOrdersInput {
     module = "shopware",
     id = "search-orders",
     display_name = r##"Search Orders"##,
-    description = r##"Searches orders with Shopware's search criteria: `filter` (as `[{"type": "equals", "field": "orderNumber", "value": "10001"}]`, or a `range` of `orderDateTime`), `sort`, `limit` and `page` (from 1), or `ids`. What an order refers to comes back only when `associations` asks for it: `{"lineItems": {}, "deliveries": {}, "transactions": {}}` for its line items, its deliveries (with their tracking codes and state) and its payments."##,
-    module_display_name = r##"Shopware"##,
-    module_description = r##"Shopware 6 stores — orders, their deliveries and payments and the states they move through; products; customers; and a search of any record."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "shopware_client_credentials",
-    module_secure = true
+    description = r##"Searches orders with Shopware's search criteria: `filter` (as `[{"type": "equals", "field": "orderNumber", "value": "10001"}]`, or a `range` of `orderDateTime`), `sort`, `limit` and `page` (from 1), or `ids`. What an order refers to comes back only when `associations` asks for it: `{"lineItems": {}, "deliveries": {}, "transactions": {}}` for its line items, its deliveries (with their tracking codes and state) and its payments."##
 )]
 pub async fn search_orders(
     input: SearchOrdersInput,

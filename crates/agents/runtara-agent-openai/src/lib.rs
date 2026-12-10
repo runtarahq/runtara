@@ -300,13 +300,7 @@ pub struct TextCompletionOutput {
 #[capability(
     module = "openai",
     display_name = "Text Completion (OpenAI)",
-    description = "Generate text completion using OpenAI models",
-    module_display_name = "OpenAI",
-    module_description = "OpenAI LLM integration for text completion, image generation, structured output, and vision capabilities.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key",
-    module_secure = true
+    description = "Generate text completion using OpenAI models"
 )]
 pub async fn text_completion(
     input: TextCompletionInput,

@@ -176,14 +176,6 @@ pub struct CreateInstanceOutput {
     module = "object_model",
     display_name = "Create Instance",
     description = "Create a new instance in an object model schema",
-    module_display_name = "Object Model",
-    module_description = "CRUD operations over the runtara object model (list schemas, \
-                          create/query/update/delete instances, bulk operations, aggregates, \
-                          and conversation memory).",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "postgres",
-    module_secure = true,
     side_effects = true
 )]
 pub async fn create_instance(

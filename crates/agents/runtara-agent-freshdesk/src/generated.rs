@@ -3813,13 +3813,7 @@ pub struct ListTicketsInput {
     id = "list-tickets",
     display_name = r##"List Tickets"##,
     description = r##"Lists tickets on the helpdesk. By default Freshdesk returns tickets created or updated in the last 30 days; pass `updated_since` to fetch older tickets."##,
-    rate_limited = true,
-    module_display_name = r##"Freshdesk"##,
-    module_description = r##"Freshdesk Support — tickets, conversations, contacts, companies, groups, ticket fields, and current agent metadata."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "freshdesk_api_key",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn list_tickets(input: ListTicketsInput) -> Result<Vec<Ticket>, AgentError> {
     let connection = kit::require_connection(&input._connection, "FRESHDESK")?;

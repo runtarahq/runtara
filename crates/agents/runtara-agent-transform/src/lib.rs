@@ -600,8 +600,6 @@ pub struct EnsureArrayOutput {
 /// Extracts values from an array of objects based on a property path
 #[capability(
     module = "transform",
-    module_display_name = "Transform",
-    module_description = "Transform capabilities for data manipulation, filtering, sorting, and JSON operations",
     display_name = "Extract Property",
     description = "Extract property values from an array of objects based on a property path"
 )]

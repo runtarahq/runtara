@@ -132,13 +132,7 @@ pub struct SendEmailOutput {
 #[capability(
     module = "mailgun",
     display_name = "Send Email (Mailgun)",
-    description = "Send an email via Mailgun REST API. Credentials are injected server-side by the runtara HTTP proxy.",
-    module_display_name = "Mailgun",
-    module_description = "Mailgun email service for sending transactional and marketing emails.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "mailgun",
-    module_secure = true
+    description = "Send an email via Mailgun REST API. Credentials are injected server-side by the runtara HTTP proxy."
 )]
 pub async fn send_email(input: SendEmailInput) -> Result<SendEmailOutput, AgentError> {
     let connection = input._connection.as_ref().ok_or_else(|| {
