@@ -48,10 +48,6 @@ deployment.
   outside workflow definitions and stored sealed.
 - **Object model**: schema-driven operational records stored in a tenant's own
   PostgreSQL database, reachable from workflows and the API.
-- **Conversations**: chat with a workflow. A conversation is found by a key,
-  kept by the engine, and carried by one run after another; chat platforms
-  connect to it as integrations built from workflows (see
-  [`examples/integrations`](examples/integrations)).
 - **Operations**: views and processes for running and monitoring work across
   workflows.
 - **Executions and analytics**: execution history, step events, metrics,
