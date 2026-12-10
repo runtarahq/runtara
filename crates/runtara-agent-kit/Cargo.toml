@@ -1,0 +1,24 @@
+[package]
+name = "runtara-agent-kit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared error envelope, connection wrapper, and HTTP/REST request kit for Runtara agents"
+keywords = ["wasm", "component", "agent", "http"]
+categories = ["wasm", "web-programming::http-client"]
+
+[features]
+default = []
+http = ["dep:runtara-http"]
+http-native = ["http", "runtara-http/native"]
+http-wasi = ["http", "runtara-http/wasi"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+runtara-http = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+runtara-http = { workspace = true, features = ["native"] }

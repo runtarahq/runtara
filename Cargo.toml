@@ -17,6 +17,8 @@ members = [
     "crates/runtara-agent-macro",
     # Shared character-encoding vocabulary + detection/decoding for WASM agents
     "crates/runtara-agent-encoding",
+    # Shared error envelope, connection wrapper, and HTTP/REST request kit for agents
+    "crates/runtara-agent-kit",
     # Connection management
     "crates/runtara-connections",
     # HTTP API server
@@ -27,7 +29,6 @@ members = [
     "crates/runtara-database-contract",
     # Every runtara WIT contract, and the per-agent package generator
     "crates/runtara-wit",
-    # Guest helpers for trusted agents
     # Typed agent suspension: caps, layout and guest types
     "crates/runtara-agent-suspension",
     # Control service contract: caps, codes, capacity share, start schema
@@ -105,6 +106,7 @@ runtara-http = { path = "crates/runtara-http", version = "0.0.0", default-featur
 # `.wasm`.
 wit-bindgen = "0.58"
 runtara-agent-macro = { path = "crates/runtara-agent-macro", version = "0.0.0" }
+runtara-agent-kit = { path = "crates/runtara-agent-kit", version = "0.0.0", default-features = false }
 runtara-dsl = { path = "crates/runtara-dsl", version = "0.0.0", default-features = false }
 # The Runtara Lisp language, its analysis, its compiler and its runtime, from
 # runtarahq/runtara-compiler at one revision, as seal is taken: a checkout of
