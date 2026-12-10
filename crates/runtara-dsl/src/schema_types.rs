@@ -189,54 +189,6 @@ pub struct WaitForSignalActionConfig {
 /// The actual storage is delegated to a memory provider agent connected via
 /// a "memory" labeled edge. The provider must implement `load_memory` and
 /// `save_memory` capabilities.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AiAgentMemory {
-    /// Identifier for the conversation thread.
-    /// Can be a reference (e.g., `data.sessionId`) or an immediate value.
-    /// All AI Agent steps sharing the same conversation_id share memory.
-    pub conversation_id: MappingValue,
-
-    /// Compaction configuration — controls how old messages are handled
-    /// when the conversation grows beyond a threshold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub compaction: Option<CompactionConfig>,
-}
-
-/// Controls how conversation memory is compacted when it grows too large.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompactionConfig {
-    /// Maximum number of messages before compaction triggers.
-    /// Default: 50
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_messages: Option<u32>,
-
-    /// Strategy for compacting old messages.
-    /// Default: SlidingWindow
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub strategy: Option<CompactionStrategy>,
-}
-
-/// Strategy for compacting conversation memory.
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub enum CompactionStrategy {
-    /// Summarize older messages via an LLM call and replace them with
-    /// a single summary message. Preserves context but costs one extra LLM call.
-    Summarize,
-    /// Drop the oldest messages beyond max_messages, keeping only the most
-    /// recent ones. Simple and free but loses context.
-    SlidingWindow,
-}
-
-
 /// A mapping value specifies how to obtain data for a field.
 ///
 /// Uses explicit `valueType` discriminator:

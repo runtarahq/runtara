@@ -456,7 +456,6 @@ fn pure_code_and_control_flow_give_the_runs_result() {
         "the artifact exports the workflow's entry"
     );
     assert_eq!(built.compiled.binary_size, wasm.len());
-    assert!(built.compiled.trusted_pins.is_empty());
     assert_eq!(built.compiled.default_variables, json!({"rate": 2}));
     let metadata: Value = serde_json::from_slice(
         &fs::read(
@@ -2857,7 +2856,6 @@ fn a_compile_request_is_compiled_by_a_compiler_elsewhere() {
     let applied = apply(outcome, &wasm, "parent", 3, &options).expect("the build is written");
     assert_eq!(applied.binary_checksum, native.binary_checksum);
     assert_eq!(metadata_of(&applied), metadata_of(&native));
-    assert_eq!(applied.trusted_pins, native.trusted_pins);
 
     let harness = Harness::new();
     let built = Built {
@@ -3436,176 +3434,6 @@ fn a_child_run_there_is_no_room_for_is_started_when_there_is() {
         json!({"slept": 5})
     );
     assert_eq!(harness.children.started().len(), 1);
-}
-
-/// What is published is the artifact a run of the workflow has, and it says
-/// which versions of the trusted built-ins the workflow was published
-/// against. A caller is not composed with it, and pins those versions all the
-/// same; when the bundle has another version of one, the caller's compile is
-/// refused until the workflow is published again. A compiler elsewhere makes
-/// the same artifact.
-#[test]
-fn a_published_workflow_s_trusted_pins_are_its_caller_s_and_a_stale_one_is_refused() {
-    use runtara_dsl::agent_meta::AgentCatalog;
-    use runtara_workflows::compile_request::{
-        CompileRequest, LispCompilationInput, apply_published_agent, compile,
-        compile_lisp_workflow_direct, request_lisp_published_agent,
-    };
-    use runtara_workflows::direct_wasm::{
-        DirectCompileError, bundled_trusted_pin, trusted_artifact_pins,
-    };
-    const SIGNER: &str = r#"(ns workflow.signer (:require [s3-storage :as s3]))
-(def config {:name "signer"})
-(defn run [data]
-  (let [sign (s3/storage-generate-presigned-url
-               {:bucket "uploads" :key "report.csv" :operation "download"}
-               {:connection "files" :max-retries 0})]
-    {:url (:url sign)}))"#;
-    const CALLER: &str = r#"(ns demo.caller (:require [signer :as signer]))
-(def config {:name "caller"})
-(defn run [data]
-  (let [call (signer/run {} {:max-retries 0})]
-    {:url (:url call)}))"#;
-    let bundle = shared_components_dir();
-    let catalog = || AgentCatalog::from_meta_dir(&bundle).expect("the bundle's metadata reads");
-    let pin = bundled_trusted_pin(&bundle, "s3-storage").expect("the bundle has s3-storage");
-
-    // Published: a workflow component like any run's, pinned to the trusted
-    // built-in it calls.
-    let publish_dir = tempfile::tempdir().expect("tempdir");
-    let published = publish_compile(
-        "signer",
-        "wf-signer",
-        2,
-        SIGNER,
-        catalog(),
-        request_options(publish_dir.path()),
-    )
-    .expect("the workflow is compiled to be published");
-    let artifact = fs::read(&published.wasm_path).expect("the published artifact");
-    assert!(runtara_component_host::lifecycle::require_workflow_entry(&artifact).is_ok());
-    assert_eq!(
-        trusted_artifact_pins(&artifact).expect("its pins"),
-        [pin.clone()].into()
-    );
-    // It is not one of the artifacts a server restages for their waits.
-    let marker = b"[cancellable]";
-    assert!(!artifact.windows(marker.len()).any(|w| w == marker));
-
-    // A compiler elsewhere, sent the publish request, makes the same.
-    let (request, by_digest) = request_lisp_published_agent(
-        &LispCompilationInput {
-            tenant_id: "lisp-component".into(),
-            workflow_id: "wf-signer".into(),
-            version: 2,
-            lisp_source: SIGNER.into(),
-            track_events: false,
-            child_workflows: Vec::new(),
-            agent_catalog: Some(Arc::new(catalog())),
-            agent_slug: Some("signer".into()),
-            dry_run: None,
-        },
-        &bundle,
-        &[],
-        Some("the-source".into()),
-    )
-    .expect("a publish request");
-    let wire: CompileRequest =
-        serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
-    let (outcome, wasm) = compile(wire, move |digest| {
-        fs::read(by_digest.get(digest).expect("a file the request named"))
-    })
-    .unwrap_or_else(|failure| panic!("{}", failure.message));
-    let elsewhere = tempfile::tempdir().expect("tempdir");
-    let applied = apply_published_agent(outcome, &wasm, "wf-signer", 2, elsewhere.path())
-        .expect("the publish build is written");
-    assert_eq!(
-        fs::read(&applied.wasm_path).expect("the artifact"),
-        artifact
-    );
-
-    // Staged where a server stages it, with the metadata that names the run.
-    let staging = tempfile::tempdir().expect("tempdir");
-    let info = stage_published(
-        staging.path(),
-        "signer",
-        "wf-signer",
-        2,
-        &published,
-        json!({}),
-    );
-    let caller = |components: &Path| {
-        let mut agents = catalog().agents().to_vec();
-        agents.push(info.clone());
-        let temp = tempfile::tempdir().expect("tempdir");
-        let mut options = request_options(temp.path());
-        options.components_dir = components.to_path_buf();
-        options.extra_component_dirs = vec![staging.path().to_path_buf()];
-        let compiled = compile_lisp_workflow_direct(
-            LispCompilationInput {
-                tenant_id: "lisp-component".into(),
-                workflow_id: "caller".into(),
-                version: 1,
-                lisp_source: CALLER.into(),
-                track_events: true,
-                child_workflows: Vec::new(),
-                agent_catalog: Some(Arc::new(AgentCatalog::from_agents(agents))),
-                agent_slug: None,
-                dry_run: None,
-            },
-            options,
-        );
-        compiled.map(|compiled| (metadata_of(&compiled), compiled.trusted_pins))
-    };
-
-    // The caller composes nothing of the published workflow, and pins what
-    // it was published against.
-    let (metadata, pins) = caller(&bundle).expect("the caller compiles");
-    assert_eq!(metadata["agentComponents"], json!([]), "{metadata}");
-    assert_eq!(pins, std::slice::from_ref(&pin));
-
-    // A bundle with another version of the built-in: the published workflow
-    // is stale, and the caller says which workflow to publish again.
-    let upgraded = tempfile::tempdir().expect("tempdir");
-    for entry in fs::read_dir(&bundle).expect("the bundle") {
-        let path = entry.expect("an entry").path();
-        let name = path.file_name().expect("a name").to_owned();
-        if name == "runtara_agent_s3_storage.meta.json" {
-            let mut meta: Value =
-                serde_json::from_slice(&fs::read(&path).expect("metadata")).expect("JSON");
-            meta["description"] = json!("another version");
-            fs::write(upgraded.path().join(&name), meta.to_string()).expect("written");
-        } else if path.is_file() {
-            std::os::unix::fs::symlink(&path, upgraded.path().join(&name)).expect("linked");
-        }
-    }
-    assert_ne!(
-        bundled_trusted_pin(upgraded.path(), "s3-storage").expect("a pin"),
-        pin
-    );
-    let error = caller(upgraded.path()).expect_err("the published workflow is stale");
-    match error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<DirectCompileError>())
-    {
-        Some(DirectCompileError::StaleTrustedDependency {
-            dependency,
-            agent,
-            pins,
-            ..
-        }) => {
-            assert_eq!(dependency, "signer");
-            assert_eq!(agent, "s3-storage");
-            assert_eq!(pins, &[pin]);
-        }
-        other => panic!("{other:?}: {error}"),
-    }
-    assert!(
-        error
-            .to_string()
-            .contains("published workflow-agent `signer`"),
-        "{error}"
-    );
 }
 
 // ---------------------------------------------------------------------------

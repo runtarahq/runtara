@@ -229,11 +229,6 @@ instance_output() {
     psql_quiet -d "${TEST_DB_RUNTIME}" -c \
         "SELECT COALESCE(convert_from(output, 'UTF8'),'null') FROM instances WHERE instance_id = '$1'"
 }
-compiled_pins() {
-    psql_quiet -d "${TEST_DB_SERVER}" -c \
-        "SELECT COALESCE(array_to_string(trusted_pins, ','),'') FROM workflow_compilations
-         WHERE tenant_id = '${TENANT}' AND workflow_id = '$1' AND version = $2"
-}
 request_state() {
     psql_quiet -d "${TEST_DB_SERVER}" -c \
         "SELECT state || '|' || COALESCE(terminal_reason, '') FROM execution_requests WHERE tenant_id = '${TENANT}' AND instance_id = '$1'"
@@ -335,11 +330,6 @@ if stage_enabled 1; then
     # -----------------------------------------------------------------------
     # Stage 1: reads.
     # -----------------------------------------------------------------------
-    print_step "Stage 1: boot approved no control version..."
-    APPROVED=$(psql_quiet -d "${TEST_DB_RUNTIME}" -c \
-        "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")
-    [ "${APPROVED}" = "0" ] || { print_error "Boot approved a control version: ${APPROVED} rows"; exit 1; }
-
     print_step "Creating the workflows control will read..."
     DONE_SOURCE=$(lisp_workflow control-done "" "" '{:total 42}')
     read -r DONE_WF _ <<< "$(make_workflow control-done "${DONE_SOURCE}")"
@@ -369,8 +359,6 @@ if stage_enabled 1; then
         '{:done (:instanceId startDone) :waiting (:instanceId startWaiting)
      :get get :query query :signals signals}')
     read -r READER_WF READER_V <<< "$(make_workflow control-reader "${READER_SOURCE}")"
-    PINS=$(compiled_pins "${READER_WF}" "${READER_V}")
-    case "${PINS}" in *builtin-artifacts*) print_error "The reader records a control pin: ${PINS}"; exit 1 ;; esac
     DATA=$(jq -nc --arg done "${DONE_WF}" --arg waiting "${WAIT_WF}" '{doneWorkflow: $done, waitWorkflow: $waiting}')
     READER=$(launch "${READER_WF}" "${DATA}")
     [ "$(wait_status "${READER}" completed 180)" = "completed" ] || { print_error "Reader failed: $(instance_row "${READER}")"; exit 1; }
@@ -1119,9 +1107,6 @@ PYEOF
     read -r UPGRADE_WF UPGRADE_V <<< "$(make_workflow control-approvals-upgrade \
         "$(approvals_source control-approvals-upgrade cancel all false true)")"
     OLD_DIGEST=$(control_digest_of "${BUNDLE_DIR}")
-    case "$(compiled_pins "${UPGRADE_WF}" "${UPGRADE_V}")" in
-        *builtin-artifacts*) print_error "The upgrade parent records a control pin: $(compiled_pins "${UPGRADE_WF}" "${UPGRADE_V}")"; exit 1 ;;
-    esac
     read -r PARENT FINANCE LEGAL <<< "$(parked_parent "${UPGRADE_WF}" "${APPROVER_DATA}")"
     parked_or_exit "${PARENT:-}" "${FINANCE:-}" "${LEGAL:-}"
     # An image's package is its artifact, a blob in the store named by digest.
@@ -1171,8 +1156,6 @@ PYEOF
     [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM images WHERE image_id = '${PARENT_IMAGE}'")" = "1" ] \
         || { print_error "Image cleanup deleted the parked parent's image ${PARENT_IMAGE}"; exit 1; }
     [ -f "${PARENT_PACKAGE}" ] || { print_error "Image cleanup deleted the parked parent's package"; exit 1; }
-    [ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
-        || { print_error "The upgrade approved a control version"; exit 1; }
     [ "$(instance_status "${PARENT}")" = "suspended" ] || { print_error "The parent did not stay parked: $(instance_row "${PARENT}")"; exit 1; }
 
     answer "${FINANCE}" true

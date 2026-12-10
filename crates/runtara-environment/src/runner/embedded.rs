@@ -664,16 +664,12 @@ impl Drop for ManagedPrecompileChild {
 }
 
 /// Operational capacity checks read only the semaphore.
-/// The trusted-call launch kind of a durable launch kind.
-fn trusted_launch(
-    kind: crate::launch_queue::LaunchKind,
-) -> runtara_component_host::trusted::TrustedLaunch {
+fn launch_kind_str(kind: crate::launch_queue::LaunchKind) -> &'static str {
     use crate::launch_queue::LaunchKind;
-    use runtara_component_host::trusted::TrustedLaunch;
     match kind {
-        LaunchKind::Start => TrustedLaunch::Start,
-        LaunchKind::Wake => TrustedLaunch::Wake,
-        LaunchKind::Resume => TrustedLaunch::Resume,
+        LaunchKind::Start => "start",
+        LaunchKind::Wake => "wake",
+        LaunchKind::Resume => "resume",
     }
 }
 
@@ -833,20 +829,18 @@ impl EmbeddedWasmRunner {
         Ok(self)
     }
 
-    /// Attach the approved built-in trusted capability executor, on both ABIs.
-    pub fn with_trusted_executor(
+    /// Attach the host-side presign service, on both ABIs.
+    pub fn with_presign_host(
         self,
-        executor: Arc<runtara_component_host::trusted::TrustedExecutor>,
+        host: Arc<dyn runtara_component_host::PresignHost>,
     ) -> Result<Self> {
         self.workflow_api
-            .set_trusted_executor(Arc::clone(&executor))
+            .set_presign_host(Arc::clone(&host))
             .map_err(|_| {
-                RunnerError::Other(
-                    "trusted executor already configured for the workflow API".into(),
-                )
+                RunnerError::Other("presign host already configured for the workflow API".into())
             })?;
         self.executor
-            .set_trusted_executor(executor)
+            .set_presign_host(host)
             .map_err(|e| RunnerError::Other(e.to_string()))?;
         Ok(self)
     }
@@ -917,9 +911,7 @@ impl EmbeddedWasmRunner {
             options.instance_id.clone(),
             debug_mode,
         )
-        // Host authority for trusted calls under an earlier approved pin:
-        // only a wake or resume of a parked run may make them.
-        .with_trusted_launch(trusted_launch(options.launch_kind))
+        .with_launch_kind(launch_kind_str(options.launch_kind))
         .with_workflow_api(Arc::clone(&self.workflow_api));
         // Share the run's cancel flag: it is how the host stops a guest that
         // woke from an interrupted sleep and ignored the cancel, without

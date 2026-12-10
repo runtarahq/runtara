@@ -1302,15 +1302,16 @@ async fn native_outbound_has_seal_sign_a_sealed_storage_connections_request() ->
     Ok(())
 }
 
-/// A sealed storage key is never handed to the presigning guest: the host
-/// answers the capability by having seal presign the URL. A readable key is
-/// left to the guest, as before.
+/// A sealed storage key is never handed to any guest: the host's
+/// `PresignService` has seal presign the URL directly.
 #[tokio::test]
 async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow::Result<()> {
     use base64::Engine;
+    use runtara_component_host::{PresignErrorKind, PresignHost};
     use runtara_connections::sealed::keys::PgKeySource;
     use runtara_connections::sealed::{Allowances, SealedCredentials};
-    use runtara_server::api::services::trusted::BuiltinTrustedCredentials;
+    use runtara_server::api::services::presign::PresignService;
+    use runtara_workflow_api::PresignRequest;
     allow_local_egress_for_this_test_binary();
     init_server_config();
     let pool = test_pool().await;
@@ -1325,38 +1326,32 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     );
     let tenant = format!("sealed-presign-{}", Uuid::new_v4());
     let parameters = json!({"account_name": "acme", "account_key": account_key});
-    let create = |sealed: Option<Arc<SealedCredentials>>| {
-        let (pool, tenant, parameters) = (pool.clone(), tenant.clone(), parameters.clone());
-        async move {
-            ConnectionService::new(
-                Arc::new(ConnectionRepository::new(pool)),
-                compatibility(),
-                sealed.unwrap_or_else(runtara_connections::sealed::SealedCredentials::for_tests),
-            )
-            .create_connection_entering(
-                CreateConnectionRequest {
-                    title: format!("Presign {}", Uuid::new_v4()),
-                    integration_id: Some("azure_blob_storage".into()),
-                    connection_subtype: None,
-                    connection_parameters: Some(parameters),
-                    rate_limit_config: None,
-                    valid_until: None,
-                    is_default_file_storage: None,
-                    default_for: None,
-                    connection_id: None,
-                    sealed_secrets: None,
-                    space_id: None,
-                    tags: None,
-                },
-                &tenant,
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("connection creation failed"))
-        }
-    };
-    let sealed_connection = create(Some(sealed.clone())).await?;
+    let sealed_connection = ConnectionService::new(
+        Arc::new(ConnectionRepository::new(pool.clone())),
+        compatibility(),
+        sealed.clone(),
+    )
+    .create_connection_entering(
+        CreateConnectionRequest {
+            title: format!("Presign {}", Uuid::new_v4()),
+            integration_id: Some("azure_blob_storage".into()),
+            connection_subtype: None,
+            connection_parameters: Some(parameters),
+            rate_limit_config: None,
+            valid_until: None,
+            is_default_file_storage: None,
+            default_for: None,
+            connection_id: None,
+            sealed_secrets: None,
+            space_id: None,
+            tags: None,
+        },
+        &tenant,
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("connection creation failed"))?;
 
-    let credentials = BuiltinTrustedCredentials(Arc::new(ConnectionsFacade::new(
+    let service = PresignService(Arc::new(ConnectionsFacade::new(
         ConnectionsState::from_config(ConnectionsConfig {
             sealed,
             db_pool: pool.clone(),
@@ -1373,38 +1368,22 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
             host_hooks: None,
         }),
     )));
-    let allowed = ["azure_blob_storage".to_string()];
-    let answer = |connection: String, capability: &'static str, input: serde_json::Value| {
-        let (credentials, tenant, allowed) = (&credentials, &tenant, &allowed);
-        async move {
-            credentials
-                .answer_for_sealed(
-                    tenant,
-                    capability,
-                    &connection,
-                    allowed,
-                    &serde_json::to_vec(&input).unwrap(),
-                )
-                .await
-        }
-    };
-    let download = json!({
-        "bucket": "exports", "key": "reports/q1 summary.csv", "operation": "download",
-        "expires_in_seconds": 900, "content_type": "text/csv",
-    });
 
-    let output = answer(
-        sealed_connection.clone(),
-        "storage-generate-presigned-url",
-        download.clone(),
-    )
-    .await
-    .expect("the host answers for a sealed connection")
-    .map_err(|error| anyhow::anyhow!(error))?;
-    let output: serde_json::Value = serde_json::from_slice(&output)?;
-    assert_eq!(output["success"], true, "{output}");
-    assert_eq!(output["expires_in_seconds"], 900);
-    let url = url::Url::parse(output["url"].as_str().unwrap())?;
+    let output = service
+        .presign(
+            &tenant,
+            &sealed_connection,
+            PresignRequest {
+                method: "GET".into(),
+                path: "/exports/reports/q1 summary.csv".into(),
+                expires_in_seconds: 900,
+                content_type: Some("text/csv".into()),
+            },
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    assert_eq!(output.expires_in_seconds, 900);
+    let url = url::Url::parse(&output.url)?;
     assert_eq!(url.host_str(), Some("acme.blob.core.windows.net"));
     assert_eq!(url.path(), "/exports/reports/q1%20summary.csv");
     let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
@@ -1419,53 +1398,35 @@ async fn a_sealed_storage_connections_presigned_url_comes_from_seal() -> anyhow:
     );
     assert!(!url.as_str().contains(&account_key));
 
-    // What the guest refuses, the host refuses the same way.
-    let mut unsupported = download.clone();
-    unsupported["operation"] = json!("rename");
-    let output = answer(
-        sealed_connection.clone(),
-        "storage-generate-presigned-url",
-        unsupported,
-    )
-    .await
-    .unwrap()
-    .map_err(|error| anyhow::anyhow!(error))?;
-    let output: serde_json::Value = serde_json::from_slice(&output)?;
-    assert_eq!(output["success"], false);
-    assert!(
-        output["error"]
-            .as_str()
-            .unwrap()
-            .contains("Unsupported operation")
-    );
-    let missing = answer(
-        sealed_connection.clone(),
-        "storage-generate-presigned-url",
-        json!({"bucket": "exports", "operation": "download"}),
-    )
-    .await
-    .unwrap()
-    .unwrap_err();
-    assert!(missing.contains("INVALID_INPUT"), "{missing}");
-    let escaping = answer(
-        sealed_connection.clone(),
-        "storage-generate-presigned-url",
-        json!({"bucket": "exports", "key": "a?comp=list", "operation": "download"}),
-    )
-    .await
-    .unwrap()
-    .unwrap_err();
-    assert!(escaping.contains("INVALID_PATH"), "{escaping}");
-    // No other capability gets a sealed key.
-    let other = answer(
-        sealed_connection,
-        "storage-something-else",
-        download.clone(),
-    )
-    .await
-    .unwrap()
-    .unwrap_err();
-    assert!(other.contains("TRUSTED_CREDENTIALS_UNAVAILABLE"), "{other}");
+    let unsupported = service
+        .presign(
+            &tenant,
+            &sealed_connection,
+            PresignRequest {
+                method: "PATCH".into(),
+                path: "/exports/reports/q1.csv".into(),
+                expires_in_seconds: 900,
+                content_type: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unsupported.kind, PresignErrorKind::Invalid);
+
+    let escaping = service
+        .presign(
+            &tenant,
+            &sealed_connection,
+            PresignRequest {
+                method: "GET".into(),
+                path: "/exports/a?comp=list".into(),
+                expires_in_seconds: 900,
+                content_type: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(escaping.kind, PresignErrorKind::Invalid);
 
     Ok(())
 }

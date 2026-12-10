@@ -815,31 +815,6 @@ impl ConnectionRepository {
         Ok(connections)
     }
 
-    /// Check which connection IDs exist for a tenant
-    /// Returns a set of IDs that exist in the database
-    pub async fn get_existing_ids(
-        &self,
-        tenant_id: &str,
-        connection_ids: &[String],
-    ) -> Result<std::collections::HashSet<String>, sqlx::Error> {
-        if connection_ids.is_empty() {
-            return Ok(std::collections::HashSet::new());
-        }
-
-        let rows = sqlx::query_scalar::<_, String>(
-            r#"
-            SELECT id FROM connection_data_entity
-            WHERE tenant_id = $1 AND id = ANY($2)
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(connection_ids)
-        .fetch_all(&self.pool)
-        .await?;
-
-        Ok(rows.into_iter().collect())
-    }
-
     /// Get a connection by ID INCLUDING connection_parameters
     ///
     /// SECURITY WARNING: This method returns sensitive credentials.
@@ -958,70 +933,6 @@ impl ConnectionRepository {
         };
 
         self.get_with_parameters(&connection_id, tenant_id).await
-    }
-
-    /// Return all agent/operator ids this connection is default for.
-    pub async fn list_defaults_for_connection(
-        &self,
-        tenant_id: &str,
-        connection_id: &str,
-    ) -> Result<Vec<String>, sqlx::Error> {
-        sqlx::query_scalar::<_, String>(
-            r#"
-            SELECT default_for
-            FROM connection_defaults
-            WHERE tenant_id = $1 AND connection_id = $2
-            ORDER BY default_for
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(connection_id)
-        .fetch_all(&self.pool)
-        .await
-    }
-
-    /// Replace all defaults assigned to a connection.
-    ///
-    /// Existing defaults for the requested operator ids are moved to this
-    /// connection via the primary-key upsert.
-    pub async fn replace_defaults_for_connection(
-        &self,
-        tenant_id: &str,
-        connection_id: &str,
-        default_for: &[String],
-    ) -> Result<(), sqlx::Error> {
-        let mut tx = self.pool.begin().await?;
-
-        sqlx::query(
-            r#"
-            DELETE FROM connection_defaults
-            WHERE tenant_id = $1 AND connection_id = $2
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(connection_id)
-        .execute(&mut *tx)
-        .await?;
-
-        for operator_id in default_for {
-            sqlx::query(
-                r#"
-                INSERT INTO connection_defaults (tenant_id, default_for, connection_id)
-                VALUES ($1, $2, $3)
-                ON CONFLICT (tenant_id, default_for)
-                DO UPDATE SET
-                    connection_id = EXCLUDED.connection_id,
-                    updated_at = NOW()
-                "#,
-            )
-            .bind(tenant_id)
-            .bind(operator_id)
-            .bind(connection_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        tx.commit().await
     }
 
     /// Update connection parameters and status atomically.

@@ -90,30 +90,3 @@ fn test_capability_macro_emits_wasm_executor_wrapper() {
 
     assert_eq!(output, serde_json::json!("Processed: hello world"));
 }
-
-#[test]
-fn test_static_registry_includes_builtin_modules() {
-    use runtara_dsl::agent_meta::BUILTIN_AGENT_MODULES;
-    use runtara_dsl::agent_meta::{find_agent_module, get_all_agent_modules};
-
-    let modules = get_all_agent_modules();
-    let module_ids: Vec<&str> = modules.iter().map(|m| m.id).collect();
-
-    for builtin in BUILTIN_AGENT_MODULES {
-        assert!(
-            module_ids.contains(&builtin.id),
-            "built-in module {} should be present",
-            builtin.id
-        );
-    }
-
-    let http_module = find_agent_module("http").expect("HTTP module should exist");
-    let builtin_http = BUILTIN_AGENT_MODULES
-        .iter()
-        .find(|m| m.id == "http")
-        .expect("HTTP should be built in");
-
-    assert_eq!(http_module.id, builtin_http.id);
-    assert_eq!(http_module.name, builtin_http.name);
-    assert_eq!(http_module.description, builtin_http.description);
-}

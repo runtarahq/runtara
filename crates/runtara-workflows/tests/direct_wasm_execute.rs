@@ -66,7 +66,7 @@ fn shared_components_dir() -> PathBuf {
 /// a compile failure of whichever workflow first uses it.
 #[test]
 fn bundled_agents_satisfy_import_allowlist() {
-    use runtara_workflows::direct_wasm::{AgentImportKind, check_agent_component_imports};
+    use runtara_workflows::direct_wasm::check_agent_component_imports;
     let dir = shared_components_dir();
     let mut checked = Vec::new();
     for entry in fs::read_dir(&dir).expect("read staged component bundle") {
@@ -87,9 +87,9 @@ fn bundled_agents_satisfy_import_allowlist() {
                 .unwrap_or_else(|error| panic!("read the sidecar of {path:?}: {error}")),
         )
         .expect("bundled sidecar parses");
-        check_agent_component_imports(agent, &wasm, AgentImportKind::Agent).unwrap_or_else(
-            |error| panic!("bundled agent `{agent}` breaks the allowlist: {error}"),
-        );
+        check_agent_component_imports(agent, &wasm).unwrap_or_else(|error| {
+            panic!("bundled agent `{agent}` breaks the allowlist: {error}")
+        });
         checked.push(agent.to_string());
     }
     assert!(

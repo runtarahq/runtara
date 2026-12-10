@@ -25,7 +25,7 @@ pub mod webhook_verification;
 pub mod workflow_runtime;
 pub mod workflows;
 
-pub mod trusted;
+pub mod presign;
 
 pub mod connection_resolver;
 pub mod control;

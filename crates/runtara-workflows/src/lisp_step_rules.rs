@@ -653,7 +653,6 @@ mod tests {
             has_side_effects: true,
             is_idempotent: false,
             rate_limited: false,
-            trusted: false,
             suspends,
             known_errors: vec![],
             tags: vec![],

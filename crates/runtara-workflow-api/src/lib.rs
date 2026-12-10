@@ -29,7 +29,8 @@ mod wake;
 
 pub use binding::Binding;
 pub use connections::{
-    ConnectionTarget, OutboundDestination, OutboundFailure, OutboundMeta, SqlOperation,
+    ConnectionTarget, OutboundDestination, OutboundFailure, OutboundMeta, PresignRequest,
+    PresignResponse, SqlOperation,
 };
 pub use control::ControlCall;
 pub use error::{ApiError, ErrorCode};

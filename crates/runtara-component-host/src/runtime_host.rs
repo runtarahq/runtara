@@ -173,10 +173,6 @@ pub struct WorkflowApiControls {
     /// Bring the run's deadline forward to the given time from now (never
     /// later); the run then ends as timed out.
     pub shorten_deadline: Arc<dyn Fn(Duration) + Send + Sync>,
-    /// The `runtara:trusted-artifacts/*` pins of the run's artifact, which
-    /// decide its trusted calls (`TrustedExecutor::admits`). Empty admits
-    /// none.
-    pub trusted_pins: Arc<std::collections::HashSet<String>>,
     /// The run's whole-execution cleanup alarm (`POST /v1/run/alarm`);
     /// none outside a run.
     pub(crate) cleanup_alarm: Option<crate::cleanup_alarm::CleanupAlarmState>,
@@ -189,13 +185,9 @@ impl WorkflowApiControls {
     /// Controls for a launch whose guest runs outside this process. Its
     /// cleanup alarm ends the run when it expires, through
     /// `shorten_deadline`, which is how the runner ends it.
-    pub fn remote(
-        shorten_deadline: Arc<dyn Fn(Duration) + Send + Sync>,
-        trusted_pins: Arc<std::collections::HashSet<String>>,
-    ) -> Self {
+    pub fn remote(shorten_deadline: Arc<dyn Fn(Duration) + Send + Sync>) -> Self {
         Self {
             shorten_deadline,
-            trusted_pins,
             cleanup_alarm: Some(crate::cleanup_alarm::CleanupAlarmState::default()),
             alarm_shortens_deadline: true,
         }
@@ -372,13 +364,12 @@ pub trait RuntimeHost: Send + Sync {
         wall_clock_now_ms()
     }
 
-    /// How the host launched this run, which decides whether a trusted call
-    /// under an earlier approved pin may run (`TrustedExecutor::admits`).
-    /// Host authority, never read from the guest. The default is the
-    /// strictest, `Start`; a host that relaunches parked runs overrides it,
-    /// and a wrapper must delegate.
-    fn trusted_launch(&self) -> crate::trusted::TrustedLaunch {
-        crate::trusted::TrustedLaunch::Start
+    /// How the host launched this run (`"start"`, `"wake"`, or `"resume"`).
+    /// Host authority, never read from the guest. The default is `"start"`;
+    /// a host that relaunches parked runs overrides it, and a wrapper must
+    /// delegate.
+    fn launch_kind(&self) -> &'static str {
+        "start"
     }
 
     /// Note that the run is about to wait inside its execution (a timer):

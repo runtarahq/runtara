@@ -6,7 +6,6 @@
 //! component interface (`wit-p3/api`). The packages here:
 //!
 //! - `runtara:agent`: the shared vocabulary and the agent export shape;
-//! - `runtara:trusted`: the execution export of approved trusted agents;
 //! - `runtara:dry-run`: the mocks a dry run's mock agent asks the host for.
 //!
 //! The host ABI components imported before the workflow API was removed:
@@ -68,14 +67,6 @@ pub mod workflow {
     pub const ENTRY: &str = concat!("runtara:agent-workflow-agent/capabilities@", v!());
     /// The capability id every workflow entry answers.
     pub const ENTRY_CAPABILITY: &str = "run";
-}
-
-/// `runtara:trusted`: approved trusted agents only.
-pub mod trusted {
-    pub const PACKAGE: &str = concat!("runtara:trusted@", v!());
-    /// Exported by a trusted agent, called only by the host executor.
-    pub const EXECUTION: &str = concat!("runtara:trusted/execution@", v!());
-    pub const WIT: &str = include_str!("../wit/trusted/runtara-trusted.wit");
 }
 
 /// `runtara:dry-run`: what a dry run's mock agent imports. Only the mock
@@ -214,7 +205,6 @@ pub mod wasi {
 /// order.
 pub const PACKAGES: &[(&str, &str)] = &[
     ("runtara-agent.wit", agent::WIT),
-    ("runtara-trusted.wit", trusted::WIT),
     ("runtara-dry-run.wit", dry_run::WIT),
 ];
 
@@ -240,20 +230,17 @@ pub fn resolve() -> Result<wit_parser::Resolve, String> {
 
 /// Which interfaces a generated `runtara:agent-<id>` package declares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AgentShape {
-    /// Also export `runtara:trusted/execution`.
-    pub trusted: bool,
-}
+pub struct AgentShape {}
 
 /// Name of the per-agent capabilities interface.
 pub const CAPABILITIES_INTERFACE: &str = "capabilities";
 
 /// The `runtara:agent-<id>` package an agent exports, and the compiler
 /// imports, for `id` (the agent id in kebab case).
-pub fn agent_package(id: &str, shape: AgentShape) -> String {
+pub fn agent_package(id: &str, _shape: AgentShape) -> String {
     let version = VERSION;
     let interface = CAPABILITIES_INTERFACE;
-    let mut wit = format!(
+    format!(
         "package runtara:agent-{id}@{version};\n\
          \n\
          interface {interface} {{\n    \
@@ -262,18 +249,12 @@ pub fn agent_package(id: &str, shape: AgentShape) -> String {
                  capability-id: string,\n        \
                  input: list<u8>,\n    \
              ) -> result<outcome, error-info>;\n\
+         }}\n\
+         \n\
+         world agent {{\n    \
+             export {interface};\n\
          }}\n"
-    );
-    // Suspending and control agents read their operation from their input
-    // and reach the host over the workflow API, so no agent imports
-    // anything here.
-    wit.push_str("\nworld agent {\n");
-    wit.push_str(&format!("    export {interface};\n"));
-    if shape.trusted {
-        wit.push_str(&format!("    export {};\n", trusted::EXECUTION));
-    }
-    wit.push_str("}\n");
-    wit
+    )
 }
 
 #[cfg(test)]

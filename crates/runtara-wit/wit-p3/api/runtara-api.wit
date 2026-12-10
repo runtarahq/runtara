@@ -345,23 +345,6 @@ interface control {
     resume: async func(instance-id: string, operation-id: option<string>) -> result<list<u8>, api-error>;
 }
 
-/// `/v1/trusted`: approved built-in capabilities run on the host with the
-/// tenant's connection.
-interface trusted {
-    use types.{api-error};
-
-    /// `POST /v1/trusted/{agentId}/{capabilityId}`; `input` and the answer
-    /// are JSON. Failures are `trusted-error` with the agent error envelope
-    /// in `details`.
-    invoke: async func(
-        agent-id: string,
-        capability-id: string,
-        connection-id: string,
-        input: list<u8>,
-        operation-id: option<string>,
-    ) -> result<list<u8>, api-error>;
-}
-
 /// `/v1/debug`.
 interface debug {
     use types.{api-error};
@@ -437,7 +420,6 @@ world api {
     export operations;
     export connections;
     export control;
-    export trusted;
     export debug;
     export tasks;
 }
@@ -455,7 +437,6 @@ world client {
     import operations;
     import connections;
     import control;
-    import trusted;
     import debug;
     import tasks;
 }

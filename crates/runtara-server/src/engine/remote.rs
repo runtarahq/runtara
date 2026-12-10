@@ -480,9 +480,7 @@ impl RemoteEngine {
                 // running alike: an answer that differs from the last says
                 // they are not, or that one was upgraded.
                 if let Some(before) = self.facts()
-                    && (before.release != facts.release
-                        || before.trusted_pins != facts.trusted_pins
-                        || before.compiles_by != facts.compiles_by)
+                    && (before.release != facts.release || before.compiles_by != facts.compiles_by)
                 {
                     tracing::warn!(
                         before = ?before.release,
@@ -495,9 +493,6 @@ impl RemoteEngine {
                 // What this process judges compiled workflows by is the
                 // engine's compiler and what the engine runs, not its own.
                 if self.judges_by_it {
-                    crate::api::repositories::workflows::set_installed_trusted_pins(
-                        facts.trusted_pins.iter().cloned(),
-                    );
                     crate::api::repositories::workflows::set_engine_compiles_by(
                         facts.compiles_by.clone(),
                     );

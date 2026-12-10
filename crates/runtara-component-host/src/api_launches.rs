@@ -29,8 +29,9 @@ use crate::run_state_host::{
     state_operation_id,
 };
 use crate::runtime_host::{RuntimeHost, WorkflowApiControls};
-use crate::trusted::TrustedExecutor;
-use crate::{DatabaseHost, InstanceWaitHost, OutboundHttpHost};
+use crate::{
+    DatabaseHost, InstanceWaitHost, OutboundHttpHost, PresignError, PresignErrorKind, PresignHost,
+};
 use crate::{WorkflowApiFuture, WorkflowApiTransport};
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
@@ -38,7 +39,7 @@ use bytes::Bytes;
 use runtara_workflow_api::server::OutboundReply;
 use runtara_workflow_api::server::{
     CheckpointWrite, CustomSignalNotice, Event, LaunchState, LifecycleSignal, MemoryReceiptStore,
-    ReceiptStore, TrustedCall, WorkflowApiBackend, WorkflowApiState, router,
+    ReceiptStore, WorkflowApiBackend, WorkflowApiState, router,
 };
 use runtara_workflow_api::{
     ApiError, Binding, Caps, ControlCall, ErrorCode, InputRead, OutboundDestination,
@@ -64,9 +65,9 @@ pub struct LaunchSlot {
     /// whatever it does next.
     fault: Mutex<Option<String>>,
     /// A launch outside any run (an agent test call, an isolated child): it
-    /// is served the connection, HTTP, SQL and trusted endpoints, and nothing
+    /// is served the connection, HTTP, SQL and presign endpoints, and nothing
     /// that needs a run. `None` for a run's launch.
-    standalone: Option<(StandaloneTrust, StandaloneControl)>,
+    standalone: Option<StandaloneControl>,
     /// Optional per-launch in-memory state host override (for ephemeral REPL calls).
     run_state_override: Option<Arc<dyn RunStateHost>>,
     /// A compile run on a compiler elsewhere (M7.15): the components it may
@@ -131,8 +132,8 @@ pub struct ApiLaunches {
     pub(crate) connection_resolver: std::sync::OnceLock<Arc<dyn ConnectionResolverHost>>,
     /// The control service the runner gives the old ABI as well.
     pub(crate) control: std::sync::OnceLock<Arc<dyn ControlHost>>,
-    /// The approved built-in trusted executor the old ABI uses as well.
-    pub(crate) trusted: std::sync::OnceLock<Arc<TrustedExecutor>>,
+    /// Host-side presigned URL service backed by seal.
+    pub(crate) presign: std::sync::OnceLock<Arc<dyn PresignHost>>,
     /// Paces each tenant's calls that start external work, once given one.
     limiter: std::sync::OnceLock<Arc<dyn runtara_workflow_api::server::CallLimiter>>,
     /// Compiles queued for each tenant's warm compiler (SYN-930).
@@ -153,7 +154,7 @@ impl Default for ApiLaunches {
             database: std::sync::OnceLock::new(),
             connection_resolver: std::sync::OnceLock::new(),
             control: std::sync::OnceLock::new(),
-            trusted: std::sync::OnceLock::new(),
+            presign: std::sync::OnceLock::new(),
             compiles: Default::default(),
             credentials: Default::default(),
         }
@@ -239,15 +240,13 @@ impl ApiLaunches {
 
     /// Start serving `binding` as a standalone launch: a call outside any run,
     /// such as an agent's test invocation, which reaches only the endpoints
-    /// that need no run. `trust` decides its trusted calls, as the caller's
-    /// own store would have.
+    /// that need no run.
     pub fn begin_standalone(
         &self,
         binding: Binding,
-        trust: StandaloneTrust,
         control: StandaloneControl,
     ) -> Result<(), String> {
-        self.begin_standalone_with_alarm(binding, trust, control, None)
+        self.begin_standalone_with_alarm(binding, control, None)
     }
 
     /// [`Self::begin_standalone`] for a workflow store without a run, which
@@ -255,7 +254,6 @@ impl ApiLaunches {
     pub(crate) fn begin_standalone_with_alarm(
         &self,
         binding: Binding,
-        trust: StandaloneTrust,
         control: StandaloneControl,
         cleanup_alarm: Option<crate::cleanup_alarm::CleanupAlarmState>,
     ) -> Result<(), String> {
@@ -288,14 +286,13 @@ impl ApiLaunches {
                 runtime: Weak::<NoRun>::new(),
                 controls: WorkflowApiControls {
                     shorten_deadline: Arc::new(|_| {}),
-                    trusted_pins: Arc::default(),
                     cleanup_alarm,
                     alarm_shortens_deadline: false,
                 },
                 resolver: std::sync::OnceLock::new(),
                 operations: Mutex::default(),
                 fault: Mutex::default(),
-                standalone: Some((trust, control)),
+                standalone: Some(control),
                 run_state_override: None,
                 compile: None,
                 pending_waits: Mutex::default(),
@@ -321,7 +318,7 @@ impl ApiLaunches {
         components: std::collections::BTreeMap<String, std::path::PathBuf>,
     ) -> Result<(), String> {
         let launch_id = binding.launch_id.clone();
-        self.begin_standalone(binding, StandaloneTrust::Denied, StandaloneControl::Denied)?;
+        self.begin_standalone(binding, StandaloneControl::Denied)?;
         let mut slots = self.slots.lock().expect("workflow API launches poisoned");
         let slot = slots
             .get_mut(&launch_id)
@@ -350,7 +347,7 @@ impl ApiLaunches {
         runtime: Weak<dyn RuntimeHost>,
     ) -> Result<(), String> {
         let launch_id = binding.launch_id.clone();
-        self.begin_standalone(binding, StandaloneTrust::Unpinned, control)?;
+        self.begin_standalone(binding, control)?;
         let mut slots = self.slots.lock().expect("workflow API launches poisoned");
         let slot = slots
             .get_mut(&launch_id)
@@ -526,11 +523,11 @@ impl ApiLaunches {
             .map_err(|_| "control host already configured for the workflow API".to_string())
     }
 
-    /// Serve `/v1/trusted` with `executor`, the approved built-in executor.
-    pub fn set_trusted_executor(&self, executor: Arc<TrustedExecutor>) -> Result<(), String> {
-        self.trusted
-            .set(executor)
-            .map_err(|_| "trusted executor already configured for the workflow API".to_string())
+    /// Serve `/v1/connections/{id}/presign` with `host`.
+    pub fn set_presign_host(&self, host: Arc<dyn PresignHost>) -> Result<(), String> {
+        self.presign
+            .set(host)
+            .map_err(|_| "presign host already configured for the workflow API".to_string())
     }
 
     /// Serve instance waits with `host`, the one the runner gives the old ABI.
@@ -2247,7 +2244,7 @@ impl WorkflowApiBackend for Backend {
         };
         // Control acts as the binding's run; a standalone launch has none,
         // and only an agent test call acts for its tenant without one.
-        let caller = match slot.standalone.as_ref().map(|(_, control)| control) {
+        let caller = match slot.standalone.as_ref() {
             None => Some(binding.instance_id.clone()),
             Some(StandaloneControl::Tenant) => None,
             Some(StandaloneControl::Denied) => {
@@ -2274,79 +2271,23 @@ impl WorkflowApiBackend for Backend {
             .map_err(|error| control_host::json::api_error(&error))
     }
 
-    /// The run's artifact pins and launch kind decide the call before any
-    /// credential lookup, as on the old ABI; the tenant is the binding's.
-    async fn trusted(
+    async fn presign(
         &self,
         binding: &Binding,
-        operation: Option<&str>,
-        call: TrustedCall,
-    ) -> Result<Vec<u8>, ApiError> {
-        let slot = self.0.slot(binding).ok_or_else(not_serving)?;
-        if let Some(id) = operation
-            && !slot
-                .operations
-                .lock()
-                .expect("operations poisoned")
-                .contains_key(id)
-        {
-            return Err(ApiError::new(
-                ErrorCode::NotFound,
-                "no such entered operation",
-            ));
-        }
-        // A host without trusted execution refuses, as its host-linked
-        // calls did; retrying cannot help.
-        let executor = self.0.trusted.get().cloned().ok_or_else(|| {
+        connection_id: &str,
+        request: runtara_workflow_api::PresignRequest,
+    ) -> Result<runtara_workflow_api::PresignResponse, ApiError> {
+        self.0.slot(binding).ok_or_else(not_serving)?;
+        let host = self.0.presign.get().cloned().ok_or_else(|| {
             ApiError::new(
-                ErrorCode::Denied,
-                "trusted execution is not available in this context",
+                ErrorCode::Unsupported,
+                "presigning is not available in this context",
             )
         })?;
-        // A run's calls are bound by its artifact's pins; a standalone
-        // launch's by the trust its store had.
-        let (pins, launch) = match slot.standalone.as_ref().map(|(trust, _)| trust) {
-            None => (
-                Some(slot.controls.trusted_pins.as_ref()),
-                self.runtime(binding)?.trusted_launch(),
-            ),
-            Some(StandaloneTrust::Denied) => {
-                return Err(ApiError::new(
-                    ErrorCode::Denied,
-                    "trusted execution is not available in this context",
-                ));
-            }
-            Some(StandaloneTrust::Pinned(pins)) => {
-                (Some(pins.as_ref()), crate::trusted::TrustedLaunch::Start)
-            }
-            Some(StandaloneTrust::Unpinned) => (None, crate::trusted::TrustedLaunch::Start),
-        };
-        executor
-            .invoke_pinned(
-                pins,
-                launch,
-                &binding.tenant_id,
-                &call.agent_id,
-                &call.capability_id,
-                &call.connection_id,
-                call.input,
-                tokio::time::Instant::now() + crate::trusted::TIME_LIMIT,
-            )
+        host.presign(&binding.tenant_id, connection_id, request)
             .await
-            .map_err(|envelope| trusted_error(&envelope))
+            .map_err(presign_error)
     }
-}
-
-/// What a standalone launch may do through `/v1/trusted`.
-#[derive(Clone, Debug)]
-pub enum StandaloneTrust {
-    /// A direct agent call, not version-bound by any artifact (agent test
-    /// calls, as their host-linked path was).
-    Unpinned,
-    /// Bound by the calling artifact's trusted pins (an isolated child).
-    Pinned(Arc<std::collections::HashSet<String>>),
-    /// No trusted execution, as for a store given no trusted executor.
-    Denied,
 }
 
 /// What a standalone launch may do through `/v1/instances`.
@@ -2418,39 +2359,13 @@ impl RuntimeHost for NoRun {
     }
 }
 
-/// A trusted call's agent error envelope as the API's `trusted-error`, with
-/// the envelope in `details` and the closest generic status.
-fn trusted_error(envelope: &str) -> ApiError {
-    let Ok(details) = serde_json::from_str::<serde_json::Value>(envelope) else {
-        return ApiError::new(ErrorCode::Unavailable, "the trusted call failed");
+fn presign_error(error: PresignError) -> ApiError {
+    let code = match error.kind {
+        PresignErrorKind::Invalid => ErrorCode::Invalid,
+        PresignErrorKind::Denied => ErrorCode::Denied,
+        PresignErrorKind::Unavailable => ErrorCode::Unavailable,
     };
-    let code = details
-        .get("code")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
-    let like = if details
-        .get("retryable")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-    {
-        ErrorCode::Unavailable
-    } else if code.ends_with("_DENIED") || code == "TRUSTED_VERSION_REQUIRED" {
-        ErrorCode::Denied
-    } else if code == "TRUSTED_TIMEOUT" {
-        ErrorCode::Timeout
-    } else if code == "TRUSTED_UNAVAILABLE" {
-        ErrorCode::Unavailable
-    } else if code.ends_with("_LIMIT") {
-        ErrorCode::TooLarge
-    } else {
-        ErrorCode::Invalid
-    };
-    let message = details
-        .get("message")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("the trusted call failed")
-        .to_string();
-    ApiError::domain("trusted-error", like, message).with_details(details)
+    ApiError::new(code, error.message)
 }
 
 fn lifecycle_signal(signal: crate::runtime_host::RuntimeSignalInfo) -> LifecycleSignal {
@@ -2509,7 +2424,6 @@ mod tests {
     fn controls() -> WorkflowApiControls {
         WorkflowApiControls {
             shorten_deadline: Arc::new(|_| {}),
-            trusted_pins: Arc::default(),
             cleanup_alarm: None,
             alarm_shortens_deadline: false,
         }
@@ -2882,11 +2796,7 @@ mod tests {
         let mut run = binding(1);
         run.launch_id = "launch-2".into();
         launches
-            .begin_standalone(
-                run.clone(),
-                StandaloneTrust::Denied,
-                StandaloneControl::Denied,
-            )
+            .begin_standalone(run.clone(), StandaloneControl::Denied)
             .unwrap();
         let fetched = call("GET", stdlib, vec![], run.clone()).await.unwrap();
         assert!(fetched.status().is_client_error(), "{}", fetched.status());
@@ -2907,10 +2817,9 @@ mod tests {
         let shortened = Arc::new(Mutex::new(None));
         let deadline = {
             let shortened = Arc::clone(&shortened);
-            WorkflowApiControls::remote(
-                Arc::new(move |after| *shortened.lock().unwrap() = Some(after)),
-                Arc::default(),
-            )
+            WorkflowApiControls::remote(Arc::new(move |after| {
+                *shortened.lock().unwrap() = Some(after);
+            }))
         };
         launches
             .begin(
@@ -3405,58 +3314,6 @@ mod tests {
         );
     }
 
-    /// A standalone launch's trusted calls follow the trust its store had:
-    /// an isolated child stays bound by its artifact's pins, a store with no
-    /// trusted executor is refused, and only an agent test call is unpinned.
-    #[tokio::test]
-    async fn a_standalone_launch_keeps_its_stores_trusted_pins() {
-        let engine = crate::engine::build_engine(&crate::engine::EngineConfig::default()).unwrap();
-        let launches = Arc::new(ApiLaunches::default());
-        launches
-            .set_trusted_executor(Arc::new(TrustedExecutor::new(engine)))
-            .unwrap();
-        let backend = Backend(launches.clone());
-        let call = || runtara_workflow_api::server::TrustedCall {
-            agent_id: "crypto".into(),
-            capability_id: "hash".into(),
-            connection_id: "connection".into(),
-            input: b"{}".to_vec(),
-        };
-        let standalone = |id: &str, trust| {
-            let binding = Binding {
-                launch_id: id.into(),
-                ..binding(0)
-            };
-            launches
-                .begin_standalone(binding.clone(), trust, StandaloneControl::Denied)
-                .unwrap();
-            binding
-        };
-        let pinned = standalone("pinned", StandaloneTrust::Pinned(Arc::default()));
-        let error = backend.trusted(&pinned, None, call()).await.unwrap_err();
-        assert!(
-            matches!(&error.code, ErrorCode::Domain { like, .. } if **like == ErrorCode::Denied),
-            "{error:?}"
-        );
-        assert!(
-            error.message.contains("approved trusted dependency"),
-            "{error:?}"
-        );
-
-        let denied = standalone("denied", StandaloneTrust::Denied);
-        let error = backend.trusted(&denied, None, call()).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::Denied);
-        assert!(error.message.contains("not available"), "{error:?}");
-
-        // Unpinned passes the version check and reaches the executor.
-        let unpinned = standalone("unpinned", StandaloneTrust::Unpinned);
-        let error = backend.trusted(&unpinned, None, call()).await.unwrap_err();
-        assert!(
-            !error.message.contains("approved trusted dependency"),
-            "{error:?}"
-        );
-    }
-
     /// The cleanup alarm is held by its call: dropping the call before it
     /// expires disarms it, and letting it run latches the run's abort, after
     /// which the launch serves nothing.
@@ -3505,10 +3362,9 @@ mod tests {
         let shortened = Arc::new(Mutex::new(None));
         let controls = {
             let shortened = Arc::clone(&shortened);
-            WorkflowApiControls::remote(
-                Arc::new(move |after| *shortened.lock().unwrap() = Some(after)),
-                Arc::default(),
-            )
+            WorkflowApiControls::remote(Arc::new(move |after| {
+                *shortened.lock().unwrap() = Some(after);
+            }))
         };
         launches
             .begin(binding(1), info(), Vec::new(), no_runtime(), controls)
@@ -3552,11 +3408,7 @@ mod tests {
         let backend = Backend(launches.clone());
         let binding = binding(0);
         launches
-            .begin_standalone(
-                binding.clone(),
-                StandaloneTrust::Denied,
-                StandaloneControl::Denied,
-            )
+            .begin_standalone(binding.clone(), StandaloneControl::Denied)
             .unwrap();
         let error = backend.alarm(&binding, 10).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Denied);

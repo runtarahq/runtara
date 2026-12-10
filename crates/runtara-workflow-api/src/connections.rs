@@ -86,6 +86,25 @@ impl SqlOperation {
     }
 }
 
+/// Request body of `POST /v1/connections/{id}/presign`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PresignRequest {
+    pub method: String,
+    pub path: String,
+    pub expires_in_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+}
+
+/// Response body of `POST /v1/connections/{id}/presign`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresignResponse {
+    pub url: String,
+    pub expires_in_seconds: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

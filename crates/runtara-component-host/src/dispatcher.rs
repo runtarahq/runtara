@@ -91,7 +91,7 @@ pub struct ComponentDispatcherService {
     database: std::sync::OnceLock<Arc<dyn crate::DatabaseHost>>,
     connection_resolver: std::sync::OnceLock<Arc<dyn crate::ConnectionResolverHost>>,
     engine: Arc<Engine>,
-    trusted: Arc<crate::trusted::TrustedExecutor>,
+    presign: std::sync::OnceLock<Arc<dyn crate::PresignHost>>,
     /// The control service a test invocation of the control agent calls.
     control_host: std::sync::OnceLock<Arc<dyn crate::control_host::ControlHost>>,
     agents: HashMap<String, Arc<LoadedAgent>>,
@@ -317,6 +317,54 @@ pub fn metadata_from_dir(component_dir: &Path) -> Result<AgentMetadata> {
     })
 }
 
+/// Reads what the agents in `index` say of themselves from their manifests in
+/// `store` alone. Neither the `.wasm` blobs nor Wasmtime are touched: this is
+/// for a server that runs workflows and agent tests on remote executors.
+pub async fn metadata_from_release(
+    store: &dyn runtara_artifact_store::ArtifactStore,
+    index: &runtara_artifact_store::release::ReleaseIndex,
+) -> Result<AgentMetadata> {
+    let mut agents = Vec::with_capacity(index.agents.len());
+    let mut declared_connection_types = Vec::new();
+    for entry in &index.agents {
+        let manifest = store
+            .get_manifest(&entry.manifest)
+            .await
+            .with_context(|| {
+                format!(
+                    "read manifest for agent `{}` of release {}",
+                    entry.id, index.release
+                )
+            })?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "agent `{}` of release {}: no manifest at {}",
+                    entry.id,
+                    index.release,
+                    entry.manifest
+                )
+            })?;
+        anyhow::ensure!(
+            manifest.content == entry.content,
+            "agent `{}` of release {}: manifest names {} but release pinned {}",
+            entry.id,
+            index.release,
+            manifest.content,
+            entry.content
+        );
+        let agent_id = canonical_agent_id(&entry.id);
+        let (info, declared) = agent_metadata(&agent_id, None, manifest.metadata_bytes())?;
+        agents.push(info);
+        declared_connection_types.extend(declared);
+    }
+    agents.sort_by(|a, b| a.id.cmp(&b.id));
+    declared_connection_types.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(AgentMetadata {
+        catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(agents)),
+        declared_connection_types,
+    })
+}
+
 impl ComponentDispatcherService {
     pub fn set_outbound_http(&self, service: Arc<dyn crate::OutboundHttpHost>) -> Result<()> {
         self.outbound_http
@@ -439,7 +487,6 @@ impl ComponentDispatcherService {
         spawn_epoch_ticker(Arc::clone(&engine));
         let linker = build_linker(&engine)?;
 
-        let mut trusted = crate::trusted::TrustedExecutor::new(Arc::clone(&engine));
         let mut agents = HashMap::new();
         let mut agent_info: HashMap<String, AgentInfo> = HashMap::new();
         let mut declared_connection_types = Vec::new();
@@ -454,7 +501,6 @@ impl ComponentDispatcherService {
             let (info, declared) = agent_metadata(&agent_id, component_id.as_deref(), &meta_bytes)?;
             declared_connection_types.extend(declared);
 
-            trusted.register(&info, &bytes, &meta_bytes)?;
             let loaded = load_agent_bytes(&engine, &linker, &bytes, &agent_id)?;
 
             agent_info.insert(agent_id.clone(), info);
@@ -476,7 +522,7 @@ impl ComponentDispatcherService {
         declared_connection_types.sort_by(|a, b| a.0.cmp(&b.0));
 
         Ok(Self {
-            trusted: Arc::new(trusted),
+            presign: std::sync::OnceLock::new(),
             control_host: std::sync::OnceLock::new(),
             outbound_http: std::sync::OnceLock::new(),
             database: std::sync::OnceLock::new(),
@@ -516,7 +562,9 @@ impl ComponentDispatcherService {
             if let Some(host) = self.control_host.get() {
                 let _ = launches.set_control_host(Arc::clone(host));
             }
-            let _ = launches.set_trusted_executor(Arc::clone(&self.trusted));
+            if let Some(host) = self.presign.get() {
+                let _ = launches.set_presign_host(Arc::clone(host));
+            }
             let launches = Arc::new(launches);
             let transport = launches.transport();
             (launches, transport)
@@ -531,9 +579,11 @@ impl ComponentDispatcherService {
         self.agents.contains_key(&canonical_agent_id(agent_id))
     }
 
-    /// Executor backed only by this operator-installed built-in bundle.
-    pub fn trusted_executor(&self) -> Arc<crate::trusted::TrustedExecutor> {
-        Arc::clone(&self.trusted)
+    /// Configure the host-side presign service for storage agent test calls.
+    pub fn set_presign_host(&self, host: Arc<dyn crate::PresignHost>) -> Result<()> {
+        self.presign
+            .set(host)
+            .map_err(|_| anyhow::anyhow!("presign host already configured"))
     }
 
     /// The control service test invocations of the control agent call.
@@ -637,9 +687,7 @@ impl ComponentDispatcherService {
             launches
                 .begin_standalone_with_alarm(
                     binding.clone(),
-                    // Unpinned, as test calls always were. Only the control
-                    // agent acts for the tenant (with no calling run).
-                    crate::api_launches::StandaloneTrust::Unpinned,
+                    // Only the control agent acts for the tenant (with no calling run).
                     if canonical_agent_id(&req.agent_id)
                         == runtara_dsl::agent_meta::CONTROL_AGENT_ID
                     {

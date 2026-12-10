@@ -15,8 +15,6 @@ pub use lisp_component::{
     ComposedLispComponent, LISP_DESCRIPTION_SECTION, LispComponentInput, compose_lisp_component,
     encode_lisp_logic,
 };
-mod trusted;
-pub use trusted::{bundled_trusted_pin, staged_dependency_is_stale, trusted_artifact_pins};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -31,9 +29,9 @@ pub use super::child_workflows::DirectChildWorkflowDependencyMetadata;
 use super::component::wac_name;
 use super::error::DirectCompileError;
 pub use artifact_metadata::{
-    AGENT_IMPORT_ALLOWLIST, AgentImportKind, DirectArtifactFileMetadata, DirectArtifactMetadata,
-    DirectComponentDependencyMetadata, DirectComponentSidecarMetadata, WorkflowAgentSafetyReport,
-    WorkflowAgentSafetyViolation, check_agent_component_imports,
+    DirectArtifactFileMetadata, DirectArtifactMetadata, DirectComponentDependencyMetadata,
+    DirectComponentSidecarMetadata, WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation,
+    check_agent_component_imports,
 };
 
 /// Workflow artifact ABI version: every workflow exports

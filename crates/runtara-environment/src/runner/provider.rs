@@ -28,7 +28,6 @@ use async_trait::async_trait;
 use runtara_component_host::api_launches::ApiLaunches;
 use runtara_component_host::lifecycle::WorkflowErrorInfo;
 use runtara_component_host::runtime_host::{RuntimeHost, WorkflowApiControls};
-use runtara_component_host::trusted::TrustedLaunch;
 use runtara_component_host::{InvokeExit, InvokeRunResult, RemoteGuestExit, remote_invoke_result};
 use runtara_core::persistence::Persistence;
 use runtara_workflow_api::{Binding, RunInfo};
@@ -251,7 +250,6 @@ struct ProviderTask {
 struct Staged {
     artifact: String,
     component_bytes: u64,
-    trusted_pins: Arc<std::collections::HashSet<String>>,
     at: Instant,
 }
 
@@ -302,8 +300,8 @@ impl ProviderRunner {
         if let Some(host) = services.control_host {
             let _ = launches.set_control_host(host);
         }
-        if let Some(executor) = services.trusted {
-            let _ = launches.set_trusted_executor(executor);
+        if let Some(host) = services.presign {
+            let _ = launches.set_presign_host(host);
         }
         if let Some(host) = services.instance_waits {
             let _ = launches.set_instance_wait_host(host);
@@ -393,13 +391,6 @@ impl ProviderRunner {
                     options.workflow_digest
                 ))
             })?;
-        // Its trusted calls run here, never at the provider: the artifact's
-        // pins decide which, as for an in-process run.
-        let trusted_pins = Arc::new(
-            runtara_component_host::trusted::artifact_pins(&component).map_err(|error| {
-                RunnerError::StartFailed(format!("read workflow artifact pins: {error}"))
-            })?,
-        );
         let artifact = self
             .provider
             .stage(&options.tenant_id, &component)
@@ -408,7 +399,6 @@ impl ProviderRunner {
         let staged = Staged {
             artifact,
             component_bytes: component.len() as u64,
-            trusted_pins,
             at: Instant::now(),
         };
         let mut cache = self.staged.lock().unwrap_or_else(|e| e.into_inner());
@@ -469,7 +459,6 @@ struct Placement {
     gate: Option<StartGate>,
     exit_reports: Arc<Mutex<HashMap<String, RunExitReport>>>,
     owner: String,
-    trusted_pins: Arc<std::collections::HashSet<String>>,
     channel: Option<RunChannel>,
     /// The launch's workflow, and where its runner may read it from.
     workflow: runtara_artifact_store::Digest,
@@ -508,7 +497,6 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
         gate,
         exit_reports,
         owner,
-        trusted_pins,
         channel,
         workflow,
         workflows,
@@ -557,7 +545,7 @@ async fn run_placed(placement: Placement, mut slot: SlotPermit) -> InvokeRunResu
         info,
         input,
         Arc::downgrade(&runtime),
-        WorkflowApiControls::remote(shorten, trusted_pins),
+        WorkflowApiControls::remote(shorten),
     ) {
         return failed(error);
     }
@@ -1346,7 +1334,6 @@ impl Runner for ProviderRunner {
         let Staged {
             artifact,
             component_bytes,
-            trusted_pins,
             ..
         } = self.staged(options).await?;
         let input = self.input(options).await?;
@@ -1369,10 +1356,10 @@ impl Runner for ProviderRunner {
                 options.instance_id.clone(),
                 false,
             )
-            .with_trusted_launch(match options.launch_kind {
-                LaunchKind::Start => TrustedLaunch::Start,
-                LaunchKind::Wake => TrustedLaunch::Wake,
-                LaunchKind::Resume => TrustedLaunch::Resume,
+            .with_launch_kind(match options.launch_kind {
+                LaunchKind::Start => "start",
+                LaunchKind::Wake => "wake",
+                LaunchKind::Resume => "resume",
             })
             .with_workflow_api(self.launches.clone())
             .with_cancel_token(cancel.clone()),
@@ -1404,7 +1391,6 @@ impl Runner for ProviderRunner {
             gate: options.start_gate.clone(),
             exit_reports: self.exit_reports.clone(),
             owner: handle_id.clone(),
-            trusted_pins,
             channel: self.run_channel.clone(),
             workflow: options.workflow_digest.clone(),
             workflows: self.workflows.clone(),
@@ -1531,7 +1517,6 @@ mod tests {
         launches
             .begin_standalone(
                 binding.clone(),
-                runtara_component_host::api_launches::StandaloneTrust::Denied,
                 runtara_component_host::api_launches::StandaloneControl::Denied,
             )
             .unwrap();

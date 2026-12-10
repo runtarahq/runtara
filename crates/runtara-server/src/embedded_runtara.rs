@@ -73,7 +73,7 @@ impl EmbeddedRuntara {
     #[allow(clippy::too_many_arguments)]
     pub async fn start(
         config: EmbeddedRuntaraConfig,
-        trusted: Option<Arc<runtara_component_host::trusted::TrustedExecutor>>,
+        presign: Option<Arc<dyn runtara_component_host::PresignHost>>,
         instance_waits: Option<Arc<dyn runtara_component_host::InstanceWaitHost>>,
         control_host: Option<Arc<dyn runtara_component_host::control_host::ControlHost>>,
         connections: Arc<dyn runtara_component_host::ConnectionResolverHost>,
@@ -83,20 +83,6 @@ impl EmbeddedRuntara {
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         info!("Starting embedded Runtara servers...");
         let pool = config.pool.clone();
-
-        // Trusted pins, option B: record the installed trusted built-ins in
-        // the approved history and hand the approved, non-revoked trusted pins
-        // to the executor before anything can wake or recover a run, so a
-        // parked run pinned to an earlier approved version keeps presigning on
-        // wake or resume (on the installed bytes). Starts never use the
-        // history; readiness stays installed-only.
-        if let Some(trusted) = &trusted {
-            runtara_environment::approved_builtins::ApprovedBuiltins::install_trusted(
-                &config.pool,
-                trusted,
-            )
-            .await?;
-        }
 
         // Create shared persistence layer. The metrics sink is what turns
         // Core's terminal-state facts into OTLP workflow metrics; without it
@@ -138,7 +124,7 @@ impl EmbeddedRuntara {
             persistence: persistence.clone(),
             event_observer,
             services: runtara_environment::runner::HostServices {
-                trusted,
+                presign,
                 control_host,
                 instance_waits,
                 connections: Some(connections),
@@ -394,7 +380,7 @@ pub fn data_dir() -> PathBuf {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn maybe_start_embedded(
-    trusted: Option<Arc<runtara_component_host::trusted::TrustedExecutor>>,
+    presign: Option<Arc<dyn runtara_component_host::PresignHost>>,
     instance_waits: Option<Arc<dyn runtara_component_host::InstanceWaitHost>>,
     control_host: Option<Arc<dyn runtara_component_host::control_host::ControlHost>>,
     connections: Arc<dyn runtara_component_host::ConnectionResolverHost>,
@@ -474,7 +460,7 @@ pub async fn maybe_start_embedded(
 
     let runtara = EmbeddedRuntara::start(
         config,
-        trusted,
+        presign,
         instance_waits,
         control_host,
         connections,

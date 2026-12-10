@@ -4852,16 +4852,13 @@ name = "runtara-agent-azure-blob-storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
- "hmac 0.12.1",
  "runtara-agent-macro",
- "runtara-agent-trusted",
  "runtara-dsl",
  "runtara-http",
+ "runtara-workflow-api",
+ "runtara-workflow-sdk",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "urlencoding",
  "wit-bindgen 0.58.0",
 ]
 
@@ -5261,18 +5258,13 @@ name = "runtara-agent-s3-storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
- "chrono",
- "hex",
- "hmac 0.12.1",
  "runtara-agent-macro",
- "runtara-agent-trusted",
  "runtara-dsl",
  "runtara-http",
+ "runtara-workflow-api",
+ "runtara-workflow-sdk",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "url",
- "urlencoding",
  "wit-bindgen 0.58.0",
 ]
 
@@ -5449,19 +5441,6 @@ dependencies = [
  "serde_json",
  "strum",
  "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-trusted"
-version = "0.0.0"
-dependencies = [
- "runtara-workflow-api",
- "runtara-workflow-sdk",
- "serde",
- "serde_json",
- "url",
- "urlencoding",
- "zeroize",
 ]
 
 [[package]]
@@ -5687,7 +5666,6 @@ dependencies = [
  "runtara-agent-compression",
  "runtara-agent-crypto",
  "runtara-agent-suspension",
- "runtara-agent-trusted",
  "runtara-agent-xlsx",
  "runtara-artifact-store",
  "runtara-compiler",
@@ -5847,7 +5825,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "reqwest 0.12.28",
- "runtara-agent-trusted",
  "runtara-artifact-store",
  "runtara-component-host",
  "runtara-core",
@@ -6156,7 +6133,6 @@ dependencies = [
  "rmcp",
  "rsa",
  "runtara-agent-suspension",
- "runtara-agent-trusted",
  "runtara-agents",
  "runtara-ai",
  "runtara-artifact-store",

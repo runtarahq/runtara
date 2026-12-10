@@ -6,7 +6,7 @@
 //! `data.mode`: `complete` (default) echoes `data` with the run's identity,
 //! `fail` posts a failure, `suspend` posts a timed wake, `durable` exercises
 //! checkpoints, time, heartbeat and events, `state` published state, `control`
-//! the control calls, `trusted` a refused trusted call, and `spin` and `trap`
+//! the control calls, `presign` a host presign call, and `spin` and `trap`
 //! never post one (they loop forever or abort).
 
 #[cfg(target_arch = "wasm32")]
@@ -342,27 +342,29 @@ mod probe {
                         .map_err(|_| ())?,
                     )
                 }
-                Some("trusted") => {
-                    // This probe pins no trusted artifact, so every call is
-                    // refused before any credential lookup.
-                    let refusal = match runtara_workflow_sdk::trusted(
-                        "s3-storage",
-                        "storage-generate-presigned-url",
+                Some("presign") => {
+                    let result = match runtara_workflow_sdk::presign(
                         "s3",
-                        &json!({"bucket": "b", "key": "k"}),
-                        None,
+                        &runtara_workflow_api::PresignRequest {
+                            method: "GET".into(),
+                            path: "/b/k".into(),
+                            expires_in_seconds: 60,
+                            content_type: None,
+                        },
                     )
                     .await
                     {
-                        Ok(answer) => json!({"unexpected": answer}),
+                        Ok(answer) => json!({
+                            "url": answer.url,
+                            "expiresInSeconds": answer.expires_in_seconds,
+                        }),
                         Err(runtara_workflow_sdk::Error::Api(error)) => json!({
-                            "code": error.code.as_str(),
-                            "envelope": error.details.and_then(|d| d.get("code").cloned()),
+                            "error": error.code.as_str(),
                         }),
                         Err(error) => json!({"transport": error.to_string()}),
                     };
                     PostedOutcome::Completed(
-                        serde_json::to_vec(&json!({"refusal": refusal})).map_err(|_| ())?,
+                        serde_json::to_vec(&json!({"presign": result})).map_err(|_| ())?,
                     )
                 }
                 Some("wait") => {

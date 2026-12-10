@@ -9,8 +9,6 @@
 
 use std::sync::Arc;
 
-use runtara_component_host::ComponentDispatcherService;
-
 use crate::api::dto::operators::{AgentInfo, AgentSummary, CapabilityInfo};
 
 #[derive(Debug)]
@@ -48,24 +46,15 @@ pub struct ComponentsStatus {
 
 #[derive(Clone, Default)]
 pub struct AgentsService {
-    component_dispatcher: Option<Arc<ComponentDispatcherService>>,
     agent_catalog: Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
-    /// The loaded agents' catalog entries, made once: what the dispatcher
-    /// loaded does not change while it runs.
+    /// The loaded agents' catalog entries, made once: the boot-time catalog
+    /// does not change while the server runs.
     built_in_entries: Arc<std::sync::OnceLock<Vec<super::agent_catalog::CatalogAgent>>>,
 }
 
 impl AgentsService {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_component_dispatcher(
-        mut self,
-        dispatcher: Option<Arc<ComponentDispatcherService>>,
-    ) -> Self {
-        self.component_dispatcher = dispatcher;
-        self
     }
 
     /// Attach the boot-time agent catalog. It is the authority on
@@ -94,39 +83,26 @@ impl AgentsService {
     /// `(AgentInfo, component_backed)` — the bool is always `true`; it's kept
     /// for call-site compatibility with the DTO mapping.
     ///
-    /// The component dispatcher is the *only* source of agents at runtime:
-    /// everything executes as a WASM component, so an agent that isn't loaded
-    /// by the dispatcher isn't runnable and must not be discoverable. An exact
-    /// id match wins; a snake→kebab fold (`ai_tools` → `ai-tools`) is retried
-    /// so legacy workflow JSON still resolves to the canonical component.
+    /// The boot-time agent catalog is the sole source of built-in agents at
+    /// runtime (populated from component manifests in executor mode or from
+    /// the embedded dispatcher in local mode). Ids are matched canonically so
+    /// snake_case aliases resolve to kebab-case ids.
     fn agent_by_id(&self, name: &str) -> Option<(AgentInfo, bool)> {
-        let d = self.component_dispatcher.as_deref()?;
-        let kebab_fold = name.replace('_', "-");
-        let info = d.agent_info_of(name).or_else(|| {
-            if kebab_fold != name {
-                d.agent_info_of(&kebab_fold)
-            } else {
-                None
-            }
-        })?;
-        let mut info = info.clone();
+        let catalog = self.agent_catalog.as_deref()?;
+        let mut info = catalog.agent(name)?.clone();
         info.integration_ids = self.integration_ids_of(&info);
         Some((info, true))
     }
 
-    /// Get all agents (summary view). Sourced purely from the component
-    /// dispatcher — the runtime only dispatches WASM components, so the agent
-    /// surface is exactly what's loaded. No dispatcher (or an empty one) means
-    /// no agents; that's a misconfiguration the server logs loudly at boot
-    /// rather than papering over with unrunnable static entries.
+    /// Get all agents (summary view) from the boot-time catalog.
     pub fn list_agents(&self) -> Vec<AgentSummary> {
-        let Some(d) = self.component_dispatcher.as_deref() else {
+        let Some(catalog) = self.agent_catalog.as_deref() else {
             return Vec::new();
         };
 
-        let mut out: Vec<AgentSummary> = d
-            .agent_ids()
-            .filter_map(|agent_id| d.agent_info_of(agent_id))
+        let mut out: Vec<AgentSummary> = catalog
+            .agents()
+            .iter()
             .map(|info| {
                 let integration_ids = self.integration_ids_of(info);
                 AgentSummary {
@@ -209,12 +185,17 @@ impl AgentsService {
     pub fn catalog_snapshot(&self, tenant_id: &str) -> super::agent_catalog::CatalogSnapshot {
         use super::agent_catalog::{catalog_agent, snapshot};
         let built_in = self.built_in_entries.get_or_init(|| {
-            let Some(d) = self.component_dispatcher.as_deref() else {
+            let Some(catalog) = self.agent_catalog.as_deref() else {
                 return Vec::new();
             };
-            d.agent_ids()
-                .filter_map(|id| self.agent_by_id(id))
-                .map(|(info, _)| catalog_agent(&info, false))
+            catalog
+                .agents()
+                .iter()
+                .map(|info| {
+                    let mut info = info.clone();
+                    info.integration_ids = self.integration_ids_of(&info);
+                    catalog_agent(&info, false)
+                })
                 .collect()
         });
         let published = self
@@ -225,23 +206,16 @@ impl AgentsService {
         snapshot(built_in.iter().cloned(), published)
     }
 
-    /// Snapshot of the component dispatcher state for
+    /// Snapshot of loaded component metadata for
     /// `GET /api/runtime/_internal/components/status`.
     pub fn components_status(&self) -> (bool, Vec<String>, usize) {
-        match self.component_dispatcher.as_deref() {
+        match self.agent_catalog.as_deref() {
             None => (false, Vec::new(), 0),
-            Some(d) => {
-                let mut ids: Vec<String> = d.agent_ids().map(str::to_string).collect();
+            Some(catalog) => {
+                let mut ids: Vec<String> = catalog.agents().iter().map(|a| a.id.clone()).collect();
                 ids.sort();
-                let cap_count: usize = ids
-                    .iter()
-                    .map(|id| {
-                        d.agent_info_of(id)
-                            .map(|info| info.capabilities.len())
-                            .unwrap_or(0)
-                    })
-                    .sum();
-                (true, ids, cap_count)
+                let cap_count: usize = catalog.agents().iter().map(|a| a.capabilities.len()).sum();
+                (!ids.is_empty(), ids, cap_count)
             }
         }
     }

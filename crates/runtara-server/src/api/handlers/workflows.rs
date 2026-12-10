@@ -1707,13 +1707,7 @@ pub async fn compile_workflow_handler(
             });
             (StatusCode::NOT_FOUND, Json(error_response))
         }
-        Err(
-            crate::api::services::compilation::ServiceError::CompilationError(msg)
-            | crate::api::services::compilation::ServiceError::TrustedDependencyUnavailable {
-                message: msg,
-                ..
-            },
-        ) => {
+        Err(crate::api::services::compilation::ServiceError::CompilationError(msg)) => {
             // The compile actually ran and failed (vs. NotFound/DatabaseError, which are
             // pre-compile failures) — record it as a failed compile on the synchronous path.
             events.emit(
@@ -1896,7 +1890,7 @@ pub async fn compilation_progress_handler(
     // real failure here — so we query the row directly to keep the three
     // outcomes (success / failed / unknown) distinct.
     let row: Result<Option<CompilationRow>, sqlx::Error> = sqlx::query_as(
-        "SELECT compilation_status, registered_image_id, wasm_size, error_message, trusted_pins \
+        "SELECT compilation_status, registered_image_id, wasm_size, error_message \
          FROM workflow_compilations \
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3",
     )
@@ -1968,10 +1962,7 @@ pub async fn compilation_progress_handler(
                 updated_at: None,
                 image_id: None,
                 error_message: Some(
-                    crate::api::repositories::workflows::stale_artifact_message(
-                        row.trusted_pins.as_deref(),
-                    )
-                    .to_string(),
+                    crate::api::repositories::workflows::stale_artifact_message().to_string(),
                 ),
             };
             (
@@ -2045,7 +2036,6 @@ struct CompilationRow {
     registered_image_id: Option<String>,
     wasm_size: Option<i32>,
     error_message: Option<String>,
-    trusted_pins: Option<Vec<String>>,
 }
 
 /// Query the compilation result from the database after the compilation worker has processed it
@@ -2056,7 +2046,7 @@ async fn query_compilation_result(
     version: i32,
 ) -> Result<CompilationQueryResult, sqlx::Error> {
     let result: Option<CompilationRow> = sqlx::query_as(
-        "SELECT compilation_status, registered_image_id, wasm_size, error_message, trusted_pins \
+        "SELECT compilation_status, registered_image_id, wasm_size, error_message \
          FROM workflow_compilations \
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3",
     )
@@ -2086,12 +2076,7 @@ async fn query_compilation_result(
                 image_id: fresh_image_id,
                 wasm_size: if success { record.wasm_size } else { None },
                 error_message: if raw_success && !success {
-                    Some(
-                        crate::api::repositories::workflows::stale_artifact_message(
-                            record.trusted_pins.as_deref(),
-                        )
-                        .to_string(),
-                    )
+                    Some(crate::api::repositories::workflows::stale_artifact_message().to_string())
                 } else {
                     record.error_message
                 },
@@ -2785,43 +2770,6 @@ pub async fn retry_instance_handler(
     }
 }
 
-/// Schedule a workflow execution (placeholder - not implemented)
-#[utoipa::path(
-    post,
-    path = "/api/runtime/workflows/{id}/schedule",
-    params(
-        ("id" = String, Path, description = "Workflow identifier")
-    ),
-    request_body = Value,
-    responses(
-        (status = 501, description = "Not implemented", body = Value)
-    ),
-    tag = "workflow-controller"
-)]
-#[instrument(fields(workflow_id = %id))]
-pub async fn schedule_workflow_handler(
-    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
-    Path(id): Path<String>,
-    Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    // Scheduling requires additional infrastructure:
-    // 1. workflow_schedules table
-    // 2. Background scheduler service (e.g., tokio-cron-scheduler)
-    // 3. Schedule execution logic
-    let response = json!({
-        "success": false,
-        "error": "not_implemented",
-        "code": "not_implemented",
-        "message": "Workflow scheduling requires additional infrastructure (scheduling service, cron scheduler). This endpoint is a placeholder for future implementation.",
-        "endpoint": format!("/api/runtime/{}/workflows/{}/schedule", tenant_id, id),
-        "workflowId": id,
-        "requestedSchedule": body.get("schedule"),
-        "status": 501,
-        "suggestion": "Use the execute endpoint to run workflows immediately, or implement a scheduling service externally"
-    });
-    (StatusCode::NOT_IMPLEMENTED, Json(response))
-}
-
 // ============================================================================
 // Error Mapping
 // ============================================================================
@@ -3123,42 +3071,6 @@ pub async fn validate_graph_handler(
         "message": "Workflow validation requires a `lispSource` string"
     });
     (StatusCode::BAD_REQUEST, Json(error_response))
-}
-
-/// Get step subinstances (execution events) for a specific step
-///
-/// Note: This endpoint is currently not implemented as execution event data
-/// is stored in runtara-environment and requires querying the environment.
-#[utoipa::path(
-    get,
-    path = "/api/runtime/workflows/instances/{instance_id}/steps/{step_id}/subinstances",
-    params(
-        ("instance_id" = String, Path, description = "Instance identifier (UUID)"),
-        ("step_id" = String, Path, description = "Step identifier")
-    ),
-    responses(
-        (status = 501, description = "Not implemented", body = Value),
-        (status = 404, description = "Instance not found", body = ErrorResponse),
-        (status = 500, description = "Internal server error", body = ErrorResponse)
-    ),
-    tag = "workflow-controller"
-)]
-#[instrument(skip(_pool), fields(instance_id = %instance_id, step_id = %step_id))]
-pub async fn get_step_subinstances_handler(
-    crate::middleware::tenant_auth::OrgId(_tenant_id): crate::middleware::tenant_auth::OrgId,
-    State(_pool): State<PgPool>,
-    Path((instance_id, step_id)): Path<(String, String)>,
-) -> (StatusCode, Json<Value>) {
-    // Step subinstances query is not currently supported - execution event data is in runtara-environment
-    let response = json!({
-        "success": false,
-        "error": "not_implemented",
-        "code": "not_implemented",
-        "message": "Step subinstances functionality requires querying execution events from runtara-environment. This feature is pending implementation.",
-        "instanceId": instance_id,
-        "stepId": step_id
-    });
-    (StatusCode::NOT_IMPLEMENTED, Json(response))
 }
 
 // ============================================================================

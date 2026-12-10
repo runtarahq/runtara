@@ -204,7 +204,6 @@ required-features = ["valkey-tls-integration-tests"]
 [dependencies]
 runtara-durable-keys = { workspace = true }
 runtara-database-contract = { path = "../runtara-database-contract" }
-runtara-agent-trusted = { path = "../runtara-agent-trusted" }
 # Runtara crates
 runtara-workflows = { path = "../runtara-workflows" }
 runtara-dsl = { path = "../runtara-dsl", features = ["utoipa"] }
