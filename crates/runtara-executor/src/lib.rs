@@ -24,13 +24,20 @@
 //! this is defence in depth for a self-hosted deployment, not the boundary a
 //! virtual machine is.
 
-pub mod api;
 pub mod artifacts;
-pub mod pki;
-pub mod protocol;
-pub mod registration;
-pub mod runs;
-pub mod tls;
+pub mod launcher;
+
+// What every runner is built on, at the paths it had here.
+pub use runtara_runner_sdk::{api, pki, protocol, registration, tls};
+
+/// This executor's runs: the SDK's, each a `runtara-run` process.
+pub mod runs {
+    pub use runtara_runner_sdk::runs::PlaceError;
+    /// Every run this executor holds.
+    pub type Runs = runtara_runner_sdk::Runs<crate::launcher::ProcessLauncher>;
+}
+
+pub use launcher::ProcessLauncher;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -112,7 +119,8 @@ impl Config {
         })
     }
 
-    fn runner(&self) -> Result<artifacts::Runner, String> {
+    /// The `runtara-run` to start, with the sandbox flags configured.
+    pub fn runner(&self) -> Result<artifacts::Runner, String> {
         let mut flags = Vec::new();
         if self.unsandboxed {
             flags.push("--unsandboxed".to_owned());
@@ -124,22 +132,11 @@ impl Config {
     }
 }
 
-/// A bound executor, about to serve.
-pub struct Executor {
-    listener: tokio::net::TcpListener,
-    tls: rustls::ServerConfig,
-    api: api::Api,
-    registrar: Arc<registration::Registrars>,
-}
-
-/// A task that ends with what holds this.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+/// A bound executor, about to serve: the SDK's [`Node`] with a
+/// [`ProcessLauncher`].
+///
+/// [`Node`]: runtara_runner_sdk::Node
+pub struct Executor(runtara_runner_sdk::Node<ProcessLauncher>);
 
 impl Executor {
     /// Checks the sandbox holds on this host, loads the certificates and
@@ -151,71 +148,45 @@ impl Executor {
         } else {
             selftest(&runner).await?;
         }
-        let identity = Arc::new(tls::Identity::load(&config.tls_dir)?);
-        let tls = identity.server_config()?;
-        let artifacts = Arc::new(artifacts::Artifacts::new(
-            &config.state_dir,
-            runner.clone(),
-        )?);
-        let runs = runs::Runs::new(artifacts, identity.clone(), runner, config.max_runs);
-        let listener = tls::bind(config.listen).await?;
-        let port = listener
-            .local_addr()
-            .map_err(|error| error.to_string())?
-            .port();
-        let registrar = Arc::new(
-            registration::Registrars::new(
-                identity.clone(),
-                registration::servers(&config.server_url)?,
-                config.advertise_url.clone(),
-                port,
-                config.max_runs,
-                runs.clone(),
-            )
-            .named(config.name.clone()),
-        );
-        Ok(Self {
-            listener,
-            tls,
-            api: api::Api { runs },
-            registrar,
-        })
+        let artifacts = artifacts::Artifacts::new(&config.state_dir, runner.clone())?;
+        let node = runtara_runner_sdk::NodeConfig {
+            listen: config.listen,
+            tls_dir: config.tls_dir.clone(),
+            server_url: config.server_url.clone(),
+            advertise_url: config.advertise_url.clone(),
+            max_runs: config.max_runs,
+            name: config.name.clone(),
+        };
+        Ok(Self(
+            runtara_runner_sdk::Node::bind(&node, ProcessLauncher::new(artifacts, runner)).await?,
+        ))
     }
 
     /// Where it listens.
     pub fn address(&self) -> SocketAddr {
-        self.listener
-            .local_addr()
-            .expect("a bound listener has an address")
+        self.0.address()
     }
 
     /// Its runs.
     pub fn runs(&self) -> Arc<runs::Runs> {
-        self.api.runs.clone()
+        self.0.runs()
     }
 
     /// What tells the servers this executor is here.
     pub fn registrar(&self) -> Arc<registration::Registrars> {
-        self.registrar.clone()
+        self.0.registrar()
     }
 
     /// Serves the placement API to the server and keeps the server told this
     /// executor is here, until dropped.
     pub async fn serve(self) {
-        let _told = AbortOnDrop(tokio::spawn(self.registrar.clone().keep()));
-        tls::serve(
-            self.listener,
-            self.tls,
-            protocol::SERVER_NAME,
-            api::router(self.api),
-        )
-        .await
+        self.0.serve().await
     }
 }
 
 /// Has the runner sandbox itself and try what it must refuse: an executor
 /// does not start on a host where the sandbox does not hold.
-async fn selftest(runner: &artifacts::Runner) -> Result<(), String> {
+pub async fn selftest(runner: &artifacts::Runner) -> Result<(), String> {
     let output = tokio::process::Command::new(&runner.binary)
         .arg("selftest")
         .args(&runner.flags)

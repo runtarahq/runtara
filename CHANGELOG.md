@@ -214,6 +214,24 @@ browser's validator.
 
 ### Added
 
+- **A runner SDK: `runtara-runner-sdk`.** What every runner is built on, out
+  of `runtara-executor`. It covers telling servers it is here (placement
+  groups included), the placement API over mutual TLS, and the deployment's
+  certificates. It also covers seeing each run through: the workflow fetched
+  over the run's channel as that run, the guest's workflow API calls relayed
+  there with the launch's credential, and a failed outcome posted for a guest
+  that posted none. A runner supplies a `Launcher` (how it holds a workflow
+  ready and starts one guest) and a `main` around `Node::bind`.
+  `runtara-executor` is now that SDK with a `ProcessLauncher` (`runtara-run`
+  per run). Its public paths (`tls`, `pki`, `protocol`, `registration`,
+  `runs`, `Executor`, `Config`) are unchanged, and `Config::runner` and
+  `selftest` are public for runners built elsewhere.
+- **`runtara-run` on its own.** The bundle build also writes
+  `runtara-run-<version>-<os>-<arch>.tar.gz` (the binary, its license,
+  VERSION), which release uploads beside the bundle, for runners that start it
+  per run.
+- **`e2e/test_executor_runner.sh` takes `EXECUTOR_BIN`:** another runner
+  built on the SDK runs runtara's executor suites in the executor's place.
 - **Placement groups for executors.** `RUNTARA_PLACEMENT_GROUPS` (a JSON
   list of `{"name", "tenants", "runners"}`) gives tenants executors of
   their own. An executor in a group serves that group's tenants alone; a

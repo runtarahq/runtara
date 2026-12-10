@@ -5883,6 +5883,7 @@ dependencies = [
 name = "runtara-executor"
 version = "0.0.0"
 dependencies = [
+ "async-trait",
  "axum",
  "bytes",
  "http",
@@ -5893,6 +5894,7 @@ dependencies = [
  "libc",
  "rcgen",
  "runtara-executor-protocol",
+ "runtara-runner-sdk",
  "runtara-workflow-api",
  "rustls",
  "serde",
@@ -6092,6 +6094,34 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+]
+
+[[package]]
+name = "runtara-runner-sdk"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rcgen",
+ "runtara-executor-protocol",
+ "runtara-workflow-api",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

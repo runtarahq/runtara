@@ -16,10 +16,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 
-use crate::protocol::{
-    EXECUTORS_PATH, Isolation, Registered, Registration, RunnerDescription, SERVER_NAME, capability,
-};
-use crate::runs::Runs;
+use crate::protocol::{EXECUTORS_PATH, Registered, Registration, RunnerDescription, SERVER_NAME};
+use crate::runs::Held;
 use crate::tls::{Client, Identity};
 
 /// How long one call to the server may take.
@@ -39,20 +37,27 @@ pub struct Registrar {
     address: Option<String>,
     port: u16,
     max_runs: usize,
-    runs: Arc<Runs>,
+    runs: Arc<dyn Held>,
     /// The name its server's placement groups know it by.
     name: Option<String>,
+    /// What it is, and whether it links the workflow stdlib.
+    said: Said,
 }
 
-/// What this executor is, as it tells its servers.
-fn description() -> RunnerDescription {
-    RunnerDescription {
-        kind: "process".to_owned(),
-        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
-        isolation: Isolation::Process,
-        memory_mib: None,
-        cpu_millis: None,
-        capabilities: vec![capability::PREWARM.to_owned()],
+/// What a runner says of itself besides its room: what it is, and whether
+/// it links the pinned workflow stdlib.
+#[derive(Clone, Debug)]
+pub struct Said {
+    pub runner: Option<RunnerDescription>,
+    pub links_workflow_stdlib: bool,
+}
+
+impl Default for Said {
+    fn default() -> Self {
+        Self {
+            runner: None,
+            links_workflow_stdlib: true,
+        }
     }
 }
 
@@ -66,7 +71,7 @@ impl Registrar {
         address: Option<String>,
         port: u16,
         max_runs: usize,
-        runs: Arc<Runs>,
+        runs: Arc<dyn Held>,
     ) -> Result<Self, String> {
         // New each start: the server tells a restarted executor, which holds
         // none of its earlier runs, from the one that was there.
@@ -83,7 +88,7 @@ impl Registrar {
         address: Option<String>,
         port: u16,
         max_runs: usize,
-        runs: Arc<Runs>,
+        runs: Arc<dyn Held>,
     ) -> Result<Self, String> {
         let server = server.trim_end_matches('/');
         if !server.starts_with("https://") {
@@ -99,12 +104,19 @@ impl Registrar {
             max_runs,
             runs,
             name: None,
+            said: Said::default(),
         })
     }
 
     /// Known to its server's placement groups as `name`.
     pub fn named(mut self, name: Option<String>) -> Self {
         self.name = name;
+        self
+    }
+
+    /// Saying `said` of itself.
+    pub fn saying(mut self, said: Said) -> Self {
+        self.said = said;
         self
     }
 
@@ -150,9 +162,9 @@ impl Registrar {
             port: self.port,
             max_runs: self.max_runs,
             running: self.runs.running(),
-            links_workflow_stdlib: true,
+            links_workflow_stdlib: self.said.links_workflow_stdlib,
             name: self.name.clone(),
-            runner: Some(description()),
+            runner: self.said.runner.clone(),
         };
         let body = serde_json::to_vec(&registration).map_err(|error| error.to_string())?;
         let answer = self.call(http::Method::PUT, Bytes::from(body)).await?;
@@ -217,8 +229,9 @@ pub struct Registrars {
     address: Option<String>,
     port: u16,
     max_runs: usize,
-    runs: Arc<Runs>,
+    runs: Arc<dyn Held>,
     name: Option<String>,
+    said: Said,
     told: std::sync::Mutex<std::collections::HashMap<String, Told>>,
     /// The addresses each server was last found at.
     found: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
@@ -286,7 +299,7 @@ impl Registrars {
         address: Option<String>,
         port: u16,
         max_runs: usize,
-        runs: Arc<Runs>,
+        runs: Arc<dyn Held>,
     ) -> Self {
         Self {
             identity,
@@ -297,6 +310,7 @@ impl Registrars {
             max_runs,
             runs,
             name: None,
+            said: Said::default(),
             told: std::sync::Mutex::new(std::collections::HashMap::new()),
             found: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -305,6 +319,12 @@ impl Registrars {
     /// Known to the servers' placement groups as `name`.
     pub fn named(mut self, name: Option<String>) -> Self {
         self.name = name;
+        self
+    }
+
+    /// Saying `said` of itself.
+    pub fn saying(mut self, said: Said) -> Self {
+        self.said = said;
         self
     }
 
@@ -388,7 +408,7 @@ impl Registrars {
                         self.max_runs,
                         self.runs.clone(),
                     )
-                    .map(|registrar| registrar.named(self.name.clone()))
+                    .map(|registrar| registrar.named(self.name.clone()).saying(self.said.clone()))
                     {
                         Ok(registrar) => {
                             tracing::info!(%address, "telling a server this executor is here");

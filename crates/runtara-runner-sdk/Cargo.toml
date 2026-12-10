@@ -1,0 +1,36 @@
+[package]
+name = "runtara-runner-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What every runtara runner is built on: it tells a server it is here, takes placements over mutual TLS, serves only the tenants it is told, and relays each guest's workflow API calls to the run channel with the launch's credential. A runner supplies how it holds a workflow and starts one guest (Launcher)."
+publish = false
+
+[dependencies]
+runtara-workflow-api = { path = "../runtara-workflow-api" }
+runtara-executor-protocol = { path = "../runtara-executor-protocol" }
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http2", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+hyper = { version = "1", features = ["client", "server", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "server-auto", "service", "http2"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http2", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+# The deployment's certificates (`init-pki`).
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
+time = "0.3"
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { version = "1", features = ["v4"] }
+sha2 = { workspace = true }
+zeroize = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
