@@ -16,7 +16,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
 
-use crate::protocol::{EXECUTORS_PATH, Registered, Registration, SERVER_NAME};
+use crate::protocol::{
+    EXECUTORS_PATH, Isolation, Registered, Registration, RunnerDescription, SERVER_NAME, capability,
+};
 use crate::runs::Runs;
 use crate::tls::{Client, Identity};
 
@@ -38,6 +40,20 @@ pub struct Registrar {
     port: u16,
     max_runs: usize,
     runs: Arc<Runs>,
+    /// The name its server's placement groups know it by.
+    name: Option<String>,
+}
+
+/// What this executor is, as it tells its servers.
+fn description() -> RunnerDescription {
+    RunnerDescription {
+        kind: "process".to_owned(),
+        version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        isolation: Isolation::Process,
+        memory_mib: None,
+        cpu_millis: None,
+        capabilities: vec![capability::PREWARM.to_owned()],
+    }
 }
 
 impl Registrar {
@@ -82,7 +98,14 @@ impl Registrar {
             port,
             max_runs,
             runs,
+            name: None,
         })
+    }
+
+    /// Known to its server's placement groups as `name`.
+    pub fn named(mut self, name: Option<String>) -> Self {
+        self.name = name;
+        self
     }
 
     /// This executor's id for as long as it runs.
@@ -128,10 +151,15 @@ impl Registrar {
             max_runs: self.max_runs,
             running: self.runs.running(),
             links_workflow_stdlib: true,
+            name: self.name.clone(),
+            runner: Some(description()),
         };
         let body = serde_json::to_vec(&registration).map_err(|error| error.to_string())?;
         let answer = self.call(http::Method::PUT, Bytes::from(body)).await?;
-        serde_json::from_slice(&answer).map_err(|_| "the server's answer is not one".to_owned())
+        let registered: Registered = serde_json::from_slice(&answer)
+            .map_err(|_| "the server's answer is not one".to_owned())?;
+        self.runs.serve(&registered);
+        Ok(registered)
     }
 
     /// Tells the server this executor is stopping. A server that is not told
@@ -190,6 +218,7 @@ pub struct Registrars {
     port: u16,
     max_runs: usize,
     runs: Arc<Runs>,
+    name: Option<String>,
     told: std::sync::Mutex<std::collections::HashMap<String, Told>>,
     /// The addresses each server was last found at.
     found: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
@@ -267,9 +296,16 @@ impl Registrars {
             port,
             max_runs,
             runs,
+            name: None,
             told: std::sync::Mutex::new(std::collections::HashMap::new()),
             found: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Known to the servers' placement groups as `name`.
+    pub fn named(mut self, name: Option<String>) -> Self {
+        self.name = name;
+        self
     }
 
     /// This executor's id for as long as it runs.
@@ -351,7 +387,9 @@ impl Registrars {
                         self.port,
                         self.max_runs,
                         self.runs.clone(),
-                    ) {
+                    )
+                    .map(|registrar| registrar.named(self.name.clone()))
+                    {
                         Ok(registrar) => {
                             tracing::info!(%address, "telling a server this executor is here");
                             let registrar = Arc::new(registrar);

@@ -28,6 +28,8 @@ tokio = { version = "1", features = ["net", "rt", "time", "sync"] }
 http = "1"
 http-body-util = "0.1"
 bytes = "1"
+serde = { workspace = true }
+opentelemetry = { version = "0.32", features = ["metrics"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tracing = "0.1"

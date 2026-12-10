@@ -95,6 +95,17 @@ async fn deployment() -> Deployment {
 
 /// A server and an executor for each of `max_runs`, all registered.
 async fn deployment_of(max_runs: &[usize]) -> Deployment {
+    let mut deployment = deployment_grouped(Vec::new()).await;
+    for max_runs in max_runs {
+        deployment.add_executor(*max_runs).await;
+    }
+    deployment
+}
+
+/// A server that places by `groups`, and no executor yet.
+async fn deployment_grouped(
+    groups: Vec<runtara_runner_executor::registry::PlacementGroup>,
+) -> Deployment {
     let dir = tempfile::tempdir().unwrap();
     let server_tls = dir.path().join("server-tls");
     let executor_tls = dir.path().join("executor-tls");
@@ -112,6 +123,7 @@ async fn deployment_of(max_runs: &[usize]) -> Deployment {
         runner_limit: 4,
         warm_compilers: None,
         prewarm: false,
+        placement_groups: groups,
         guest: None,
     })
     .await
@@ -127,7 +139,7 @@ async fn deployment_of(max_runs: &[usize]) -> Deployment {
         artifacts: artifacts.clone(),
     })
     .unwrap();
-    let mut deployment = Deployment {
+    Deployment {
         runner,
         persistence,
         workflow,
@@ -137,16 +149,18 @@ async fn deployment_of(max_runs: &[usize]) -> Deployment {
         executor_tls,
         run_channel,
         dir,
-    };
-    for max_runs in max_runs {
-        deployment.add_executor(*max_runs).await;
     }
-    deployment
 }
 
 impl Deployment {
     /// Starts another executor and waits until the server has heard from it.
     async fn add_executor(&mut self, max_runs: usize) {
+        self.add_named_executor(max_runs, None).await;
+    }
+
+    /// Starts another executor, known to placement groups as `name`, and
+    /// waits until the server has heard from it.
+    async fn add_named_executor(&mut self, max_runs: usize, name: Option<&str>) {
         let state = self
             .dir
             .path()
@@ -161,6 +175,7 @@ impl Deployment {
             run_binary: run_binary(),
             no_landlock: std::env::var_os("RUNTARA_RUN_TEST_NO_LANDLOCK").is_some(),
             unsandboxed: !cfg!(target_os = "linux"),
+            name: name.map(str::to_owned),
         })
         .await
         .unwrap();
@@ -168,12 +183,12 @@ impl Deployment {
         let serving = tokio::spawn(executor.serve());
         let boot = registrar.boot().to_owned();
         tokio::time::timeout(Duration::from_secs(20), async {
-            while self.registry.get(&boot).is_none() {
+            while self.registry.get(&boot).is_none() || !runs.told() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("the executor registers");
+        .expect("the executor registers and is told what it serves");
         self.executors.push(AnExecutor {
             runs,
             registrar,
@@ -184,14 +199,21 @@ impl Deployment {
 
     /// Launches the probe in `mode` as `instance`.
     async fn launch(&self, instance: &str, mode: &str, timeout: Duration) -> RunnerHandle {
+        self.launch_as(instance, "tenant-x", mode, timeout).await
+    }
+
+    /// Launches the probe in `mode` as `instance` of `tenant`.
+    async fn launch_as(
+        &self,
+        instance: &str,
+        tenant: &str,
+        mode: &str,
+        timeout: Duration,
+    ) -> RunnerHandle {
         let input = json!({"data": {"mode": mode, "from": "executor-test"}, "variables": {}});
         assert!(
             self.persistence
-                .try_register_instance(
-                    instance,
-                    "tenant-x",
-                    Some(&serde_json::to_vec(&input).unwrap())
-                )
+                .try_register_instance(instance, tenant, Some(&serde_json::to_vec(&input).unwrap()))
                 .await
                 .unwrap()
         );
@@ -199,7 +221,7 @@ impl Deployment {
             .try_launch_detached(&LaunchOptions {
                 launch_id: format!("launch-{instance}"),
                 instance_id: instance.into(),
-                tenant_id: "tenant-x".into(),
+                tenant_id: tenant.into(),
                 workflow_digest: self.workflow.clone(),
                 preparation_attempt: None,
                 preparation_deadline: None,
@@ -229,6 +251,17 @@ impl Deployment {
     async fn run(&self, instance: &str, mode: &str, timeout: Duration) {
         let handle = self.launch(instance, mode, timeout).await;
         self.ended(&handle).await;
+    }
+
+    /// Runs the probe to completion as `instance` of `tenant`.
+    async fn complete_as(&self, instance: &str, tenant: &str) {
+        let handle = self
+            .launch_as(instance, tenant, "complete", Duration::from_secs(60))
+            .await;
+        self.ended(&handle).await;
+        let (status, output) = self.status(instance).await;
+        assert_eq!(status, InstanceStatus::Completed, "{instance}: {output:?}");
+        assert_eq!(output.unwrap()["tenantId"], tenant);
     }
 
     async fn status(&self, instance: &str) -> (InstanceStatus, Option<Value>) {
@@ -478,6 +511,8 @@ async fn an_executor_whose_host_is_gone_is_passed_over_soon() {
                 max_runs: 1024,
                 running: 0,
                 links_workflow_stdlib: true,
+                name: None,
+                runner: None,
             },
         )
         .unwrap();
@@ -822,4 +857,111 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
             .unwrap_or(true),
         "a dry run persists no instance"
     );
+}
+
+/// One group, `acme` and `acme-eu` on runner `acme-1`; every other tenant on
+/// the runners in no group.
+fn acme_group() -> Vec<runtara_runner_executor::registry::PlacementGroup> {
+    serde_json::from_value(json!([
+        {"name": "acme", "tenants": ["acme", "acme-eu"], "runners": ["acme-1"]},
+    ]))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grouped_tenant_runs_on_its_group_alone_and_others_on_shared_executors() {
+    let mut deployment = deployment_grouped(acme_group()).await;
+    deployment.add_named_executor(4, Some("acme-1")).await;
+    deployment.add_named_executor(4, Some("shared-1")).await;
+    for index in 0..3 {
+        deployment
+            .complete_as(&format!("acme-{index}"), "acme")
+            .await;
+    }
+    deployment.complete_as("acme-eu-0", "acme-eu").await;
+    // Only the group's executor fetched the workflow.
+    assert!(deployment.executors[0].holds_a_workflow());
+    assert!(!deployment.executors[1].holds_a_workflow());
+    for index in 0..3 {
+        deployment
+            .complete_as(&format!("other-{index}"), "other")
+            .await;
+    }
+    assert!(deployment.executors[1].holds_a_workflow());
+    // Each executor was told what it serves.
+    assert!(deployment.executors[0].runs.serves("acme"));
+    assert!(!deployment.executors[0].runs.serves("other"));
+    assert!(!deployment.executors[1].runs.serves("acme"));
+    assert!(deployment.executors[1].runs.serves("other"));
+}
+
+/// A grouped tenant whose executors are not here waits for them: its run is
+/// refused for now, not failed and not placed with a shared executor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grouped_tenant_whose_executors_are_away_waits_rather_than_runs_elsewhere() {
+    let mut deployment = deployment_grouped(acme_group()).await;
+    deployment.add_named_executor(4, Some("shared-1")).await;
+    let handle = deployment
+        .launch_as("acme-early", "acme", "complete", Duration::from_secs(60))
+        .await;
+    deployment.ended(&handle).await;
+    assert!(matches!(
+        deployment.runner.take_exit_report(&handle).await,
+        Some(RunExitReport::Lost { .. })
+    ));
+    assert_ne!(
+        deployment.status("acme-early").await.0,
+        InstanceStatus::Failed
+    );
+    assert!(!deployment.executors[0].holds_a_workflow());
+    // Its executor comes, and takes its runs.
+    deployment.add_named_executor(4, Some("acme-1")).await;
+    deployment.complete_as("acme-later", "acme").await;
+    assert!(deployment.executors[1].holds_a_workflow());
+    assert!(!deployment.executors[0].holds_a_workflow());
+}
+
+/// An executor refuses a placement or a prewarm for a tenant it does not
+/// serve, whoever asks: the server's filter is not the only guard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_executor_refuses_work_for_a_tenant_it_does_not_serve() {
+    let mut deployment = deployment_grouped(acme_group()).await;
+    deployment.add_named_executor(4, Some("acme-1")).await;
+    let runs = deployment.executors[0].runs.clone();
+    let spec = || {
+        serde_json::from_value::<runtara_executor::protocol::RunSpec>(json!({
+            "protocol": runtara_executor::protocol::RUN_PROTOCOL,
+            "run": {"execution": "forged", "generation": 1},
+            "channel": {"endpoint": "https://127.0.0.1:1", "credential": "c", "trust": {"ca_pem": ""}},
+            "wasm_memory_bytes": 64 * 1024 * 1024,
+            "lifetime_seconds": 10,
+        }))
+        .unwrap()
+    };
+    let place = |tenant: &str, for_tenant: Option<&str>| runtara_executor::protocol::Place {
+        tenant: tenant.to_owned(),
+        artifact: "0a".repeat(32),
+        spec: spec(),
+        for_tenant: for_tenant.map(str::to_owned),
+        slot_wait_ms: Some(0),
+        limits: None,
+    };
+    for (tenant, for_tenant) in [("other", None), ("runtara-compiler", Some("other"))] {
+        match runs.place(place(tenant, for_tenant)).await {
+            Err(runtara_executor::runs::PlaceError::NotServed(refused)) => {
+                assert_eq!(refused, "other");
+            }
+            other => panic!("expected refused for not serving other, got {other:?}"),
+        }
+    }
+    let prewarm = runtara_executor::protocol::Prewarm {
+        tenant: "other".to_owned(),
+        artifact: "0a".repeat(32),
+        channel: spec().channel,
+    };
+    assert!(matches!(
+        runs.prewarm(prewarm),
+        Err(runtara_executor::runs::PlaceError::NotServed(_))
+    ));
+    assert_eq!(runs.running(), 0);
 }

@@ -214,6 +214,31 @@ browser's validator.
 
 ### Added
 
+- **Placement groups for executors.** `RUNTARA_PLACEMENT_GROUPS` (a JSON
+  list of `{"name", "tenants", "runners"}`) gives tenants executors of
+  their own. An executor in a group serves that group's tenants alone; a
+  tenant in a group runs on that group's executors alone and waits when
+  none is here, never running on a shared one; every other tenant runs on
+  the executors in no group. A guest kept under another tenant (a compile)
+  is placed for the tenant it works for. An executor is placed in a group
+  by its name (`RUNTARA_EXECUTOR_NAME`), and is told the tenants it serves
+  in every answer to its registration (`Registered.tenants`, or
+  `except_tenants` for a shared one), so moving it between groups takes
+  effect at its next call while its runs go on. It refuses a placement or a
+  prewarm for any other tenant (`403 tenant_not_served`), and any at all
+  before its server's first answer; a server that sees that tries the next
+  executor. Unset, nothing changes: every executor
+  serves every tenant. Metrics: `runtara.executor.group.live_runners` and
+  `runtara.executor.group.unplaced`, by `group` (`shared` for executors in
+  none).
+- **An executor says what it is.** `Registration.runner`: its kind, version,
+  isolation (`process`, `container`, `vm`), optional memory and CPU, and
+  its capabilities. Optional; an executor that sends none is a `process`
+  executor.
+- **Limits for the server's own guests.** A compile or validation placed on
+  an executor carries `Place.limits` (an 8 MiB WebAssembly stack, fuel
+  refilled at each yield), for runners that meter instructions or size
+  stacks below that. `runtara-run` already gives more and ignores it.
 - **One MCP URL for every workspace.** Where a process serves several tenants
   through an identity provider, bare `/mcp` verifies only who the caller is,
   and every workspace tool takes a required `workspace_id`, verified on each

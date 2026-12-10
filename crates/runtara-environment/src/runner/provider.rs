@@ -128,6 +128,12 @@ pub trait Provider: Send + Sync {
     fn none_here(&self) -> bool {
         false
     }
+    /// Whether nothing is here, for now, to place a guest that works for
+    /// `tenant` with: a provider that keeps some of its capacity for some
+    /// tenants may have none for this one though it has some for others.
+    fn none_here_for(&self, _tenant: &str) -> bool {
+        self.none_here()
+    }
     /// Whether this provider supports host-linked workflow stdlib
     /// (`DirectStdlibMode::Linked`). Defaults to `false` (fused stdlib).
     fn links_workflow_stdlib(&self) -> bool {
@@ -776,7 +782,9 @@ async fn place_guest(
         // is placed until it is over.
         let _served = workflows.serve(&launch, artifact.clone());
         let patient_until = tokio::time::Instant::now() + PLACE_PATIENCE;
-        while provider.none_here() && tokio::time::Instant::now() < patient_until {
+        while provider.none_here_for(&binding.tenant_id)
+            && tokio::time::Instant::now() < patient_until
+        {
             tokio::time::sleep(WAIT).await;
         }
         let run = provider
