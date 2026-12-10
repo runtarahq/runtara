@@ -9,8 +9,7 @@ scoped README files, examples.
 
 - `crates/runtara-server` is the native application and composition root. It
   owns the public/internal HTTP APIs, auth, MCP endpoint, workers, and OpenAPI.
-  It serves no UI. It runs as its API, its engine, or both (`RUNTARA_ROLE`,
-  `docs/roles.md`): the API role holds nothing of the engine's and asks an
+  It serves no UI. It runs as its API, its engine, or both (`RUNTARA_ROLE`): the API role holds nothing of the engine's and asks an
   engine in another process over mutual TLS (`src/engine/`).
 - `crates/runtara-core` owns durable execution state: instances, checkpoints,
   signals, events, and sleep.
@@ -18,7 +17,7 @@ scoped README files, examples.
   wake scheduling. It is embedded by the server.
 - `crates/runtara-run`, `crates/runtara-executor` and
   `crates/runtara-runner-executor` run workflows outside the server
-  (`RUNTARA_RUNNER=executor`, `docs/executor.md`): one sandboxed process per
+  (`RUNTARA_RUNNER=executor`): one sandboxed process per
   run, the executor service that starts them, and the server's side of it.
   `runtara-run` holds a guest and nothing else: give it no credential, no
   address and no dependency it does not need.
@@ -88,7 +87,7 @@ scoped README files, examples.
   sealed only (its `sealed` module, over
   [seal](https://github.com/runtarahq/seal)): seal attaches them to the
   requests it sends, and nothing else reads them. seal runs in the server
-  or as a process of its own (`RUNTARA_SEAL_MODE`, `docs/seal.md`); code
+  or as a process of its own (`RUNTARA_SEAL_MODE`); code
   reaches it through `SealedCredentials` either way, never through the keys.
 - `crates/runtara-object-store` owns schema-driven tenant object storage.
 - The console (React/Vite) lives in
@@ -103,8 +102,6 @@ scoped README files, examples.
   `:X.Y.Z` (publishing moves `:latest`, `promote.yml`). The version a build
   reports is given when it starts (`RUNTARA_VERSION`); a build from main
   reports `build-<commit12>`. A tag builds nothing.
-- `prototypes` and `spikes` are experimental and are not production code unless
-  a task explicitly targets them.
 
 ## Toolchains
 
@@ -166,8 +163,7 @@ scoped README files, examples.
   component dispatcher, no compile queue. A new operation is a method there,
   naming its tenant; a route whose answer uses a connection's credentials is
   served by the engine (`Engine::serve`). Background work is started through
-  `roles::Workers`, for the role it belongs to. See
-  `docs/separating-concerns.md`.
+  `roles::Workers`, for the role it belongs to.
 - An operation of `Engine` is also a message in `src/engine/wire.rs` and a
   method of `RemoteEngine`, and what it speaks is serializable: the API may
   be another process. The API's side (`api_app` and `start_as_api` in

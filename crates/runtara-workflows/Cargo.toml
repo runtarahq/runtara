@@ -26,7 +26,7 @@ compiler = [
     "dep:runtara-compiler",
     # A compile request's and outcome's bytes, carried as JSON.
     "dep:base64",
-    # AgentCatalog::from_meta_dir for the runtara-compile CLI.
+    # AgentCatalog::from_meta_dir for tests and component staging.
     "runtara-dsl/fs",
 ]
 direct-wasm-integration-tests = []
@@ -35,13 +35,6 @@ direct-wasm-integration-tests = []
 name = "direct_wasm_execute"
 path = "tests/direct_wasm_execute.rs"
 required-features = ["direct-wasm-integration-tests"]
-
-# Standalone compiler CLI: a workflow (+ --child workflows) → composed
-# workflow.wasm, no server or database. See src/bin/compile.rs.
-[[bin]]
-name = "runtara-compile"
-path = "src/bin/compile.rs"
-required-features = ["compiler"]
 
 [dependencies]
 runtara-durable-keys = { workspace = true }
