@@ -18,7 +18,6 @@ pub mod conn_limit;
 pub mod core_runtime;
 pub mod destroy_seal_keys;
 pub mod dry_run_placed;
-pub mod dsl;
 pub mod egress_client;
 pub mod embedded_runtara;
 pub mod engine;
@@ -66,9 +65,6 @@ pub use server::{ServerOptions, skip_migrations, start, start_with};
 
 // Link runtara_agents so the static metadata registry is available at runtime.
 extern crate runtara_agents;
-
-// Re-export spec_generator from runtara-dsl
-pub use runtara_dsl::spec as spec_generator;
 
 // Re-export ObjectStoreManager for use by host applications
 pub use api::repositories::object_model::ObjectStoreManager;

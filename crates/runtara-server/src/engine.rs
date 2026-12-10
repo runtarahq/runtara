@@ -468,9 +468,7 @@ pub trait Engine: Send + Sync {
         &self,
         tenant_id: &str,
         root_workflow_id: &str,
-        root: runtara_dsl::ExecutionGraph,
-        children: Vec<runtara_workflows::ClosureChildGraph>,
-        lisp: Option<runtara_workflows::LispClosureValidationInput>,
+        lisp: runtara_workflows::LispClosureValidationInput,
     ) -> Result<runtara_workflows::ClosureValidationReport, String>;
 
     async fn workflow_agents(&self, tenant_id: &str) -> Vec<runtara_dsl::agent_meta::AgentInfo>;
@@ -1716,9 +1714,7 @@ impl Engine for LocalEngine {
         &self,
         tenant_id: &str,
         root_workflow_id: &str,
-        root: runtara_dsl::ExecutionGraph,
-        children: Vec<runtara_workflows::ClosureChildGraph>,
-        lisp: Option<runtara_workflows::LispClosureValidationInput>,
+        lisp: runtara_workflows::LispClosureValidationInput,
     ) -> Result<runtara_workflows::ClosureValidationReport, String> {
         // Published workflow-agents are visible to validation through the
         // tenant's overlay: a parent may target `agentId: <slug>`.
@@ -1727,30 +1723,19 @@ impl Engine for LocalEngine {
         if crate::validation_placed::installed() {
             let request = runtara_workflows::ClosureValidationRequest {
                 root_workflow_id: root_workflow_id.to_owned(),
-                root,
                 catalog: (*catalog).clone(),
-                children,
                 lisp,
             };
             return crate::validation_placed::validate(tenant_id, &request).await;
         }
         let root_workflow_id = root_workflow_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            if let Some(lisp_in) = lisp {
-                crate::validation_sandbox::validate_lisp_workflow_closure(
-                    &root_workflow_id,
-                    &lisp_in.root_source,
-                    &catalog,
-                    &lisp_in.children,
-                )
-            } else {
-                crate::validation_sandbox::validate_workflow_closure(
-                    &root_workflow_id,
-                    &root,
-                    &catalog,
-                    &children,
-                )
-            }
+            crate::validation_sandbox::validate_lisp_workflow_closure(
+                &root_workflow_id,
+                &lisp.root_source,
+                &catalog,
+                &lisp.children,
+            )
         })
         .await
         .map_err(|error| format!("validating: {error}"))

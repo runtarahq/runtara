@@ -344,9 +344,6 @@ dotenvy = "0.15"
 # A platform OAuth app's client secret is held only until it is sealed.
 zeroize = "1.8"
 
-[build-dependencies]
-runtara-dsl = { path = "../runtara-dsl" }
-serde_json = { workspace = true }
 [dev-dependencies]
 # Tests use seal in this process, with a key in memory (`test-util`).
 runtara-connections = { path = "../runtara-connections", features = ["utoipa", "test-util"] }

@@ -1320,15 +1320,11 @@ impl Engine for RemoteEngine {
         &self,
         tenant_id: &str,
         root_workflow_id: &str,
-        root: runtara_dsl::ExecutionGraph,
-        children: Vec<runtara_workflows::ClosureChildGraph>,
-        lisp: Option<runtara_workflows::LispClosureValidationInput>,
+        lisp: runtara_workflows::LispClosureValidationInput,
     ) -> Result<runtara_workflows::ClosureValidationReport, String> {
         self.ask(wire::ValidateClosure {
             tenant_id: tenant_id.to_owned(),
             root_workflow_id: root_workflow_id.to_owned(),
-            root,
-            children,
             lisp,
         })
         .await
@@ -2578,7 +2574,6 @@ mod tests {
                 "TenantConnections",
                 vec![
                     post("/api/runtime/workflows/graph/validate"),
-                    post("/api/runtime/workflows/{workflowId}/validate-mappings"),
                     post("/api/runtime/workflows/create"),
                     post("/api/runtime/workflows/{id}/update"),
                     get("/api/runtime/workflows/{workflowId}/instances/{instanceId}/steps"),

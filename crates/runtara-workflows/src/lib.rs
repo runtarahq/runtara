@@ -145,23 +145,8 @@ pub mod lisp_component;
 ))]
 pub mod lisp_compile;
 
-/// Server-less child-workflow resolution for standalone compilation
-/// (the `runtara-compile` CLI).
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-pub mod standalone;
-
-mod graph_identity;
-pub mod ignored_fields;
-mod retry_budget;
-
 /// Workflow validation for security and correctness.
 pub mod validation;
-
-/// A graph step's kind and breakpoint, for validation.
-mod workflow_features;
 
 // Re-export main types
 #[cfg(all(
@@ -169,8 +154,8 @@ mod workflow_features;
     not(all(target_family = "wasm", not(target_os = "wasi")))
 ))]
 pub use compile::{
-    ChildDependency, ChildWorkflowInput, DirectWorkflowCompileOptions, NativeCompilationResult,
-    TEMPLATE_MAJOR_VERSION, WorkflowCompilerMode, direct_lowering_tag,
+    ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult, TEMPLATE_MAJOR_VERSION,
+    WorkflowCompilerMode, direct_lowering_tag,
 };
 pub use dependency_analysis::{DependencyGraph, WorkflowReference};
 pub use input_validation::{
@@ -183,11 +168,7 @@ pub use schema_fields_validation::{
     EditableSchemaField, SchemaFieldValidationIssue, validate_schema_fields,
 };
 pub use validation::{
-    ChildValidationReport, ClosureChildGraph, ClosureValidationReport, ClosureValidationRequest,
-    LispClosureChild, LispClosureValidationInput, LispIssue, MissingInputField, ValidationError,
-    ValidationResult, validate_closure_request, validate_lisp_workflow_closure, validate_workflow,
-    validate_workflow_closure, validate_workflow_with_children,
+    ChildValidationReport, ClosureValidationReport, ClosureValidationRequest, LispClosureChild,
+    LispClosureValidationInput, LispIssue, ValidationError, ValidationResult, ValidationWarning,
+    validate_closure_request, validate_lisp_workflow_closure,
 };
-
-// Re-export DSL types for convenience
-pub use runtara_dsl::{ExecutionGraph, Workflow};

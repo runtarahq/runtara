@@ -18,7 +18,6 @@
 use std::io;
 use std::path::PathBuf;
 
-use runtara_dsl::ExecutionGraph;
 use serde_json::Value;
 
 use crate::direct_wasm::DirectCompileError;
@@ -48,24 +47,6 @@ pub struct ChildDependency {
     pub child_version_requested: String,
     /// The resolved version number that will actually be used.
     pub child_version_resolved: i32,
-}
-
-/// Input for a child workflow (pre-loaded by caller).
-///
-/// This crate has no database dependencies, so child workflows must be loaded
-/// by the caller and passed to compilation functions.
-#[derive(Debug, Clone)]
-pub struct ChildWorkflowInput {
-    /// The step ID in the parent workflow that references this child.
-    pub step_id: String,
-    /// The workflow ID of the child workflow.
-    pub workflow_id: String,
-    /// The version requested (e.g., "latest", "current", or explicit number).
-    pub version_requested: String,
-    /// The resolved version number.
-    pub version_resolved: i32,
-    /// The child's execution graph.
-    pub execution_graph: ExecutionGraph,
 }
 
 /// Sync progress callback invoked from inside `compile_workflow_direct`

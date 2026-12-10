@@ -88,9 +88,7 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::replay_instance_handler,
         api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
-        api::handlers::workflows::validate_mappings_handler,
         api::handlers::workflows::get_step_subinstances_handler,
-        api::handlers::workflows::list_step_types_handler,
         api::handlers::workflows::get_version_schemas_handler,
         // Folder management endpoints
         api::handlers::workflows::move_workflow_handler,
@@ -117,8 +115,6 @@ use runtime_client::RuntimeClient;
         // Ephemeral WASM Lisp REPL endpoint
         api::handlers::repl::eval_repl_handler,
         api::handlers::repl::evaluate_expression_handler,
-        // Metadata endpoints
-        api::metadata::get_workflow_step_types_handler,
         // Object Model Schema endpoints
         api::handlers::object_model::create_schema,
         api::handlers::object_model::list_schemas,
@@ -197,13 +193,6 @@ use runtime_client::RuntimeClient;
         api::handlers::api_keys::revoke_user_keys,
         // Event Capture endpoints
         api::handlers::events::capture_http_event,
-        // Specification endpoints
-        api::handlers::specs::get_spec_versions,
-        api::handlers::specs::get_dsl_spec,
-        api::handlers::specs::list_step_types,
-        api::handlers::specs::get_step_type_schema,
-        api::handlers::specs::get_dsl_changelog,
-        api::handlers::specs::get_dsl_spec_version,
         // Workspace, spaces, dimensions, people & onboarding
         api::handlers::workspace::get_workspace,
         api::handlers::workspace::update_workspace,
@@ -279,8 +268,6 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::CheckpointMetadataDto,
             api::dto::workflows::ListCheckpointsQuery,
             api::dto::workflows::ListCheckpointsResponse,
-            api::dto::workflows::StepTypeInfo,
-            api::dto::workflows::ListStepTypesResponse,
             api::dto::workflows::StepSubinstancesResponse,
             api::dto::workflows::StepEvent,
             api::dto::workflows::StepEventsData,
@@ -349,41 +336,23 @@ use runtime_client::RuntimeClient;
             api::dto::operators::CapabilitySchemasRequest,
             api::dto::operators::CapabilitySchemasResponse,
             // DSL types from runtara-dsl (with utoipa feature enabled)
-            runtara_dsl::Workflow,
             runtara_dsl::MemoryTier,
-            runtara_dsl::ExecutionGraph,
-            runtara_dsl::ExecutionPlanEdge,
             runtara_dsl::Note,
             runtara_dsl::Position,
-            runtara_dsl::Step,
-            runtara_dsl::StepCommon,
-            runtara_dsl::FinishStep,
-            runtara_dsl::AgentStep,
-            runtara_dsl::ConditionalStep,
-            runtara_dsl::SplitStep,
-            runtara_dsl::SwitchStep,
-            runtara_dsl::WhileStep,
-            runtara_dsl::LogStep,
 
-            runtara_dsl::EmbedWorkflowStep,
-            runtara_dsl::ChildVersion,
-            runtara_dsl::LogLevel,
             runtara_dsl::MappingValue,
             runtara_dsl::ReferenceValue,
             runtara_dsl::ImmediateValue,
             runtara_dsl::CompositeValue,
             runtara_dsl::CompositeInner,
             runtara_dsl::FileData,
-            runtara_dsl::Variable,
             runtara_dsl::ConditionOperator,
             runtara_dsl::ConditionExpression,
             runtara_dsl::ConditionOperation,
             runtara_dsl::ConditionArgument,
             runtara_dsl::ValueType,
-            runtara_dsl::VariableType,
             runtara_dsl::SchemaField,
             runtara_dsl::EnumOption,
-            runtara_dsl::WaitForSignalStep,
             runtara_dsl::WaitForSignalActionConfig,
             runtara_dsl::ActionWarningConfig,
             runtara_dsl::ActionWarningRule,
@@ -407,7 +376,6 @@ use runtime_client::RuntimeClient;
             api::dto::repl::ReplBindingUpdate,
             api::dto::repl::ReplTraceEvent,
             api::dto::repl::ReplEvalResponse,
-            api::metadata::NotImplementedResponse,
             api::dto::object_model::Condition,
             api::dto::object_model::FilterRequest,
             api::dto::object_model::Schema,
@@ -1195,10 +1163,6 @@ fn api_app(parts: ApiParts) -> Router {
             post(api::handlers::workflows::validate_graph_handler),
         )
         .route(
-            "/api/runtime/workflows/{workflowId}/validate-mappings",
-            post(api::handlers::workflows::validate_mappings_handler),
-        )
-        .route(
             "/api/runtime/workflows/instances/{instanceId}/steps/{stepId}/subinstances",
             get(api::handlers::workflows::get_step_subinstances_handler),
         )
@@ -1341,44 +1305,10 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/expressions/evaluate",
             post(api::handlers::repl::evaluate_expression_handler),
         )
-        // Step type endpoints
-        .route(
-            "/api/runtime/steps",
-            get(api::handlers::workflows::list_step_types_handler),
-        )
         // Metadata endpoints
-        .route(
-            "/api/runtime/metadata/workflow/step-types",
-            get(api::metadata::get_workflow_step_types_handler),
-        )
         .route(
             "/api/runtime/metadata/llm-models",
             get(api::metadata::get_llm_models_handler),
-        )
-        // Specification endpoints (serve pre-generated specs)
-        .route(
-            "/api/runtime/specs/versions",
-            get(api::handlers::specs::get_spec_versions),
-        )
-        .route(
-            "/api/runtime/specs/dsl",
-            get(api::handlers::specs::get_dsl_spec),
-        )
-        .route(
-            "/api/runtime/specs/dsl/steps",
-            get(api::handlers::specs::list_step_types),
-        )
-        .route(
-            "/api/runtime/specs/dsl/steps/{stepType}",
-            get(api::handlers::specs::get_step_type_schema),
-        )
-        .route(
-            "/api/runtime/specs/dsl/changelog",
-            get(api::handlers::specs::get_dsl_changelog),
-        )
-        .route(
-            "/api/runtime/specs/dsl/{version}",
-            get(api::handlers::specs::get_dsl_spec_version),
         )
         // Workspace, spaces, dimensions & people
         .route(

@@ -23,7 +23,6 @@ fn validate_memory_mb(memory_mb: Option<u32>) -> Result<(), ServiceError> {
 }
 use crate::engine::Engine;
 use runtara_dsl::agent_meta::AgentCatalog;
-use runtara_workflows::validation::validate_workflow;
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -167,15 +166,6 @@ pub(crate) fn validate_execution_graph_name(definition: &Value) -> Result<(), Se
     Ok(())
 }
 
-pub(crate) fn validate_execution_timeout(definition: &Value) -> Result<(), ServiceError> {
-    crate::config::execution_timeout_policy()
-        .timeout_from_definition(definition)
-        .map(|_| ())
-        .map_err(|error| {
-            ServiceError::ValidationError(format!("Invalid executionTimeoutSeconds: {error}"))
-        })
-}
-
 /// A Lisp source's `:execution-timeout-ms` against this server's limit, refused in the
 /// source's own terms: the option it wrote, in milliseconds, and what to use instead.
 pub(crate) fn validate_lisp_execution_timeout(
@@ -212,33 +202,6 @@ pub(crate) fn validate_description_length(definition: &Value) -> Result<(), Serv
         )),
         _ => Ok(()),
     }
-}
-
-/// The connection problems saving rejects `workflow` for: each connection a
-/// step pins that the tenant does not have, with the tenant's candidate
-/// connections in the message. The tenant's connections are listed only when
-/// the workflow pins one.
-pub(crate) async fn tenant_connection_issues(
-    engine: &dyn Engine,
-    tenant_id: &str,
-    workflow: &runtara_dsl::Workflow,
-    catalog: &AgentCatalog,
-) -> Result<Vec<crate::api::utils::reference_validation::ValidationIssue>, ServiceError> {
-    use crate::api::utils::connection_validation::{
-        ConnectionRef, extract_connection_ids, validate_connections_with_candidates,
-    };
-    if extract_connection_ids(workflow).is_empty() {
-        return Ok(Vec::new());
-    }
-    let tenant_refs: Vec<ConnectionRef> =
-        engine.tenant_connections(tenant_id).await.map_err(|e| {
-            ServiceError::DatabaseError(format!("Failed to validate connections: {}", e))
-        })?;
-    Ok(validate_connections_with_candidates(
-        workflow,
-        &tenant_refs,
-        catalog,
-    ))
 }
 
 fn json_value_kind(value: &Value) -> &'static str {
@@ -806,13 +769,7 @@ impl WorkflowService {
         };
         let report = match &self.engine {
             Some(engine) => engine
-                .validate_closure(
-                    tenant_id,
-                    workflow_id,
-                    runtara_dsl::ExecutionGraph::default(),
-                    Vec::new(),
-                    Some(lisp_input),
-                )
+                .validate_closure(tenant_id, workflow_id, lisp_input)
                 .await
                 .unwrap_or_else(crate::validation_sandbox::unavailable),
             None => crate::validation_sandbox::validate_lisp_workflow_closure(
@@ -834,11 +791,10 @@ impl WorkflowService {
             }
         };
         let structured_errors: Vec<ValidationErrorDto> = report
-            .errors_with_graph_paths()
-            .map(|(origin, graph_path, error)| {
-                let dto = ValidationErrorDto::from_runtara_error(error)
-                    .in_graph(graph_path)
-                    .with_excerpt(source_of(origin));
+            .errors()
+            .map(|(origin, error)| {
+                let dto =
+                    ValidationErrorDto::from_runtara_error(error).with_excerpt(source_of(origin));
                 match origin {
                     Some((child_id, _version)) => dto.in_workflow(child_id),
                     None => dto,
@@ -864,11 +820,6 @@ impl WorkflowService {
                 runtara_workflows::validation::ValidationWarning::Lisp(issue) => {
                     ValidationErrorDto::from_lisp_issue(issue).with_excerpt(source_of(origin))
                 }
-                other => ValidationErrorDto {
-                    code: other.code().to_string(),
-                    message: other.to_string(),
-                    ..Default::default()
-                },
             };
             match origin {
                 Some((child_id, _version)) => {
@@ -1499,117 +1450,6 @@ impl WorkflowService {
         Ok(schemas)
     }
 
-    /// Validate workflow mappings without full compilation
-    /// Returns validation issues (errors and warnings) for all input mappings
-    pub async fn validate_mappings(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: Option<i32>,
-    ) -> Result<Vec<crate::api::utils::reference_validation::ValidationIssue>, ServiceError> {
-        // Validate workflow ID format
-        if !is_valid_identifier(workflow_id) {
-            return Err(ServiceError::ValidationError(
-                "Workflow ID must contain only alphanumeric characters, hyphens, and underscores."
-                    .to_string(),
-            ));
-        }
-
-        // Get workflow definition
-        let workflow_result = self
-            .repository
-            .get_by_id(tenant_id, workflow_id, version)
-            .await;
-        let workflow = match workflow_result {
-            Ok(Some(s)) => s,
-            Ok(None) => {
-                return Err(ServiceError::NotFound(format!(
-                    "Workflow '{}' not found",
-                    workflow_id
-                )));
-            }
-            Err(e) => return Err(ServiceError::DatabaseError(e.to_string())),
-        };
-
-        let definition = workflow.execution_graph;
-
-        // Collect all validation issues
-        let mut all_issues = Vec::new();
-
-        // Wrap definition as Workflow (definition is the executionGraph contents)
-        // runtara_dsl::Workflow expects {"executionGraph": {...}}
-        let workflow_wrapper = serde_json::json!({
-            "executionGraph": definition
-        });
-
-        // Parse workflow definition - return parsing error as validation issue
-        let workflow = match serde_json::from_value::<runtara_dsl::Workflow>(workflow_wrapper) {
-            Ok(s) => s,
-            Err(e) => {
-                all_issues.push(crate::api::utils::reference_validation::ValidationIssue::error(
-                    crate::api::utils::reference_validation::IssueCategory::InvalidReferencePath,
-                    "workflow",
-                    format!("Invalid workflow format: {}", e),
-                ));
-                return Ok(all_issues);
-            }
-        };
-
-        // Run comprehensive workflow validation from runtara-workflows
-        // This validates security (connection leaks), structure, and configuration
-        let catalog =
-            crate::workflow_agents::catalog_with_workflow_agents(&self.agent_catalog, tenant_id);
-        let validation_result = validate_workflow(&workflow.execution_graph, &catalog);
-
-        // Convert workflow errors to ValidationIssue format
-        for error in &validation_result.errors {
-            all_issues.push(
-                crate::api::utils::reference_validation::ValidationIssue::error(
-                    crate::api::utils::reference_validation::IssueCategory::InvalidReferencePath,
-                    "workflow",
-                    error.to_string(),
-                ),
-            );
-        }
-
-        // Convert workflow warnings to ValidationIssue format
-        for warning in &validation_result.warnings {
-            all_issues.push(
-                crate::api::utils::reference_validation::ValidationIssue::warning(
-                    crate::api::utils::reference_validation::IssueCategory::UnknownFieldPath,
-                    "workflow",
-                    warning.to_string(),
-                ),
-            );
-        }
-
-        for warning in runtara_workflows::ignored_fields::raw_definition_warnings(&definition) {
-            all_issues.push(
-                crate::api::utils::reference_validation::ValidationIssue::warning(
-                    crate::api::utils::reference_validation::IssueCategory::UnknownFieldPath,
-                    "workflow",
-                    warning.to_string(),
-                ),
-            );
-        }
-
-        // Validate connection existence in database, converting each issue to
-        // the same format.
-        for issue in
-            tenant_connection_issues(self.engine()?, tenant_id, &workflow, &catalog).await?
-        {
-            all_issues.push(
-                crate::api::utils::reference_validation::ValidationIssue::error(
-                    crate::api::utils::reference_validation::IssueCategory::MissingConnection,
-                    &issue.step_id,
-                    issue.message,
-                ),
-            );
-        }
-
-        Ok(all_issues)
-    }
-
     /// Move a workflow to a different folder
     pub async fn move_workflow(
         &self,
@@ -2032,39 +1872,6 @@ mod tests {
         let v = serde_json::json!({"name": "a".repeat(256)});
         let err = validate_execution_graph_name(&v).unwrap_err();
         assert!(err.to_string().contains("255"), "got: {err}");
-    }
-
-    #[test]
-    fn execution_timeout_validation_accepts_omitted_or_bounded_seconds() {
-        assert!(validate_execution_timeout(&serde_json::json!({ "name": "test" })).is_ok());
-        assert!(
-            validate_execution_timeout(&serde_json::json!({
-                "name": "test",
-                "executionTimeoutSeconds": 300,
-            }))
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn execution_timeout_validation_rejects_invalid_legacy_values_at_save_time() {
-        for invalid in [
-            serde_json::json!(0),
-            serde_json::json!(-1),
-            serde_json::json!(3601),
-            serde_json::json!("300"),
-            serde_json::json!(1.5),
-        ] {
-            let err = validate_execution_timeout(&serde_json::json!({
-                "name": "test",
-                "executionTimeoutSeconds": invalid,
-            }))
-            .unwrap_err();
-            assert!(
-                err.to_string().contains("executionTimeoutSeconds"),
-                "unexpected error: {err}"
-            );
-        }
     }
 
     fn lisp_with(config: &str) -> runtara_lisp::ast::LispWorkflow {

@@ -509,21 +509,6 @@ fn components_dir() -> PathBuf {
         })
 }
 
-fn an_agent_graph() -> Value {
-    json!({
-        "name": "Placed",
-        "entryPoint": "echo",
-        "steps": {
-            "echo": {"id": "echo", "stepType": "Agent", "agentId": "testkit", "capabilityId": "return-input",
-                     "inputMapping": {"value": {"valueType": "immediate", "value": 7}}},
-            "finish": {"id": "finish", "stepType": "Finish",
-                       "inputMapping": {"out": {"valueType": "reference", "value": "steps.echo.outputs"}}}
-        },
-        "executionPlan": [{"fromStep": "echo", "toStep": "finish"}],
-        "variables": {}, "inputSchema": {}, "outputSchema": {}
-    })
-}
-
 impl Deployment {}
 
 // ---- Save-time validation placed on an executor ----
@@ -541,21 +526,22 @@ fn validator() -> Vec<u8> {
 }
 
 impl Deployment {
-    /// Places a validation of `graph` with an executor and answers its
+    /// Places a validation of `source` with an executor and answers its
     /// report.
     async fn validate_elsewhere(
         &self,
-        graph: Value,
+        source: &str,
     ) -> Result<runtara_workflows::ClosureValidationReport, String> {
         let validator = self.artifacts.put(&validator()).await.unwrap();
         let catalog = runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components_dir())
             .expect("catalog");
         let request = runtara_workflows::ClosureValidationRequest {
             root_workflow_id: "placed".into(),
-            root: serde_json::from_value(graph).expect("graph"),
             catalog,
-            children: vec![],
-            lisp: None,
+            lisp: runtara_workflows::LispClosureValidationInput {
+                root_source: source.to_owned(),
+                children: vec![],
+            },
         };
         let answered = self
             .runner
@@ -585,17 +571,19 @@ async fn a_validation_placed_on_an_executor_reports_what_one_in_process_does() {
     let deployment = deployment().await;
     let catalog =
         runtara_dsl::agent_meta::AgentCatalog::from_meta_dir(&components_dir()).expect("catalog");
-    let mut broken = an_agent_graph();
-    broken["steps"]["echo"]["agentId"] = json!("an-agent-that-is-not-there");
-    for graph in [an_agent_graph(), broken] {
-        let local = runtara_workflows::validate_workflow_closure(
-            "placed",
-            &serde_json::from_value(graph.clone()).unwrap(),
-            &catalog,
-            &[],
-        );
+    let good = r#"(ns workflow.placed-ok
+  (:require [testkit :as testkit]))
+(def config {:name "placed-ok"})
+(defn run [data] (testkit/return-input {:value 1}))"#;
+    let broken = r#"(ns workflow.placed-bad
+  (:require [an-agent-that-is-not-there :as missing]))
+(def config {:name "placed-bad"})
+(defn run [data] (missing/return-input {:value 1}))"#;
+    for source in [good, broken] {
+        let local =
+            runtara_workflows::validate_lisp_workflow_closure("placed", source, &catalog, &[]);
         let placed = deployment
-            .validate_elsewhere(graph)
+            .validate_elsewhere(source)
             .await
             .expect("validated on an executor");
         assert_eq!(placed.is_ok(), local.is_ok());

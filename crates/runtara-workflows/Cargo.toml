@@ -55,12 +55,10 @@ runtara-compiler = { workspace = true, optional = true }
 runtara-wit = { path = "../runtara-wit", version = "0.0.0", features = ["resolve"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { workspace = true }
-serde_ignored = "0.1"
 sha2 = "0.10"
 memchr = "2"
 base64 = { workspace = true, optional = true }
 tracing = "0.1"
-minijinja = "2.5"
 wasm-encoder = { version = "0.247", optional = true, features = ["wasmparser"] }
 wit-component = { version = "0.247", optional = true }
 wit-parser = { version = "0.247", optional = true }

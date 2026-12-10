@@ -552,46 +552,6 @@ pub fn find_agent_module(id: &str) -> Option<&'static AgentModuleConfig> {
 }
 
 // ============================================================================
-// Step Type Metadata (for automatic DSL generation)
-// ============================================================================
-//
-// The whole block is gated behind `json-schema` because `SchemaGeneratorFn`
-// returns `schemars::Schema`. WASM consumers build with
-// `default-features = false` to keep `schemars` out of their tree.
-
-/// Function pointer type for generating JSON schema
-#[cfg(feature = "json-schema")]
-pub type SchemaGeneratorFn = fn() -> schemars::Schema;
-
-/// Metadata for a step type.
-#[cfg(feature = "json-schema")]
-#[derive(Debug, Clone)]
-pub struct StepTypeMeta {
-    /// Step type ID in PascalCase (e.g., "Conditional", "Agent")
-    pub id: &'static str,
-    /// Display name for UI
-    pub display_name: &'static str,
-    /// Description of the step type
-    pub description: &'static str,
-    /// Category: "control" or "execution"
-    pub category: &'static str,
-    /// Function to generate JSON Schema for this step type
-    pub schema_fn: SchemaGeneratorFn,
-}
-
-/// Get all registered step type metadata
-#[cfg(feature = "json-schema")]
-pub fn get_all_step_types() -> impl Iterator<Item = &'static StepTypeMeta> {
-    crate::step_registration::STEP_TYPES.iter().copied()
-}
-
-/// Find step type metadata by id
-#[cfg(feature = "json-schema")]
-pub fn find_step_type(id: &str) -> Option<&'static StepTypeMeta> {
-    get_all_step_types().find(|m| m.id == id)
-}
-
-// ============================================================================
 // Connection Type Metadata (for connection form generation)
 // ============================================================================
 
