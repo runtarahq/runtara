@@ -82,11 +82,10 @@ fn parameters_become_the_base_types_and_authenticate_as_it() {
     let (base, params) = to_base("example_crm", &stored).unwrap().unwrap();
     assert_eq!(base, "http_basic");
     assert_eq!(params["base_url"], "https://acme.vendor.example/api");
-
-    let config =
-        runtara_agents::extractors::extract_http_config("example_crm", &stored, None).unwrap();
-    assert_eq!(config.url_prefix, "https://acme.vendor.example/api");
-    assert_eq!(config.headers["Authorization"], "Basic YXBpOnB3");
+    assert!(
+        runtara_agents::extractors::get_http_extractor_ids().contains(&"example_crm"),
+        "derived type inherits HTTP agent reachability from its base"
+    );
 
     assert!(
         to_base("example_crm", &json!({"account": "acme.evil.com"}))
@@ -124,10 +123,8 @@ fn a_fixed_value_format_wraps_the_key_the_user_enters() {
     let stored = json!({"api_key": "k-1"});
     let (base, params) = to_base("example_billing", &stored).unwrap().unwrap();
     assert_eq!(base, "http_api_key");
+    assert_eq!(params["header_name"], "Authorization");
     assert_eq!(params["value_format"], "Device {}:project");
-    let config =
-        runtara_agents::extractors::extract_http_config("example_billing", &stored, None).unwrap();
-    assert_eq!(config.headers["Authorization"], "Device k-1:project");
 
     // A format with no place for the key is refused with the declaration.
     let mut bad = declared;

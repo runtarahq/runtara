@@ -1,9 +1,15 @@
+#[cfg(any(test, feature = "test-util"))]
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+#[cfg(any(test, feature = "test-util"))]
 use chrono::Utc;
+#[cfg(any(test, feature = "test-util"))]
 use hmac::{Hmac, Mac};
+#[cfg(any(test, feature = "test-util"))]
 use sha2::Sha256;
+#[cfg(any(test, feature = "test-util"))]
 use std::collections::{BTreeMap, HashMap};
 
+#[cfg(any(test, feature = "test-util"))]
 type HmacSha256 = Hmac<Sha256>;
 
 /// The Azure Storage account a request is signed for. The account key is
@@ -15,10 +21,12 @@ pub struct AzureSigningParams {
 /// Azure Storage REST API version sent via `x-ms-version`.
 pub const AZURE_STORAGE_API_VERSION: &str = "2023-11-03";
 
-/// Sign an HTTP request for Azure Storage using Shared Key authorization.
+/// Sign an HTTP request for Azure Storage using Shared Key authorization
+/// (test-only: production signing runs inside seal over sealed credentials).
 ///
 /// Sets `x-ms-date`, `x-ms-version`, and `Authorization` headers on `headers`.
 /// Reference: <https://learn.microsoft.com/rest/api/storageservices/authorize-with-shared-key>
+#[cfg(any(test, feature = "test-util"))]
 pub fn sign_request_shared_key(
     method: &str,
     url: &url::Url,
@@ -40,6 +48,7 @@ pub fn sign_request_shared_key(
     apply_shared_key_signature(method, url, headers, body, account_name, &key_bytes)
 }
 
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) fn apply_shared_key_signature(
     method: &str,
     url: &url::Url,
@@ -106,6 +115,7 @@ pub(crate) fn apply_shared_key_signature(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-util"))]
 fn canonical_resource_for(url: &url::Url, account_name: &str) -> String {
     // Always `/{account}` + URL path, regardless of whether the URL uses
     // subdomain style (`https://acct.blob.core.windows.net/container/blob`)

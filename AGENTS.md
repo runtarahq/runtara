@@ -60,8 +60,8 @@ scoped README files, examples.
   crate under `crates/agents/` in `runtara-agent-bundle-emit` in the same
   change, or the server fails at boot.
 - A connection type is compiled into the host: its `ConnectionParams` struct
-  and extractor in `runtara-agents`' `extractors/connection_types.rs`, listed
-  in `HTTP_EXTRACTORS` and `static_registry.rs`; its base URL and the headers
+  in `runtara-agents`' `extractors/connection_types.rs`, listed in
+  `HTTP_INTEGRATION_IDS` (if HTTP-compatible) and `static_registry.rs`; its base URL and the headers
   that are no secret in `runtara-connections`' `auth/provider_auth.rs`; each
   secret's one destination in `sealed::policy` (and `SEALABLE_TYPES`); and a
   default in `util/rate_limit_defaults.rs`, or, only where the vendor's
