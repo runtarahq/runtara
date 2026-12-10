@@ -198,6 +198,8 @@ pub mod wasi {
     /// Entropy for `wf/rand*`, recorded by a Journal step.
     pub const RANDOM_WIT: &str = include_str!("../wit/deps/random/random.wit");
     pub const RANDOM: &str = "wasi:random/random@0.2.3";
+    /// Minimal `wasi:cli/run@0.3.0` entry exported by compiled workflows.
+    pub const CLI_RUN_WIT: &str = include_str!("../wit-p3/cli-run/run.wit");
 }
 
 /// Every package as `(file name, WIT text)`, in dependency order: a package

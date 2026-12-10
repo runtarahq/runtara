@@ -55,21 +55,9 @@ pub const RUNTARA_API_COMPONENT_REQUIREMENT: DirectSharedComponentRequirement =
         cas_wasm_filename: "runtara-api-component.wasm",
     };
 
-/// The run shim, composed behind every workflow.
-pub const WORKFLOW_API_ADAPTER_REQUIREMENTS: &[DirectSharedComponentRequirement] =
-    &[DirectSharedComponentRequirement {
-        package: "runtara:workflow-api-run",
-        package_with_version: "wasi:cli/run@0.3.0",
-        bundle_wasm_filename: "runtara_workflow_api_run.wasm",
-        bundle_meta_filename: "runtara_workflow_api_run.meta.json",
-        cas_wasm_filename: "runtara-workflow-api-run.wasm",
-    }];
-
 /// The shared components every workflow's artifact is composed with.
-pub const DIRECT_SHARED_COMPONENT_REQUIREMENTS: &[DirectSharedComponentRequirement] = &[
-    WORKFLOW_API_ADAPTER_REQUIREMENTS[0],
-    RUNTARA_API_COMPONENT_REQUIREMENT,
-];
+pub const DIRECT_SHARED_COMPONENT_REQUIREMENTS: &[DirectSharedComponentRequirement] =
+    &[RUNTARA_API_COMPONENT_REQUIREMENT];
 
 pub(super) fn agent_component(agent: &str) -> DirectAgentComponentRequirement {
     let snake = agent.replace('-', "_");
@@ -162,10 +150,7 @@ pub(crate) fn workflow_wac(
     // unsatisfied, so it bubbles to the composed component's imports: that
     // is how the WASI interfaces reach the host.
     out.push_str(" ... };\n\n");
-    out.push_str(
-        "let workflow-api-run = new runtara:workflow-api-run { ...wf, ... };\n\n\
-         export workflow-api-run...;\n",
-    );
+    out.push_str("export wf...;\n");
     out
 }
 
@@ -187,9 +172,7 @@ mod tests {
              \n\
              let wf = new runtara:workflow-logic { ...workflow-api, ...agent-http, ...agent-utils, ... };\n\
              \n\
-             let workflow-api-run = new runtara:workflow-api-run { ...wf, ... };\n\
-             \n\
-             export workflow-api-run...;\n"
+             export wf...;\n"
         );
     }
 
@@ -210,7 +193,6 @@ mod tests {
                 "runtara:agent-q3-N2024-echo",
                 "runtara:agent-utils",
                 "runtara:api-component",
-                "runtara:workflow-api-run",
                 "runtara:workflow-logic",
             ]
             .map(String::from)

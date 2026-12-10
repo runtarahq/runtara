@@ -49,13 +49,11 @@ pub const RUNTIME_MODULE_FILE: &str = "runtara_lisp_component.wasm";
 /// What a refusal starts with, so a caller can tell one from another error.
 pub const NOT_YET: &str = "a workflow compiled to a component by the module lowering cannot yet";
 
-/// The exports of the runtime module a compiled workflow keeps: its entry,
-/// the entry's post-return, and the allocator values are lowered with.
-fn kept_exports() -> [String; 3] {
-    let entry = runtara_wit::workflow::ENTRY;
+/// The exports of the runtime module a compiled workflow keeps: its
+/// `wasi:cli/run@0.3.0#run` entry and the allocator values are lowered with.
+fn kept_exports() -> [String; 2] {
     [
-        format!("{entry}#invoke"),
-        format!("cabi_post_{entry}#invoke"),
+        "wasi:cli/run@0.3.0#run".to_string(),
         "cabi_realloc".to_string(),
     ]
 }

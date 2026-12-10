@@ -3,8 +3,7 @@
 // (`runtara-lisp-component`): what the logic of such a workflow imports and
 // exports. It is the world of a workflow's logic in the way in use, less the
 // stdlib: the run's services from `runtara:api`, and the workflow's entry.
-// The compiler composes the `runtara:api` component in front of it and the
-// run shim behind it, as it does for any workflow.
+// The compiler composes the `runtara:api` component in front of it.
 //
 // No agent is imported here: the runtime module is built once and knows none.
 // The compiler adds each agent a workflow calls to the world it encodes that
@@ -24,5 +23,5 @@ world logic {
     import runtara:api/operations@1.0.0;
     import runtara:api/tasks@1.0.0;
     import wasi:random/random@0.2.3;
-    export runtara:agent-workflow-agent/capabilities@1.0.0;
+    export wasi:cli/run@0.3.0;
 }

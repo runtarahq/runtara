@@ -28,7 +28,6 @@ def component_names(workspace: Path) -> list[str]:
         raise ValueError("workspace declares no agent components")
     return agents + [
         # Composed around workflow logic for the workflow API ABI.
-        "runtara_workflow_api_run",
         "runtara_api_component",
         # Composed in place of an agent by a dry-run compile.
         "runtara_dry_run_mock",

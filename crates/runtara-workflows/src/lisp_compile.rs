@@ -36,7 +36,7 @@ pub struct LispCompileOptions {
     /// Directory where build artifacts and the composed `workflow.wasm` are written.
     pub output_dir: PathBuf,
     /// Directory containing the shared components (`runtara_lisp_component.wasm`,
-    /// `runtara_api_component.wasm`, `runtara_workflow_api_run.wasm`, and the
+    /// `runtara_api_component.wasm` and the
     /// `.meta.json` sidecars).
     pub runtime_components_dir: PathBuf,
     /// One or more hierarchical agent directories (`<id>.wasm` or `<ns>/<id>.wasm` + `.meta.json`).
@@ -165,7 +165,7 @@ pub fn compile_lisp_workflow(
 }
 
 fn stage_shared_runtime(src_dir: &Path, dst_dir: &Path) -> Result<(), String> {
-    for base in ["runtara_api_component", "runtara_workflow_api_run"] {
+    for base in ["runtara_api_component"] {
         for ext in ["wasm", "meta.json"] {
             let src = src_dir.join(format!("{base}.{ext}"));
             if src.exists() {

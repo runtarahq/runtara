@@ -44,7 +44,6 @@ members = [
     "crates/runtara-dry-run-mock",
     # The workflow compiler as a WASI command, for a VM with no filesystem
     "crates/runtara-compile-guest",
-    "crates/runtara-workflow-api-run",
     # Runtara's runtime module for a workflow compiled by the Runtara Lisp
     # compiler into a component of the workflow's world (wasm32-unknown-unknown)
     "crates/runtara-lisp-component",

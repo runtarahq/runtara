@@ -31,6 +31,5 @@ pub use compile::{
 pub use component::{
     DIRECT_SHARED_COMPONENT_REQUIREMENTS, DirectAgentComponentRequirement,
     DirectSharedComponentRequirement, RUNTARA_API_COMPONENT_REQUIREMENT,
-    WORKFLOW_API_ADAPTER_REQUIREMENTS,
 };
 pub use error::DirectCompileError;
