@@ -1935,7 +1935,7 @@ mod tests {
         assert!(
             info.capabilities
                 .iter()
-                .all(|capability| !capability.suspends && !capability.trusted)
+                .all(|capability| !capability.suspends)
         );
     }
 

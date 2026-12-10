@@ -26,7 +26,6 @@ use sha2::{Digest, Sha256};
 
 use crate::compile::{ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult};
 use crate::compile_fs::{MemoryFs, in_memory};
-use crate::direct_wasm::DirectCompileError;
 
 /// Where the compiler sees the shared and agent components.
 const COMPONENTS: &str = "/components";
@@ -168,8 +167,6 @@ pub struct CompileOutcome {
     pub child_dependencies: Vec<OutcomeChild>,
     /// Its variables' defaults.
     pub default_variables: Value,
-    /// The trusted built-ins it pins.
-    pub trusted_pins: Vec<String>,
     /// The build directory's files that lie in the composed component as
     /// they are, by path: their offset and length there.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -200,22 +197,6 @@ pub struct CompileFailure {
     pub kind: String,
     /// Its message.
     pub message: String,
-    /// A published workflow-agent built against a built-in no longer
-    /// installed.
-    pub stale: Option<Box<StaleDependency>>,
-}
-
-/// A published workflow-agent built against a built-in no longer installed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StaleDependency {
-    /// The workflow-agent to republish.
-    pub dependency: String,
-    /// The built-in it pins.
-    pub agent: String,
-    /// Its stale pins.
-    pub pins: Vec<String>,
-    /// The staged file, named as the compiler saw it.
-    pub wasm_path: String,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -522,7 +503,6 @@ fn compile_lisp_workflow_as_component_here(
             })
             .collect(),
         default_variables: default_lisp_variables(&root),
-        trusted_pins: composed.trusted_pins,
     })
 }
 
@@ -684,7 +664,6 @@ fn compile_in_mode(
                     })
                     .collect(),
                 default_variables: result.default_variables,
-                trusted_pins: result.trusted_pins,
             },
             wasm,
         ));
@@ -717,7 +696,6 @@ fn handed_back(
     let wasm = wasm.ok_or_else(|| CompileFailure {
         kind: format!("{:?}", io::ErrorKind::Other),
         message: "the compile composed no workflow.wasm".into(),
-        stale: None,
     })?;
     let mut files = BTreeMap::new();
     let mut in_artifact = BTreeMap::new();
@@ -755,68 +733,14 @@ const MAX_FILES_IN_ARTIFACT: usize = 16;
 const IN_ARTIFACT_MIN: usize = 1024;
 
 fn failure(error: io::Error) -> CompileFailure {
-    let stale = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<DirectCompileError>())
-        .and_then(|inner| match inner {
-            DirectCompileError::StaleTrustedDependency {
-                dependency,
-                agent,
-                pins,
-                wasm_path,
-            } => Some(Box::new(StaleDependency {
-                dependency: dependency.clone(),
-                agent: agent.clone(),
-                pins: pins.clone(),
-                wasm_path: wasm_path.display().to_string(),
-            })),
-            _ => None,
-        });
     CompileFailure {
         kind: format!("{:?}", error.kind()),
         message: error.to_string(),
-        stale,
     }
 }
 
-/// The error a failed compile elsewhere would have returned in process: a
-/// stale workflow-agent's staged file is named as the host has it, from the
-/// `options` the request was made with.
+/// The error a failed compile elsewhere would have returned in process.
 pub fn apply_failure(failure: CompileFailure, options: &DirectWorkflowCompileOptions) -> io::Error {
-    if let Some(stale) = failure.stale {
-        let StaleDependency {
-            dependency,
-            agent,
-            pins,
-            wasm_path: seen,
-        } = *stale;
-        let seen = PathBuf::from(seen);
-        let wasm_path = seen
-            .strip_prefix(EXTRA)
-            .ok()
-            .and_then(|rest| {
-                let mut parts = rest.components();
-                let index: usize = parts.next()?.as_os_str().to_str()?.parse().ok()?;
-                Some(
-                    options
-                        .extra_component_dirs
-                        .get(index)?
-                        .join(parts.as_path()),
-                )
-            })
-            .or_else(|| {
-                seen.strip_prefix(COMPONENTS)
-                    .ok()
-                    .map(|rest| options.components_dir.join(rest))
-            })
-            .unwrap_or(seen);
-        return io::Error::other(DirectCompileError::StaleTrustedDependency {
-            dependency,
-            agent,
-            pins,
-            wasm_path,
-        });
-    }
     // Its message names the paths the compiler saw: name the host's.
     let mut message = failure.message;
     for (index, dir) in options.extra_component_dirs.iter().enumerate().rev() {
@@ -870,7 +794,6 @@ pub fn apply(
             })
             .collect(),
         default_variables: outcome.default_variables,
-        trusted_pins: outcome.trusted_pins,
     })
 }
 

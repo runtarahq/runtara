@@ -3,13 +3,12 @@ use super::*;
 #[derive(FromMeta)]
 struct AgentComponentArgs {
     agent: String,
-    #[darling(default)]
-    trusted: bool,
     /// The built-in control agent: an ordinary agent whose capabilities call
     /// the workflow API's `/v1/instances`, naming the operation they run in
     /// (`_operation`); the compiler grants that only to the canonical control
     /// agent.
     #[darling(default)]
+    #[allow(dead_code)]
     control: bool,
     /// Capabilities that suspend (`#[capability(suspends = true)]`). The one
     /// `capabilities.invoke` answers them with their continuation and may
@@ -55,13 +54,6 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
         )
         .into_compile_error();
     }
-    if args.trusted && (args.control || args.suspending.is_some()) {
-        return syn::Error::new_spanned(
-            &args.capabilities,
-            "a trusted agent can neither suspend nor be the control agent",
-        )
-        .into_compile_error();
-    }
     let agent = &args.agent;
     let interface = format_ident!("agent_{}", agent.replace('-', "_"));
     let world = format!("runtara:agent-{agent}/agent");
@@ -70,21 +62,10 @@ fn expand_tokens(input: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     // The per-agent package is generated inline from the one generator the
     // compiler also uses; `path` only supplies the shared packages it names,
     // as absolute directories inside `runtara-wit`.
-    let shape = runtara_wit::AgentShape {
-        trusted: args.trusted,
-    };
-    let package = runtara_wit::agent_package(agent, shape);
-    let mut dirs = vec![format!("{}/agent", runtara_wit::WIT_DIR)];
-    if args.trusted {
-        dirs.push(format!("{}/trusted", runtara_wit::WIT_DIR));
-    }
+    let package = runtara_wit::agent_package(agent, runtara_wit::AgentShape::default());
+    let dirs = vec![format!("{}/agent", runtara_wit::WIT_DIR)];
     let wit_paths = quote! { path: [#(#dirs),*], inline: #package };
-    let trusted_export = format!("export:{}#invoke", runtara_wit::trusted::EXECUTION);
-    let async_exports = if args.trusted {
-        quote! { [#export, #trusted_export] }
-    } else {
-        quote! { [#export] }
-    };
+    let async_exports = quote! { [#export] };
     let decode_input = args
         .decode_input
         .as_ref()
@@ -556,13 +537,6 @@ mod tests {
                     capabilities = [wait], suspending = [wait, wait]
                 },
                 "duplicate suspending capability",
-            ),
-            (
-                quote! {
-                    agent = "signer", trusted = true, control = true,
-                    capabilities = [sign]
-                },
-                "a trusted agent can neither suspend nor be the control agent",
             ),
         ] {
             let tokens = expand_tokens(input).to_string();

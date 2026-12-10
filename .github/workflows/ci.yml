@@ -559,7 +559,7 @@ jobs:
       - name: Validate WIT packages
         run: |
           set -euo pipefail
-          for pkg in agent trusted; do
+          for pkg in agent; do
             wasm-tools component wit "crates/runtara-wit/wit/$pkg" > /dev/null
           done
 

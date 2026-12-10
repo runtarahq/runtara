@@ -77,9 +77,6 @@ pub(crate) struct EngineFacts {
     pub available: bool,
     pub queues_compilations: bool,
     pub tests_agents: bool,
-    /// The trusted built-in versions it runs, by which the API tells whether
-    /// a compiled workflow can still run.
-    pub trusted_pins: Vec<String>,
     /// What it compiles by, by which the API tells whether a compiled
     /// workflow is current.
     pub compiles_by: crate::api::repositories::workflows::CompilesBy,
@@ -230,7 +227,6 @@ operations! {
         available: engine.available(),
         queues_compilations: engine.queues_compilations(),
         tests_agents: engine.tests_agents(),
-        trusted_pins: crate::api::repositories::workflows::installed_trusted_pins(),
         compiles_by: crate::api::repositories::workflows::own_compiles_by(),
         release: Some(crate::peers::release()),
     };

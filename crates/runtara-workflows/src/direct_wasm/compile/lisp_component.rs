@@ -21,7 +21,7 @@ use super::{
     DIRECT_WORKFLOW_INVOKE_ABI_VERSION, DirectArtifactFileMetadata, DirectArtifactMetadata,
     DirectCompileError, WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation,
     append_component_custom_section, component_error, compose_workflow_component_in_process,
-    sha256_hex, trusted_artifact_pins,
+    sha256_hex,
 };
 use crate::direct_wasm::component::{
     RUNTARA_API_COMPONENT_REQUIREMENT, WORKFLOW_API_ADAPTER_REQUIREMENTS, agent_component,
@@ -80,8 +80,6 @@ pub struct ComposedLispComponent {
     pub wasm_checksum: String,
     /// The bytes of the artifact's own files, less the composed component.
     pub package_size: usize,
-    /// The versions of trusted agents the artifact pins.
-    pub trusted_pins: Vec<String>,
     /// What was written beside it as the artifact's metadata.
     pub metadata: DirectArtifactMetadata,
 }
@@ -233,14 +231,7 @@ pub fn compose_lisp_component(
             overrides.insert(dry_run_mock_package(agent), path);
         }
     }
-    let mut composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
-    super::trusted::pin_trusted_dependencies(&mut composed, &agents, input.components_dir)?;
-    super::trusted::pin_called_workflow_agents(
-        &mut composed,
-        input.workflow_agents,
-        input.components_dir,
-        input.extra_component_dirs,
-    )?;
+    let composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
     let wasm_path = build_dir.join("workflow.wasm");
     crate::compile_fs::write(&wasm_path, &composed)?;
 
@@ -305,7 +296,6 @@ pub fn compose_lisp_component(
         wasm_size: composed.len(),
         wasm_checksum,
         package_size,
-        trusted_pins: trusted_artifact_pins(&composed)?.into_iter().collect(),
         metadata,
     })
 }

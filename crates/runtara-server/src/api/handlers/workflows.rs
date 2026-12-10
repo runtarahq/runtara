@@ -1707,13 +1707,7 @@ pub async fn compile_workflow_handler(
             });
             (StatusCode::NOT_FOUND, Json(error_response))
         }
-        Err(
-            crate::api::services::compilation::ServiceError::CompilationError(msg)
-            | crate::api::services::compilation::ServiceError::TrustedDependencyUnavailable {
-                message: msg,
-                ..
-            },
-        ) => {
+        Err(crate::api::services::compilation::ServiceError::CompilationError(msg)) => {
             // The compile actually ran and failed (vs. NotFound/DatabaseError, which are
             // pre-compile failures) — record it as a failed compile on the synchronous path.
             events.emit(
@@ -1896,7 +1890,7 @@ pub async fn compilation_progress_handler(
     // real failure here — so we query the row directly to keep the three
     // outcomes (success / failed / unknown) distinct.
     let row: Result<Option<CompilationRow>, sqlx::Error> = sqlx::query_as(
-        "SELECT compilation_status, registered_image_id, wasm_size, error_message, trusted_pins \
+        "SELECT compilation_status, registered_image_id, wasm_size, error_message \
          FROM workflow_compilations \
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3",
     )
@@ -1968,10 +1962,7 @@ pub async fn compilation_progress_handler(
                 updated_at: None,
                 image_id: None,
                 error_message: Some(
-                    crate::api::repositories::workflows::stale_artifact_message(
-                        row.trusted_pins.as_deref(),
-                    )
-                    .to_string(),
+                    crate::api::repositories::workflows::stale_artifact_message().to_string(),
                 ),
             };
             (
@@ -2045,7 +2036,6 @@ struct CompilationRow {
     registered_image_id: Option<String>,
     wasm_size: Option<i32>,
     error_message: Option<String>,
-    trusted_pins: Option<Vec<String>>,
 }
 
 /// Query the compilation result from the database after the compilation worker has processed it
@@ -2056,7 +2046,7 @@ async fn query_compilation_result(
     version: i32,
 ) -> Result<CompilationQueryResult, sqlx::Error> {
     let result: Option<CompilationRow> = sqlx::query_as(
-        "SELECT compilation_status, registered_image_id, wasm_size, error_message, trusted_pins \
+        "SELECT compilation_status, registered_image_id, wasm_size, error_message \
          FROM workflow_compilations \
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3",
     )
@@ -2086,12 +2076,7 @@ async fn query_compilation_result(
                 image_id: fresh_image_id,
                 wasm_size: if success { record.wasm_size } else { None },
                 error_message: if raw_success && !success {
-                    Some(
-                        crate::api::repositories::workflows::stale_artifact_message(
-                            record.trusted_pins.as_deref(),
-                        )
-                        .to_string(),
-                    )
+                    Some(crate::api::repositories::workflows::stale_artifact_message().to_string())
                 } else {
                     record.error_message
                 },

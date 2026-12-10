@@ -1162,28 +1162,24 @@ async fn call_json(
     call(method, path, headers, body).await
 }
 
-/// `POST /v1/trusted/{agentId}/{capabilityId}`: run an approved built-in
-/// capability with the tenant's `connection_id`. Failures arrive as
-/// `trusted-error` with the agent error envelope in `details`.
-pub async fn trusted(
-    agent_id: &str,
-    capability_id: &str,
+/// `POST /v1/connections/{connectionId}/presign`: ask the host (via seal)
+/// for a time-limited presigned URL for a sealed storage connection.
+pub async fn presign(
     connection_id: &str,
-    input: &serde_json::Value,
-    operation: Option<&str>,
-) -> Result<serde_json::Value, Error> {
-    let path = format!(
-        "{}/{}",
-        id_path("/v1/trusted", agent_id),
-        segment(capability_id)
-    );
-    let mut headers = vec![("content-type", "application/json")];
-    if let Some(operation) = operation {
-        headers.push((runtara_workflow_api::headers::OPERATION, operation));
-    }
-    let body = serde_json::json!({"connectionId": connection_id, "input": input});
-    let response = call_json("POST", &path, &headers, Some(&body)).await?;
-    serde_json::from_slice(&response.body).map_err(|e| Error::Transport(format!("trusted: {e}")))
+    request: &runtara_workflow_api::PresignRequest,
+) -> Result<runtara_workflow_api::PresignResponse, Error> {
+    let path = format!("{}/presign", id_path("/v1/connections", connection_id));
+    let body = serde_json::to_vec(request)
+        .map_err(|e| Error::Transport(format!("presign encode: {e}")))?;
+    let response = call(
+        "POST",
+        &path,
+        &[("content-type", "application/json")],
+        Some(body),
+    )
+    .await?;
+    serde_json::from_slice(&response.body)
+        .map_err(|e| Error::Transport(format!("presign decode: {e}")))
 }
 
 /// `GET /v1/time/sleep`: wait `ms`, keeping the run's resources; the host

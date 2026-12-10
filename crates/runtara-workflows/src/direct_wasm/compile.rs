@@ -15,8 +15,6 @@ pub use lisp_component::{
     ComposedLispComponent, LISP_DESCRIPTION_SECTION, LispComponentInput, compose_lisp_component,
     encode_lisp_logic,
 };
-mod trusted;
-pub use trusted::{bundled_trusted_pin, staged_dependency_is_stale, trusted_artifact_pins};
 
 use std::borrow::Cow;
 use std::collections::HashMap;

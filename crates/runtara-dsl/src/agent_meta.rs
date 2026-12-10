@@ -39,8 +39,6 @@ pub struct CapabilityMeta {
     pub is_idempotent: bool,
     /// Whether this capability requires rate limiting (external API calls)
     pub rate_limited: bool,
-    /// Requires isolated, credential-bearing execution by an approved built-in.
-    pub trusted: bool,
     /// May answer with the `suspended` outcome instead of `completed`; a
     /// workflow calls it only inside an operation scope.
     pub suspends: bool,
@@ -275,9 +273,6 @@ pub struct CapabilityInfo {
     pub is_idempotent: bool,
     #[serde(rename = "rateLimited")]
     pub rate_limited: bool,
-    /// Host-enforced execution mode; never a workflow-controlled permission.
-    #[serde(default)]
-    pub trusted: bool,
     /// May answer with a typed suspension instead of a result. Omitted when
     /// false, so existing catalogs stay byte-identical.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1821,7 +1816,6 @@ fn capability_info(
         has_side_effects: cap.has_side_effects,
         is_idempotent: cap.is_idempotent,
         rate_limited: cap.rate_limited,
-        trusted: cap.trusted,
         suspends: cap.suspends,
         known_errors,
         tags: cap.tags.iter().map(|s| s.to_string()).collect(),
@@ -2542,7 +2536,6 @@ pub fn workflow_agent_info(
             has_side_effects: true,
             is_idempotent: false,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: Vec::new(),
             tags: vec![capability_tags::WORKFLOW_AGENT.to_string()],
@@ -3086,7 +3079,6 @@ mod output_schema_tests {
             has_side_effects: false,
             is_idempotent: true,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: &[],
             tags: &[],
@@ -3556,7 +3548,6 @@ mod catalog_tests {
                 has_side_effects: false,
                 is_idempotent: true,
                 rate_limited: false,
-                trusted: false,
                 suspends: false,
                 known_errors: vec![],
                 tags: vec![],
@@ -3822,7 +3813,7 @@ mod workflow_agent_info_tests {
         assert_eq!(cap.tags, vec!["workflow-agent"]);
         // A workflow-agent parks through its outcome, never as a suspending
         // agent capability.
-        assert!(!cap.suspends && !cap.trusted);
+        assert!(!cap.suspends);
     }
 
     #[test]
@@ -3984,143 +3975,9 @@ mod slug_tests {
     }
 }
 
-/// The bytes of an agent's metadata sidecar that its trusted pin binds: the
-/// JSON without the whitespace around it. A release stores the metadata as a
-/// JSON value, which keeps every byte of it but not what surrounds it, so the
-/// compiler (reading the sidecar file) and the host (reading the release)
-/// hash the same bytes only this way.
-pub fn pinned_metadata(meta: &[u8]) -> &[u8] {
-    let json_space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
-    let start = meta
-        .iter()
-        .position(|byte| !json_space(byte))
-        .unwrap_or(meta.len());
-    let end = meta
-        .iter()
-        .rposition(|byte| !json_space(byte))
-        .map_or(start, |end| end + 1);
-    &meta[start..end]
-}
-
-/// Content-bound import used to pin a workflow's privileged built-in dependency.
-/// The host only provides this marker for its approved installed artifact.
-pub fn trusted_artifact_import(agent_id: &str, wasm_sha256: &str, metadata_sha256: &str) -> String {
-    format!(
-        "runtara:trusted-artifacts/{}-h{wasm_sha256}-h{metadata_sha256}@0.1.0",
-        canonical_agent_id(agent_id)
-    )
-}
-
-/// The component SHA-256 a [`trusted_artifact_import`] name binds, or `None`
-/// when `import` is not such a name.
-pub fn trusted_artifact_import_wasm_sha256(import: &str) -> Option<&str> {
-    parse_trusted_artifact_import(import).map(|(_, wasm)| wasm)
-}
-
-/// The canonical agent id a [`trusted_artifact_import`] name pins, or `None`
-/// when `import` is not such a name.
-pub fn trusted_artifact_import_agent_id(import: &str) -> Option<&str> {
-    parse_trusted_artifact_import(import).map(|(agent, _)| agent)
-}
-
-/// Prefix of every [`builtin_artifact_import`] name.
-pub const BUILTIN_ARTIFACTS_PREFIX: &str = "runtara:builtin-artifacts/";
-
-/// The content pin artifacts carried for the control agent before it became an
-/// ordinary composed agent. Nothing produces one any more; it is kept so the
-/// compiler and readiness recognise legacy artifacts (and workflow-agents)
-/// that still carry it, and treat them as stale.
-pub fn builtin_artifact_import(agent_id: &str, wasm_sha256: &str, metadata_sha256: &str) -> String {
-    format!(
-        "{BUILTIN_ARTIFACTS_PREFIX}{}-h{wasm_sha256}-h{metadata_sha256}@0.1.0",
-        canonical_agent_id(agent_id)
-    )
-}
-
-/// `(agent id, component sha256)` of a [`builtin_artifact_import`] name, or
-/// `None` when `import` is not such a name.
-pub fn parse_builtin_artifact_import(import: &str) -> Option<(&str, &str)> {
-    parse_artifact_import(BUILTIN_ARTIFACTS_PREFIX, import)
-}
-
-fn parse_trusted_artifact_import(import: &str) -> Option<(&str, &str)> {
-    parse_artifact_import("runtara:trusted-artifacts/", import)
-}
-
-fn parse_artifact_import<'a>(prefix: &str, import: &'a str) -> Option<(&'a str, &'a str)> {
-    let (rest, metadata) = import
-        .strip_prefix(prefix)?
-        .strip_suffix("@0.1.0")?
-        .rsplit_once("-h")?;
-    let (agent, wasm) = rest.rsplit_once("-h")?;
-    let digest = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit());
-    (!agent.is_empty() && digest(wasm) && digest(metadata)).then_some((agent, wasm))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A sidecar's trusted pin binds its JSON, whatever whitespace surrounds
-    /// it, as a release keeps it; any change inside is another version.
-    #[test]
-    fn pinned_metadata_is_the_json_without_surrounding_whitespace() {
-        assert_eq!(pinned_metadata(b"{\"a\":1}"), b"{\"a\":1}");
-        assert_eq!(pinned_metadata(b"\r\n {\"a\": 1}\n\t "), b"{\"a\": 1}");
-        assert_ne!(
-            pinned_metadata(b"{\"a\": 1}"),
-            pinned_metadata(b"{\"a\":1}")
-        );
-        assert_eq!(pinned_metadata(b" \n "), b"");
-        assert_eq!(pinned_metadata(b""), b"");
-    }
-
-    #[test]
-    fn trusted_artifact_import_names_round_trip_their_component_digest() {
-        let wasm = "a".repeat(64);
-        let import = trusted_artifact_import("s3_storage", &wasm, &"b".repeat(64));
-        assert_eq!(
-            trusted_artifact_import_wasm_sha256(&import),
-            Some(wasm.as_str())
-        );
-        // Agent ids may contain "-h"; the digests are taken from the right.
-        assert_eq!(
-            trusted_artifact_import_agent_id(&import),
-            Some("s3-storage")
-        );
-        let import = trusted_artifact_import("fetch-http", &wasm, &"c".repeat(64));
-        assert_eq!(
-            trusted_artifact_import_wasm_sha256(&import),
-            Some(wasm.as_str())
-        );
-        assert_eq!(
-            trusted_artifact_import_agent_id(&import),
-            Some("fetch-http")
-        );
-        for name in [
-            "runtara:trusted/executor@1.0.0",
-            "runtara:trusted-artifacts/s3-storage-hab-hcd@0.1.0",
-            &format!("runtara:trusted-artifacts/-h{wasm}-h{wasm}@0.1.0"),
-            &format!("runtara:trusted-artifacts/x-h{wasm}-h{wasm}@0.2.0"),
-        ] {
-            assert_eq!(trusted_artifact_import_wasm_sha256(name), None, "{name}");
-            assert_eq!(trusted_artifact_import_agent_id(name), None, "{name}");
-        }
-    }
-
-    #[test]
-    fn builtin_artifact_imports_are_distinct_from_trusted_pins() {
-        let wasm = "a".repeat(64);
-        let import = builtin_artifact_import(CONTROL_AGENT_ID, &wasm, &"b".repeat(64));
-        assert!(import.starts_with("runtara:builtin-artifacts/control-h"));
-        assert_eq!(
-            parse_builtin_artifact_import(&import),
-            Some((CONTROL_AGENT_ID, wasm.as_str()))
-        );
-        assert_eq!(trusted_artifact_import_agent_id(&import), None);
-        let trusted = trusted_artifact_import(CONTROL_AGENT_ID, &wasm, &"b".repeat(64));
-        assert_eq!(parse_builtin_artifact_import(&trusted), None);
-    }
 
     #[test]
     fn test_builtin_agent_modules_count() {
@@ -4485,7 +4342,6 @@ mod tests {
             has_side_effects: true,
             is_idempotent: false,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: vec![
                 KnownErrorInfo {
@@ -4541,7 +4397,6 @@ mod tests {
             has_side_effects: false,
             is_idempotent: true,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: vec![],
             tags: vec![],
@@ -4551,33 +4406,6 @@ mod tests {
         let json = serde_json::to_value(&info).unwrap();
         // Empty knownErrors should be skipped due to skip_serializing_if
         assert!(json.get("knownErrors").is_none());
-    }
-}
-
-#[cfg(test)]
-mod trusted_metadata_tests {
-    use super::*;
-    #[test]
-    fn old_metadata_defaults_false_and_explicit_trust_round_trips() {
-        let info = workflow_agent_info(
-            "workflow",
-            "Workflow",
-            "",
-            &Default::default(),
-            &Default::default(),
-        );
-        assert!(!info.capabilities[0].trusted);
-        let mut value = serde_json::to_value(&info.capabilities[0]).unwrap();
-        value.as_object_mut().unwrap().remove("trusted");
-        assert!(
-            !serde_json::from_value::<CapabilityInfo>(value.clone())
-                .unwrap()
-                .trusted
-        );
-        value["trusted"] = serde_json::Value::Bool(true);
-        let trusted: CapabilityInfo = serde_json::from_value(value).unwrap();
-        assert!(trusted.trusted);
-        assert_eq!(serde_json::to_value(trusted).unwrap()["trusted"], true);
     }
 }
 

@@ -50,9 +50,8 @@ raw body bytes, bounded responses and the invocation's active deadline.
 guest headers and environment cannot override it. Missing services fail explicitly.
 
 The server supplies credential resolution, OAuth refresh, request signing,
-connection ownership, destination checks, mTLS and rate limiting. Ordinary agents
-receive no stored credentials. Approved trusted capabilities run in fresh,
-restricted instances that deny outbound requests before credential lookup or I/O.
+connection ownership, destination checks, mTLS, presigning (via seal), and rate
+limiting. No guest agent receives stored credentials.
 
 Inject an outbound service with `dispatcher.set_outbound_http(service)` or
 `executor.set_outbound_http(service)` before invoking network capabilities. Pure
@@ -60,15 +59,6 @@ capabilities such as the example above need no outbound service.
 
 Rebuild host, agent and workflow artifacts together: every runtara contract
 lives in `runtara-wit` and moves as one release.
-
-## Trusted signing integration tests
-
-Run `cargo test -p runtara-component-host --features component-integration-tests --test trusted`
-after building the agent components with `scripts/build-agent-components.sh`.
-The provider roundtrip tests require Docker. S3 runs against a pinned RustFS
-image (`rustfs/rustfs`, which verifies SigV4) and Azure against Azurite's
-published image. Both remain real HTTP roundtrip tests of the restricted WASM
-signing exports.
 
 ## Where it slots in
 

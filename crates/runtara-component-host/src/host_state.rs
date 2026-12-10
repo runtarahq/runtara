@@ -157,7 +157,6 @@ pub enum Termination {
 }
 
 pub struct HostState {
-    pub(crate) restricted: bool,
     pub wasi: WasiCtx,
     pub http: WasiHttpCtx,
     pub table: ResourceTable,
@@ -219,10 +218,8 @@ impl HostState {
                 root_lease_epoch: 0,
             };
             // A fresh registry cannot already hold this launch.
-            // Its registry is given no trusted executor.
             let _ = launches.begin_standalone(
                 binding.clone(),
-                crate::api_launches::StandaloneTrust::Denied,
                 crate::api_launches::StandaloneControl::Denied,
             );
             self.api_hooks = crate::workflow_api::WorkflowApiHooks::for_run(
@@ -240,17 +237,6 @@ impl HostState {
         &self.api.as_ref().expect("created above").launches
     }
 
-    pub(crate) fn restricted() -> Self {
-        let mut state = Self::new(Arc::new(CallContext::placeholder_for_metadata()));
-        state.wasi = WasiCtxBuilder::new()
-            .allow_tcp(false)
-            .allow_udp(false)
-            .allow_ip_name_lookup(false)
-            .build();
-        state.restricted = true;
-        state
-    }
-
     pub fn new(ctx: Arc<CallContext>) -> Self {
         let mut builder = WasiCtxBuilder::new();
         builder.inherit_stderr();
@@ -263,7 +249,6 @@ impl HostState {
         }
 
         Self {
-            restricted: false,
             wasi: builder.build(),
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),

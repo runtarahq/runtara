@@ -174,9 +174,6 @@ struct CapabilityArgs {
     /// Whether this capability requires rate limiting (external API calls)
     #[darling(default)]
     rate_limited: bool,
-    /// Run in a fresh restricted instance with host-authorized credentials.
-    #[darling(default)]
-    trusted: bool,
     /// May answer with a typed suspension. The function takes an immutable
     /// `&runtara_agent_suspension::SuspendContext` and returns
     /// `Result<runtara_agent_suspension::Suspendable<O>, E>`.
@@ -354,13 +351,11 @@ pub fn capability(attr: TokenStream, item: TokenStream) -> TokenStream {
     let side_effects = args.side_effects;
     let idempotent = args.idempotent.unwrap_or(!side_effects);
     let rate_limited = args.rate_limited;
-    let trusted = args.trusted;
     let suspends = args.suspends;
-    if let Err(error) = validate_capability_signature(&input_fn.sig, trusted, suspends) {
+    if let Err(error) = validate_capability_signature(&input_fn.sig, suspends) {
         return error.to_compile_error().into();
     }
     let module = args.module;
-    let module_str = module.as_deref().unwrap_or("");
 
     // Generate metadata registration
     let meta_ident = format_ident!("__CAPABILITY_META_{}", fn_name.to_string().to_uppercase());
@@ -527,33 +522,6 @@ pub fn capability(attr: TokenStream, item: TokenStream) -> TokenStream {
                 })
             }
         }
-    } else if trusted {
-        let trusted_executor = format_ident!("__trusted_executor_{}", fn_name);
-        // Only this separate wrapper accepts host credentials. The ordinary
-        // executor forwards public input and an opaque ID across the host ABI.
-        quote! {
-            #[doc(hidden)]
-            pub(crate) async fn #invoke_fn_ident(input: serde_json::Value) -> Result<serde_json::Value, String> {
-                #executor_fn_ident(input).await
-            }
-            #[doc(hidden)]
-            async fn #executor_fn_ident(input: serde_json::Value) -> Result<serde_json::Value, String> {
-                runtara_agent_trusted::invoke(#module_str, #capability_id, input).await
-            }
-            #[doc(hidden)]
-            async fn #trusted_executor(mut input: serde_json::Value, context: &runtara_agent_trusted::TrustedContext)
-                -> Result<serde_json::Value, String>
-            {
-                // Connection authority comes exclusively from the separate host
-                // context. Ignore the ordinary guest's routing metadata here.
-                if let Some(fields) = input.as_object_mut() { fields.remove("_connection"); }
-                let input = runtara_dsl::coercion::coerce_input(input, &#input_meta_ident);
-                let typed_input: #input_type_ident = serde_json::from_value(input)
-                    .map_err(|_| runtara_agent_trusted::error("INVALID_INPUT", "Invalid trusted capability input"))?;
-                let result = #fn_name(typed_input, context)#await_result.map_err(|e| -> String { e.into() })?;
-                serde_json::to_value(result).map_err(|_| runtara_agent_trusted::error("INVALID_OUTPUT", "Invalid trusted capability output"))
-            }
-        }
     } else {
         executor_wrapper
     };
@@ -636,7 +604,6 @@ pub fn capability(attr: TokenStream, item: TokenStream) -> TokenStream {
             has_side_effects: #side_effects,
             is_idempotent: #idempotent,
             rate_limited: #rate_limited,
-            trusted: #trusted,
             suspends: #suspends,
             known_errors: #known_errors_token,
             tags: #tags_token,
@@ -1895,23 +1862,8 @@ pub fn derive_capability_output(input: TokenStream) -> TokenStream {
     TokenStream::from(expanded)
 }
 
-fn validate_capability_signature(
-    signature: &syn::Signature,
-    trusted: bool,
-    suspends: bool,
-) -> syn::Result<()> {
-    if trusted && suspends {
-        return Err(syn::Error::new_spanned(
-            signature,
-            "a trusted capability cannot suspend: trusted execution runs in a fresh store \
-             that cannot park",
-        ));
-    }
-    let context = match (trusted, suspends) {
-        (true, _) => Some("TrustedContext"),
-        (_, true) => Some("SuspendContext"),
-        _ => None,
-    };
+fn validate_capability_signature(signature: &syn::Signature, suspends: bool) -> syn::Result<()> {
+    let context = suspends.then_some("SuspendContext");
     let valid_count = signature.inputs.len() == if context.is_some() { 2 } else { 1 };
     let valid_context = context.is_none_or(|context| {
         signature.inputs.last().is_some_and(|arg| {
@@ -1927,9 +1879,8 @@ fn validate_capability_signature(
     if !valid_count || !valid_context || !valid_output {
         return Err(syn::Error::new_spanned(
             signature,
-            "capabilities take one input; trusted capabilities also take an immutable \
-             &TrustedContext; suspending capabilities also take an immutable &SuspendContext \
-             and return Result<Suspendable<O>, E>",
+            "capabilities take one input; suspending capabilities also take an immutable \
+             &SuspendContext and return Result<Suspendable<O>, E>",
         ));
     }
     Ok(())
@@ -1954,37 +1905,6 @@ mod tests {
     use syn::parse_quote;
 
     #[test]
-    fn trusted_signatures_require_separate_immutable_context() {
-        let valid: syn::ItemFn = parse_quote!(
-            fn sign(
-                input: Input,
-                context: &runtara_agent_trusted::TrustedContext,
-            ) -> Result<Output, Error> {
-            }
-        );
-        assert!(validate_capability_signature(&valid.sig, true, false).is_ok());
-        assert!(validate_capability_signature(&valid.sig, false, false).is_err());
-        assert!(validate_capability_signature(&valid.sig, true, true).is_err());
-        for function in [
-            parse_quote!(
-                fn sign(input: Input) {}
-            ),
-            parse_quote!(
-                fn sign(input: Input, context: TrustedContext) {}
-            ),
-            parse_quote!(
-                fn sign(input: Input, context: &mut TrustedContext) {}
-            ),
-            parse_quote!(
-                fn sign(input: Input, context: &Value) {}
-            ),
-        ] {
-            let function: syn::ItemFn = function;
-            assert!(validate_capability_signature(&function.sig, true, false).is_err());
-        }
-    }
-
-    #[test]
     fn suspending_signatures_take_a_context_and_return_suspendable() {
         let valid: syn::ItemFn = parse_quote!(
             async fn wait(
@@ -1993,8 +1913,8 @@ mod tests {
             ) -> Result<runtara_agent_suspension::Suspendable<Output>, String> {
             }
         );
-        assert!(validate_capability_signature(&valid.sig, false, true).is_ok());
-        assert!(validate_capability_signature(&valid.sig, false, false).is_err());
+        assert!(validate_capability_signature(&valid.sig, true).is_ok());
+        assert!(validate_capability_signature(&valid.sig, false).is_err());
         assert_eq!(
             unwrap_suspendable_type(&extract_result_ok_type(&valid.sig.output)),
             "Output"
@@ -2023,7 +1943,7 @@ mod tests {
         ] {
             let function: syn::ItemFn = function;
             assert!(
-                validate_capability_signature(&function.sig, false, true).is_err(),
+                validate_capability_signature(&function.sig, true).is_err(),
                 "{}",
                 quote!(#function)
             );

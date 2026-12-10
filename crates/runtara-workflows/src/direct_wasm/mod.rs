@@ -22,9 +22,8 @@ pub use compile::{
     DIRECT_WORKFLOW_ARTIFACT_METADATA_VERSION, DRY_RUN_MOCK_WASM, DirectArtifactFileMetadata,
     DirectArtifactMetadata, DirectChildWorkflowDependencyMetadata,
     DirectComponentDependencyMetadata, DirectComponentSidecarMetadata, DryRunCompile,
-    WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation, bundled_trusted_pin,
-    check_agent_component_imports, set_composition_validated, staged_dependency_is_stale,
-    trusted_artifact_pins,
+    WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation, check_agent_component_imports,
+    set_composition_validated,
 };
 pub use compile::{
     ComposedLispComponent, LISP_DESCRIPTION_SECTION, LispComponentInput, compose_lisp_component,
