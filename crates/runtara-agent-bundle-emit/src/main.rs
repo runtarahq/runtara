@@ -31,7 +31,6 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("braintree", runtara_agent_braintree::agent_info()),
         ("compression", runtara_agent_compression::agent_info()),
         ("control", runtara_agent_control::agent_info()),
-        ("conversation", runtara_agent_conversation::agent_info()),
         ("crypto", runtara_agent_crypto::agent_info()),
         ("csv", runtara_agent_csv::agent_info()),
         ("dropbox", runtara_agent_dropbox::agent_info()),

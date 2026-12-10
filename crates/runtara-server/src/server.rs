@@ -190,15 +190,6 @@ use runtime_client::RuntimeClient;
         api::handlers::triggers::sample_invocation_trigger,
         api::handlers::triggers::replace_trigger_address,
         api::handlers::triggers::create_workflow_from_trigger,
-        // Conversations with a workflow
-        api::handlers::conversations::open_conversation,
-        api::handlers::conversations::get_conversation,
-        api::handlers::conversations::delete_conversation,
-        api::handlers::conversations::send_message,
-        api::handlers::conversations::conversation_events,
-        api::handlers::conversations::list_conversations,
-        api::handlers::conversations::stop_conversation,
-        api::handlers::conversations::issue_conversation_token,
         // API Key endpoints
         api::handlers::api_keys::create_api_key,
         api::handlers::api_keys::list_api_keys,
@@ -416,32 +407,6 @@ use runtime_client::RuntimeClient;
             api::dto::repl::ReplBindingUpdate,
             api::dto::repl::ReplTraceEvent,
             api::dto::repl::ReplEvalResponse,
-            api::services::conversations::OpenConversation,
-            api::services::conversations::ConversationState,
-            api::services::conversations::ConversationEvent,
-            api::services::conversations::ConversationEventKind,
-            api::services::conversations::ConversationList,
-            api::services::conversations::ConversationSummary,
-            api::services::conversations::LastSaid,
-            api::services::conversations::Stopped,
-            api::services::conversations::ReplyDelta,
-            api::services::conversations::TurnSoFar,
-            api::handlers::conversations::StopConversation,
-            api::services::conversation_tokens::IssueToken,
-            api::services::conversation_tokens::IssuedToken,
-            api::services::conversations::RunStarted,
-            api::services::conversations::Reply,
-            api::services::conversations::TextFormat,
-            api::services::conversations::WaitingForInput,
-            api::services::conversations::MessageDelivered,
-            api::services::conversations::MessageFailed,
-            api::services::conversations::RunEnded,
-            api::services::conversations::ReplyRouteFailed,
-            api::services::conversations::Message,
-            api::services::conversations::MessageState,
-            api::services::conversations::Sender,
-            api::services::conversations::Attachment,
-            api::services::conversations::Sent,
             api::metadata::NotImplementedResponse,
             api::dto::object_model::Condition,
             api::dto::object_model::FilterRequest,
@@ -651,7 +616,6 @@ use runtime_client::RuntimeClient;
     ),
     tags(
         (name = "executions-controller", description = "Execution history and listing API endpoints"),
-        (name = "Conversations", description = "A conversation with a workflow: found by a key, carried by one run after another"),
         (name = "workflow-controller", description = "Workflow management API endpoints"),
         (name = "steps-controller", description = "Step type discovery API endpoints"),
         (name = "agents-controller", description = "Agent discovery API endpoints"),
@@ -1173,33 +1137,6 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/{id}/execute",
             post(api::handlers::workflows::execute_workflow_handler),
-        )
-        // A conversation with a workflow, found by the client's key.
-        .route(
-            "/api/runtime/workflows/{id}/conversations",
-            get(api::handlers::conversations::list_conversations),
-        )
-        .route(
-            "/api/runtime/workflows/{id}/conversations/{key}/stop",
-            post(api::handlers::conversations::stop_conversation),
-        )
-        .route(
-            "/api/runtime/workflows/{id}/conversations/{key}/token",
-            post(api::handlers::conversations::issue_conversation_token),
-        )
-        .route(
-            "/api/runtime/workflows/{id}/conversations/{key}",
-            put(api::handlers::conversations::open_conversation)
-                .get(api::handlers::conversations::get_conversation)
-                .delete(api::handlers::conversations::delete_conversation),
-        )
-        .route(
-            "/api/runtime/workflows/{id}/conversations/{key}/messages",
-            post(api::handlers::conversations::send_message),
-        )
-        .route(
-            "/api/runtime/workflows/{id}/conversations/{key}/events",
-            get(api::handlers::conversations::conversation_events),
         )
         .route(
             "/api/runtime/workflows/{id}/instances",
@@ -4342,7 +4279,6 @@ async fn start_as_platform(
         .with_agents(agents_service.clone())
         .with_connections(connections_facade.clone())
         .with_object_store_manager(object_store_manager.clone())
-        .with_valkey(redis_manager.clone())
         .with_live_bus(live_bus.clone()),
     );
     let engine_api: Arc<dyn crate::engine::Engine> = local_engine.clone();
@@ -4362,7 +4298,6 @@ async fn start_as_platform(
         );
     }
     native_control.install_engine(execution_engine.clone());
-    native_control.install_conversations(local_engine.conversations());
     {
         let limit = config::max_concurrent_executions();
         if !runtara_control_contract::capacity_satisfiable(u32::try_from(limit).unwrap_or(u32::MAX))
@@ -4374,63 +4309,6 @@ async fn start_as_platform(
                  CONTROL_CAPACITY_UNSATISFIABLE"
             );
         }
-    }
-    // What carries conversations: reads what their runs said, hands them
-    // their next message, and starts their reply workflows.
-    if runtime_client.is_some() {
-        // A run says when it has something new, and its conversation is
-        // read then; all of them are looked at now and then besides.
-        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
-        if let Some(runtara) = embedded_runtara.as_ref() {
-            workers.intake(
-                crate::roles::Role::Engine,
-                "conversation-run-notices",
-                &shutdown_coordinator,
-                crate::api::services::conversations::hear_runs(
-                    runtara.pool().clone(),
-                    shutdown_signal.clone(),
-                    tell,
-                ),
-            );
-        }
-        // What another engine stores, or a piece of a reply it is given,
-        // wakes this engine's readers too.
-        workers.intake(
-            crate::roles::Role::Engine,
-            "conversation-notices",
-            &shutdown_coordinator,
-            crate::api::services::conversations::hear_conversations(
-                pool.clone(),
-                local_engine.conversations(),
-                shutdown_signal.clone(),
-            ),
-        );
-        if let Some(redis_url) =
-            crate::valkey::build_redis_url().filter(|_| redis_manager.is_some())
-        {
-            workers.intake(
-                crate::roles::Role::Engine,
-                "conversation-pieces",
-                &shutdown_coordinator,
-                crate::api::services::conversations::hear_pieces(
-                    redis_url,
-                    local_engine.conversations(),
-                    shutdown_signal.clone(),
-                ),
-            );
-        }
-        workers.intake(
-            crate::roles::Role::Engine,
-            "conversations",
-            &shutdown_coordinator,
-            crate::api::services::conversations::carry(
-                local_engine.conversations(),
-                shutdown_signal.clone(),
-                crate::api::services::conversations::LOOKED_AT_EVERY,
-                told,
-                crate::api::services::conversations::Keeping::from_env(),
-            ),
-        );
     }
     // Cron does not publish to Valkey directly. Its durable enqueue remains
     // available during an outage, and the relay delivers it when connectivity

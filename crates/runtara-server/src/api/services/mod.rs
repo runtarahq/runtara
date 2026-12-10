@@ -18,7 +18,6 @@ pub mod onboarding;
 pub mod operators;
 pub mod pending_inputs;
 pub mod people;
-pub mod run_activity;
 pub mod run_query;
 pub mod schema_validator;
 pub mod spaces;
@@ -31,8 +30,6 @@ pub mod trusted;
 
 pub mod connection_resolver;
 pub mod control;
-pub mod conversation_tokens;
-pub mod conversations;
 pub mod database;
 pub mod database_guard;
 

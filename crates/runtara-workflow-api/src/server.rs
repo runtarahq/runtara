@@ -887,20 +887,8 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route("/v1/instances/{id}/cancel", post(control::post_cancel))
         .route("/v1/instances/{id}/pause", post(control::post_pause))
         .route("/v1/instances/{id}/resume", post(control::post_resume))
-        .route(
-            "/v1/conversations/send",
-            post(control::post_conversation_send).route_layer(paced()),
-        )
-        .route(
-            "/v1/conversations/history",
-            post(control::post_conversation_history),
-        )
         .route("/v1/runs/query", post(control::post_runs_query))
         .route("/v1/runs/latest", post(control::post_runs_latest))
-        .route(
-            "/v1/conversations/delta",
-            post(control::post_conversation_delta),
-        )
         .route(
             "/v1/trusted/{agent_id}/{capability_id}",
             post(control::post_trusted).route_layer(paced()),

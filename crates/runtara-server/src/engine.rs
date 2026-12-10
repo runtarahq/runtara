@@ -50,10 +50,6 @@ use crate::api::services::agent_testing::{
 use crate::api::services::compilation::{
     CompilationResultDto, CompilationService, ServiceError as CompilationError,
 };
-use crate::api::services::conversations::{
-    ConversationEvent, ConversationList, ConversationResult, ConversationState, Conversations,
-    EngineRuns, ListConversations, Message, OpenConversation, ReadEvents, Sent, Stopped,
-};
 use crate::api::services::operators::{AgentListing, AgentsService, ComponentsStatus};
 use crate::api::services::pending_inputs::PendingInputPage;
 use crate::api::services::workflow_runtime::{
@@ -359,71 +355,6 @@ pub trait Engine: Send + Sync {
         instance_id: &str,
     ) -> InputResult<PendingInputPage>;
 
-    // ---- Conversations with a workflow ------------------------------------
-
-    /// Opens the conversation `key` names with a workflow, or finds it.
-    async fn open_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        open: OpenConversation,
-    ) -> ConversationResult<ConversationState>;
-
-    async fn conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-    ) -> ConversationResult<ConversationState>;
-
-    /// Sends a message into a conversation, which starts a run with it,
-    /// answers what its run waits for, or holds it until its turn.
-    async fn send_conversation_message(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        message: Message,
-        wait_ms: u32,
-    ) -> ConversationResult<Sent>;
-
-    /// What a conversation has for its user after event `read.after`. With
-    /// `read.wait_ms`, the answer waits that long for an event when there
-    /// is none, and comes as soon as there is one.
-    async fn conversation_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        read: ReadEvents,
-    ) -> ConversationResult<Vec<ConversationEvent>>;
-
-    /// A workflow's conversations, most recently active first.
-    async fn conversations_of(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        list: ListConversations,
-    ) -> ConversationResult<ConversationList>;
-
-    /// Stops the run that carries a conversation; with `clear_queue`, fails
-    /// the messages waiting their turn too.
-    async fn stop_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        clear_queue: bool,
-    ) -> ConversationResult<Stopped>;
-
-    async fn delete_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-    ) -> ConversationResult<bool>;
-
     // ---- Actions a workflow offers while it waits ---------------------------
 
     async fn list_instance_actions(
@@ -635,23 +566,6 @@ pub trait Engine: Send + Sync {
         &self,
         auth: crate::auth::AuthContext,
     ) -> Result<Vec<crate::members::MyTenant>, String>;
-
-    /// What the conversation token whose hash is `token_hash` grants,
-    /// whichever tenant's it is, if it has not expired. Looked for across
-    /// tenants, as an API key is.
-    async fn conversation_token_by_hash(
-        &self,
-        token_hash: &str,
-    ) -> Result<crate::api::services::conversation_tokens::TokenGrant, String>;
-
-    /// Makes a token for one conversation, acting as `auth`, the caller.
-    async fn issue_conversation_token(
-        &self,
-        auth: crate::auth::AuthContext,
-        workflow_id: &str,
-        key: &str,
-        issue: crate::api::services::conversation_tokens::IssueToken,
-    ) -> ConversationResult<crate::api::services::conversation_tokens::IssuedToken>;
 
     /// Makes `version` the one that runs when a run names none, on the
     /// engine's own record. `Ok(false)` if the workflow has no such version.
@@ -973,8 +887,6 @@ pub struct LocalEngine {
     executions: Arc<ExecutionEngine>,
     /// The server database, which the engine reads definitions from.
     pool: sqlx::PgPool,
-    /// The conversations with workflows, and what carries them.
-    conversations: Conversations,
     /// The agents a compiled workflow may use.
     agent_catalog: Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
     /// Runs an agent's capability on request, if this server allows it.
@@ -1003,11 +915,6 @@ impl LocalEngine {
         pool: sqlx::PgPool,
     ) -> Self {
         Self {
-            conversations: Conversations::new(
-                pool.clone(),
-                Arc::new(EngineRuns::new(runtime.clone(), executions.clone())),
-            )
-            .with_queue_bound(crate::api::services::conversations::queue_bound_from_env()),
             runtime,
             executions,
             pool,
@@ -1036,18 +943,6 @@ impl LocalEngine {
     #[must_use]
     pub fn with_live_bus(mut self, bus: Arc<crate::valkey::live_bus::LiveEventBus>) -> Self {
         self.live_bus = Some(bus);
-        self
-    }
-
-    /// The conversations this engine keeps, for what carries them.
-    pub fn conversations(&self) -> Conversations {
-        self.conversations.clone()
-    }
-
-    /// Keeps the pieces of conversations' replies in Valkey, where every
-    /// engine reads them.
-    pub fn with_valkey(mut self, valkey: Option<redis::aio::ConnectionManager>) -> Self {
-        self.conversations = self.conversations.with_pieces_in(valkey);
         self
     }
 
@@ -1484,88 +1379,6 @@ impl Engine for LocalEngine {
             instance_id,
         )
         .await
-    }
-
-    async fn open_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        open: OpenConversation,
-    ) -> ConversationResult<ConversationState> {
-        self.conversations
-            .open(tenant_id, workflow_id, key, open)
-            .await
-    }
-
-    async fn conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-    ) -> ConversationResult<ConversationState> {
-        self.conversations.state(tenant_id, workflow_id, key).await
-    }
-
-    async fn send_conversation_message(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        message: Message,
-        wait_ms: u32,
-    ) -> ConversationResult<Sent> {
-        self.conversations
-            .send_and_wait(
-                tenant_id,
-                workflow_id,
-                key,
-                message,
-                std::time::Duration::from_millis(u64::from(wait_ms)),
-            )
-            .await
-    }
-
-    async fn conversation_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        read: ReadEvents,
-    ) -> ConversationResult<Vec<ConversationEvent>> {
-        self.conversations
-            .read(tenant_id, workflow_id, key, read)
-            .await
-    }
-
-    async fn conversations_of(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        list: ListConversations,
-    ) -> ConversationResult<ConversationList> {
-        self.conversations.list(tenant_id, workflow_id, list).await
-    }
-
-    async fn stop_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        clear_queue: bool,
-    ) -> ConversationResult<Stopped> {
-        self.conversations
-            .stop(tenant_id, workflow_id, key, clear_queue)
-            .await
-    }
-
-    async fn delete_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-    ) -> ConversationResult<bool> {
-        self.conversations.delete(tenant_id, workflow_id, key).await
     }
 
     async fn list_instance_actions(
@@ -2083,45 +1896,6 @@ impl Engine for LocalEngine {
         crate::members::tenants_of(&self.pool, &auth.user_id)
             .await
             .map_err(|error| error.to_string())
-    }
-
-    async fn conversation_token_by_hash(
-        &self,
-        token_hash: &str,
-    ) -> Result<crate::api::services::conversation_tokens::TokenGrant, String> {
-        runtara_store_postgres::tenant_scope::locating(
-            crate::api::services::conversation_tokens::by_hash(&self.pool, token_hash),
-        )
-        .await
-    }
-
-    async fn issue_conversation_token(
-        &self,
-        auth: crate::auth::AuthContext,
-        workflow_id: &str,
-        key: &str,
-        issue: crate::api::services::conversation_tokens::IssueToken,
-    ) -> ConversationResult<crate::api::services::conversation_tokens::IssuedToken> {
-        // A token holder makes none: it is held to its own conversation.
-        if auth.conversation.is_some() {
-            return Err(
-                crate::api::services::conversations::ConversationError::Invalid(
-                    "a conversation token makes no tokens".into(),
-                ),
-            );
-        }
-        self.conversations
-            .open(&auth.org_id, workflow_id, key, OpenConversation::default())
-            .await?;
-        crate::api::services::conversation_tokens::issue(
-            &self.pool,
-            &auth.org_id,
-            workflow_id,
-            key,
-            &auth.user_id,
-            issue,
-        )
-        .await
     }
 
     async fn set_current_version(

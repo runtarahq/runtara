@@ -6,7 +6,6 @@ pub mod agent_testing;
 pub mod analytics;
 pub mod api_keys;
 pub mod common;
-pub mod conversations;
 pub mod csv_import_export;
 pub mod dry_run;
 pub mod events;

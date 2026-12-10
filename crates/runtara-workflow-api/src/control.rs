@@ -25,15 +25,6 @@ pub enum ControlCall {
     Pause(String),
     /// `POST /v1/instances/{id}/resume`
     Resume(String),
-    /// `POST /v1/conversations/send`: a message into a conversation with a
-    /// workflow of the caller's tenant.
-    ConversationSend(Value),
-    /// `POST /v1/conversations/history`: what was said in the conversation
-    /// the calling run carries.
-    ConversationHistory(Value),
-    /// `POST /v1/conversations/delta`: a piece of a reply the calling run is
-    /// writing, for whoever reads its conversation now. Not kept.
-    ConversationDelta(Value),
     /// `POST /v1/runs/query`: a query over the runs of a workflow of the
     /// caller's tenant (`runtara_environment::run_query::RunQuery`).
     RunsQuery(Value),
@@ -55,9 +46,6 @@ impl ControlCall {
             Self::Cancel(..) => "cancel",
             Self::Pause(_) => "pause",
             Self::Resume(_) => "resume",
-            Self::ConversationSend(_) => "conversation-send",
-            Self::ConversationHistory(_) => "conversation-history",
-            Self::ConversationDelta(_) => "conversation-delta",
             Self::RunsQuery(_) => "query-workflow-runs",
             Self::RunsLatest(_) => "get-latest-run",
         }

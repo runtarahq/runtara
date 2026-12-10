@@ -83,7 +83,6 @@ impl AuthProvider for OidcProvider {
             email: claims.email,
             name: claims.name,
             issuer: claims.iss,
-            conversation: None,
         })
     }
 

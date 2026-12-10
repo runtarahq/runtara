@@ -4841,8 +4841,6 @@ dependencies = [
  "runtara-ai",
  "runtara-dsl",
  "runtara-http",
- "runtara-workflow-api",
- "runtara-workflow-sdk",
  "serde",
  "serde_json",
  "tokio",
@@ -4917,7 +4915,6 @@ dependencies = [
  "runtara-agent-braintree",
  "runtara-agent-compression",
  "runtara-agent-control",
- "runtara-agent-conversation",
  "runtara-agent-crypto",
  "runtara-agent-csv",
  "runtara-agent-dropbox",
@@ -4985,19 +4982,6 @@ version = "16.0.0"
 dependencies = [
  "runtara-agent-macro",
  "runtara-control-contract",
- "runtara-dsl",
- "runtara-workflow-api",
- "runtara-workflow-sdk",
- "serde",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-agent-conversation"
-version = "16.0.0"
-dependencies = [
- "runtara-agent-macro",
  "runtara-dsl",
  "runtara-workflow-api",
  "runtara-workflow-sdk",

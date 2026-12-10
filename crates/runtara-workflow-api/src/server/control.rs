@@ -114,20 +114,6 @@ pub(super) async fn post_resume(
     call(state, request, |_| ControlCall::Resume(id)).await
 }
 
-pub(super) async fn post_conversation_send(
-    State(state): State<WorkflowApiState>,
-    request: Request,
-) -> Result<Response, Failure> {
-    call(state, request, ControlCall::ConversationSend).await
-}
-
-pub(super) async fn post_conversation_delta(
-    State(state): State<WorkflowApiState>,
-    request: Request,
-) -> Result<Response, Failure> {
-    call(state, request, ControlCall::ConversationDelta).await
-}
-
 pub(super) async fn post_runs_query(
     State(state): State<WorkflowApiState>,
     request: Request,
@@ -140,13 +126,6 @@ pub(super) async fn post_runs_latest(
     request: Request,
 ) -> Result<Response, Failure> {
     call(state, request, ControlCall::RunsLatest).await
-}
-
-pub(super) async fn post_conversation_history(
-    State(state): State<WorkflowApiState>,
-    request: Request,
-) -> Result<Response, Failure> {
-    call(state, request, ControlCall::ConversationHistory).await
 }
 
 #[derive(serde::Deserialize)]

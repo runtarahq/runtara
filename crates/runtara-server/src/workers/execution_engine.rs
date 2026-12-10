@@ -248,7 +248,6 @@ impl ExecutionError {
 pub enum TriggerSource {
     HttpApi,
     Session,
-    Chat,
     Webhook,
     Cron,
     Replay { original_instance_id: String },
@@ -1123,13 +1122,12 @@ impl ExecutionEngine {
 
         // 6. Build TriggerEvent appropriate to the source.
         //
-        // Sessions, chat, webhooks, and cron-originated requests that go
+        // Sessions, webhooks, and cron-originated requests that go
         // through the engine share the `http_api` factory. Replay keeps its
         // own source metadata so runtime history can distinguish it.
         let source_name = match &req.trigger_source {
             TriggerSource::HttpApi => "http-api",
             TriggerSource::Session => "session",
-            TriggerSource::Chat => "chat",
             TriggerSource::Webhook => "webhook",
             TriggerSource::Cron => "cron",
             TriggerSource::Replay { .. } => "replay",
@@ -1137,7 +1135,6 @@ impl ExecutionEngine {
         let mut event = match req.trigger_source {
             TriggerSource::HttpApi
             | TriggerSource::Session
-            | TriggerSource::Chat
             | TriggerSource::Webhook
             | TriggerSource::Cron => TriggerEvent::http_api(
                 instance_id.to_string(),

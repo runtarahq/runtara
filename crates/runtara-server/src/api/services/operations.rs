@@ -1049,7 +1049,6 @@ mod tests {
             email: None,
             name: None,
             issuer: None,
-            conversation: None,
         };
 
         for bad_sort in [
@@ -1206,7 +1205,6 @@ mod tests {
             email: None,
             name: None,
             issuer: None,
-            conversation: None,
         };
 
         let body: SubmitBatchRequestDto = serde_json::from_value(json!({

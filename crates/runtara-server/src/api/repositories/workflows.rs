@@ -6,8 +6,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::api::dto::triggers::InvocationTrigger;
 use crate::api::dto::workflows::{
-    Note, VersionSchemasResponse, WorkflowDto, WorkflowVersionInfoDto, graph_supports_chat,
-    state_schema_from_definition,
+    Note, VersionSchemasResponse, WorkflowDto, WorkflowVersionInfoDto, state_schema_from_definition,
 };
 use crate::types::DEFAULT_MEMORY_MB;
 
@@ -1053,7 +1052,6 @@ impl WorkflowRepository {
                    sd.memory_mb, sd.track_events,
                    sd.definition,
                    s.path, s.slug,
-                   sd.lisp_source,
                    s.space_id, COALESCE(s.tags, '[]'::jsonb)
             FROM workflows s
             LEFT JOIN workflow_definitions sd ON s.tenant_id = sd.tenant_id
@@ -1089,7 +1087,6 @@ impl WorkflowRepository {
             Option<Value>,  // definition (execution_graph)
             String,         // path
             Option<String>, // slug
-            Option<String>, // lisp_source
             Option<String>, // space_id
             Value,          // tags
         )> = main_q.fetch_all(&self.pool).await?;
@@ -1160,16 +1157,8 @@ impl WorkflowRepository {
                     notes: Vec::new(), // Empty for list view (no execution graph loaded)
                     path: row.8.clone(),
                     slug: row.9.clone(),
-                    supports_chat: row
-                        .10
-                        .as_deref()
-                        .and_then(|src| runtara_dsl::lisp_steps::parse_workflow(src).ok())
-                        .map_or_else(
-                            || graph_supports_chat(&execution_graph),
-                            |wf| runtara_dsl::lisp_steps::summary::supports_chat(&wf),
-                        ),
-                    space_id: row.11.clone(),
-                    tags: serde_json::from_value(row.12.clone()).unwrap_or_default(),
+                    space_id: row.10.clone(),
+                    tags: serde_json::from_value(row.11.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -1295,14 +1284,6 @@ impl WorkflowRepository {
                 notes: Note::extract_from_execution_graph(&r.0),
                 path: r.7.clone(),
                 slug: r.8.clone(),
-                supports_chat: r
-                    .9
-                    .as_deref()
-                    .and_then(|src| runtara_dsl::lisp_steps::parse_workflow(src).ok())
-                    .map_or_else(
-                        || graph_supports_chat(execution_graph),
-                        |wf| runtara_dsl::lisp_steps::summary::supports_chat(&wf),
-                    ),
                 space_id: r.11.clone(),
                 tags: serde_json::from_value(r.12.clone()).unwrap_or_default(),
             }

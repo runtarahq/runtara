@@ -297,12 +297,6 @@ impl From<Away> for InputError {
     }
 }
 
-impl From<Away> for crate::api::services::conversations::ConversationError {
-    fn from(away: Away) -> Self {
-        Self::Storage(away.to_string())
-    }
-}
-
 impl From<Away> for WorkflowRuntimeError {
     fn from(away: Away) -> Self {
         Self::Runtime(away.to_string())
@@ -1103,123 +1097,6 @@ impl Engine for RemoteEngine {
         .await
     }
 
-    async fn open_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        open: OpenConversation,
-    ) -> ConversationResult<ConversationState> {
-        self.ask(wire::OpenConversationWith {
-            tenant_id: tenant_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            key: key.to_owned(),
-            open,
-        })
-        .await
-    }
-
-    async fn conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-    ) -> ConversationResult<ConversationState> {
-        self.ask(wire::ConversationOf {
-            tenant_id: tenant_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            key: key.to_owned(),
-        })
-        .await
-    }
-
-    async fn send_conversation_message(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        message: Message,
-        wait_ms: u32,
-    ) -> ConversationResult<Sent> {
-        // An ask that waits is held open for as long as it may wait.
-        let within = if wait_ms == 0 { ORDINARY } else { HELD };
-        self.ask_within(
-            wire::SendConversationMessage {
-                tenant_id: tenant_id.to_owned(),
-                workflow_id: workflow_id.to_owned(),
-                key: key.to_owned(),
-                message,
-                wait_ms,
-            },
-            within,
-        )
-        .await
-    }
-
-    async fn conversation_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        read: ReadEvents,
-    ) -> ConversationResult<Vec<ConversationEvent>> {
-        let within = if read.wait_ms == 0 { ORDINARY } else { HELD };
-        self.ask_within(
-            wire::ConversationEvents {
-                tenant_id: tenant_id.to_owned(),
-                workflow_id: workflow_id.to_owned(),
-                key: key.to_owned(),
-                read,
-            },
-            within,
-        )
-        .await
-    }
-
-    async fn conversations_of(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        list: ListConversations,
-    ) -> ConversationResult<ConversationList> {
-        self.ask(wire::ConversationsOf {
-            tenant_id: tenant_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            list,
-        })
-        .await
-    }
-
-    async fn stop_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-        clear_queue: bool,
-    ) -> ConversationResult<Stopped> {
-        self.ask(wire::StopConversation {
-            tenant_id: tenant_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            key: key.to_owned(),
-            clear_queue,
-        })
-        .await
-    }
-
-    async fn delete_conversation(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        key: &str,
-    ) -> ConversationResult<bool> {
-        self.ask(wire::DeleteConversation {
-            tenant_id: tenant_id.to_owned(),
-            workflow_id: workflow_id.to_owned(),
-            key: key.to_owned(),
-        })
-        .await
-    }
-
     async fn list_instance_actions(
         &self,
         tenant_id: &str,
@@ -1564,32 +1441,6 @@ impl Engine for RemoteEngine {
         auth: crate::auth::AuthContext,
     ) -> Result<Vec<crate::members::MyTenant>, String> {
         self.ask(wire::MyTenants { auth }).await
-    }
-
-    async fn conversation_token_by_hash(
-        &self,
-        token_hash: &str,
-    ) -> Result<crate::api::services::conversation_tokens::TokenGrant, String> {
-        self.ask(wire::ConversationTokenByHash {
-            token_hash: token_hash.to_owned(),
-        })
-        .await
-    }
-
-    async fn issue_conversation_token(
-        &self,
-        auth: crate::auth::AuthContext,
-        workflow_id: &str,
-        key: &str,
-        issue: crate::api::services::conversation_tokens::IssueToken,
-    ) -> ConversationResult<crate::api::services::conversation_tokens::IssuedToken> {
-        self.ask(wire::IssueConversationToken {
-            auth,
-            workflow_id: workflow_id.to_owned(),
-            key: key.to_owned(),
-            issue,
-        })
-        .await
     }
 
     async fn set_current_version(
@@ -2423,20 +2274,6 @@ mod tests {
         for name in ["GetInstanceInfo", "GetExecution"] {
             assert_eq!(ask(name, run, scoped(runs)).await, refused, "{name}");
         }
-        let conversation = r#"{"tenant_id":"acme","workflow_id":"w","key":"k"}"#;
-        assert_eq!(
-            ask("ConversationOf", conversation, scoped(runs)).await,
-            refused
-        );
-        assert!(
-            ask(
-                "ConversationOf",
-                conversation,
-                scoped(ApiKeyScope::ReadOnly)
-            )
-            .await
-            .is_ok()
-        );
         // What the API lists to every caller, any member may ask.
         assert!(
             ask(
@@ -2542,7 +2379,6 @@ mod tests {
                 "LeaveWorkspace",
                 "AcceptInvitation",
                 "MyTenants",
-                "ConversationTokenByHash",
                 "RecordPendingTriggerSample"
             ]
         );
@@ -2686,42 +2522,6 @@ mod tests {
                     post("/api/runtime/workflows/graph/validate"),
                     WorkflowCreate,
                     WorkflowUpdate,
-                ],
-            ),
-            (
-                "OpenConversationWith",
-                vec![
-                    permission_for(
-                        &Method::PUT,
-                        "/api/runtime/workflows/{id}/conversations/{key}",
-                    )
-                    .unwrap(),
-                ],
-            ),
-            (
-                "ConversationOf",
-                vec![get("/api/runtime/workflows/{id}/conversations/{key}")],
-            ),
-            (
-                "SendConversationMessage",
-                vec![post(
-                    "/api/runtime/workflows/{id}/conversations/{key}/messages",
-                )],
-            ),
-            (
-                "ConversationEvents",
-                vec![get(
-                    "/api/runtime/workflows/{id}/conversations/{key}/events",
-                )],
-            ),
-            (
-                "DeleteConversation",
-                vec![
-                    permission_for(
-                        &Method::DELETE,
-                        "/api/runtime/workflows/{id}/conversations/{key}",
-                    )
-                    .unwrap(),
                 ],
             ),
             (

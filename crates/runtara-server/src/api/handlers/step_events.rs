@@ -744,7 +744,6 @@ mod tests {
                         email: None,
                         name: None,
                         issuer: None,
-                        conversation: None,
                     });
                     next.run(req).await
                 },

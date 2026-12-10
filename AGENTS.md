@@ -81,13 +81,11 @@ scoped README files, examples.
   the engine alone, `members.rs`) say what they may do, read on every
   request. Do not put a tenant or a role in a token, or a member record in
   Valkey.
-- A chat with a workflow is a conversation (`docs/native-chat.md`): found by
-  a key, kept by the engine (`api/services/conversations.rs`), carried by
-  one run after another, and answered with the built-in `conversation`
-  agent. The server has no code for a chat platform: one reaches a workflow
-  as an integration on the conversation, made of workflows and agents. Do
-  not add a platform's webhook route, verifier or reply adapter to the
-  server.
+- The server has no code for a chat platform: Slack, Email, Teams, and
+  Telegram integrate for HITL through `wf/wait-for-signal` (`:on-wait`),
+  intake webhook triggers with declared verification, and
+  `control/send-signal`. Do not add a platform's webhook route, verifier or
+  reply adapter to the server.
 - `crates/runtara-agents` contains host-only support, including connection
   extractors. Do not add a
   normal workflow agent there.

@@ -766,11 +766,7 @@ mod tests {
     fn the_repository_s_workflows_have_the_steps_the_canvas_names() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut checked = 0;
-        for dir in [
-            "examples/workflows",
-            "examples/integrations/slack",
-            "e2e/workflows",
-        ] {
+        for dir in ["examples/workflows", "e2e/workflows"] {
             let mut files: Vec<_> = std::fs::read_dir(root.join(dir))
                 .unwrap_or_else(|e| panic!("{dir}: {e}"))
                 .filter_map(|entry| Some(entry.ok()?.path()))
