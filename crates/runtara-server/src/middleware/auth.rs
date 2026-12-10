@@ -32,7 +32,109 @@ pub async fn authenticate(
     request: Request,
     next: Next,
 ) -> Response {
-    authenticate_with(auth_state, request, next, true).await
+    authenticate_with(auth_state, request, next, true, false).await
+}
+
+/// Authentication for the MCP transport, which marks the request with how it
+/// is bound to a tenant ([`crate::mcp::McpTenancy`]).
+///
+/// A request is fixed to one tenant, and authenticated as [`authenticate`]
+/// does, when its path names one (`/mcp/{tenant}`), or when bare `/mcp` can
+/// mean only one: the provider has no members (`local`, `trust_proxy`) or the
+/// process serves one tenant. Otherwise (bare `/mcp`, an identity provider,
+/// several tenants) each workspace tool names its tenant, and the transport
+/// verifies only who the caller is: what they may do in a tenant is verified
+/// on every call that names it (`SmoMcpServer::call_tool`). Decided from the
+/// path and the deployment, never from the caller's memberships.
+pub async fn authenticate_mcp(
+    State(auth_state): State<AuthState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let names_its_tenant = request.extensions().get::<AuthContext>().is_some()
+        || request
+            .extensions()
+            .get::<crate::middleware::tenant_path::RequestedTenant>()
+            .is_some();
+    if mcp_names_tenant_per_call(
+        names_its_tenant,
+        auth_state.provider.kind(),
+        crate::config::serves_several_tenants(),
+    ) {
+        authenticate_mcp_per_call(auth_state, request, next).await
+    } else {
+        authenticate_with(auth_state, request, next, true, true).await
+    }
+}
+
+/// Whether an MCP request names its tenant per call: only bare `/mcp`, with
+/// an identity provider, where several tenants are served.
+fn mcp_names_tenant_per_call(
+    request_names_its_tenant: bool,
+    provider: AuthProviderKind,
+    serves_several_tenants: bool,
+) -> bool {
+    !request_names_its_tenant && provider == AuthProviderKind::Oidc && serves_several_tenants
+}
+
+/// Bare `/mcp` where each call names its tenant: who the caller is, and
+/// nothing of any tenant. The request is bound to no tenant (row level
+/// security then refuses it every tenant's rows), and never to the process's
+/// primary, which `OidcProvider` falls back to when no tenant is named.
+async fn authenticate_mcp_per_call(
+    auth_state: AuthState,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let presented = Presented::of(
+        auth_state.door,
+        request.headers(),
+        &auth_state.provider.also_reads(),
+        None,
+        false,
+    );
+    let caller = match verify(&auth_state, &presented).await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    // A caller with no subject is no one: nothing of theirs to name.
+    if caller.user_id.trim().is_empty() {
+        return attach_mcp_www_authenticate(
+            auth_state.door,
+            None,
+            unauthorized("The token names no subject"),
+        );
+    }
+    // What is not a tool call (initialize, tools/list, a stream) counts
+    // against no tenant: it counts against the caller.
+    let bucket = mcp_caller_key(&caller);
+    if let Err(retry_after_ms) = tenant_quota::take(&bucket, tenant_quota::Quota::Api).await {
+        return tenant_quota::refusal(&bucket, tenant_quota::Quota::Api, retry_after_ms)
+            .into_response();
+    }
+
+    let span = tracing::info_span!(
+        "request_auth",
+        user_id = %caller.user_id,
+        auth_method = caller.auth_method.as_str(),
+        mcp = "per_call",
+    );
+    request.extensions_mut().insert(caller);
+    request.extensions_mut().insert(presented.clone());
+    request
+        .extensions_mut()
+        .insert(crate::mcp::McpTenancy::PerCall);
+    crate::auth::presented::presenting(presented, next.run(request))
+        .instrument(span)
+        .await
+}
+
+/// The name an MCP caller that names its tenant per call is kept under (its
+/// sessions, its request limit): a digest of who they are, never a tenant.
+pub(crate) fn mcp_caller_key(caller: &AuthContext) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(caller.user_id.as_bytes());
+    format!("mcp-caller-{}", hex::encode(digest))
 }
 
 /// Authenticate the caller without checking membership in the tenant the request
@@ -43,7 +145,7 @@ pub async fn authenticate_identity(
     request: Request,
     next: Next,
 ) -> Response {
-    authenticate_with(auth_state, request, next, false).await
+    authenticate_with(auth_state, request, next, false, false).await
 }
 
 async fn authenticate_with(
@@ -51,6 +153,7 @@ async fn authenticate_with(
     mut request: Request,
     next: Next,
     enforce_membership_here: bool,
+    mcp: bool,
 ) -> Response {
     if let Some(ctx) = request.extensions().get::<AuthContext>().cloned() {
         let span = auth_span(&ctx);
@@ -107,6 +210,11 @@ async fn authenticate_with(
     let asker = auth_context.user_id.clone();
     crate::middleware::http_metrics::note_tenant(request.extensions(), &tenant);
     request.extensions_mut().insert(auth_context);
+    if mcp {
+        request
+            .extensions_mut()
+            .insert(crate::mcp::McpTenancy::Fixed(tenant.clone()));
+    }
     // What the caller presented goes with the request, for what it asks of
     // an engine in another process, which verifies it again itself.
     request.extensions_mut().insert(presented.clone());
@@ -1002,6 +1110,173 @@ mod tests {
                 .get(axum::http::header::WWW_AUTHENTICATE)
                 .is_none()
         );
+    }
+
+    /// What `McpTenancy` an MCP request was marked with, as the handler saw it.
+    async fn tenancy_seen(app: axum::Router, uri: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn mcp_app(state: AuthState) -> axum::Router {
+        use axum::{Router, middleware::from_fn_with_state, routing::post};
+        Router::new().nest(
+            "/mcp",
+            Router::new()
+                .route(
+                    "/",
+                    post(
+                        |tenancy: Option<axum::Extension<crate::mcp::McpTenancy>>| async move {
+                            format!("{:?}", tenancy.map(|t| t.0))
+                        },
+                    ),
+                )
+                .layer(from_fn_with_state(state, authenticate_mcp)),
+        )
+    }
+
+    #[tokio::test]
+    async fn mcp_without_members_is_fixed_to_the_configured_tenant() {
+        let local = Arc::new(LocalProvider::new("acme".to_string())) as Arc<dyn AuthProvider>;
+        let st = state_for_door(crate::auth::presented::Door::Mcp, local);
+        let (status, seen) = tenancy_seen(mcp_app(st), "/mcp").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seen, r#"Some(Fixed("acme"))"#);
+    }
+
+    #[test]
+    fn only_bare_mcp_with_members_among_several_tenants_names_its_tenant_per_call() {
+        use AuthProviderKind::*;
+        assert!(mcp_names_tenant_per_call(false, Oidc, true));
+        // `/mcp/{tenant}`, one served tenant, or no members: fixed.
+        assert!(!mcp_names_tenant_per_call(true, Oidc, true));
+        assert!(!mcp_names_tenant_per_call(false, Oidc, false));
+        assert!(!mcp_names_tenant_per_call(false, Local, true));
+        assert!(!mcp_names_tenant_per_call(false, TrustProxy, true));
+    }
+
+    /// An identity provider that knows one caller, as `OidcProvider` would
+    /// answer for a bare request: the process's primary, which the caller need
+    /// not belong to.
+    struct SignedIn(&'static str);
+
+    #[async_trait::async_trait]
+    impl AuthProvider for SignedIn {
+        async fn authenticate(
+            &self,
+            headers: &axum::http::HeaderMap,
+            requested_tenant: Option<&str>,
+        ) -> Result<AuthContext, AuthError> {
+            if !headers.contains_key("authorization") {
+                return Err(AuthError::MissingToken);
+            }
+            Ok(AuthContext::new(
+                requested_tenant.unwrap_or("primary").to_owned(),
+                self.0.to_owned(),
+                AuthMethod::Jwt,
+            ))
+        }
+
+        fn kind(&self) -> AuthProviderKind {
+            AuthProviderKind::Oidc
+        }
+    }
+
+    fn per_call_app(state: AuthState) -> axum::Router {
+        use axum::{Router, middleware::from_fn_with_state, routing::post};
+        Router::new().route(
+            "/mcp",
+            post(
+                |tenancy: Option<axum::Extension<crate::mcp::McpTenancy>>,
+                 caller: Option<axum::Extension<AuthContext>>| async move {
+                    format!("{:?} {:?}", tenancy.map(|t| t.0), caller.map(|c| c.0.role))
+                },
+            )
+            .layer(from_fn_with_state(
+                state,
+                |State(state): State<AuthState>, request: Request, next: Next| {
+                    authenticate_mcp_per_call(state, request, next)
+                },
+            )),
+        )
+    }
+
+    async fn post_mcp(app: axum::Router, bearer: Option<&str>) -> Response {
+        use tower::ServiceExt;
+        let mut request = axum::http::Request::builder().method("POST").uri("/mcp");
+        if let Some(bearer) = bearer {
+            request = request.header("authorization", format!("Bearer {bearer}"));
+        }
+        app.oneshot(request.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn per_call_mcp_verifies_only_who_the_caller_is() {
+        let st = state_for_door(
+            crate::auth::presented::Door::Mcp,
+            Arc::new(SignedIn("auth0|not-in-primary")),
+        );
+        // No membership is checked here, of the primary or any tenant: a
+        // caller who belongs to none still connects, and holds no role.
+        let resp = post_mcp(per_call_app(st), Some("a-token")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&body), "Some(PerCall) Some(None)");
+    }
+
+    #[tokio::test]
+    async fn per_call_mcp_without_credentials_points_at_the_bare_resource() {
+        let _lock = crate::test_env::ENV_MUTEX.lock().await;
+        let mut guard = crate::test_env::EnvGuard::new();
+        guard.remove("MCP_RESOURCE_URI");
+        guard.set("MCP_RESOURCE_BASE_URL", "https://mcp.example.com");
+        guard.set("OAUTH2_ISSUER", "https://idp.example.com/");
+
+        let st = state_for_door(
+            crate::auth::presented::Door::Mcp,
+            Arc::new(SignedIn("auth0|u")),
+        );
+        let resp = post_mcp(per_call_app(st), None).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some(
+                r#"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp""#
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn per_call_mcp_refuses_a_token_that_names_no_subject() {
+        let st = state_for_door(crate::auth::presented::Door::Mcp, Arc::new(SignedIn("  ")));
+        let resp = post_mcp(per_call_app(st), Some("a-token")).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn an_mcp_caller_is_kept_under_a_digest_of_who_they_are() {
+        let alice = AuthContext::new("primary".into(), "auth0|alice".into(), AuthMethod::Jwt);
+        let key = mcp_caller_key(&alice);
+        assert!(key.starts_with("mcp-caller-"));
+        assert!(!key.contains(':') && !key.contains("alice"));
+        let elsewhere = AuthContext::new("acme".into(), "auth0|alice".into(), AuthMethod::ApiKey);
+        assert_eq!(mcp_caller_key(&elsewhere), key);
     }
 
     #[tokio::test]

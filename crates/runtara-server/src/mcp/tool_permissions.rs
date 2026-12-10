@@ -43,6 +43,8 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
     match tool {
         // ── Metadata: static schemas and catalogs, no tenant data ───────────────────────
         "get_workflow_authoring_schema"
+        // The caller's own workspaces, as `/me/tenants` answers them.
+        | "list_workspaces"
         | "list_agents"
         | "search_capabilities"
         | "get_agent"
@@ -161,6 +163,67 @@ pub(crate) fn scope_allows_tool(scope: ApiKeyScope, tool: &str) -> bool {
     }
 }
 
+/// What a tool does to the workspace, for the hints an MCP client shows and
+/// a directory requires (`readOnlyHint`, `destructiveHint`), read from the
+/// same classification that gates a scoped key, so the two cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolEffect {
+    /// Reads, or touches nothing at all.
+    Reads,
+    /// Adds something, changing nothing that was there.
+    Adds,
+    /// Changes or removes what is there, or runs work that may.
+    Changes,
+}
+
+pub(crate) fn tool_effect(tool: &str) -> ToolEffect {
+    use Permission::*;
+    match tool_authz(tool) {
+        ToolAuthz::Metadata => ToolEffect::Reads,
+        ToolAuthz::Needs(
+            WorkflowRead
+            | InvocationHistoryRead
+            | DatabaseRead
+            | TriggerRead
+            | ConnectionRead
+            | AnalyticsRead,
+        ) => ToolEffect::Reads,
+        ToolAuthz::Needs(WorkflowCreate | DatabaseCreate | TriggerCreate | ConnectionCreate) => {
+            ToolEffect::Adds
+        }
+        // Updates, deletes, runs (a run may do anything its workflow does),
+        // and what this map does not know: the cautious hint.
+        ToolAuthz::Needs(_) | ToolAuthz::Unknown => ToolEffect::Changes,
+    }
+}
+
+/// A tool's title, from its name: `list_workflows` is "List workflows".
+pub(crate) fn tool_title(tool: &str) -> String {
+    let words = tool.replace('_', " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `tool` with a title and its effect's hints, unless it carries its own.
+pub(crate) fn annotated(mut tool: rmcp::model::Tool) -> rmcp::model::Tool {
+    if tool.annotations.is_some() {
+        return tool;
+    }
+    let effect = tool_effect(&tool.name);
+    let title = tool_title(&tool.name);
+    tool.title.get_or_insert_with(|| title.clone());
+    tool.annotations = Some(
+        rmcp::model::ToolAnnotations::with_title(title)
+            .read_only(effect == ToolEffect::Reads)
+            .destructive(effect == ToolEffect::Changes)
+            .idempotent(effect == ToolEffect::Reads),
+    );
+    tool
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +286,7 @@ mod tests {
         "list_triggers",
         "list_workflow_folders",
         "list_workflows",
+        "list_workspaces",
         "move_workflow",
         "pause_execution",
         "preflight_compile",
@@ -250,6 +314,36 @@ mod tests {
         "update_trigger",
         "why_execution_failed",
     ];
+
+    #[test]
+    fn every_tool_has_a_title_and_the_hints_of_its_effect() {
+        for name in crate::mcp::server::registered_tool_names() {
+            let tool = annotated(rmcp::model::Tool::new(
+                name.clone(),
+                "",
+                std::sync::Arc::new(Default::default()),
+            ));
+            let hints = tool.annotations.expect("annotated");
+            assert!(hints.title.is_some() && tool.title.is_some(), "{name}");
+            assert!(hints.read_only_hint.is_some(), "{name}");
+            assert!(hints.destructive_hint.is_some(), "{name}");
+        }
+        assert_eq!(tool_title("list_workflows"), "List workflows");
+        assert_eq!(tool_effect("list_workflows"), ToolEffect::Reads);
+        assert_eq!(
+            tool_effect("get_workflow_authoring_schema"),
+            ToolEffect::Reads
+        );
+        assert_eq!(tool_effect("create_workflow"), ToolEffect::Adds);
+        for changes in [
+            "edit_source",
+            "delete_workflow",
+            "execute_workflow",
+            "execute_sql",
+        ] {
+            assert_eq!(tool_effect(changes), ToolEffect::Changes, "{changes}");
+        }
+    }
 
     #[test]
     fn every_tool_is_classified() {

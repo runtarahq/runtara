@@ -953,47 +953,14 @@ async fn my_tenants_handler(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let by_membership = auth.auth_method == crate::auth::AuthMethod::Jwt
-        && auth_state.provider.kind() == crate::auth::AuthProviderKind::Oidc;
-    if !by_membership {
-        return Json(serde_json::json!({
-            "tenants": [{ "id": auth.org_id, "name": null, "role": auth.role.map(|r| r.as_str()) }],
-        }))
-        .into_response();
-    }
-    let unavailable = || {
-        (
+    match api::services::my_tenants::of_caller(&auth_state, engine.as_ref(), auth).await {
+        Ok(tenants) => Json(serde_json::json!({ "tenants": tenants })).into_response(),
+        Err(api::services::my_tenants::MembershipUnavailable) => (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": "Membership unavailable" })),
         )
-            .into_response()
-    };
-    let mut tenants = match engine.my_tenants(auth).await {
-        Ok(tenants) => tenants,
-        Err(error) => {
-            tracing::warn!(%error, "listing the caller's tenants failed");
-            return unavailable();
-        }
-    };
-    // Where a provisioning plane says which tenants are ready, only those are offered.
-    if config::tenant_status_required() {
-        let Some(manager) = auth_state.valkey.as_ref() else {
-            return unavailable();
-        };
-        let mut ready = Vec::with_capacity(tenants.len());
-        for tenant in tenants {
-            match crate::valkey::auth::tenant_is_ready(manager, &tenant.id).await {
-                Ok(true) => ready.push(tenant),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(tenant_id = %tenant.id, %error, "tenant status lookup failed");
-                    return unavailable();
-                }
-            }
-        }
-        tenants = ready;
+            .into_response(),
     }
-    Json(serde_json::json!({ "tenants": tenants })).into_response()
 }
 
 /// Maximum request body size for tenant-scoped API routes.
@@ -1803,6 +1770,10 @@ fn api_app(parts: ApiParts) -> Router {
         internal_router,
         config::mcp_allowed_hosts().to_vec(),
         mcp_session_store,
+        mcp::server::McpCallers {
+            auth_state: mcp_auth_state.clone(),
+            live_bus: live_bus.clone(),
+        },
     )
     .layer(from_fn_with_state(
         (pool.clone(), live_bus.clone()),
@@ -1813,7 +1784,7 @@ fn api_app(parts: ApiParts) -> Router {
     .layer(from_fn(crate::mcp::scope_session_tenant))
     .layer(from_fn_with_state(
         mcp_auth_state,
-        crate::middleware::auth::authenticate,
+        crate::middleware::auth::authenticate_mcp,
     ));
 
     let oauth_callback_routes = Router::new().nest(
@@ -1828,6 +1799,12 @@ fn api_app(parts: ApiParts) -> Router {
     let oidc_routes = Router::new()
         .route(
             "/.well-known/oauth-protected-resource",
+            get(api::handlers::oidc_discovery::oauth_protected_resource_handler),
+        )
+        // RFC 9728 §3.1: the metadata of `/mcp`, the resource that names no
+        // tenant.
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
             get(api::handlers::oidc_discovery::oauth_protected_resource_handler),
         )
         .route(
@@ -2002,25 +1979,36 @@ async fn mcp_ai_tool_hook(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let tenant_id = request
-        .extensions()
-        .get::<crate::auth::AuthContext>()
-        .map(|ctx| ctx.org_id.clone());
+    // Only a connection fixed to one tenant connects that tenant: one that
+    // names its workspace per call connects each as it is called
+    // (`SmoMcpServer::call_tool`).
+    let tenant_id = match request.extensions().get::<crate::mcp::McpTenancy>() {
+        Some(crate::mcp::McpTenancy::Fixed(tenant)) => Some(tenant.clone()),
+        _ => None,
+    };
     let response = next.run(request).await;
     if response.status().is_success()
         && let Some(tenant_id) = tenant_id
     {
-        let onboarding = crate::api::services::onboarding::OnboardingService::new(
-            crate::api::repositories::spaces::SpaceRepository::new(pool),
-        );
-        if let Ok((true, state)) = onboarding.notify_mcp_connected(&tenant_id).await {
-            crate::api::services::live_events::publish_ai_tool_connected(
-                &live_bus, &tenant_id, state,
-            )
-            .await;
-        }
+        notify_ai_tool_connected(pool, &live_bus, &tenant_id).await;
     }
     response
+}
+
+/// Record that an AI tool reached `tenant_id` over MCP, and tell its console
+/// the first time.
+pub(crate) async fn notify_ai_tool_connected(
+    pool: PgPool,
+    live_bus: &crate::valkey::live_bus::LiveEventBus,
+    tenant_id: &str,
+) {
+    let onboarding = crate::api::services::onboarding::OnboardingService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool),
+    );
+    if let Ok((true, state)) = onboarding.notify_mcp_connected(tenant_id).await {
+        crate::api::services::live_events::publish_ai_tool_connected(live_bus, tenant_id, state)
+            .await;
+    }
 }
 
 /// What every role's start-up establishes first: configuration, telemetry,

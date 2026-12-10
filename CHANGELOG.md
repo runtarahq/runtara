@@ -173,6 +173,21 @@ browser's validator.
 
 ### Added
 
+- **One MCP URL for every workspace.** Where a process serves several tenants
+  through an identity provider, bare `/mcp` verifies only who the caller is,
+  and every workspace tool takes a required `workspace_id`, verified on each
+  call as a REST request naming that tenant is (an API key acts in its own
+  tenant only). A missing id answers `WORKSPACE_REQUIRED`, a workspace the
+  caller may not use `WORKSPACE_NOT_FOUND`, both as tool errors; a result's
+  `_meta` names the workspace it acted in. The new `list_workspaces` tool
+  answers as `GET /api/runtime/me/tenants` does. Nothing is kept between
+  calls. `/mcp/{tenant}`, and bare `/mcp` with one tenant or no identity
+  provider, are unchanged.
+- **Protected-resource metadata for bare `/mcp`** at
+  `/.well-known/oauth-protected-resource/mcp` (RFC 9728 §3.1), whose resource
+  is `{MCP_RESOURCE_BASE_URL}/mcp` unless `MCP_RESOURCE_URI` says otherwise;
+  a `401` on bare `/mcp` points at it.
+
 - **PrestaShop 9 workflow agent (`prestashop`) and `prestashop_client_credentials`
   connection type.** Generated via `scripts/connector_gen` from PrestaShop
   9.2.1's Admin API OpenAPI 3.1 spec with 40 capabilities covering products and

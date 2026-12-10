@@ -29,9 +29,101 @@ pub struct SmoMcpServer {
     pub(crate) internal_router: axum::Router,
     /// Serializes MCP graph read-modify-write mutations per tenant/workflow.
     pub(crate) workflow_mutation_locks: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// How MCP callers are authenticated, for what a tool call verifies
+    /// itself (`list_workspaces`, a workspace named per call). `None` outside
+    /// the HTTP transport.
+    pub(crate) mcp_auth_state: Option<crate::auth::AuthState>,
+    /// Where a tenant's console is told an AI tool connected. `None` outside
+    /// the HTTP transport.
+    pub(crate) live_bus: Option<Arc<crate::valkey::live_bus::LiveEventBus>>,
 }
 
 impl SmoMcpServer {
+    /// Run a workspace tool in the workspace its call names, verified as a
+    /// REST request naming that tenant is: the caller's credential, the
+    /// tenant served and ready, the caller a member (a key: of its own tenant
+    /// only), the tenant's quota and request slots, and its scope.
+    async fn call_in_named_workspace(
+        &self,
+        mut request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        presented: Option<crate::auth::presented::Presented>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        use super::per_call;
+
+        let Some(workspace_id) = per_call::take_workspace_id(&mut request.arguments) else {
+            return Ok(per_call::workspace_required());
+        };
+        let (Some(auth_state), Some(mut presented)) = (self.mcp_auth_state.as_ref(), presented)
+        else {
+            return Err(rmcp::ErrorData::invalid_request(
+                "a tool call names no caller",
+                None,
+            ));
+        };
+        presented.requested_tenant = Some(workspace_id.clone());
+        presented.as_a_member = true;
+        let verified = match crate::middleware::auth::verify(auth_state, &presented).await {
+            Ok(verified) => verified,
+            Err(response) => return per_call::refused(&workspace_id, response.status()),
+        };
+        // The same gate a scoped key meets on a fixed connection.
+        if verified.api_key_scope.is_narrowing()
+            && !super::tool_permissions::scope_allows_tool(
+                verified.api_key_scope,
+                request.name.as_ref(),
+            )
+        {
+            return Err(rmcp::ErrorData::invalid_request(
+                format!(
+                    "API key scope '{}' does not permit tool '{}'",
+                    verified.api_key_scope.as_str(),
+                    request.name
+                ),
+                None,
+            ));
+        }
+        if let Err(retry_after_ms) =
+            crate::tenant_quota::take(&workspace_id, crate::tenant_quota::Quota::Api).await
+        {
+            return Ok(per_call::refusal(
+                "RATE_LIMITED",
+                &format!(
+                    "The workspace's request limit is reached; retry in {} s.",
+                    retry_after_ms.div_ceil(1000).max(1)
+                ),
+            ));
+        }
+        let Ok(_slot) = crate::tenant_concurrency::enter(&workspace_id) else {
+            return Ok(per_call::refusal(
+                "TOO_MANY_REQUESTS",
+                "The workspace has too many requests in flight; retry shortly.",
+            ));
+        };
+
+        let asker = verified.user_id.clone();
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let call = crate::auth::presented::presenting(presented, self.tool_router.call(tcc));
+        let answered = runtara_store_postgres::tenant_scope::scoped(workspace_id.clone(), async {
+            let answered = crate::engine::approvals::asked_by(
+                asker,
+                tools::internal_api::with_caller_auth(verified, call),
+            )
+            .await;
+            if answered
+                .as_ref()
+                .is_ok_and(|result| result.is_error != Some(true))
+                && let Some(live_bus) = &self.live_bus
+            {
+                crate::server::notify_ai_tool_connected(self.pool.clone(), live_bus, &workspace_id)
+                    .await;
+            }
+            answered
+        })
+        .await;
+        answered.map(|result| per_call::noting_workspace(result, &workspace_id))
+    }
+
     /// The tenant a tool acts for: the calling request's, falling back to the
     /// tenant the server was built for when no caller is bound (non-HTTP
     /// transports, tests).
@@ -55,7 +147,21 @@ impl SmoMcpServer {
             tenant_id,
             internal_router,
             workflow_mutation_locks: Arc::new(DashMap::new()),
+            mcp_auth_state: None,
+            live_bus: None,
         }
+    }
+
+    /// Tell a tenant's console when an AI tool first connects to it.
+    pub fn with_live_bus(mut self, live_bus: Arc<crate::valkey::live_bus::LiveEventBus>) -> Self {
+        self.live_bus = Some(live_bus);
+        self
+    }
+
+    /// Verify MCP callers as `auth_state` does.
+    pub fn with_mcp_auth_state(mut self, auth_state: crate::auth::AuthState) -> Self {
+        self.mcp_auth_state = Some(auth_state);
+        self
     }
 
     // ===== Workflow Lifecycle Tools =====
@@ -943,6 +1049,34 @@ impl ServerHandler for SmoMcpServer {
             .get::<axum::http::request::Parts>()
             .and_then(|parts| parts.extensions.get::<crate::auth::presented::Presented>())
             .cloned();
+        let tenancy = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<super::McpTenancy>())
+            .cloned();
+
+        if request.name == super::workspaces::LIST_WORKSPACES {
+            return super::workspaces::list_workspaces(
+                self.mcp_auth_state.as_ref(),
+                self.engine.as_ref(),
+                tenancy,
+                caller,
+                presented,
+            )
+            .await;
+        }
+
+        if tenancy == Some(super::McpTenancy::PerCall) {
+            if super::per_call::takes_workspace(&request.name) {
+                return self
+                    .call_in_named_workspace(request, context, presented)
+                    .await;
+            }
+            // A tool that touches no workspace's data: bound to no tenant,
+            // never to the process's primary.
+            let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+            return self.tool_router.call(tcc).await;
+        }
 
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let call = async {
@@ -994,11 +1128,26 @@ impl ServerHandler for SmoMcpServer {
             .and_then(|parts| parts.extensions.get::<crate::auth::AuthContext>())
             .map(|auth| auth.api_key_scope)
             .unwrap_or(crate::authz::ApiKeyScope::Full);
+        // Where each call names its workspace, the workspace tools say so.
+        let per_call = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<super::McpTenancy>())
+            == Some(&super::McpTenancy::PerCall);
         let tools = self
             .tool_router
             .list_all()
             .into_iter()
+            .chain([super::workspaces::list_workspaces_tool()])
             .filter(|tool| super::tool_permissions::scope_allows_tool(scope, tool.name.as_ref()))
+            .map(super::tool_permissions::annotated)
+            .map(|tool| {
+                if per_call {
+                    super::per_call::with_workspace_id(tool)
+                } else {
+                    tool
+                }
+            })
             .collect();
         Ok(ListToolsResult {
             tools,
@@ -1018,6 +1167,8 @@ impl ServerHandler for SmoMcpServer {
             )
             .with_instructions(
                 "Runtara Runtime MCP server.\n\n\
+                ## Workspaces\n\n\
+                Where workspace tools take a required `workspace_id` (a connection to `/mcp` that names no workspace), call `list_workspaces` once, then pass the same id to every workspace tool. To work in another workspace, pass its id: nothing is remembered between calls. A connection to `/mcp/{workspace}` acts in that workspace, and its tools take no `workspace_id`.\n\n\
                 A workflow is one Lisp source file. Author it the way you edit code: read it with line numbers, change it by exact text replacement, let the compiler check it, dry-run it against mocks, deploy it, run it.\n\n\
                 ## Authoring loop\n\n\
                 1. `get_workflow_authoring_schema` once: the language reference (file shape, `wf/`, `time/`, `math/`, the pure core, agent requires, an example).\n\
@@ -1050,6 +1201,14 @@ impl ServerHandler for SmoMcpServer {
     }
 }
 
+/// What MCP tool calls verify callers with, and tell consoles through.
+pub struct McpCallers {
+    /// How MCP callers are authenticated.
+    pub auth_state: crate::auth::AuthState,
+    /// Where a tenant's console is told an AI tool connected.
+    pub live_bus: Arc<crate::valkey::live_bus::LiveEventBus>,
+}
+
 /// Create an Axum router that serves the MCP Streamable HTTP endpoint.
 pub fn create_mcp_router(
     pool: PgPool,
@@ -1058,6 +1217,7 @@ pub fn create_mcp_router(
     internal_router: axum::Router,
     mcp_allowed_hosts: Vec<String>,
     session_store: Option<Arc<dyn SessionStore>>,
+    callers: McpCallers,
 ) -> Router {
     let mut config = if mcp_allowed_hosts.is_empty() {
         StreamableHttpServerConfig::default()
@@ -1073,7 +1233,9 @@ pub fn create_mcp_router(
                 engine.clone(),
                 tenant_id.clone(),
                 internal_router.clone(),
-            ))
+            )
+            .with_mcp_auth_state(callers.auth_state.clone())
+            .with_live_bus(callers.live_bus.clone()))
         },
         LocalSessionManager::default().into(),
         config,
@@ -1082,19 +1244,260 @@ pub fn create_mcp_router(
     Router::new().fallback_service(service)
 }
 
-/// The names of every registered tool.
+/// The names of every tool, those of the router and those `call_tool`
+/// answers itself.
 #[cfg(test)]
 pub(crate) fn registered_tool_names() -> Vec<String> {
     SmoMcpServer::tool_router()
         .list_all()
         .into_iter()
         .map(|tool| tool.name.to_string())
+        .chain([super::workspaces::LIST_WORKSPACES.to_string()])
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drives MCP over its HTTP transport as a client would: bare `/mcp` where
+    /// each call names its workspace. The transport's auth is stood in for by
+    /// a layer that marks the request `PerCall`, as `authenticate_mcp` does;
+    /// each call is then verified by the server itself, by a provider that
+    /// serves `acme` only. The API a tool calls answers with the tenant it ran
+    /// for.
+    mod per_call_over_http {
+        use super::*;
+        use crate::auth::presented::{Door, Presented};
+        use crate::auth::{AuthContext, AuthMethod, AuthState};
+        use axum::body::Body;
+        use axum::http::Request;
+        use serde_json::{Value, json};
+        use tower::ServiceExt;
+
+        fn app() -> Router {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
+                .connect_lazy("postgres://127.0.0.1:1/runtara_test_unused")
+                .unwrap();
+            let auth_state = AuthState {
+                door: Door::Mcp,
+                provider: Arc::new(crate::auth::providers::LocalProvider::new("acme".into())),
+                pool: pool.clone(),
+                valkey: None,
+            };
+            // The API a tool calls answers with the tenant it ran for, and
+            // with what would cross to an engine in another process, which
+            // verifies the caller again from it (`engine/listener.rs`).
+            let internal_router = Router::new().fallback(
+                |axum::Extension(auth): axum::Extension<AuthContext>| async move {
+                    let presented = crate::auth::presented::presented();
+                    axum::Json(json!({
+                        "ranFor": auth.org_id,
+                        "scope": runtara_store_postgres::tenant_scope::current(),
+                        "presentedFor": presented.as_ref().and_then(|p| p.requested_tenant.clone()),
+                        "presentedAsAMember": presented.as_ref().map(|p| p.as_a_member),
+                        "workflows": [],
+                    }))
+                },
+            );
+            create_mcp_router(
+                pool,
+                crate::engine::without_runtime(),
+                "primary".into(),
+                internal_router,
+                Vec::new(),
+                None,
+                McpCallers {
+                    auth_state,
+                    live_bus: crate::valkey::live_bus::LiveEventBus::new(None),
+                },
+            )
+            .layer(axum::middleware::from_fn(
+                |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                    let caller = AuthContext::new("primary".into(), "u".into(), AuthMethod::Jwt);
+                    let presented = Presented::of(Door::Mcp, request.headers(), &[], None, false);
+                    request.extensions_mut().insert(caller);
+                    request.extensions_mut().insert(presented);
+                    request
+                        .extensions_mut()
+                        .insert(crate::mcp::McpTenancy::PerCall);
+                    next.run(request).await
+                },
+            ))
+        }
+
+        async fn post(app: &Router, session: Option<&str>, body: Value) -> (Option<String>, Value) {
+            let mut request = Request::builder()
+                .method("POST")
+                .uri("/")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream");
+            if let Some(session) = session {
+                request = request.header("mcp-session-id", session);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap();
+            let session = response
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            // An SSE stream: the message is the last `data:` line that holds one.
+            let message = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+                .next_back()
+                .or_else(|| serde_json::from_str(&text).ok())
+                .unwrap_or(Value::Null);
+            (session, message)
+        }
+
+        async fn session(app: &Router) -> String {
+            let (session, _) = post(
+                app,
+                None,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": { "name": "test", "version": "0" }
+                    }
+                }),
+            )
+            .await;
+            let session = session.expect("a session id");
+            post(
+                app,
+                Some(&session),
+                json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            )
+            .await;
+            session
+        }
+
+        async fn call(app: &Router, session: &str, name: &str, arguments: Value) -> Value {
+            let (_, message) = post(
+                app,
+                Some(session),
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                }),
+            )
+            .await;
+            message
+        }
+
+        #[tokio::test]
+        async fn workspace_tools_require_workspace_id_in_their_schema() {
+            let app = app();
+            let session = session(&app).await;
+            let (_, listed) = post(
+                &app,
+                Some(&session),
+                json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
+            )
+            .await;
+            let tools = listed["result"]["tools"].as_array().expect("tools");
+            let find = |name: &str| {
+                tools
+                    .iter()
+                    .find(|tool| tool["name"] == name)
+                    .unwrap_or_else(|| panic!("{name} listed"))
+                    .clone()
+            };
+            // What a directory requires of every tool.
+            for tool in tools {
+                assert!(tool["title"].is_string(), "{tool}");
+                assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{tool}");
+                assert!(
+                    tool["annotations"]["destructiveHint"].is_boolean(),
+                    "{tool}"
+                );
+            }
+            let workflows = find("list_workflows");
+            assert!(
+                workflows["inputSchema"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("workspace_id"))
+            );
+            assert!(find("list_workspaces")["inputSchema"]["properties"]["workspace_id"].is_null());
+            assert!(
+                find("get_workflow_authoring_schema")["inputSchema"]["properties"]["workspace_id"]
+                    .is_null()
+            );
+        }
+
+        #[tokio::test]
+        async fn a_call_without_workspace_id_is_refused_as_a_tool_error() {
+            let app = app();
+            let session = session(&app).await;
+            let answer = call(&app, &session, "list_workflows", json!({})).await;
+            assert_eq!(answer["result"]["isError"], true, "{answer}");
+            assert_eq!(
+                answer["result"]["structuredContent"]["code"],
+                "WORKSPACE_REQUIRED"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_call_runs_in_the_workspace_it_names_and_says_so() {
+            let app = app();
+            let session = session(&app).await;
+            let answer = call(
+                &app,
+                &session,
+                "list_workflows",
+                json!({ "workspace_id": "acme" }),
+            )
+            .await;
+            assert_ne!(answer["result"]["isError"], true, "{answer}");
+            let text = answer["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text");
+            let ran: Value = serde_json::from_str(text).expect("the API's answer");
+            assert_eq!(ran["ranFor"], "acme", "{answer}");
+            // Its database work is confined to the workspace named.
+            assert_eq!(ran["scope"], "acme", "{answer}");
+            // An engine in another process is asked for the workspace named,
+            // with the caller held to be a member of it, and verifies that
+            // itself: not the primary the transport's provider fell back to.
+            assert_eq!(ran["presentedFor"], "acme", "{answer}");
+            assert_eq!(ran["presentedAsAMember"], true, "{answer}");
+            assert_eq!(answer["result"]["_meta"]["runtara/workspace_id"], "acme");
+        }
+
+        #[tokio::test]
+        async fn a_workspace_the_caller_may_not_use_is_not_found() {
+            let app = app();
+            let session = session(&app).await;
+            let answer = call(
+                &app,
+                &session,
+                "list_workflows",
+                json!({ "workspace_id": "other" }),
+            )
+            .await;
+            assert_eq!(answer["result"]["isError"], true, "{answer}");
+            assert_eq!(
+                answer["result"]["structuredContent"]["code"],
+                "WORKSPACE_NOT_FOUND"
+            );
+            assert!(!answer.to_string().contains("ranFor"));
+        }
+    }
 
     #[test]
     fn the_json_graph_tools_are_gone_and_the_source_tools_are_registered() {

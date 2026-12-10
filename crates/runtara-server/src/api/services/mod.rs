@@ -12,6 +12,7 @@ pub mod input_validation;
 pub mod instance_waits;
 pub mod lisp_module_steps;
 pub mod live_events;
+pub mod my_tenants;
 pub mod object_model;
 pub mod onboarding;
 pub mod operators;
