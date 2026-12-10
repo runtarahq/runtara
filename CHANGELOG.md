@@ -223,6 +223,21 @@ browser's validator.
 
 ### Added
 
+- **Pull mode for executors.** An executor started with
+  `RUNTARA_EXECUTOR_PULL=true` listens for nothing. It asks each server for
+  the placement API calls meant for it
+  (`GET /executor/v1/executors/{boot}/requests?wait_ms=`), answers them
+  through its own placement routes and posts the answers back (`POST .../replies`),
+  over the mutual TLS it registers on (`Registration.pull`). Placing,
+  following, stopping and prewarming are the same calls, carried the other
+  way, so a server reaches an executor behind NAT or a firewall that admits
+  nothing in. A call the executor never took counts as never sent, and the
+  server tries the next executor. The server's half is
+  `runtara_runner_sdk::tunnel::Tunnel`, for any placer.
+- **A run's guest output, after the run.** `GET /v1/runs/{id}/stderr?from=`
+  answers what the guest wrote to standard error once the run ended, for as
+  long as its state is kept (capability `stderr`). `runtara-executor` keeps
+  up to 64 KiB of it.
 - **A runner SDK: `runtara-runner-sdk`.** What every runner is built on, out
   of `runtara-executor`. It covers telling servers it is here (placement
   groups included), the placement API over mutual TLS, and the deployment's

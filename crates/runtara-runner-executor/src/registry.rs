@@ -32,9 +32,11 @@ use axum::response::IntoResponse;
 use axum::routing::put;
 use axum::{Extension, Json, Router};
 use runtara_executor::protocol::{
-    EXECUTOR_NAME, EXECUTORS_PATH, Refusal, Registered, Registration, valid_boot, valid_runner_name,
+    EXECUTOR_NAME, EXECUTORS_PATH, MAX_PULL_WAIT_MS, REPLIES, REQUESTS, Refusal, Registered,
+    Registration, TunneledReply, valid_boot, valid_runner_name,
 };
 use runtara_executor::tls::{self, Identity, Peer};
+use runtara_executor::tunnel::Tunnel;
 use serde::Deserialize;
 
 /// How often an executor is told to call.
@@ -51,9 +53,13 @@ const FORGOTTEN_AFTER: Duration = Duration::from_secs(300);
 pub struct Executor {
     /// Its id for as long as it runs.
     pub boot: String,
-    /// `https://host:port` of its placement API.
+    /// `https://host:port` of its placement API, or `pull://{boot}` for
+    /// one that pulls its calls.
     pub address: String,
     pub client: tls::Client,
+    /// Where its calls wait for it, when it pulls them
+    /// ([`Registration::pull`]).
+    pub tunnel: Option<Arc<Tunnel>>,
 }
 
 /// A placement group as configured: runners that serve its tenants alone.
@@ -309,6 +315,8 @@ impl Registry {
             return Err("name must be 1 to 64 of [A-Za-z0-9_.-]".to_owned());
         }
         let address = match &registration.address {
+            // Reached by no address: its calls wait here for it to ask.
+            _ if registration.pull => format!("pull://{boot}"),
             Some(address) => {
                 let address = address.trim_end_matches('/');
                 let uri: http::Uri = address
@@ -367,6 +375,7 @@ impl Registry {
                             boot: boot.to_owned(),
                             address,
                             client,
+                            tunnel: registration.pull.then(|| Arc::new(Tunnel::new())),
                         },
                         name: registration.name.clone(),
                         max_runs: registration.max_runs,
@@ -395,6 +404,13 @@ impl Registry {
             tracing::info!(%boot, "an executor left");
         }
         removed
+    }
+
+    /// Where executor `boot`'s calls wait for it, when it pulls them.
+    pub fn tunnel(&self, boot: &str) -> Option<Arc<Tunnel>> {
+        self.members()
+            .get(boot)
+            .and_then(|member| member.executor.tunnel.clone())
     }
 
     /// Executor `boot`, while it is known: away or not, since a run it holds
@@ -506,8 +522,51 @@ fn refuse(status: http::StatusCode, message: String) -> axum::response::Response
 }
 
 /// Where executors say they are here and that they are leaving, on the run
-/// channel's listener: `PUT` and `DELETE /executor/v1/executors/{boot}`.
+/// channel's listener: `PUT` and `DELETE /executor/v1/executors/{boot}`; and
+/// where one that pulls takes its calls and answers them (`GET .../requests`,
+/// `POST .../replies`).
 pub fn router(registry: Arc<Registry>) -> Router {
+    #[derive(Deserialize)]
+    struct Wait {
+        #[serde(default)]
+        wait_ms: u64,
+    }
+    let asking = {
+        let registry = registry.clone();
+        move |Path(boot): Path<String>, axum::extract::Query(wait): axum::extract::Query<Wait>| {
+            let registry = registry.clone();
+            async move {
+                match registry.tunnel(&boot) {
+                    Some(tunnel) => {
+                        let wait = Duration::from_millis(wait.wait_ms.min(MAX_PULL_WAIT_MS));
+                        Json(tunnel.take(wait).await).into_response()
+                    }
+                    None => refuse(
+                        http::StatusCode::NOT_FOUND,
+                        "no executor that pulls is known by this boot".to_owned(),
+                    ),
+                }
+            }
+        }
+    };
+    let answering = {
+        let registry = registry.clone();
+        move |Path(boot): Path<String>, Json(replies): Json<Vec<TunneledReply>>| {
+            let registry = registry.clone();
+            async move {
+                match registry.tunnel(&boot) {
+                    Some(tunnel) => {
+                        tunnel.answer(replies);
+                        http::StatusCode::NO_CONTENT.into_response()
+                    }
+                    None => refuse(
+                        http::StatusCode::NOT_FOUND,
+                        "no executor that pulls is known by this boot".to_owned(),
+                    ),
+                }
+            }
+        }
+    };
     let here = {
         let registry = registry.clone();
         move |Path(boot): Path<String>,
@@ -529,10 +588,19 @@ pub fn router(registry: Arc<Registry>) -> Router {
             http::StatusCode::NO_CONTENT
         }
     };
-    Router::new().route(
-        &format!("{EXECUTORS_PATH}/{{boot}}"),
-        put(here).delete(leaving),
-    )
+    Router::new()
+        .route(
+            &format!("{EXECUTORS_PATH}/{{boot}}"),
+            put(here).delete(leaving),
+        )
+        .route(
+            &format!("{EXECUTORS_PATH}/{{boot}}/{REQUESTS}"),
+            axum::routing::get(asking),
+        )
+        .route(
+            &format!("{EXECUTORS_PATH}/{{boot}}/{REPLIES}"),
+            axum::routing::post(answering),
+        )
 }
 
 #[cfg(test)]
@@ -559,6 +627,7 @@ mod tests {
             running,
             name: None,
             runner: None,
+            pull: false,
         }
     }
 

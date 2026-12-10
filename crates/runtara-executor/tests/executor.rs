@@ -222,6 +222,7 @@ impl Deployment {
             no_landlock: std::env::var_os("RUNTARA_RUN_TEST_NO_LANDLOCK").is_some(),
             unsandboxed: !cfg!(target_os = "linux"),
             name: None,
+            pull: false,
         })
         .await
         .unwrap();
@@ -276,6 +277,19 @@ impl Deployment {
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// A call whose answer is text, not JSON.
+    async fn call_text(&self, path: &str) -> (StatusCode, String) {
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("{}{path}", self.executor))
+            .body(Full::new(Bytes::new()))
+            .unwrap();
+        let response = self.client.request(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
     }
 
     /// Has the run channel answer a fetch of `digest` with `component`.
@@ -386,6 +400,35 @@ async fn a_run_completes_and_its_calls_carry_the_launch_credential() {
     assert_eq!(outcomes[0].kind, "completed");
     assert_eq!(outcomes[0].body["instanceId"], "instance-1");
     assert_eq!(outcomes[0].authorization, format!("Bearer {CREDENTIAL}"));
+}
+
+/// A run's guest output is kept once it ended, for the server to read
+/// (`GET /v1/runs/{id}/stderr`); not before, and not for a run not held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_output_is_kept_after_it_ended() {
+    let deployment = Deployment::start(4).await;
+    let run = deployment.place(json!({"mode": "spin"}), 60).await;
+    let (status, _) = deployment
+        .call_text(&format!("/v1/runs/{run}/stderr"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "not while it runs");
+    deployment
+        .call("DELETE", &format!("/v1/runs/{run}"), Vec::new())
+        .await;
+    assert!(matches!(
+        deployment.ended(&run).await,
+        RunState::Failed { .. }
+    ));
+    let (status, all) = deployment
+        .call_text(&format!("/v1/runs/{run}/stderr"))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, rest) = deployment
+        .call_text(&format!("/v1/runs/{run}/stderr?from={}", all.len()))
+        .await;
+    assert_eq!((status, rest.as_str()), (StatusCode::OK, ""));
+    let (status, _) = deployment.call_text("/v1/runs/no-such-run/stderr").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -666,7 +709,7 @@ async fn an_executor_tells_its_server_it_is_here_until_it_stops() {
                     "kind": "process",
                     "version": env!("CARGO_PKG_VERSION"),
                     "isolation": "process",
-                    "capabilities": ["prewarm"],
+                    "capabilities": ["prewarm", "stderr"],
                 },
             })
         );
@@ -764,6 +807,7 @@ async fn an_executor_tells_every_engine_it_is_here() {
         no_landlock: std::env::var_os("RUNTARA_RUN_TEST_NO_LANDLOCK").is_some(),
         unsandboxed: !cfg!(target_os = "linux"),
         name: None,
+        pull: false,
     })
     .await
     .unwrap();

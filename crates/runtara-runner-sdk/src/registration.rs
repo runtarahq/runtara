@@ -42,6 +42,8 @@ pub struct Registrar {
     name: Option<String>,
     /// What it is.
     said: Said,
+    /// Its placement routes, when it pulls its calls rather than listens.
+    pull: Option<axum::Router>,
 }
 
 /// What a runner says of itself besides its room.
@@ -94,6 +96,7 @@ impl Registrar {
             runs,
             name: None,
             said: Said::default(),
+            pull: None,
         })
     }
 
@@ -106,6 +109,13 @@ impl Registrar {
     /// Saying `said` of itself.
     pub fn saying(mut self, said: Said) -> Self {
         self.said = said;
+        self
+    }
+
+    /// Taking its placement API calls from its server or servers (pull
+    /// mode), answered by `api`, rather than on a listener.
+    pub fn pulling(mut self, api: Option<axum::Router>) -> Self {
+        self.pull = api;
         self
     }
 
@@ -153,6 +163,7 @@ impl Registrar {
             running: self.runs.running(),
             name: self.name.clone(),
             runner: self.said.runner.clone(),
+            pull: self.pull.is_some(),
         };
         let body = serde_json::to_vec(&registration).map_err(|error| error.to_string())?;
         let answer = self.call(http::Method::PUT, Bytes::from(body)).await?;
@@ -174,6 +185,23 @@ impl Registrar {
     /// as this is polled. A server that is away is told when it is back; the
     /// runs held meanwhile are not affected.
     pub async fn keep(self: Arc<Self>) {
+        // A pulling runner takes its calls beside telling: until it is told
+        // here, its asks are refused and made again.
+        struct Pulling(Option<tokio::task::JoinHandle<()>>);
+        impl Drop for Pulling {
+            fn drop(&mut self) {
+                if let Some(task) = self.0.take() {
+                    task.abort();
+                }
+            }
+        }
+        let _pulling = Pulling(self.pull.clone().map(|api| {
+            tokio::spawn(crate::tunnel::pull(
+                self.client.clone(),
+                self.url.clone(),
+                api,
+            ))
+        }));
         let mut told = false;
         loop {
             let wait = match self.here().await {
@@ -220,6 +248,7 @@ pub struct Registrars {
     runs: Arc<dyn Held>,
     name: Option<String>,
     said: Said,
+    pull: Option<axum::Router>,
     told: std::sync::Mutex<std::collections::HashMap<String, Told>>,
     /// The addresses each server was last found at.
     found: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
@@ -299,6 +328,7 @@ impl Registrars {
             runs,
             name: None,
             said: Said::default(),
+            pull: None,
             told: std::sync::Mutex::new(std::collections::HashMap::new()),
             found: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -313,6 +343,13 @@ impl Registrars {
     /// Saying `said` of itself.
     pub fn saying(mut self, said: Said) -> Self {
         self.said = said;
+        self
+    }
+
+    /// Taking its placement API calls from its server or servers (pull
+    /// mode), answered by `api`, rather than on a listener.
+    pub fn pulling(mut self, api: Option<axum::Router>) -> Self {
+        self.pull = api;
         self
     }
 
@@ -396,8 +433,12 @@ impl Registrars {
                         self.max_runs,
                         self.runs.clone(),
                     )
-                    .map(|registrar| registrar.named(self.name.clone()).saying(self.said.clone()))
-                    {
+                    .map(|registrar| {
+                        registrar
+                            .named(self.name.clone())
+                            .saying(self.said.clone())
+                            .pulling(self.pull.clone())
+                    }) {
                         Ok(registrar) => {
                             tracing::info!(%address, "telling a server this executor is here");
                             let registrar = Arc::new(registrar);

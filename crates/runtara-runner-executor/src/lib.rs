@@ -229,6 +229,24 @@ async fn call(
         why,
         never_sent: false,
     };
+    // One that pulls its calls takes this one when it next asks.
+    if let Some(tunnel) = &executor.tunnel {
+        let body = String::from_utf8(body.to_vec())
+            .map_err(|_| sent("a placement API call's body is not text".to_owned()))?;
+        return match tunnel.call(method.as_str(), path, body, timeout).await {
+            runtara_executor::tunnel::Carried::Answered(reply) => Ok((
+                http::StatusCode::from_u16(reply.status).unwrap_or(http::StatusCode::BAD_GATEWAY),
+                Bytes::from(reply.body),
+            )),
+            runtara_executor::tunnel::Carried::NotTaken => Err(Unanswered {
+                why: "the executor did not ask for its calls in time".to_owned(),
+                never_sent: true,
+            }),
+            runtara_executor::tunnel::Carried::Unanswered => {
+                Err(sent("the executor did not answer in time".to_owned()))
+            }
+        };
+    }
     let request = http::Request::builder()
         .method(method)
         .uri(format!("{}{path}", executor.address))

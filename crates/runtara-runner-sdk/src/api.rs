@@ -104,6 +104,35 @@ async fn state<L: Launcher>(
     }
 }
 
+#[derive(Deserialize)]
+struct OutputFrom {
+    #[serde(default)]
+    from: usize,
+}
+
+/// A run's guest output, once it ended.
+async fn output<L: Launcher>(
+    State(api): State<Api<L>>,
+    Path(run): Path<String>,
+    Query(from): Query<OutputFrom>,
+) -> Response {
+    match api.runs.output(&run, from.from) {
+        Some(output) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; charset=utf-8",
+            )],
+            output,
+        )
+            .into_response(),
+        None => refuse(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such run, or it has not ended",
+        ),
+    }
+}
+
 async fn stop<L: Launcher>(State(api): State<Api<L>>, Path(run): Path<String>) -> Response {
     if api.runs.stop(&run) {
         StatusCode::NO_CONTENT.into_response()
@@ -118,5 +147,6 @@ pub fn router<L: Launcher>(api: Api<L>) -> Router {
         .route("/v1/runs", post(place::<L>))
         .route(crate::protocol::PREWARM_PATH, post(prewarm::<L>))
         .route("/v1/runs/{run}", get(state::<L>).delete(stop::<L>))
+        .route("/v1/runs/{run}/stderr", get(output::<L>))
         .with_state(api)
 }
