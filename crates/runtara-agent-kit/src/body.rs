@@ -11,7 +11,7 @@ use crate::{AgentError, percent_encode};
 #[derive(Default, Debug, Clone)]
 pub struct Body {
     fields: Map<String, Value>,
-    envelope: Option<&'static str>,
+    envelope: Option<String>,
     error: Option<String>,
 }
 
@@ -41,14 +41,14 @@ impl Body {
 
     /// Wraps the fields gathered so far under one top-level key, e.g.
     /// `{"ticket": { ... }}`.
-    pub fn envelope(mut self, name: &'static str) -> Self {
+    pub fn envelope(mut self, name: impl Into<String>) -> Self {
         if let Some(prev) = self.envelope.take() {
             let inner = Value::Object(std::mem::take(&mut self.fields));
             let mut outer = Map::new();
-            outer.insert(prev.to_string(), inner);
+            outer.insert(prev, inner);
             self.fields = outer;
         }
-        self.envelope = Some(name);
+        self.envelope = Some(name.into());
         self
     }
 
@@ -65,7 +65,7 @@ impl Body {
         Ok(match self.envelope {
             Some(name) => {
                 let mut outer = Map::new();
-                outer.insert(name.to_string(), body);
+                outer.insert(name, body);
                 Value::Object(outer)
             }
             None => body,

@@ -4,21 +4,10 @@
 //! The request builder and response decoding generated capabilities rely on.
 #![allow(clippy::result_large_err)]
 
-use std::collections::HashMap;
-
 use runtara_agent_paypal::{BatchTrackerCollection, Order, kit};
 use serde_json::{Value, json};
 
-fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.as_bytes().to_vec(),
-        headers: headers
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect::<HashMap<_, _>>(),
-    }
-}
+use runtara_agent_kit::testing::response;
 
 const ORDER: &str = "/v2/checkout/orders/5O190127TN364715T";
 

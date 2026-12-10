@@ -4,23 +4,13 @@
 //! The request builder and response decoding generated capabilities rely on.
 #![allow(clippy::result_large_err)]
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
 use runtara_agent_zendesk::{TicketResponse, kit};
 use serde_json::{Value, json};
 
-fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.as_bytes().to_vec(),
-        headers: headers
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect::<HashMap<_, _>>(),
-    }
-}
+use runtara_agent_kit::testing::response;
 
 fn decode<T: serde::de::DeserializeOwned>(
     response: runtara_http::HttpResponse,
@@ -36,6 +26,7 @@ fn send_without_a_response(method: &'static str, path: &str) -> kit::AgentError 
         connection_subtype: None,
         integration_id: "zendesk_client_credentials".into(),
         parameters: Value::Null,
+        metadata: None,
         rate_limit_config: None,
     };
     let request = kit::Request::new(method, path.into());

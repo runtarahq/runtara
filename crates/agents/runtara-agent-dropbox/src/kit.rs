@@ -18,190 +18,16 @@
 //! maps those to semantic codes while first distinguishing host-proxy errors
 //! (token failures, missing connection, oversized response).
 
-use std::collections::HashMap;
-use std::time::Duration;
-
+pub use runtara_agent_kit::{
+    AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection, encode_path, header,
+    is_json, nullable, require_connection, retry_after_ms_float as retry_after_ms,
+};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
-const TIMEOUT_MS: u64 = 30_000;
 pub const CONTENT_TIMEOUT_MS: u64 = 60_000;
 pub const MAX_CONTENT_TIMEOUT_MS: u64 = 120_000;
-const ERROR_BODY_LIMIT: usize = 512;
-
-/// The JSON envelope the `#[capability]` macro passes back to the host.
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new(code, message, "permanent", "error")
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new(code, message, "transient", "warning")
-    }
-
-    fn new(
-        code: impl Into<String>,
-        message: impl Into<String>,
-        category: &'static str,
-        severity: &'static str,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category,
-            severity,
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: &str, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.to_string(), Value::String(value.into()));
-        self
-    }
-
-    pub fn with_retry_after_ms(mut self, ms: Option<u64>) -> Self {
-        self.retry_after_ms = ms;
-        self
-    }
-}
-
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
-/// What the component's `invoke` wrapper injects under the input's
-/// `_connection` key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
-
-pub fn require_connection<'a>(
-    connection: &'a Option<RawConnection>,
-    prefix: &str,
-) -> Result<&'a RawConnection, AgentError> {
-    connection.as_ref().ok_or_else(|| {
-        AgentError::permanent(
-            format!("{prefix}_MISSING_CONNECTION"),
-            format!(
-                "{prefix} capability invoked without a connection — add one in the step configuration"
-            ),
-        )
-    })
-}
-
-/// `deserialize_with` for a nullable optional input: an explicit `null`
-/// becomes `Some(None)` instead of collapsing into an absent field (`None`).
-pub fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-/// Encodes one path segment (percent-encoding everything outside RFC 3986
-/// unreserved characters).
-pub fn encode_path<T: ParamValue>(value: &T) -> String {
-    let raw = value.to_param();
-    let mut out = String::with_capacity(raw.len());
-    for b in raw.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// Formats a Rust value as a URL path, query, or header string.
-pub trait ParamValue {
-    fn to_param(&self) -> String;
-
-    fn list_items(&self) -> Option<Vec<String>> {
-        None
-    }
-}
-
-impl ParamValue for String {
-    fn to_param(&self) -> String {
-        self.clone()
-    }
-}
-
-impl ParamValue for str {
-    fn to_param(&self) -> String {
-        self.to_string()
-    }
-}
-
-impl ParamValue for bool {
-    fn to_param(&self) -> String {
-        self.to_string()
-    }
-}
-
-macro_rules! impl_display_param {
-    ($($t:ty),+) => {
-        $(
-            impl ParamValue for $t {
-                fn to_param(&self) -> String {
-                    self.to_string()
-                }
-            }
-        )+
-    };
-}
-
-impl_display_param!(i32, i64, u32, u64, f32, f64);
-
-impl<T: ParamValue> ParamValue for Vec<T> {
-    fn to_param(&self) -> String {
-        self.iter()
-            .map(ParamValue::to_param)
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
-    fn list_items(&self) -> Option<Vec<String>> {
-        Some(self.iter().map(ParamValue::to_param).collect())
-    }
-}
-
-impl ParamValue for Value {
-    fn to_param(&self) -> String {
-        match self {
-            Value::String(s) => s.clone(),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        }
-    }
-}
 
 /// Serializes a JSON value for Dropbox's `Dropbox-API-Arg` HTTP header.
 ///
@@ -228,272 +54,52 @@ pub fn encode_dropbox_api_arg(value: &Value, prefix: &str) -> Result<String, Age
     Ok(out)
 }
 
-/// Assembles a JSON object request body from flattened step inputs.
-#[derive(Default)]
-pub struct Body {
-    fields: serde_json::Map<String, Value>,
-    error: Option<serde_json::Error>,
-}
+pub struct Dropbox;
+pub type Request = runtara_agent_kit::Request<Dropbox>;
 
-impl Body {
-    pub fn new() -> Self {
-        Self::default()
+impl Protocol for Dropbox {
+    const ACCEPT_JSON: bool = false;
+    const EXPLODE_QUERY_LISTS: bool = true;
+
+    fn outcome_unknown_hint() -> &'static str {
+        "It may have been carried out (a file uploaded, moved, deleted, or shared); check before sending it again"
     }
 
-    pub fn field<T: Serialize>(mut self, name: &str, value: &T) -> Self {
-        if self.error.is_none() {
-            match serde_json::to_value(value) {
-                Ok(v) => {
-                    self.fields.insert(name.to_string(), v);
-                }
-                Err(e) => self.error = Some(e),
-            }
-        }
-        self
+    fn endpoint_timeout_ms(_endpoint: &str) -> Option<u64> {
+        Some(CONTENT_TIMEOUT_MS)
     }
 
-    pub fn field_opt<T: Serialize>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(v) => self.field(name, v),
-            None => self,
-        }
+    fn can_resend(
+        method: &str,
+        path: &str,
+        _headers: &[(String, String)],
+        _graphql: Option<runtara_agent_kit::Graphql>,
+    ) -> bool {
+        is_read(method, path)
     }
 
-    pub fn envelope(mut self, name: &str) -> Self {
-        let fields = std::mem::take(&mut self.fields);
-        self.fields.insert(name.to_string(), Value::Object(fields));
-        self
+    fn retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
+        retry_after_ms(headers)
     }
 
-    fn build(self, prefix: &str) -> Result<Value, AgentError> {
-        match self.error {
-            Some(e) => Err(AgentError::permanent(
-                format!("{prefix}_INVALID_REQUEST"),
-                e.to_string(),
-            )),
-            None => Ok(Value::Object(self.fields)),
-        }
-    }
-}
-
-pub struct Request {
-    method: &'static str,
-    path: String,
-    endpoint: Option<&'static str>,
-    query: Vec<(String, String)>,
-    headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
-    content_type: Option<&'static str>,
-    timeout_ms: u64,
-    max_response_bytes: Option<u64>,
-}
-
-impl Request {
-    /// `path` is relative to the connection's base URL (or selected `endpoint`).
-    pub fn new(method: &'static str, path: String) -> Self {
-        Self {
-            method,
-            path,
-            endpoint: None,
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: None,
-            content_type: None,
-            timeout_ms: TIMEOUT_MS,
-            max_response_bytes: None,
-        }
-    }
-
-    pub fn method(&self) -> &str {
-        self.method
-    }
-
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    pub fn selected_endpoint(&self) -> Option<&str> {
-        self.endpoint
-    }
-
-    pub fn query_pairs(&self) -> &[(String, String)] {
-        &self.query
-    }
-
-    pub fn header_pairs(&self) -> &[(String, String)] {
-        &self.headers
-    }
-
-    pub fn content_type(&self) -> Option<&str> {
-        self.content_type
-    }
-
-    pub fn max_response_bytes_limit(&self) -> Option<u64> {
-        self.max_response_bytes
-    }
-
-    pub fn configured_timeout_ms(&self) -> u64 {
-        self.timeout_ms
-    }
-
-    pub fn body_bytes(&self) -> Option<&[u8]> {
-        self.body.as_deref()
-    }
-
-    /// The JSON body, if one is set.
-    pub fn body_json(&self) -> Option<Value> {
-        self.body
-            .as_ref()
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-    }
-
-    /// Routes the request to a descriptor-declared named endpoint (e.g. `"content"`).
-    pub fn endpoint(mut self, name: &'static str) -> Self {
-        self.endpoint = Some(name);
-        self.timeout_ms = CONTENT_TIMEOUT_MS;
-        self
-    }
-
-    /// Overrides the per-request timeout in milliseconds.
-    pub fn timeout_ms(mut self, ms: u64) -> Self {
-        self.timeout_ms = ms;
-        self
-    }
-
-    /// Limits raw response bytes at the host boundary.
-    pub fn max_response_bytes(mut self, limit: u64) -> Self {
-        self.max_response_bytes = Some(limit);
-        self
-    }
-
-    pub fn query<T: ParamValue>(mut self, name: &str, value: &T) -> Self {
-        match value.list_items() {
-            Some(items) => {
-                for item in items {
-                    self.query.push((name.to_string(), item));
-                }
-            }
-            None => self.query.push((name.to_string(), value.to_param())),
-        }
-        self
-    }
-
-    pub fn query_opt<T: ParamValue>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.query(name, value),
-            None => self,
-        }
-    }
-
-    pub fn query_each<T: ParamValue>(mut self, name: &str, values: &[T]) -> Self {
-        for value in values {
-            self.query.push((name.to_string(), value.to_param()));
-        }
-        self
-    }
-
-    pub fn query_each_opt<T: ParamValue>(self, name: &str, values: &Option<Vec<T>>) -> Self {
-        match values {
-            Some(values) => self.query_each(name, values),
-            None => self,
-        }
-    }
-
-    pub fn header<T: ParamValue>(mut self, name: &str, value: &T) -> Self {
-        self.headers.push((name.to_string(), value.to_param()));
-        self
-    }
-
-    pub fn header_opt<T: ParamValue>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.header(name, value),
-            None => self,
-        }
-    }
-
-    pub fn json<T: Serialize>(mut self, body: &T, prefix: &str) -> Result<Self, AgentError> {
-        let bytes = serde_json::to_vec(body).map_err(|e| {
-            AgentError::permanent(format!("{prefix}_INVALID_REQUEST"), e.to_string())
-        })?;
-        self.body = Some(bytes);
-        self.content_type = Some("application/json");
-        Ok(self)
-    }
-
-    pub fn json_opt<T: Serialize>(
-        self,
-        body: &Option<T>,
+    fn decode_error(
+        response: &runtara_http::HttpResponse,
+        method: &str,
+        path: &str,
         prefix: &str,
-    ) -> Result<Self, AgentError> {
-        match body {
-            Some(body) => self.json(body, prefix),
-            None => Ok(self),
-        }
+        _resendable: bool,
+    ) -> AgentError {
+        decode_error(response, method, path, prefix)
     }
 
-    /// Sends a body assembled from flattened step inputs.
-    pub fn json_body(self, body: Body, prefix: &str) -> Result<Self, AgentError> {
-        let value = body.build(prefix)?;
-        self.json(&value, prefix)
-    }
-
-    /// Sets a raw binary request body with an explicit `Content-Type`.
-    pub fn raw_body(mut self, bytes: Vec<u8>, content_type: &'static str) -> Self {
-        self.body = Some(bytes);
-        self.content_type = Some(content_type);
-        self
-    }
-
-    /// Sends the request through the connection and returns the raw HTTP
-    /// response after checking for host-proxy and Dropbox error statuses.
-    pub async fn send_raw(
-        self,
-        connection: &RawConnection,
+    fn decode_success<T: DeserializeOwned>(
+        response: &runtara_http::HttpResponse,
+        method: &str,
+        path: &str,
         prefix: &str,
-    ) -> Result<runtara_http::HttpResponse, AgentError> {
-        let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(self.timeout_ms));
-        let mut builder = client
-            .request(self.method, &self.path)
-            .connection_id(&connection.connection_id);
-        if let Some(endpoint) = self.endpoint {
-            builder = builder.endpoint(endpoint);
-        }
-        if let Some(limit) = self.max_response_bytes {
-            builder = builder.max_response_bytes(limit);
-        }
-        for (name, value) in &self.query {
-            builder = builder.query(name, value);
-        }
-        for (name, value) in &self.headers {
-            builder = builder.header(name, value);
-        }
-        if let Some(content_type) = self.content_type {
-            builder = builder.header("Content-Type", content_type);
-        }
-        if let Some(body) = &self.body {
-            builder = builder.body_bytes(body);
-        }
-        let response = builder
-            .call_agent_async()
-            .await
-            .map_err(|e| network_error(self.method, &self.path, prefix, &e.to_string()))?;
-
-        if !(200..300).contains(&response.status) {
-            return Err(decode_error(&response, self.method, &self.path, prefix));
-        }
-        Ok(response)
-    }
-
-    /// Sends the request through the connection and [`decode`]s the JSON response.
-    pub async fn send<T: DeserializeOwned>(
-        self,
-        connection: &RawConnection,
-        prefix: &str,
+        _resendable: bool,
     ) -> Result<T, AgentError> {
-        let method = self.method;
-        let path = self.path.clone();
-        let response = self.send_raw(connection, prefix).await?;
-        decode_success(&response, method, &path, prefix)
+        decode_success(response, method, path, prefix)
     }
 }
 
@@ -820,42 +426,5 @@ fn decode_success<T: DeserializeOwned>(
             serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
         }
         Err(e) => Err(invalid(e)),
-    }
-}
-
-/// Looks up a response header case-insensitively.
-pub fn header<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.trim())
-}
-
-fn is_json(headers: &HashMap<String, String>) -> bool {
-    header(headers, "content-type")
-        .and_then(|value| value.split(';').next())
-        .map(str::trim)
-        .is_none_or(|media| {
-            media.eq_ignore_ascii_case("application/json")
-                || media
-                    .rsplit_once('+')
-                    .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("json"))
-        })
-}
-
-fn retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
-    if let Some(ms) = header(headers, "retry-after-ms").and_then(|v| v.parse::<u64>().ok()) {
-        return Some(ms);
-    }
-    let value = header(headers, "retry-after")?;
-    let seconds: f64 = value.parse().ok()?;
-    if !seconds.is_finite() || seconds < 0.0 {
-        return None;
-    }
-    let ms = (seconds * 1000.0).ceil();
-    if ms >= u64::MAX as f64 {
-        Some(u64::MAX)
-    } else {
-        Some(ms as u64)
     }
 }

@@ -4,8 +4,6 @@
 //! How Braintree's GraphQL answers become a capability's result or error.
 #![allow(clippy::result_large_err)]
 
-use std::collections::HashMap;
-
 use runtara_agent_braintree::kit;
 use serde_json::{Value, json};
 
@@ -19,16 +17,7 @@ const CHARGE: kit::Graphql = kit::Graphql {
     read: false,
 };
 
-fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.as_bytes().to_vec(),
-        headers: headers
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect::<HashMap<_, _>>(),
-    }
-}
+use runtara_agent_kit::testing::response;
 
 fn decode(call: kit::Graphql, body: Value) -> Result<Value, kit::AgentError> {
     kit::decode_graphql(

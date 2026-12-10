@@ -21,7 +21,9 @@ runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+runtara-agent-kit = { workspace = true, features = ["http-native"] }
 runtara-http = { workspace = true, features = ["native"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+runtara-agent-kit = { workspace = true, features = ["http-wasi"] }
 runtara-http = { workspace = true, features = ["wasi"] }

@@ -5,21 +5,10 @@
 //! decoding tests for the Zapier agent kit.
 #![allow(clippy::result_large_err)]
 
-use std::collections::HashMap;
-
 use runtara_agent_zapier::{StoredActionResult, kit};
 use serde_json::{Value, json};
 
-fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.as_bytes().to_vec(),
-        headers: headers
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect::<HashMap<_, _>>(),
-    }
-}
+use runtara_agent_kit::testing::response;
 
 #[test]
 fn is_read_distinguishes_gets_and_table_record_queries_from_writes() {
@@ -55,29 +44,29 @@ fn is_read_distinguishes_gets_and_table_record_queries_from_writes() {
 #[test]
 fn request_timeout_scales_with_wait_seconds_long_poll() {
     let base = kit::Request::new("GET", "/actions/v2/runs/r-1".to_string());
-    assert_eq!(base.timeout_ms(), 30_000);
+    assert_eq!(base.configured_timeout_ms(), 30_000);
 
     let zero =
         kit::Request::new("GET", "/actions/v2/runs/r-1".to_string()).query("wait_seconds", &0);
-    assert_eq!(zero.timeout_ms(), 30_000);
+    assert_eq!(zero.configured_timeout_ms(), 30_000);
 
     let half =
         kit::Request::new("GET", "/actions/v2/runs/r-1".to_string()).query("wait_seconds", &15);
-    assert_eq!(half.timeout_ms(), 45_000);
+    assert_eq!(half.configured_timeout_ms(), 45_000);
 
     let max =
         kit::Request::new("GET", "/actions/v2/runs/r-1".to_string()).query("wait_seconds", &30);
-    assert_eq!(max.timeout_ms(), 60_000);
+    assert_eq!(max.configured_timeout_ms(), 60_000);
 
     // Zapier caps wait_seconds at 30 s, so larger values must not extend timeout unboundedly.
     let clamped =
         kit::Request::new("GET", "/actions/v2/runs/r-1".to_string()).query("wait_seconds", &999);
-    assert_eq!(clamped.timeout_ms(), 60_000);
+    assert_eq!(clamped.configured_timeout_ms(), 60_000);
 
     // Negative or non-numeric values fall back to the default timeout.
     let neg =
         kit::Request::new("GET", "/actions/v2/runs/r-1".to_string()).query("wait_seconds", &-5);
-    assert_eq!(neg.timeout_ms(), 30_000);
+    assert_eq!(neg.configured_timeout_ms(), 30_000);
 }
 
 #[test]

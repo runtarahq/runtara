@@ -22,368 +22,40 @@
 //!   idempotency key, so durable retries would duplicate records or fail on
 //!   already-applied mutations. See [`outcome_unknown`].
 
-use std::collections::HashMap;
-use std::time::Duration;
-
+pub use runtara_agent_kit::{
+    AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection,
+    default_retry_after_ms as retry_after_ms, encode_path, header, is_json, nullable,
+    require_connection,
+};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const TIMEOUT_MS: u64 = 30_000;
-const ERROR_BODY_LIMIT: usize = 512;
+pub struct PrestaShop;
+pub type Request = runtara_agent_kit::Request<PrestaShop>;
 
-/// The JSON envelope the `#[capability]` macro passes back to the host.
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new(code, message, "permanent", "error")
+impl Protocol for PrestaShop {
+    const INDEXED_QUERY_LISTS: bool = true;
+    fn outcome_unknown_hint() -> &'static str {
+        "It may have been carried out (a product created, an order status changed, stock updated); check before sending it again"
     }
 
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new(code, message, "transient", "warning")
+    fn can_resend(
+        method: &str,
+        path: &str,
+        _headers: &[(String, String)],
+        _graphql: Option<runtara_agent_kit::Graphql>,
+    ) -> bool {
+        is_read(method, path)
     }
 
-    fn new(
-        code: impl Into<String>,
-        message: impl Into<String>,
-        category: &'static str,
-        severity: &'static str,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category,
-            severity,
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: &str, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.to_string(), Value::String(value.into()));
-        self
-    }
-
-    pub fn with_retry_after_ms(mut self, ms: Option<u64>) -> Self {
-        self.retry_after_ms = ms;
-        self
-    }
-}
-
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
-/// What the component's `invoke` wrapper injects under the input's
-/// `_connection` key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
-
-pub fn require_connection<'a>(
-    connection: &'a Option<RawConnection>,
-    prefix: &str,
-) -> Result<&'a RawConnection, AgentError> {
-    connection.as_ref().ok_or_else(|| {
-        AgentError::permanent(
-            format!("{prefix}_MISSING_CONNECTION"),
-            format!(
-                "{prefix} capability invoked without a connection — add one in the step configuration"
-            ),
-        )
-    })
-}
-
-/// `deserialize_with` for a nullable optional input: an explicit `null`
-/// becomes `Some(None)` instead of collapsing into an absent field (`None`),
-/// so a step can clear a nullable vendor field rather than leave it unchanged.
-pub fn nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-/// Percent-encodes one path segment. `.` and `..` are encoded too: left as is,
-/// URL resolution would turn them into "this" or "the parent" resource.
-pub fn encode_path<T: ToString>(value: &T) -> String {
-    let raw = value.to_string();
-    if raw == "." || raw == ".." {
-        return raw.replace('.', "%2E");
-    }
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-/// How a parameter value is written into a query string or a header.
-pub trait ParamValue {
-    fn to_param(&self) -> String;
-}
-
-macro_rules! display_param {
-    ($($ty:ty),*) => {
-        $(impl ParamValue for $ty {
-            fn to_param(&self) -> String {
-                self.to_string()
-            }
-        })*
-    };
-}
-
-display_param!(String, i32, i64, f32, f64, bool);
-
-/// A list is comma-separated when sent as a single parameter.
-impl<T: ParamValue> ParamValue for Vec<T> {
-    fn to_param(&self) -> String {
-        self.iter()
-            .map(ParamValue::to_param)
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-}
-
-/// A JSON object body built from the request-body fields a capability takes
-/// as top-level inputs. Unset optional fields are left out.
-#[derive(Default)]
-pub struct Body {
-    fields: serde_json::Map<String, Value>,
-    error: Option<serde_json::Error>,
-}
-
-impl Body {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn field<T: Serialize>(mut self, name: &str, value: &T) -> Self {
-        match serde_json::to_value(value) {
-            Ok(value) => {
-                self.fields.insert(name.to_string(), value);
-            }
-            Err(e) => {
-                self.error.get_or_insert(e);
-            }
-        }
-        self
-    }
-
-    pub fn field_opt<T: Serialize>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.field(name, value),
-            None => self,
-        }
-    }
-
-    fn build(self, prefix: &str) -> Result<Value, AgentError> {
-        match self.error {
-            Some(e) => Err(AgentError::permanent(
-                format!("{prefix}_INVALID_REQUEST"),
-                e.to_string(),
-            )),
-            None => Ok(Value::Object(self.fields)),
-        }
-    }
-}
-
-pub struct Request {
-    method: &'static str,
-    path: String,
-    query: Vec<(String, String)>,
-    headers: Vec<(String, String)>,
-    body: Option<Vec<u8>>,
-}
-
-impl Request {
-    /// `path` is relative to the connection's base URL, the store's address
-    /// (every Admin API path begins with `/admin-api/`).
-    pub fn new(method: &'static str, path: String) -> Self {
-        Self {
-            method,
-            path,
-            query: Vec::new(),
-            headers: Vec::new(),
-            body: None,
-        }
-    }
-
-    pub fn method(&self) -> &str {
-        self.method
-    }
-
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    pub fn query_pairs(&self) -> &[(String, String)] {
-        &self.query
-    }
-
-    /// The JSON body, if one is set.
-    pub fn body_json(&self) -> Option<Value> {
-        self.body
-            .as_ref()
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-    }
-
-    pub fn query<T: ParamValue>(mut self, name: &str, value: &T) -> Self {
-        self.query.push((name.to_string(), value.to_param()));
-        self
-    }
-
-    pub fn query_opt<T: ParamValue>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.query(name, value),
-            None => self,
-        }
-    }
-
-    /// Encodes a list as PHP indexed query keys: `name[0]=a`, `name[1]=b`.
-    /// Each key is unique so `runtara-http`'s query map preserves every item.
-    pub fn query_each<T: ParamValue>(mut self, name: &str, values: &[T]) -> Self {
-        for (index, value) in values.iter().enumerate() {
-            self.query
-                .push((format!("{name}[{index}]"), value.to_param()));
-        }
-        self
-    }
-
-    pub fn query_each_opt<T: ParamValue>(self, name: &str, values: &Option<Vec<T>>) -> Self {
-        match values {
-            Some(values) => self.query_each(name, values),
-            None => self,
-        }
-    }
-
-    /// A free-form `deepObject` query parameter written the way PHP reads
-    /// nested arrays: `filters[name]=t-shirt`, `filters[id][0]=1`. Empty
-    /// objects and null values are omitted so PrestaShop applies no filter.
-    pub fn query_object<T: Serialize>(mut self, name: &str, value: &T) -> Self {
-        fn push(query: &mut Vec<(String, String)>, key: String, value: &Value) {
-            match value {
-                Value::Null => {}
-                Value::Object(fields) => {
-                    for (field, value) in fields {
-                        push(query, format!("{key}[{field}]"), value);
-                    }
-                }
-                Value::Array(items) => {
-                    for (index, item) in items.iter().enumerate() {
-                        push(query, format!("{key}[{index}]"), item);
-                    }
-                }
-                Value::String(text) => query.push((key, text.clone())),
-                other => query.push((key, other.to_string())),
-            }
-        }
-        if let Ok(value @ Value::Object(_)) = serde_json::to_value(value) {
-            push(&mut self.query, name.to_string(), &value);
-        }
-        self
-    }
-
-    pub fn query_object_opt<T: Serialize>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.query_object(name, value),
-            None => self,
-        }
-    }
-
-    pub fn header<T: ParamValue>(mut self, name: &str, value: &T) -> Self {
-        self.headers.push((name.to_string(), value.to_param()));
-        self
-    }
-
-    pub fn header_opt<T: ParamValue>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.header(name, value),
-            None => self,
-        }
-    }
-
-    pub fn json<T: Serialize>(mut self, body: &T, prefix: &str) -> Result<Self, AgentError> {
-        let bytes = serde_json::to_vec(body).map_err(|e| {
-            AgentError::permanent(format!("{prefix}_INVALID_REQUEST"), e.to_string())
-        })?;
-        self.body = Some(bytes);
-        Ok(self)
-    }
-
-    pub fn json_opt<T: Serialize>(
-        self,
-        body: &Option<T>,
+    fn decode<T: DeserializeOwned>(
+        response: &runtara_http::HttpResponse,
+        method: &str,
+        path: &str,
         prefix: &str,
-    ) -> Result<Self, AgentError> {
-        match body {
-            Some(body) => self.json(body, prefix),
-            None => Ok(self),
-        }
-    }
-
-    /// Sends a body assembled from flattened step inputs.
-    pub fn json_body(self, body: Body, prefix: &str) -> Result<Self, AgentError> {
-        let value = body.build(prefix)?;
-        self.json(&value, prefix)
-    }
-
-    /// Sends the request through the connection and [`decode`]s the response.
-    pub async fn send<T: DeserializeOwned>(
-        self,
-        connection: &RawConnection,
-        prefix: &str,
+        _resendable: bool,
     ) -> Result<T, AgentError> {
-        let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(TIMEOUT_MS));
-        let mut builder = client
-            .request(self.method, &self.path)
-            .header("Accept", "application/json")
-            .connection_id(&connection.connection_id);
-        for (name, value) in &self.query {
-            builder = builder.query(name, value);
-        }
-        for (name, value) in &self.headers {
-            builder = builder.header(name, value);
-        }
-        if let Some(body) = &self.body {
-            builder = builder
-                .header("Content-Type", "application/json")
-                .body_bytes(body);
-        }
-        let response = builder
-            .call_agent_async()
-            .await
-            .map_err(|e| network_error(self.method, &self.path, prefix, &e.to_string()))?;
-
-        decode(&response, self.method, &self.path, prefix)
+        decode(response, method, path, prefix)
     }
 }
 
@@ -624,25 +296,4 @@ pub fn decode<T: DeserializeOwned>(
         }
         Err(e) => Err(invalid(e)),
     }
-}
-
-fn header<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.trim())
-}
-
-fn is_json(headers: &HashMap<String, String>) -> bool {
-    header(headers, "content-type").is_none_or(|value| value.to_ascii_lowercase().contains("json"))
-}
-
-fn retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
-    header(headers, "retry-after-ms")
-        .and_then(|value| value.parse::<u64>().ok())
-        .or_else(|| {
-            header(headers, "retry-after")
-                .and_then(|value| value.parse::<u64>().ok())
-                .map(|seconds| seconds.saturating_mul(1000))
-        })
 }

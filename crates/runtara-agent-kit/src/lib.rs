@@ -136,13 +136,13 @@ mod tests {
             "/v1/%2E%2E/x",
         ] {
             let err = check_path("DELETE", bad, "TEST").unwrap_err();
-            assert_eq!(err.code, "TEST_INVALID_REQUEST", "path: {bad}");
+            assert_eq!(err.code, "TEST_INVALID_INPUT", "path: {bad}");
         }
         let err = check_path_with_suffix("GET", "/Messages/.json", "TWILIO", ".json").unwrap_err();
-        assert_eq!(err.code, "TWILIO_INVALID_REQUEST");
+        assert_eq!(err.code, "TWILIO_INVALID_INPUT");
         let err =
             check_path_with_suffix("GET", "/Messages/%2E%2E.json", "TWILIO", ".json").unwrap_err();
-        assert_eq!(err.code, "TWILIO_INVALID_REQUEST");
+        assert_eq!(err.code, "TWILIO_INVALID_INPUT");
         assert!(check_path_with_suffix("GET", "/Messages/SM123.json", "TWILIO", ".json").is_ok());
     }
 

@@ -157,34 +157,24 @@ fn check_path_inner(
     prefix: &str,
     strip_suffix: Option<&str>,
 ) -> Result<(), AgentError> {
-    let rest = path.strip_prefix('/').unwrap_or(path);
-    if rest.is_empty() {
-        return Err(invalid_path(method, path, prefix));
-    }
-    for segment in rest.split('/') {
-        let candidate = strip_suffix
+    let refuse = |reason: &str| {
+        AgentError::permanent(
+            format!("{prefix}_INVALID_INPUT"),
+            format!("{prefix} {method} {path}: a path parameter is {reason}"),
+        )
+        .with_attr("path", path)
+    };
+    for segment in path.split('/').skip(1) {
+        if segment.is_empty() || strip_suffix.is_some_and(|sfx| segment == sfx) {
+            return Err(refuse("empty"));
+        }
+        let stem = strip_suffix
             .and_then(|sfx| segment.strip_suffix(sfx))
             .unwrap_or(segment);
-        if is_bad_segment(candidate) || is_bad_segment(segment) {
-            return Err(invalid_path(method, path, prefix));
+        let dots = stem.to_ascii_lowercase().replace("%2e", ".");
+        if dots == "." || dots == ".." {
+            return Err(refuse("`.` or `..`"));
         }
     }
     Ok(())
-}
-
-fn is_bad_segment(segment: &str) -> bool {
-    if segment.is_empty() || segment == "." || segment == ".." {
-        return true;
-    }
-    let upper = segment.to_ascii_uppercase();
-    upper == "%2E" || upper == "%2E%2E" || upper == ".%2E" || upper == "%2E."
-}
-
-fn invalid_path(method: &str, path: &str, prefix: &str) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_INVALID_REQUEST"),
-        format!(
-            "{prefix} {method} {path}: path contains an empty or dot segment —              check that required path parameters are non-empty"
-        ),
-    )
 }

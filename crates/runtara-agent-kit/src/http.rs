@@ -50,6 +50,10 @@ pub trait Protocol: Sized {
     const QUERY_OBJECT_STYLE: QueryObjectStyle = QueryObjectStyle::Indexed;
     /// Static headers attached to every request (e.g. `Braintree-Version`).
     const EXTRA_HEADERS: &'static [(&'static str, &'static str)] = &[];
+    /// Whether `Request::query` repeats array values as separate query pairs.
+    const EXPLODE_QUERY_LISTS: bool = false;
+    /// Whether exploded query lists use PHP indexed keys (`name[0]=a`, `name[1]=b`).
+    const INDEXED_QUERY_LISTS: bool = false;
 
     /// Vendor-specific guidance appended to `outcome_unknown` messages after
     /// `"{message}. "`.
@@ -59,6 +63,18 @@ pub trait Protocol: Sized {
     /// `_response=basic` on writes).
     fn initial_query(_method: &str, _path: &str) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// Initial headers added by [`Request::new`] (e.g. PayPal's `Prefer` on
+    /// order captures).
+    fn initial_headers(_method: &str, _path: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    /// Whether [`Request::header`] should store a caller-supplied header (e.g.
+    /// PayPal protects `Prefer` on order captures).
+    fn accept_header(_method: &str, _path: &str, _name: &str) -> bool {
+        true
     }
 
     /// Optional timeout override when [`Request::endpoint`] is selected (e.g.
@@ -189,7 +205,7 @@ pub fn header<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'
 
 /// Whether `Content-Type` is absent or indicates JSON.
 pub fn is_json(headers: &HashMap<String, String>) -> bool {
-    header(headers, "content-type").is_none_or(|value| value.contains("json"))
+    header(headers, "content-type").is_none_or(|value| value.to_ascii_lowercase().contains("json"))
 }
 
 /// Standard retry hint: `retry-after-ms` (host rate limiter), otherwise
@@ -309,7 +325,6 @@ pub fn default_decode_success<P: Protocol, T: DeserializeOwned>(
 }
 
 /// One HTTP request to a vendor's API, parameterized by its [`Protocol`].
-#[derive(Debug)]
 pub struct Request<P> {
     method: &'static str,
     path: String,
@@ -322,6 +337,23 @@ pub struct Request<P> {
     max_response_bytes: Option<u64>,
     graphql: Option<Graphql>,
     _protocol: PhantomData<fn() -> P>,
+}
+
+impl<P> std::fmt::Debug for Request<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("endpoint", &self.endpoint)
+            .field("query", &self.query)
+            .field("headers", &self.headers)
+            .field("body", &self.body)
+            .field("content_type", &self.content_type)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .field("graphql", &self.graphql)
+            .finish()
+    }
 }
 
 impl<P> Clone for Request<P> {
@@ -346,12 +378,13 @@ impl<P: Protocol> Request<P> {
     /// `path` is relative to the connection's base URL (or selected `endpoint`).
     pub fn new(method: &'static str, path: String) -> Self {
         let query = P::initial_query(method, &path);
+        let headers = P::initial_headers(method, &path);
         Self {
             method,
             path,
             endpoint: None,
             query,
-            headers: Vec::new(),
+            headers,
             body: None,
             content_type: None,
             timeout_ms: None,
@@ -450,18 +483,22 @@ impl<P: Protocol> Request<P> {
     }
 
     pub fn query<T: ParamValue + ?Sized>(mut self, name: &str, value: &T) -> Self {
-        match value.list_items() {
-            Some(items) => {
-                for item in items {
-                    let formatted = P::normalize_query_value(&self.path, name, item);
-                    self.query.push((name.to_string(), formatted));
-                }
+        if P::EXPLODE_QUERY_LISTS
+            && let Some(items) = value.list_items()
+        {
+            for (index, item) in items.into_iter().enumerate() {
+                let key = if P::INDEXED_QUERY_LISTS {
+                    format!("{name}[{index}]")
+                } else {
+                    name.to_string()
+                };
+                let formatted = P::normalize_query_value(&self.path, name, item);
+                self.query.push((key, formatted));
             }
-            None => {
-                let formatted = P::normalize_query_value(&self.path, name, value.to_param());
-                self.query.push((name.to_string(), formatted));
-            }
+            return self;
         }
+        let formatted = P::normalize_query_value(&self.path, name, value.to_param());
+        self.query.push((name.to_string(), formatted));
         self
     }
 
@@ -474,9 +511,14 @@ impl<P: Protocol> Request<P> {
 
     /// An exploded array parameter: one `name=value` pair per item.
     pub fn query_each<T: ParamValue>(mut self, name: &str, values: &[T]) -> Self {
-        for value in values {
+        for (index, value) in values.iter().enumerate() {
+            let key = if P::INDEXED_QUERY_LISTS {
+                format!("{name}[{index}]")
+            } else {
+                name.to_string()
+            };
             let formatted = P::normalize_query_value(&self.path, name, value.to_param());
-            self.query.push((name.to_string(), formatted));
+            self.query.push((key, formatted));
         }
         self
     }
@@ -544,6 +586,9 @@ impl<P: Protocol> Request<P> {
     }
 
     pub fn header<T: ParamValue + ?Sized>(mut self, name: &str, value: &T) -> Self {
+        if !P::accept_header(self.method, &self.path, name) {
+            return self;
+        }
         self.headers.push((name.to_string(), value.to_param()));
         self
     }
