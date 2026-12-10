@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use runtara_dsl::agent_meta::{AgentCatalog, AgentInfo, canonical_agent_id};
 use sha2::{Digest, Sha256};
 
-use crate::compile::{NativeCompilationResult, WorkflowCompilerMode};
+use crate::compile::NativeCompilationResult;
 use crate::direct_wasm::default_lisp_variables;
 
 /// One discovered agent component under a hierarchical agents directory.
@@ -309,7 +309,6 @@ fn compile_as_component(
         // the module is made.
         child_dependencies: Vec::new(),
         default_variables: default_lisp_variables(&root),
-        compiler_mode: WorkflowCompilerMode::DirectWasm,
         trusted_pins: composed.trusted_pins,
     })
 }

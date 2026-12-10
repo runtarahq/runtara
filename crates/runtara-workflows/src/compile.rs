@@ -76,25 +76,6 @@ pub struct DirectWorkflowCompileOptions {
     pub source_checksum: Option<String>,
 }
 
-/// Compiler path used to produce a workflow artifact.
-///
-/// Only the direct WebAssembly emitter remains; the variant is retained so the
-/// stored `compilerMode` metadata and cache-keying stay explicit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkflowCompilerMode {
-    /// Direct WebAssembly emitter plus static WAC composition.
-    DirectWasm,
-}
-
-impl WorkflowCompilerMode {
-    /// Stable metadata value for registration and diagnostics.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::DirectWasm => "direct-wasm",
-        }
-    }
-}
-
 /// Result of workflow artifact compilation.
 #[derive(Debug)]
 pub struct NativeCompilationResult {
@@ -119,8 +100,6 @@ pub struct NativeCompilationResult {
     /// Callers should include these in image metadata so the environment
     /// can enrich stored input with defaults at instance start time.
     pub default_variables: Value,
-    /// Compiler path that produced the artifact.
-    pub compiler_mode: WorkflowCompilerMode,
     /// Approved trusted built-in versions the artifact pins (its top-level
     /// `runtara:trusted-artifacts/*` imports), sorted. Readiness requires every
     /// one to be installed, so a trusted-agent upgrade recompiles the workflow.
@@ -152,10 +131,5 @@ mod tests {
             TEMPLATE_MAJOR_VERSION.chars().all(|c| c.is_ascii_digit()),
             "TEMPLATE_MAJOR_VERSION should be just digits, got `{TEMPLATE_MAJOR_VERSION}`"
         );
-    }
-
-    #[test]
-    fn workflow_compiler_mode_metadata_values_are_stable() {
-        assert_eq!(WorkflowCompilerMode::DirectWasm.as_str(), "direct-wasm");
     }
 }

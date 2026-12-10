@@ -68,14 +68,6 @@ pub mod workflow {
     pub const ENTRY: &str = concat!("runtara:agent-workflow-agent/capabilities@", v!());
     /// The capability id every workflow entry answers.
     pub const ENTRY_CAPABILITY: &str = "run";
-    /// Custom section the compiler writes into every workflow-logic component.
-    /// It is how the host tells compiled workflow logic, which may bind this
-    /// package, from an agent: both export a `capabilities` interface.
-    pub const LOGIC_SECTION: &str = "runtara.direct_workflow.abi";
-    /// Custom section holding the compiled workflow's manifest (its graph,
-    /// its embedded children's graphs), next to [`LOGIC_SECTION`] in every
-    /// workflow-logic component.
-    pub const MANIFEST_SECTION: &str = "runtara.direct_workflow.manifest";
 }
 
 /// `runtara:trusted`: approved trusted agents only.
