@@ -97,6 +97,11 @@ pub trait Guest: Send + 'static {
     async fn ended(&mut self) -> Ended;
     /// Ends it now and waits until it has.
     async fn kill(&mut self);
+    /// What it wrote to its standard error, once it has ended: kept with
+    /// the run's state for its server to read. By default, nothing.
+    async fn output(&mut self) -> Bytes {
+        Bytes::new()
+    }
 }
 
 /// How a guest ended by itself: its state as the server is told it, and the
@@ -131,6 +136,8 @@ pub enum PlaceError {
 struct Run {
     state: tokio::sync::watch::Sender<RunState>,
     stop: tokio::sync::Notify,
+    /// Its guest's output, once it ended.
+    output: Mutex<Bytes>,
 }
 
 /// The run channel of one run: the server's endpoint, with the launch's
@@ -686,6 +693,7 @@ impl<L: Launcher> Runs<L> {
         let run = Arc::new(Run {
             state: tokio::sync::watch::Sender::new(RunState::Running),
             stop: tokio::sync::Notify::new(),
+            output: Mutex::default(),
         });
         self.runs
             .lock()
@@ -789,6 +797,21 @@ impl<L: Launcher> Runs<L> {
         self.get(run).map(|run| run.stop.notify_one()).is_some()
     }
 
+    /// A run's guest output from byte `from` on, once it has ended; `None`
+    /// for a run not held, or one still running.
+    pub fn output(&self, run: &str, from: usize) -> Option<Bytes> {
+        let run = self.get(run)?;
+        if *run.state.borrow() == RunState::Running {
+            return None;
+        }
+        let output = run
+            .output
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        Some(output.slice(from.min(output.len())..))
+    }
+
     /// A run's state, after waiting up to `wait` for it to end.
     pub async fn state(&self, run: &str, wait: Duration) -> Option<RunState> {
         let run = self.get(run)?;
@@ -832,6 +855,9 @@ async fn supervise<G: Guest>(
         guest.kill().await;
     }
     relay.close();
+    *run.output
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = guest.output().await;
     let (state, failure) = match end {
         // The server asked: it does not wait for an outcome.
         End::Stopped => (

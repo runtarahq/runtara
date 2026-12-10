@@ -28,7 +28,7 @@ pub mod artifacts;
 pub mod launcher;
 
 // What every runner is built on, at the paths it had here.
-pub use runtara_runner_sdk::{api, pki, protocol, registration, tls};
+pub use runtara_runner_sdk::{api, pki, protocol, registration, tls, tunnel};
 
 /// This executor's runs: the SDK's, each a `runtara-run` process.
 pub mod runs {
@@ -75,6 +75,10 @@ pub struct Config {
     /// (`RUNTARA_EXECUTOR_NAME`). Unset, it is in no group: it serves every
     /// tenant that has none.
     pub name: Option<String>,
+    /// It asks its servers for its placement API calls instead of taking
+    /// them on its listener (`RUNTARA_EXECUTOR_PULL=true`): for an executor
+    /// nothing can connect to.
+    pub pull: bool,
 }
 
 impl Config {
@@ -116,6 +120,11 @@ impl Config {
                 }
                 None => None,
             },
+            pull: match var("RUNTARA_EXECUTOR_PULL").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => return Err("RUNTARA_EXECUTOR_PULL is true or false".into()),
+            },
         })
     }
 
@@ -156,6 +165,7 @@ impl Executor {
             advertise_url: config.advertise_url.clone(),
             max_runs: config.max_runs,
             name: config.name.clone(),
+            pull: config.pull,
         };
         Ok(Self(
             runtara_runner_sdk::Node::bind(&node, ProcessLauncher::new(artifacts, runner)).await?,

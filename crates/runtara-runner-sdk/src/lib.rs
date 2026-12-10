@@ -25,6 +25,7 @@ pub mod protocol;
 pub mod registration;
 pub mod runs;
 pub mod tls;
+pub mod tunnel;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -53,6 +54,10 @@ pub struct NodeConfig {
     /// (`RUNTARA_EXECUTOR_NAME`). Unset, it is in no group: it serves every
     /// tenant that has none.
     pub name: Option<String>,
+    /// It takes its placement API calls by asking each server for them
+    /// rather than on its listener (`RUNTARA_EXECUTOR_PULL=true`, [`tunnel`]):
+    /// for a runner nothing can connect to.
+    pub pull: bool,
 }
 
 impl NodeConfig {
@@ -83,12 +88,18 @@ impl NodeConfig {
                 }
                 None => None,
             },
+            pull: match var("RUNTARA_EXECUTOR_PULL").as_deref() {
+                None | Some("false") => false,
+                Some("true") => true,
+                Some(_) => return Err("RUNTARA_EXECUTOR_PULL is true or false".into()),
+            },
         })
     }
 }
 
 /// A bound runner, about to serve.
 pub struct Node<L: Launcher> {
+    pull: bool,
     listener: tokio::net::TcpListener,
     tls: rustls::ServerConfig,
     runs: Arc<Runs<L>>,
@@ -120,6 +131,7 @@ impl<L: Launcher> Node<L> {
             .local_addr()
             .map_err(|error| error.to_string())?
             .port();
+        let api = api::router(api::Api { runs: runs.clone() });
         let registrar = Arc::new(
             registration::Registrars::new(
                 identity.clone(),
@@ -130,9 +142,11 @@ impl<L: Launcher> Node<L> {
                 runs.clone(),
             )
             .named(config.name.clone())
-            .saying(said),
+            .saying(said)
+            .pulling(config.pull.then_some(api)),
         );
         Ok(Self {
+            pull: config.pull,
             listener,
             tls,
             runs,
@@ -161,6 +175,10 @@ impl<L: Launcher> Node<L> {
     /// runner is here, until dropped.
     pub async fn serve(self) {
         let _told = AbortOnDrop(tokio::spawn(self.registrar.clone().keep()));
+        if self.pull {
+            // Its calls come through the registrar's pull loops.
+            return std::future::pending().await;
+        }
         tls::serve(
             self.listener,
             self.tls,

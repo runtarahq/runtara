@@ -77,7 +77,10 @@ impl Launcher for ProcessLauncher {
             isolation: Isolation::Process,
             memory_mib: None,
             cpu_millis: None,
-            capabilities: vec![capability::PREWARM.to_owned()],
+            capabilities: vec![
+                capability::PREWARM.to_owned(),
+                capability::STDERR.to_owned(),
+            ],
         }
     }
 
@@ -147,6 +150,7 @@ impl Launcher for ProcessLauncher {
             child,
             report: Some(report),
             output: Some(output),
+            captured: Vec::new(),
             execution: spec.run.execution.clone(),
         })
     }
@@ -157,6 +161,8 @@ pub struct Process {
     child: tokio::process::Child,
     report: Option<tokio::task::JoinHandle<Vec<u8>>>,
     output: Option<tokio::task::JoinHandle<Vec<u8>>>,
+    /// Its output, once read.
+    captured: Vec<u8>,
     execution: String,
 }
 
@@ -173,10 +179,10 @@ impl Guest for Process {
             .last()
             .and_then(|line| serde_json::from_str(line).ok())
             .unwrap_or(Value::Null);
-        let output = match self.output.take() {
-            Some(output) => output.await.unwrap_or_default(),
-            None => Vec::new(),
-        };
+        if let Some(output) = self.output.take() {
+            self.captured = output.await.unwrap_or_default();
+        }
+        let output = self.captured.clone();
         if !output.is_empty() {
             tracing::debug!(execution = %self.execution, output = %String::from_utf8_lossy(&output), "run output");
         }
@@ -244,6 +250,14 @@ impl Guest for Process {
     async fn kill(&mut self) {
         let _ = self.child.start_kill();
         let _ = self.child.wait().await;
+    }
+
+    async fn output(&mut self) -> bytes::Bytes {
+        // Killed: its pipe closed with it, so what it wrote is all there.
+        if let Some(output) = self.output.take() {
+            self.captured = output.await.unwrap_or_default();
+        }
+        bytes::Bytes::from(std::mem::take(&mut self.captured))
     }
 }
 

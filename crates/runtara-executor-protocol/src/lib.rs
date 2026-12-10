@@ -8,6 +8,7 @@
 //! | `GET /v1/runs/{id}?wait_ms=` | the run's [`RunState`], waiting up to `wait_ms` for it to end |
 //! | `DELETE /v1/runs/{id}` | stop it |
 //! | `POST /v1/prewarm` | hold a workflow ahead of its first run: [`Prewarm`]; optional, a server ignores a 404 |
+//! | `GET /v1/runs/{id}/stderr?from=` | the run's guest output, from byte `from` on, once it ended; optional ([`capability::STDERR`]) |
 //!
 //! A refusal is a [`Refusal`] with a 4xx or 5xx status.
 //!
@@ -19,6 +20,14 @@
 //! | `GET /executor/v1/artifacts/{sha256}` | the workflow component of the launch whose credential the call carries |
 //! | `PUT /executor/v1/executors/{boot}` | this executor is here: [`Registration`] → [`Registered`]. Sent at start and again at the interval answered |
 //! | `DELETE /executor/v1/executors/{boot}` | this executor is stopping |
+//! | `GET /executor/v1/executors/{boot}/requests?wait_ms=` | a pulling executor's next placement API calls: [`Tunneled`] |
+//! | `POST /executor/v1/executors/{boot}/replies` | its answers to them: [`TunneledReply`] |
+//!
+//! An executor that pulls ([`Registration::pull`]) listens for nothing: it
+//! asks the server for the placement API calls meant for it and answers
+//! them, so the server reaches it however it is placed (behind NAT, a
+//! firewall that admits nothing in). The calls and their answers are the
+//! placement API's own, carried the other way.
 
 use std::collections::BTreeMap;
 
@@ -81,6 +90,43 @@ pub struct Registration {
     /// `max_runs` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<RunnerDescription>,
+    /// It takes its placement API calls by asking for them ([`REQUESTS`]),
+    /// not on a listener: `address` and `port` are not used.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull: bool,
+}
+
+/// Where, beside `{EXECUTORS_PATH}/{boot}`, a pulling executor asks for its
+/// next placement API calls (`GET`, `?wait_ms=`).
+pub const REQUESTS: &str = "requests";
+/// Where, beside `{EXECUTORS_PATH}/{boot}`, it answers them (`POST`).
+pub const REPLIES: &str = "replies";
+/// The longest a pulling executor's ask is held open.
+pub const MAX_PULL_WAIT_MS: u64 = 25_000;
+
+/// One placement API call, carried to a pulling executor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tunneled {
+    /// Its id, for the answer.
+    pub id: u64,
+    /// `GET`, `POST` or `DELETE`.
+    pub method: String,
+    /// The placement API's path and query, as if called directly.
+    pub path: String,
+    /// The request's body: JSON text, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+}
+
+/// A pulling executor's answer to a [`Tunneled`] call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunneledReply {
+    pub id: u64,
+    /// The HTTP status the placement API answered with.
+    pub status: u16,
+    /// Its body: JSON text, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
 }
 
 /// What a runner says it is.
@@ -121,6 +167,10 @@ pub enum Isolation {
 pub mod capability {
     /// It answers [`super::PREWARM_PATH`].
     pub const PREWARM: &str = "prewarm";
+    /// It keeps a run's guest output after the run, for as long as it keeps
+    /// the run's state: `GET /v1/runs/{id}/stderr?from=`, text from byte
+    /// `from` on.
+    pub const STDERR: &str = "stderr";
 }
 
 /// A runner's name: 1 to 64 of `[A-Za-z0-9_.-]`.
@@ -470,6 +520,30 @@ mod tests {
             serde_json::to_value(GuestLimits::default()).unwrap(),
             serde_json::json!({})
         );
+    }
+
+    #[test]
+    fn a_pulling_executor_says_so_and_its_calls_round_trip() {
+        let pulling: Registration = serde_json::from_value(serde_json::json!({
+            "port": 0, "max_runs": 4, "running": 0, "pull": true,
+        }))
+        .unwrap();
+        assert!(pulling.pull);
+        let pushed: Registration = serde_json::from_value(serde_json::json!({
+            "port": 7443, "max_runs": 4, "running": 0,
+        }))
+        .unwrap();
+        assert!(!pushed.pull);
+        assert!(serde_json::to_value(&pushed).unwrap().get("pull").is_none());
+        let call = Tunneled {
+            id: 7,
+            method: "DELETE".into(),
+            path: "/v1/runs/r1".into(),
+            body: String::new(),
+        };
+        let text = serde_json::to_string(&call).unwrap();
+        assert!(!text.contains("body"));
+        assert_eq!(serde_json::from_str::<Tunneled>(&text).unwrap(), call);
     }
 
     #[test]

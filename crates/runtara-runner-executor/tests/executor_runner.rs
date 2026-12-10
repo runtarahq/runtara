@@ -161,6 +161,12 @@ impl Deployment {
     /// Starts another executor, known to placement groups as `name`, and
     /// waits until the server has heard from it.
     async fn add_named_executor(&mut self, max_runs: usize, name: Option<&str>) {
+        self.add_runner(max_runs, name, false).await;
+    }
+
+    /// Starts another executor, pulling its calls when `pull`, and waits
+    /// until the server has heard from it.
+    async fn add_runner(&mut self, max_runs: usize, name: Option<&str>, pull: bool) {
         let state = self
             .dir
             .path()
@@ -176,6 +182,7 @@ impl Deployment {
             no_landlock: std::env::var_os("RUNTARA_RUN_TEST_NO_LANDLOCK").is_some(),
             unsandboxed: !cfg!(target_os = "linux"),
             name: name.map(str::to_owned),
+            pull,
         })
         .await
         .unwrap();
@@ -512,6 +519,7 @@ async fn an_executor_whose_host_is_gone_is_passed_over_soon() {
                 running: 0,
                 links_workflow_stdlib: true,
                 name: None,
+                pull: false,
                 runner: None,
             },
         )
@@ -964,4 +972,44 @@ async fn an_executor_refuses_work_for_a_tenant_it_does_not_serve() {
         Err(runtara_executor::runs::PlaceError::NotServed(_))
     ));
     assert_eq!(runs.running(), 0);
+}
+
+/// An executor that pulls its calls (it listens for nothing the server could
+/// reach) takes runs, follows them to their end, and is stopped, all over
+/// the calls it asks for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_executor_that_pulls_its_calls_runs_workflows_as_one_that_listens() {
+    let mut deployment = deployment_grouped(Vec::new()).await;
+    deployment.add_runner(4, None, true).await;
+    let boot = deployment.executors[0].registrar.boot().to_owned();
+    let executor = deployment.registry.get(&boot).unwrap();
+    assert!(executor.tunnel.is_some(), "registered as pulling");
+    assert_eq!(executor.address, format!("pull://{boot}"));
+    for index in 0..3 {
+        deployment
+            .complete_as(&format!("pulled-{index}"), "tenant-x")
+            .await;
+    }
+    assert!(deployment.executors[0].holds_a_workflow());
+    // Stopped at its timeout: the stop is a pulled call too.
+    deployment
+        .run("pulled-spin", "spin", Duration::from_secs(2))
+        .await;
+    deployment.until_running(&[0]).await;
+}
+
+/// Runs go to executors that pull and to ones that listen alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_go_to_pulling_and_listening_executors_alike() {
+    let mut deployment = deployment_grouped(Vec::new()).await;
+    deployment.add_runner(4, None, true).await;
+    deployment.add_runner(4, None, false).await;
+    for index in 0..6 {
+        deployment
+            .complete_as(&format!("mixed-{index}"), "tenant-x")
+            .await;
+    }
+    for executor in &deployment.executors {
+        assert!(executor.holds_a_workflow());
+    }
 }
