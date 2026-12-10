@@ -1830,6 +1830,12 @@ fn api_app(parts: ApiParts) -> Router {
             "/.well-known/oauth-protected-resource",
             get(api::handlers::oidc_discovery::oauth_protected_resource_handler),
         )
+        // RFC 9728 §3.1: the metadata of `/mcp`, the resource that names no
+        // tenant.
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(api::handlers::oidc_discovery::oauth_protected_resource_handler),
+        )
         .route(
             "/.well-known/oauth-protected-resource/mcp/{tenant}",
             get(api::handlers::oidc_discovery::oauth_protected_resource_tenant_handler),
