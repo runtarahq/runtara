@@ -15,12 +15,9 @@
 #   3. runs             a workflow is made, compiled and run through the API,
 #                       on both executors; what anyone may send is refused
 #                       for want of intake, by the API and by the engine; one
-#                       is started by a message into a conversation, and
-#                       one is published as an agent and called by another:
+#                       is published as an agent and called by another:
 #                       each compiled on an executor, none in the engine
-#   4. a connection     made through the API, sealed by seal, and used; a
-#                       model's answer streamed through it, an executor and
-#                       the engine reaches the API's stream as it is written
+#   4. a connection     made through the API, sealed by seal, and used
 #   5. certificates     the engine's listener takes the API's certificate and
 #                       not an executor's; the run channel refuses the API's
 #   6. the API dies     runs started before it was killed complete
@@ -91,8 +88,6 @@ SEAL_LOG="${WORK_DIR}/seal.log"
 ENGINE_PID=""; API_PID=""; SECOND_API_PID=""; SEAL_PID=""
 VALKEY_CONTAINER=""
 EXECUTOR_PIDS=("" "")
-PROVIDER_PID=""
-PROVIDER_PORT="${PROVIDER_PORT:-17999}"
 API="http://127.0.0.1:${API_PORT}/api/runtime"
 
 SERVER_DB_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_SERVER}"
@@ -120,7 +115,7 @@ stop() {
 
 cleanup() {
     local code=$?
-    for pid in "${API_PID}" "${SECOND_API_PID}" "${EXECUTOR_PIDS[@]}" "${ENGINE_PID}" "${SEAL_PID}" "${PROVIDER_PID}"; do
+    for pid in "${API_PID}" "${SECOND_API_PID}" "${EXECUTOR_PIDS[@]}" "${ENGINE_PID}" "${SEAL_PID}"; do
         [ -z "${pid}" ] || kill "${pid}" 2>/dev/null || true
     done
     wait 2>/dev/null || true
@@ -179,7 +174,7 @@ engine_env() {
     RUST_LOG="warn,runtara_server=info,runtara_environment=info,runtara_runner_executor=info" \
     AUTH_PROVIDER=local \
     RUNTARA_DATABASE_CONNECTION_GUARD=off RUNTARA_SEAL_PRIVATE_CIDRS="${RUNTARA_SEAL_PRIVATE_CIDRS:-127.0.0.0/8,::1/128}" \
-    RUNTARA_PROXY_ALLOWED_HOSTS="${POSTGRES_HOST},127.0.0.1:${PROVIDER_PORT}" \
+    RUNTARA_PROXY_ALLOWED_HOSTS="${POSTGRES_HOST}" \
     RUNTARA_PROXY_ALLOW_HTTP_HOSTS="${POSTGRES_HOST},127.0.0.1" \
     VALKEY_HOST=127.0.0.1 \
     VALKEY_PORT="${TEST_VALKEY_PORT}" \
@@ -581,73 +576,6 @@ for part in "events/api/runtime/events/http/no-such-trigger/run" "o-auth-callbac
     [ "${RESP##*$'\n'}" = "403" ] && echo "${RESP}" | grep -q "NOT_FOR_THE_ENGINE" \
         || { print_error "the engine took what anyone may send from the API's certificate: ${RESP}"; exit 1; }
 done
-# A conversation is the engine's to keep and carry, and is asked for through
-# the API: a message starts a run, and what became of it is read back.
-CONVERSATION="${API}/workflows/${ANSWER}/conversations/two-roles"
-RESP=$(curl -sS --max-time 60 -X POST -H 'Content-Type: application/json' \
-    -d '{"id":"m-1","text":"hello"}' "${CONVERSATION}/messages")
-[ "$(echo "${RESP}" | jq -r '.data.state // empty')" = "started" ] \
-    || { print_error "a message did not start a conversation's run through the API: ${RESP}"; exit 1; }
-for _ in $(seq 1 120); do
-    RESP=$(curl -sS --max-time 30 "${CONVERSATION}/events")
-    [ "$(echo "${RESP}" | jq -r '[.data[]? | select(.kind == "run_ended")] | length')" = "1" ] && break
-    sleep 0.5
-done
-echo "${RESP}" | jq -e '[.data[] | select(.kind == "run_ended")][0].body.status == "completed"' >/dev/null \
-    || { print_error "a conversation's run was not carried to its end: ${RESP}"; exit 1; }
-[ "$(curl -sS "${CONVERSATION}" | jq -r '.data.key')" = "two-roles" ] \
-    || { print_error "a conversation is not read through the API"; exit 1; }
-# What it says is pushed across the two processes: the API holds an ask of
-# the engine, and a stream on it is sent an event when it is said. One
-# request sends a message and is answered with its whole turn.
-STREAMED="${WORK_DIR}/conversation-stream.txt"
-LAST=$(curl -sS "${CONVERSATION}/events?limit=500" | jq -r '.data[-1].seq')
-(curl -sS -N --max-time 60 -H 'Accept: text/event-stream' -H "Last-Event-ID: ${LAST}" "${CONVERSATION}/events" > "${STREAMED}" 2>/dev/null) &
-STREAM_PID=$!
-sleep 1
-grep -q '^event: caught_up' "${STREAMED}" || { print_error "a stream through the API does not say it has caught up: $(cat "${STREAMED}")"; exit 1; }
-RESP=$(curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' \
-    -d '{"id":"m-2","text":"again"}' "${CONVERSATION}/messages?wait=90")
-echo "${RESP}" | jq -e '.data.turn.settled == true and ([.data.turn.events[] | select(.kind == "run_ended")] | length == 1)' >/dev/null \
-    || { print_error "sending and waiting through the API did not answer with the turn: ${RESP}"; exit 1; }
-# The stream had the turn's end by the time the request that waited for it
-# was answered: nothing was waiting on a clock.
-sleep 0.3
-ENDED=$(grep -c '^event: run_ended' "${STREAMED}" || true)
-kill "${STREAM_PID}" 2>/dev/null || true; wait "${STREAM_PID}" 2>/dev/null || true
-[ "${ENDED}" = "1" ] || { print_error "the turn's end was not pushed to a stream through the API: $(cat "${STREAMED}")"; exit 1; }
-# A run on an executor reads its conversation from the host: the call goes
-# back over the run channel to the engine, which finds the conversation from
-# the run and not from anything the run says.
-HISTORIAN_SOURCE=$(cat <<'LISP'
-(ns workflow.historian
-  (:require [runtara.core :as wf]
-            [conversation :as conversation]))
-
-(def config
-  {:name "Historian"})
-
-(defn run [data]
-  (let [history (conversation/history {} {:max-retries 0})
-        tell (conversation/reply {:text "remembered" :data (:said history)} {:max-retries 0})]
-    {}))
-LISP
-)
-HISTORIAN=$(api_post /workflows/create '{"name":"Historian","description":"two roles e2e"}' | jq -r '.data.id // empty')
-api_post "/workflows/${HISTORIAN}/update" "$(jq -nc --arg src "${HISTORIAN_SOURCE}" '{lispSource: $src}')" >/dev/null
-HISTORIAN_VERSION=$(curl -sS "${API}/workflows/${HISTORIAN}/versions" \
-    | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
-RESP=$(api_post "/workflows/${HISTORIAN}/versions/${HISTORIAN_VERSION}/compile" '{}' 900)
-[ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "the historian did not compile: ${RESP}"; exit 1; }
-api_post "/workflows/${HISTORIAN}/versions/${HISTORIAN_VERSION}/set-current" '{}' >/dev/null
-for message in m-1 m-2; do
-    RESP=$(curl -sS --max-time 120 -X POST -H 'Content-Type: application/json' \
-        -d "{\"id\":\"${message}\",\"text\":\"said ${message}\"}" "${API}/workflows/${HISTORIAN}/conversations/remembers/messages?wait=90")
-    echo "${RESP}" | jq -e '.data.turn.settled == true' >/dev/null || { print_error "a historian's turn did not settle: ${RESP}"; exit 1; }
-done
-SAID=$(echo "${RESP}" | jq -c '[.data.turn.events[] | select(.kind == "reply")][0].body.data | [.[] | [.role, .text]]')
-[ "${SAID}" = '[["user","said m-1"],["assistant","remembered"],["user","said m-2"]]' ] \
-    || { print_error "a run on an executor did not read its conversation: ${SAID} (${RESP})"; exit 1; }
 # Saving a workflow validates it, on an executor too: the API asks the
 # engine, which places the validator. What the validator finds is what the
 # save is refused for.
@@ -773,94 +701,6 @@ CONN=$(echo "${RESP}" | jq -r '.connection_id // .connectionId // empty')
 [ "$(psql_quiet -d "${TEST_DB_SERVER}" -c "SELECT count(*) FROM seal_wrapped_key")" = "0" ] \
     || { print_error "the server database holds a seal key"; exit 1; }
 print_success "the secret was sealed by seal, which the API cannot reach, and used by the engine"
-
-# --- 4b -----------------------------------------------------------------
-print_step "4b. A model's answer reaches the API's stream as it is written..."
-# A stand-in provider streams three pieces 400 ms apart. The run is on an
-# executor, the key is attached by seal, the pieces are said to the engine,
-# and the stream is read through the API.
-PROVIDER_LOG="${WORK_DIR}/provider.jsonl"
-python3 "${SCRIPT_DIR}/stand_in_model_provider.py" "${PROVIDER_PORT}" "${PROVIDER_LOG}" &
-PROVIDER_PID=$!
-for _ in {1..20}; do (echo > /dev/tcp/127.0.0.1/${PROVIDER_PORT}) 2>/dev/null && break; sleep 0.25; done
-RESP=$(connection_post "$(jq -nc --arg base "http://127.0.0.1:${PROVIDER_PORT}/v1" '{
-    title: "stand-in model", integrationId: "openai_api_key",
-    connectionParameters: { api_key: "sk-stand-in", base_url: $base } }')")
-MODEL=$(echo "${RESP}" | jq -r '.connection_id // .connectionId // empty')
-[ -n "${MODEL}" ] || { print_error "the model's connection was not made: ${RESP}"; exit 1; }
-RESP=$(api_post /workflows/create '{"name":"Streamed Answer","description":"an AI Agent step that streams"}')
-STORY=$(echo "${RESP}" | jq -r '.data.id // empty')
-[ -n "${STORY}" ] || { print_error "create failed: ${RESP}"; exit 1; }
-STORY_SOURCE=$(cat <<LISP
-(ns workflow.streamed-answer
-  (:require [runtara.core :as wf]))
-
-(def config
-  {:name "Streamed Answer"
-   :inputs {:message {:type :string}}})
-
-(defn run [data]
-  (let [answer (wf/ai-agent {:id "answer"
-                             :name "Answer"
-                             :connection "${MODEL}"
-                             :system "Tell a story."
-                             :user (:message data)})]
-    {:response (:response answer)}))
-LISP
-)
-RESP=$(api_post "/workflows/${STORY}/update" "$(jq -nc --arg src "${STORY_SOURCE}" '{lispSource: $src}')")
-[ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "update failed: ${RESP}"; exit 1; }
-STORY_VERSION=$(curl -sS "${API}/workflows/${STORY}/versions" | jq -r '[.data[]?.version // .data[]?.versionNumber // empty] | max // 1')
-RESP=$(api_post "/workflows/${STORY}/versions/${STORY_VERSION}/compile" '{}' 900)
-[ "$(echo "${RESP}" | jq -r '.success // false')" = "true" ] || { print_error "compile failed: ${RESP}"; exit 1; }
-api_post "/workflows/${STORY}/versions/${STORY_VERSION}/set-current" '{}' >/dev/null
-STORY_CONVERSATION="${API}/workflows/${STORY}/conversations/streamed"
-curl -sS -X PUT -H 'Content-Type: application/json' -d '{}' "${STORY_CONVERSATION}" >/dev/null
-HEARD="${WORK_DIR}/streamed-answer.txt"
-(curl -sS -N --max-time 60 -H 'Accept: text/event-stream' "${STORY_CONVERSATION}/events?kinds=reply_delta,reply,run_ended" 2>/dev/null \
-    | python3 -u -c 'import sys, time
-for line in sys.stdin:
-    print(int(time.time() * 1000), line.rstrip(), flush=True)') > "${HEARD}" &
-LISTENER=$!
-sleep 1
-curl -sS --max-time 60 -X POST -H 'Content-Type: application/json' \
-    -d '{"id":"m-1","text":"Tell me one."}' "${STORY_CONVERSATION}/messages" >/dev/null
-for _ in {1..120}; do grep -q 'event: run_ended' "${HEARD}" 2>/dev/null && break; sleep 0.5; done
-stop "${LISTENER}"
-SEEN=$(python3 - "${HEARD}" <<'PY'
-import json, sys
-seen, block = [], {}
-def done(block):
-    if block.get("event") in ("reply_delta", "reply") and "data" in block:
-        body = json.loads(block["data"])["body"]
-        seen.append([block["event"], body.get("replyId"), body.get("text"), block["at"]])
-for line in open(sys.argv[1]):
-    at, _, text = line.rstrip("\n").partition(" ")
-    if not text:
-        done(block)
-        block = {}
-        continue
-    name, _, value = text.partition(": ")
-    block.setdefault("at", int(at))
-    block[name] = value
-done(block)
-print(json.dumps(seen))
-PY
-)
-echo "  on the stream: $(echo "${SEEN}" | jq -c '[.[] | [.[0], .[2]]]')"
-[ "$(echo "${SEEN}" | jq -c '[.[] | select(.[0] == "reply_delta") | .[2]] | add')" = '"Once upon a time."' ] \
-    && [ "$(echo "${SEEN}" | jq '[.[] | select(.[0] == "reply_delta")] | length')" -ge 2 ] \
-    || { print_error "the answer did not reach the API's stream in pieces: ${SEEN}"; cat "${PROVIDER_LOG}" >&2 || true
-         curl -sS "${STORY_CONVERSATION}/events?limit=50" | jq -c '.data[]? | {kind, body}' >&2; exit 1; }
-[ "$(echo "${SEEN}" | jq -c '[.[] | select(.[0] == "reply") | .[2]]')" = '["Once upon a time."]' ] \
-    && [ "$(echo "${SEEN}" | jq '[.[] | .[1]] | unique | length')" = "1" ] \
-    || { print_error "the answer was not said once, whole, under its pieces' id: ${SEEN}"; exit 1; }
-SPREAD=$(echo "${SEEN}" | jq '[.[] | select(.[0] == "reply_delta") | .[3]] | (max - min)')
-[ "${SPREAD}" -ge 600 ] || { print_error "the pieces arrived together (${SPREAD} ms apart)"; exit 1; }
-[ "$(jq -sc '[.[] | [.stream, .authorized]]' "${PROVIDER_LOG}")" = '[[true,true]]' ] \
-    || { print_error "the provider was not asked to stream with the key: $(cat "${PROVIDER_LOG}")"; exit 1; }
-stop "${PROVIDER_PID}"; PROVIDER_PID=""
-print_success "the answer reached the API's stream in pieces over ${SPREAD} ms, then whole, once"
 
 # --- 5 ------------------------------------------------------------------
 print_step "5. A certificate is good for one channel..."

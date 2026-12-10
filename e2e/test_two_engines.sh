@@ -173,25 +173,6 @@ SLOW=$(workflow two-engines-slow "$(cat <<'LISP'
   {:answer "held"})
 LISP
 )")
-WRITER=$(workflow two-engines-writer "$(cat <<'LISP'
-(ns workflow.writer
-  (:require [runtara.core :as wf]
-            [conversation :as conversation]))
-
-(def config
-  {:name "writer"
-   :durable true})
-
-(defn run [data]
-  (conversation/reply {:text "Once" :replyId "story" :partial true} {:id "a" :max-retries 0})
-  (wf/delay 700 {:id "w1"})
-  (conversation/reply {:text " upon" :replyId "story" :partial true} {:id "b" :max-retries 0})
-  (wf/delay 700 {:id "w2"})
-  (conversation/reply {:text " a time" :replyId "story" :partial true} {:id "c" :max-retries 0})
-  (conversation/reply {:text "Once upon a time." :replyId "story"} {:id "whole" :max-retries 0})
-  {:response "not said"})
-LISP
-)")
 print_success "Compiled on the executors ✓"
 
 print_step "Runs started through the API are started by both engines..."
@@ -206,48 +187,6 @@ for engine in $(engines); do
     echo "  $(name_of "${engine}"): ${STARTED} of 20"
 done
 print_success "20 runs answered 42; both engines started some ✓"
-
-# --- 3. A reply in pieces, across engines --------------------------------------
-print_step "A reply written in pieces reaches a stream read through either engine..."
-conversation() { echo "/workflows/$1/conversations/$2"; }
-api_status PUT "$(conversation "${WRITER}" story)" '{}' >/dev/null
-PIECES="${WORK}/pieces.txt"
-(curl -sS -N --max-time 60 -H 'Accept: text/event-stream' "${API}$(conversation "${WRITER}" story)/events?kinds=reply_delta,reply,run_ended" 2>/dev/null \
-    | python3 -u -c 'import sys, time
-for line in sys.stdin:
-    print(int(time.time() * 1000), line.rstrip(), flush=True)' > "${PIECES}") &
-PIECES_PID=$!
-sleep 1
-api_status POST "$(conversation "${WRITER}" story)/messages" '{"id": "m-1", "text": "go"}' >/dev/null
-for _ in $(seq 1 120); do grep -q 'event: run_ended' "${PIECES}" 2>/dev/null && break; sleep 0.5; done
-kill "${PIECES_PID}" 2>/dev/null || true; wait "${PIECES_PID}" 2>/dev/null || true
-SEEN=$(python3 - "${PIECES}" <<'PY'
-import json, sys
-seen, block = [], {}
-def done(block):
-    kind = block.get("event")
-    if kind in ("reply_delta", "reply") and "data" in block:
-        body = json.loads(block["data"])["body"]
-        seen.append([kind, body.get("offset"), body["text"], block["at"]])
-for line in open(sys.argv[1]):
-    at, _, text = line.rstrip("\n").partition(" ")
-    if not text:
-        done(block)
-        block = {}
-        continue
-    name, _, value = text.partition(": ")
-    block.setdefault("at", int(at))
-    block[name] = value
-done(block)
-print(json.dumps(seen))
-PY
-)
-echo "  on the stream: $(echo "${SEEN}" | jq -c '[.[] | .[0:3]]')"
-[ "$(echo "${SEEN}" | jq -c '[.[] | .[0:3]]')" = '[["reply_delta",0,"Once"],["reply_delta",4," upon"],["reply_delta",9," a time"],["reply",null,"Once upon a time."]]' ] \
-    || { print_error "The reply did not reach the stream piece by piece, then whole"; exit 1; }
-SPREAD=$(echo "${SEEN}" | jq '.[2][3] - .[0][3]')
-[ "${SPREAD}" -gt 1000 ] || { print_error "The pieces arrived together (${SPREAD} ms apart)"; exit 1; }
-print_success "Piece by piece, in order, then whole (${SPREAD} ms from first to last) ✓"
 
 # --- 4. Cron ------------------------------------------------------------------
 if [ "${SKIP_CRON:-0}" != "1" ]; then

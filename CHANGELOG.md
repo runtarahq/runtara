@@ -133,6 +133,22 @@ browser's validator.
 
 ### Removed
 
+- **Native chat (`conversations`).** The `/api/runtime/workflows/{id}/conversations*`
+  HTTP routes, `rtc_*` conversation tokens (`AuthMethod::ConversationToken`),
+  MCP tools (`conversation_send`, `conversation_read`, `conversation_list`,
+  `conversation_stop`), the built-in `conversation` agent (`reply`, `send`,
+  `history`), AI-to-conversation streaming (`stream` on `ai-tools`),
+  `WorkflowDto.supportsChat`, the nine internal engine wire operations, and
+  `runtara_store_postgres::notices` are gone. Forward migration
+  `20261210000000_remove_conversations.sql` drops `conversations`,
+  `conversation_messages`, `conversation_events`, `conversation_tokens`,
+  trigger `conversation_said`, and function `runtara_conversation_said()`.
+  `RUNTARA_CONVERSATION_QUEUE_BOUND`, `RUNTARA_CONVERSATION_STREAMS`,
+  `RUNTARA_CONVERSATION_RETENTION_DAYS`, and
+  `RUNTARA_CONVERSATION_ACTIVITY_DAYS` are no longer read. External messaging
+  platforms integrate for HITL through `wf/wait-for-signal`, intake webhook
+  triggers, and `control/send-signal`.
+
 - **The old key formats and their fixtures**, the `*-key` functions of the
   workflow stdlib's WIT (nothing implements them), the internal variable
   `_durable_key_version`, and `runtara-workflows`'
