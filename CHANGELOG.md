@@ -133,6 +133,13 @@ browser's validator.
 
 ### Removed
 
+- **Object Model CSV import/export HTTP endpoints.** Removed
+  `POST /api/runtime/object-model/instances/schema/{name}/export-csv`,
+  `.../import-csv/preview`, and `.../import-csv` along with
+  `csv_import_export` handlers/services/DTOs and `runtara-server`'s `csv`
+  dependency. Workflows use `runtara-agent-csv` with
+  `runtara-agent-object-model` instead.
+
 - **Legacy JSON `ExecutionGraph` DSL and `/specs` endpoints.** Removed the
   pre-Lisp JSON `ExecutionGraph` / `Step` schema structs, `runtara-dsl::spec`
   and `build.rs` spec generation, `StepMeta` derive macro, legacy JSON graph

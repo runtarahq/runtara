@@ -139,10 +139,6 @@ use runtime_client::RuntimeClient;
         api::handlers::object_model::bulk_delete_instances,
         api::handlers::object_model::bulk_create_instances,
         api::handlers::object_model::bulk_update_instances,
-        // CSV Import/Export endpoints
-        api::handlers::csv_import_export::export_csv,
-        api::handlers::csv_import_export::import_csv_preview,
-        api::handlers::csv_import_export::import_csv,
         // Connection endpoints (served by runtara-connections crate)
         runtara_connections::handler::connections::create_connection_handler,
         runtara_connections::handler::connections::offer_for_create_handler,
@@ -416,15 +412,6 @@ use runtime_client::RuntimeClient;
             api::dto::object_model::SqlQueryResponse,
             api::dto::object_model::SqlQueryOneResponse,
             api::dto::object_model::SqlExecuteResponse,
-            // CSV Import/Export DTOs
-            api::dto::csv_import_export::CsvExportRequest,
-            api::dto::csv_import_export::CsvPreviewJsonRequest,
-            api::dto::csv_import_export::SchemaColumnInfo,
-            api::dto::csv_import_export::ImportPreviewResponse,
-            api::dto::csv_import_export::CsvImportJsonRequest,
-            api::dto::csv_import_export::CsvImportResponse,
-            api::dto::csv_import_export::CsvValidationError,
-            api::dto::csv_import_export::CsvImportValidationErrorResponse,
             // Connection DTOs (re-exported from runtara-connections crate)
             runtara_connections::types::ErrorResponse,
             runtara_connections::types::ConnectionDto,
@@ -4440,19 +4427,6 @@ async fn start_as_platform(
         .route(
             "/api/runtime/object-model/instances/{schema_id}/bulk",
             patch(api::handlers::object_model::bulk_update_instances),
-        )
-        // CSV Import/Export endpoints
-        .route(
-            "/api/runtime/object-model/instances/schema/{name}/export-csv",
-            post(api::handlers::csv_import_export::export_csv),
-        )
-        .route(
-            "/api/runtime/object-model/instances/schema/{name}/import-csv/preview",
-            post(api::handlers::csv_import_export::import_csv_preview),
-        )
-        .route(
-            "/api/runtime/object-model/instances/schema/{name}/import-csv",
-            post(api::handlers::csv_import_export::import_csv),
         )
         .with_state(object_model_state)
         // Enforce the per-route role permission map (no-op unless membership is Required).
