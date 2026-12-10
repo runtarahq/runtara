@@ -1166,6 +1166,8 @@ impl ServerHandler for SmoMcpServer {
             )
             .with_instructions(
                 "Runtara Runtime MCP server.\n\n\
+                ## Workspaces\n\n\
+                Where workspace tools take a required `workspace_id` (a connection to `/mcp` that names no workspace), call `list_workspaces` once, then pass the same id to every workspace tool. To work in another workspace, pass its id: nothing is remembered between calls. A connection to `/mcp/{workspace}` acts in that workspace, and its tools take no `workspace_id`.\n\n\
                 A workflow is one Lisp source file. Author it the way you edit code: read it with line numbers, change it by exact text replacement, let the compiler check it, dry-run it against mocks, deploy it, run it.\n\n\
                 ## Authoring loop\n\n\
                 1. `get_workflow_authoring_schema` once: the language reference (file shape, `wf/`, `time/`, `math/`, the pure core, agent requires, an example).\n\
