@@ -13,10 +13,9 @@
 
 use std::sync::OnceLock;
 
-use runtara_dsl::ExecutionGraph;
 use runtara_dsl::agent_meta::AgentCatalog;
 use runtara_workflows::{
-    ClosureChildGraph, ClosureValidationReport, ClosureValidationRequest, ValidationError,
+    ClosureValidationReport, ClosureValidationRequest, LispClosureValidationInput, ValidationError,
     ValidationResult,
 };
 use wasmtime::component::{Component, Linker, ResourceTable};
@@ -170,32 +169,6 @@ impl Sandbox {
     }
 }
 
-/// Validates the closure of `root`, as
-/// [`runtara_workflows::validate_workflow_closure`] does: in the sandbox
-/// when one is configured.
-pub fn validate_workflow_closure(
-    root_workflow_id: &str,
-    root: &ExecutionGraph,
-    catalog: &AgentCatalog,
-    children: &[ClosureChildGraph],
-) -> ClosureValidationReport {
-    let Some(sandbox) = sandbox() else {
-        return runtara_workflows::validate_workflow_closure(
-            root_workflow_id,
-            root,
-            catalog,
-            children,
-        );
-    };
-    let validated = match sandbox {
-        Ok(sandbox) => in_sandbox(sandbox, root_workflow_id, root, catalog, children),
-        Err(error) => Err(Failure::Unavailable(format!(
-            "the validator is not available: {error}"
-        ))),
-    };
-    validated.unwrap_or_else(Failure::report)
-}
-
 /// Validates the Lisp closure of `root_source`, as
 /// [`runtara_workflows::validate_lisp_workflow_closure`] does: in the sandbox
 /// when one is configured.
@@ -215,13 +188,11 @@ pub fn validate_lisp_workflow_closure(
     };
     let req = ClosureValidationRequest {
         root_workflow_id: root_workflow_id.to_owned(),
-        root: ExecutionGraph::default(),
         catalog: catalog.clone(),
-        children: Vec::new(),
-        lisp: Some(runtara_workflows::LispClosureValidationInput {
+        lisp: LispClosureValidationInput {
             root_source: root_source.to_owned(),
             children: children.to_vec(),
-        }),
+        },
     };
     let validated = match sandbox {
         Ok(sandbox) => in_sandbox_request(sandbox, &req),
@@ -230,23 +201,6 @@ pub fn validate_lisp_workflow_closure(
         ))),
     };
     validated.unwrap_or_else(Failure::report)
-}
-
-fn in_sandbox(
-    sandbox: &'static Sandbox,
-    root_workflow_id: &str,
-    root: &ExecutionGraph,
-    catalog: &AgentCatalog,
-    children: &[ClosureChildGraph],
-) -> Result<ClosureValidationReport, Failure> {
-    let req = ClosureValidationRequest {
-        root_workflow_id: root_workflow_id.to_owned(),
-        root: root.clone(),
-        catalog: catalog.clone(),
-        children: children.to_vec(),
-        lisp: None,
-    };
-    in_sandbox_request(sandbox, &req)
 }
 
 fn in_sandbox_request(
@@ -337,16 +291,6 @@ fn refusal(reason: &str) -> ClosureValidationReport {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "validator-sandbox-tests")]
-    fn graph(steps: serde_json::Value, entry: &str) -> ExecutionGraph {
-        serde_json::from_value(serde_json::json!({
-            "entryPoint": entry,
-            "steps": steps,
-            "executionPlan": []
-        }))
-        .unwrap()
-    }
-
     #[test]
     fn a_closure_the_sandbox_cannot_validate_is_refused_as_unsupported() {
         let report = refused("all fuel consumed".into());
@@ -384,19 +328,26 @@ mod tests {
             .expect("validator-sandbox-tests requires RUNTARA_VALIDATOR_WASM");
         let sandbox = Box::leak(Box::new(load(&path).expect("validator loads")));
         let catalog = AgentCatalog::default();
-        for root in [
-            graph(
-                serde_json::json!({"finish": {"id": "finish", "stepType": "Finish"}}),
-                "finish",
-            ),
-            // An entry point that is not a step, and an unknown agent.
-            graph(
-                serde_json::json!({"a": {"id": "a", "stepType": "Agent", "agentId": "nope", "capabilityId": "x"}}),
-                "missing",
-            ),
+        for source in [
+            r#"(ns workflow.ok)
+(def config {:name "ok"})
+(defn run [data] {:done true})"#,
+            r#"(ns workflow.bad
+  (:require [nope :as nope]))
+(def config {:name "bad"})
+(defn run [data] (nope/x {}))"#,
         ] {
-            let native = runtara_workflows::validate_workflow_closure("wf", &root, &catalog, &[]);
-            let sandboxed = in_sandbox(sandbox, "wf", &root, &catalog, &[]).expect("validated");
+            let native =
+                runtara_workflows::validate_lisp_workflow_closure("wf", source, &catalog, &[]);
+            let req = ClosureValidationRequest {
+                root_workflow_id: "wf".into(),
+                catalog: catalog.clone(),
+                lisp: LispClosureValidationInput {
+                    root_source: source.into(),
+                    children: Vec::new(),
+                },
+            };
+            let sandboxed = in_sandbox_request(sandbox, &req).expect("validated");
             assert_eq!(
                 serde_json::to_value(&sandboxed).unwrap(),
                 serde_json::to_value(&native).unwrap()

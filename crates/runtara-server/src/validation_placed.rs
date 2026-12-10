@@ -200,15 +200,14 @@ mod tests {
     fn request() -> ClosureValidationRequest {
         ClosureValidationRequest {
             root_workflow_id: "wf".into(),
-            root: serde_json::from_value(serde_json::json!({
-                "entryPoint": "finish",
-                "steps": {"finish": {"id": "finish", "stepType": "Finish"}},
-                "executionPlan": []
-            }))
-            .unwrap(),
             catalog: Default::default(),
-            children: vec![],
-            lisp: None,
+            lisp: runtara_workflows::LispClosureValidationInput {
+                root_source: r#"(ns workflow.wf)
+(def config {:name "wf"})
+(defn run [data] {:done true})"#
+                    .into(),
+                children: vec![],
+            },
         }
     }
 

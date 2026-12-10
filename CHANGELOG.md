@@ -133,6 +133,17 @@ browser's validator.
 
 ### Removed
 
+- **Legacy JSON `ExecutionGraph` DSL and `/specs` endpoints.** Removed the
+  pre-Lisp JSON `ExecutionGraph` / `Step` schema structs, `runtara-dsl::spec`
+  and `build.rs` spec generation, `StepMeta` derive macro, legacy JSON graph
+  validation (~20k LOC in `runtara-workflows`), `validateExecutionGraphJson` /
+  `getStepTypesJson` / `getStepTypeSchemaJson` browser WASM exports, and the
+  `/api/runtime/specs/*`, `/api/runtime/steps`,
+  `/api/runtime/metadata/workflow/step-types`, and
+  `/api/runtime/workflows/{workflowId}/validate-mappings` routes.
+  `POST /api/runtime/workflows/graph/validate` now accepts Runtara Lisp
+  `lispSource` only.
+
 - **Native chat (`conversations`).** The `/api/runtime/workflows/{id}/conversations*`
   HTTP routes, `rtc_*` conversation tokens (`AuthMethod::ConversationToken`),
   MCP tools (`conversation_send`, `conversation_read`, `conversation_list`,

@@ -705,13 +705,11 @@ operations! {
     ValidateClosure {
         tenant_id: String,
         root_workflow_id: String,
-        root: runtara_dsl::ExecutionGraph,
-        children: Vec<runtara_workflows::ClosureChildGraph>,
-        lisp: Option<runtara_workflows::LispClosureValidationInput>,
+        lisp: runtara_workflows::LispClosureValidationInput,
     } -> Result<runtara_workflows::ClosureValidationReport, String>,
     needs [WorkflowRead, WorkflowCreate, WorkflowUpdate],
     |engine, op| for Some(&op.tenant_id) => engine
-        .validate_closure(&op.tenant_id, &op.root_workflow_id, op.root, op.children, op.lisp)
+        .validate_closure(&op.tenant_id, &op.root_workflow_id, op.lisp)
         .await;
 
     // What agents a tenant published: the API lists agents to every caller

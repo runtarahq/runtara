@@ -21,7 +21,6 @@ pub mod proxy_url;
 pub mod repl;
 pub mod run_query;
 pub mod spaces;
-pub mod specs;
 pub mod step_events;
 pub mod step_summaries;
 pub mod triggers;

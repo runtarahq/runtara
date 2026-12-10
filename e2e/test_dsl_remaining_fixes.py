@@ -335,23 +335,6 @@ def check_on_wait_step_ids():
     check("E152 renamed, it saves", status < 300, {"status": status, "codes": diagnostic_codes(body)})
 
 
-# ------------------------------------------------------------------- 3.6.0
-
-
-def check_dsl_version():
-    _, changelog = call("GET", "/specs/dsl/changelog")
-    newest = ((changelog or {}).get("changes") or [{}])[0]
-    check("the served DSL version is the newest changelog entry",
-          bool(newest.get("version")) and (changelog or {}).get("version") == newest.get("version"),
-          {"version": (changelog or {}).get("version"), "newest": newest.get("version")})
-    releases = {entry.get("version"): entry for entry in (changelog or {}).get("changes") or []}
-    release = releases.get("3.6.0") or {}
-    kinds = {change.get("type") for change in release.get("changes") or []}
-    check("DSL 3.6.0 is in the changelog, with its deprecations and the 4.0 plan",
-          bool(release) and {"deprecated", "planned"} <= kinds,
-          {"version": (changelog or {}).get("version"), "kinds": sorted(kinds)})
-
-
 # ---------------------------------------------------------------- E2-E5
 
 
@@ -362,9 +345,6 @@ def check_doc_drift():
     compile_latest(workflow)
     out = execute(workflow).get("outputs") or {}
     check("E3 _workflow_id is the workflow id", out.get("wid") == workflow, {"outputs": out, "workflow": workflow})
-    status, body = call("GET", "/specs/dsl/changelog")
-    check("E4 the served changelog says GroupBy was reinstated", "reinstated" in json.dumps(body),
-          {"status": status})
 
 
 # ---------------------------------------------------------------------- E8
@@ -426,7 +406,7 @@ CHECKS = [check_ai_agent_error_handling, check_non_durable_delay, check_static_v
           check_validate_matches_save, check_on_error_inside_handler, check_split_parallelism,
           check_variable_types, check_nested_values, check_workflow_inputs_in_bodies, check_group_by_keys,
           check_null_collections, check_runtime_variables, check_memory_tier, check_on_wait_step_ids,
-          check_dsl_version, check_doc_drift, check_mcp_prose]
+          check_doc_drift, check_mcp_prose]
 
 
 def main():

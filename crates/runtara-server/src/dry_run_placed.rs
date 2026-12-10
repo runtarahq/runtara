@@ -158,13 +158,11 @@ pub async fn dry_run(
     let report = if crate::validation_placed::installed() {
         let vreq = runtara_workflows::ClosureValidationRequest {
             root_workflow_id: DRY_RUN_WORKFLOW_ID.to_owned(),
-            root: runtara_dsl::ExecutionGraph::default(),
             catalog: (*catalog).clone(),
-            children: Vec::new(),
-            lisp: Some(runtara_workflows::LispClosureValidationInput {
+            lisp: runtara_workflows::LispClosureValidationInput {
                 root_source: source.clone(),
                 children: closure_children,
-            }),
+            },
         };
         crate::validation_placed::validate(tenant_id, &vreq)
             .await
@@ -179,8 +177,8 @@ pub async fn dry_run(
     };
     if !report.is_ok() {
         let summary = report
-            .errors_with_graph_paths()
-            .map(|(_, _, e)| e.to_string())
+            .errors()
+            .map(|(_, e)| e.to_string())
             .collect::<Vec<_>>()
             .join("; ");
         return Err(ReplEvalError::InvalidInput(format!(

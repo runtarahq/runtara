@@ -290,8 +290,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/workflows/folders") => WorkflowRead,
         ("GET", "/api/runtime/search") => WorkflowRead,
         ("POST", "/api/runtime/workflows/graph/validate") => WorkflowRead,
-        ("POST", "/api/runtime/workflows/{workflowId}/validate-mappings") => WorkflowRead,
-        ("GET", "/api/runtime/steps") => WorkflowRead,
         // ── Workflows: create ────────────────────────────────────────────
         ("POST", "/api/runtime/workflows/create") => WorkflowCreate,
         ("POST", "/api/runtime/workflows/{id}/clone") => WorkflowCreate,
@@ -1170,7 +1168,6 @@ mod tests {
             (Method::GET, "/api/runtime/agents/{name}/capabilities"),
             (Method::GET, "/api/runtime/capabilities/search"),
             (Method::POST, "/api/runtime/capabilities/schemas"),
-            (Method::GET, "/api/runtime/specs/dsl"),
             (Method::GET, "/health"),
             (Method::GET, "/api/runtime/nonexistent"),
             (Method::GET, "/api/runtime/api-keys"),

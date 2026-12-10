@@ -298,13 +298,11 @@ pub async fn eval_lisp_repl(
     let report = if crate::validation_placed::installed() {
         let vreq = runtara_workflows::ClosureValidationRequest {
             root_workflow_id: "__repl__".to_owned(),
-            root: runtara_dsl::ExecutionGraph::default(),
             catalog: (*catalog).clone(),
-            children: Vec::new(),
-            lisp: Some(runtara_workflows::LispClosureValidationInput {
+            lisp: runtara_workflows::LispClosureValidationInput {
                 root_source: wrapped.lisp_source.clone(),
                 children: closure_children,
-            }),
+            },
         };
         crate::validation_placed::validate(tenant_id, &vreq)
             .await
