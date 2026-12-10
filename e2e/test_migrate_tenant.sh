@@ -96,8 +96,8 @@ http_status() { curl -sS -o /dev/null -w '%{http_code}' "$@"; }
 # when set) and data dir, serving TENANT_ID and SERVED (comma-separated)
 # besides the tenants its server database has already.
 start() {
-    local tenant
-    for tenant in "$2" ${3//,/ }; do
+    local tenant served="${3:-}"
+    for tenant in "$2" ${served//,/ }; do
         RUNTARA_SERVER_DATABASE_URL="$(url "${DB_SIDE:-$1}_server")" SQLX_OFFLINE="${SQLX_OFFLINE}" \
             "${RUNTARA_SERVER_BIN}" tenants add "${tenant}" >/dev/null 2>>"${TEST_DATA_DIR}/$1.log"
     done
