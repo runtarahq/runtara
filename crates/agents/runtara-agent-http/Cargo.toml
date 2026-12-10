@@ -19,6 +19,7 @@ serde_json = { workspace = true }
 base64 = { workspace = true }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 strum = { version = "0.26", features = ["derive"] }
 url = "2"
 

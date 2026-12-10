@@ -23,5 +23,6 @@ regex = "1"
 minijinja = { version = "2.5", features = ["json"] }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 runtara-agent-encoding = { path = "../../runtara-agent-encoding" }
 strum = { version = "0.26", features = ["derive"] }

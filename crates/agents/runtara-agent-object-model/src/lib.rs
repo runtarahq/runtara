@@ -15,6 +15,7 @@
 pub mod model;
 pub mod operations;
 use operations::{Operation, call as object_call};
+pub use runtara_agent_kit::{AgentError, RawConnection};
 pub mod sql_client;
 
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
@@ -26,69 +27,9 @@ use std::collections::HashMap;
 // Local AgentError shim (mirrors the shim in runtara-agent-mailgun)
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent",
-            severity: "error",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "transient",
-            severity: "warning",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-}
-
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
 // ============================================================================
 // RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
 
 // ============================================================================
 

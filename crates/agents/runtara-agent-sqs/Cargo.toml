@@ -18,6 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 runtara-http = { workspace = true, features = ["native"] }

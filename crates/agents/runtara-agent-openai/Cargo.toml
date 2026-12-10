@@ -18,6 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 # Shared per-provider default model ids (runtara_ai::defaults); wasm-safe with
 # default features off, matching how runtara-agent-ai-tools consumes runtara-ai.
 runtara-ai = { path = "../../runtara-ai", default-features = false }

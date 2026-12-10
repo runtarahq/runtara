@@ -20,4 +20,5 @@ base64 = { workspace = true }
 roxmltree = "0.20"
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 runtara-agent-encoding = { path = "../../runtara-agent-encoding" }
