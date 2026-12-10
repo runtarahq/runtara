@@ -215,27 +215,6 @@ pub fn is_workflow_reference(path: &str) -> bool {
     reference_root(path).is_some_and(|root| WORKFLOW_REFERENCE_ROOTS.contains(&root.as_str()))
 }
 
-/// Render a reference path as an RFC 6901 JSON pointer, escaping `~` and `/`
-/// inside segment text. Tokenization is [`reference_segments`], so bracket
-/// bodies stay opaque here too.
-pub fn to_json_pointer(path: &str) -> String {
-    let segments = reference_segments(path);
-    let mut out = String::with_capacity(path.len() + segments.len());
-
-    for segment in &segments {
-        out.push('/');
-        for ch in segment.chars() {
-            match ch {
-                '~' => out.push_str("~0"),
-                '/' => out.push_str("~1"),
-                _ => out.push(ch),
-            }
-        }
-    }
-
-    out
-}
-
 /// True when a `[..]` body is an array index — an optional leading `-` followed
 /// by one or more ASCII digits (e.g. `0`, `12`, `-1`).
 ///
@@ -621,39 +600,6 @@ mod tests {
     #[test]
     fn unterminated_bracket_consumes_the_remainder() {
         assert_eq!(segments("foo[bar"), ["foo", "bar"]);
-    }
-
-    #[test]
-    fn pointer_escapes_reserved_characters_in_segment_text() {
-        assert_eq!(to_json_pointer("data.order.id"), "/data/order/id");
-        assert_eq!(to_json_pointer("items[0]"), "/items/0");
-        assert_eq!(to_json_pointer(r#"data["a.b"]"#), "/data/a.b");
-        assert_eq!(to_json_pointer(r#"data["a/b"]"#), "/data/a~1b");
-        assert_eq!(to_json_pointer(r#"data["a~b"]"#), "/data/a~0b");
-        assert_eq!(to_json_pointer(r#"data["a]/b"]"#), "/data/a]~1b");
-        assert_eq!(to_json_pointer(""), "");
-    }
-
-    #[test]
-    fn pointer_segments_agree_with_the_tokenizer() {
-        // The pointer is a rendering of the same segments, so unescaping it has
-        // to reproduce them exactly.
-        for path in [
-            "data.order.id",
-            "items[0]",
-            r#"data["a.b"]"#,
-            r#"data["a/b"].c"#,
-            r#"a["b.c"][0].d"#,
-            "foo[bar]",
-            r#"data["a]b"].c"#,
-        ] {
-            let from_pointer: Vec<String> = to_json_pointer(path)
-                .split('/')
-                .skip(1)
-                .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
-                .collect();
-            assert_eq!(from_pointer, reference_segments(path), "path: {path}");
-        }
     }
 
     #[test]

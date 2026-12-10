@@ -29,9 +29,9 @@ pub use super::child_workflows::DirectChildWorkflowDependencyMetadata;
 use super::component::wac_name;
 use super::error::DirectCompileError;
 pub use artifact_metadata::{
-    AGENT_IMPORT_ALLOWLIST, AgentImportKind, DirectArtifactFileMetadata, DirectArtifactMetadata,
-    DirectComponentDependencyMetadata, DirectComponentSidecarMetadata, WorkflowAgentSafetyReport,
-    WorkflowAgentSafetyViolation, check_agent_component_imports,
+    DirectArtifactFileMetadata, DirectArtifactMetadata, DirectComponentDependencyMetadata,
+    DirectComponentSidecarMetadata, WorkflowAgentSafetyReport, WorkflowAgentSafetyViolation,
+    check_agent_component_imports,
 };
 
 /// Workflow artifact ABI version: every workflow exports

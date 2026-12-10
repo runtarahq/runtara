@@ -1326,10 +1326,7 @@ pub fn render(e: &KExpr) -> String {
         KExpr::Recur(args) => format!("(recur {})", all(args)),
         KExpr::Helper { name, args, .. } if args.is_empty() => format!("({name})"),
         KExpr::Helper { name, args, .. } => format!("({name} {})", all(args)),
-        other => format!(
-            "({})",
-            super::pure_ir::kernel_form_name(other).unwrap_or("step")
-        ),
+        other => format!("({})", kernel_form_name(other).unwrap_or("step")),
     }
 }
 
@@ -1352,23 +1349,35 @@ pub fn render(e: &KExpr) -> String {
 //   split body. A deref inside a call's argument is checked before the call; one under a
 //   condition there is refused at parse (`future_read_under_a_condition`).
 
+fn kernel_form_name(expr: &KExpr) -> Option<&'static str> {
+    Some(match expr {
+        KExpr::Control(Control::Parallel(_)) => "future",
+        KExpr::Control(Control::Try { .. }) => "try",
+        KExpr::Control(Control::Split(_)) => "mapv",
+        KExpr::Control(Control::While(_)) => "loop",
+        KExpr::Effect(Effect::Agent(_)) => "agent",
+        KExpr::Effect(Effect::AiAgent(_)) => "wf/ai-agent",
+        KExpr::Effect(Effect::EmbedWorkflow(_)) => "embed-workflow",
+        KExpr::Effect(Effect::Journal(j)) => j.kind.symbol(),
+        KExpr::Effect(Effect::SetState(_)) => "wf/set-state",
+        KExpr::Effect(Effect::GetState(_)) => "wf/get-state",
+        KExpr::Effect(Effect::Log(_)) => "wf/log",
+        KExpr::Effect(Effect::Fail(_)) => "fail",
+        KExpr::Await(Await::Delay(_)) => "wf/delay",
+        KExpr::Await(Await::WaitForSignal(_)) => "wf/wait-for-signal",
+        KExpr::Await(Await::WaitForInstances(_)) => "wf/wait-for-instances",
+        _ => return None,
+    })
+}
+
 /// The name of the step that holds a `let`-bound `try`'s value: the binding's, except
-/// for the `try` a future runs in or a wait's `:on-timeout` expands to, which leave the
-/// name to the step inside them ([`try_body_name`]).
+/// for the `try` a future runs in or a wait's `:on-timeout` expands to.
 pub fn try_value_name<'a>(pattern: &'a LetPattern<KExpr>, error_var: &str) -> Option<&'a str> {
     if error_var == FUTURE_ERROR_VAR || error_var == WAIT_ERROR_VAR {
         None
     } else {
         pattern.step_name()
     }
-}
-
-/// The name the step inside a `let`-bound `try` takes: the binding's for the `try` a
-/// wait's `:on-timeout` expands to, so the wait keeps the name it has without one.
-pub fn try_body_name<'a>(pattern: &'a LetPattern<KExpr>, error_var: &str) -> Option<&'a str> {
-    (error_var == WAIT_ERROR_VAR)
-        .then(|| pattern.step_name())
-        .flatten()
 }
 
 /// The name of the step that holds a parallel branch's value: the branch's, except for a
@@ -1397,80 +1406,6 @@ pub fn single_step_future(br: &ParallelBinding<KExpr>) -> Option<&Spanned<KExpr>
         }
         _ => None,
     }
-}
-
-/// Where a future is read under a condition inside an expression whose value is computed
-/// at once (a call's argument, a map, a step's input): the check that raises a failed
-/// future's error cannot stand under that condition there, and before it would raise the
-/// error even when the other branch is taken and the future is never read. Such a program
-/// is refused.
-pub fn future_read_under_a_condition(e: &Spanned<KExpr>) -> Option<Span> {
-    fn is_read(e: &KExpr) -> bool {
-        matches!(
-            e,
-            KExpr::Pure {
-                op: PureOp::Deref,
-                ..
-            }
-        )
-    }
-    fn first_read(e: &Spanned<KExpr>) -> Option<Span> {
-        if is_read(&e.node) {
-            return Some(e.span);
-        }
-        e.node.children().into_iter().find_map(first_read)
-    }
-    // A read under an `if`'s branch anywhere inside `e`.
-    fn conditional_read(e: &Spanned<KExpr>) -> Option<Span> {
-        if let KExpr::If {
-            cond,
-            then_branch,
-            else_branch,
-        } = &e.node
-        {
-            return conditional_read(cond)
-                .or_else(|| first_read(then_branch))
-                .or_else(|| else_branch.as_deref().and_then(first_read));
-        }
-        e.node.children().into_iter().find_map(conditional_read)
-    }
-    // `e` in a place a step can stand: as `with_checks` walks it.
-    fn statement(e: &Spanned<KExpr>) -> Option<Span> {
-        match &e.node {
-            KExpr::Let { bindings, body } => bindings
-                .iter()
-                .find_map(|b| {
-                    statement(&b.value).or_else(|| {
-                        b.pattern
-                            .default_exprs()
-                            .into_iter()
-                            .find_map(conditional_read)
-                    })
-                })
-                .or_else(|| statement(body)),
-            KExpr::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => conditional_read(cond)
-                .or_else(|| statement(then_branch))
-                .or_else(|| else_branch.as_deref().and_then(statement)),
-            KExpr::Control(Control::Try { body, handler, .. }) => {
-                statement(body).or_else(|| statement(handler))
-            }
-            KExpr::Control(Control::Parallel(branches)) => {
-                branches.iter().find_map(|b| statement(&b.value))
-            }
-            KExpr::Control(Control::While(w)) => conditional_read(&w.condition)
-                .or_else(|| w.timeout_ms.as_deref().and_then(conditional_read))
-                .or_else(|| statement(&w.body)),
-            KExpr::Control(Control::Split(sp)) => conditional_read(&sp.collection)
-                .or_else(|| sp.timeout_ms.as_deref().and_then(conditional_read))
-                .or_else(|| statement(&sp.body)),
-            _ => conditional_read(e),
-        }
-    }
-    statement(e)
 }
 
 /// The key a failed future's value holds its error under.

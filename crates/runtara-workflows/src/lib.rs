@@ -156,7 +156,7 @@ pub use input_validation::{
     validate_workflow_start_inputs,
 };
 #[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
-pub use paths::{get_data_dir, get_workflow_dir, get_workflow_json_path};
+pub use paths::get_data_dir;
 pub use schema_fields_validation::{
     EditableSchemaField, SchemaFieldValidationIssue, validate_schema_fields,
 };

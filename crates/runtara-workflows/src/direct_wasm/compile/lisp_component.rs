@@ -201,13 +201,7 @@ pub fn compose_lisp_component(
         .filter(|agent| !input.mocked.contains(*agent))
         .map(|agent| agent_component(agent))
         .collect();
-    let agents = resolve_agent_component_dependencies(
-        input.components_dir,
-        &[],
-        &agent_requirements,
-        &Default::default(),
-        &Default::default(),
-    )?;
+    let agents = resolve_agent_component_dependencies(input.components_dir, &agent_requirements)?;
     let mut overrides = std::collections::HashMap::new();
     overrides.insert("runtara:workflow-logic".to_string(), logic_path);
     for component in shared.iter().chain(&agents) {

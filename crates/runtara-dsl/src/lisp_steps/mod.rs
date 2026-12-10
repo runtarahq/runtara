@@ -22,7 +22,6 @@ pub mod dry_run;
 pub mod flow_projection;
 pub mod kernel;
 pub mod model;
-pub mod pure_ir;
 pub mod read;
 pub mod reference;
 pub mod repl_wrap;
