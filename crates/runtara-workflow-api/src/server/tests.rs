@@ -1306,9 +1306,6 @@ impl WorkflowApiBackend for Control {
             crate::ControlCall::Start(body)
             | crate::ControlCall::Query(body)
             | crate::ControlCall::PendingSignals(body)
-            | crate::ControlCall::ConversationSend(body)
-            | crate::ControlCall::ConversationHistory(body)
-            | crate::ControlCall::ConversationDelta(body)
             | crate::ControlCall::RunsQuery(body)
             | crate::ControlCall::RunsLatest(body) => (None, body.clone()),
         };
@@ -1379,12 +1376,8 @@ async fn control_calls_route_to_their_names_with_the_operation() {
         (Some("send-signal"), Some("i-2"), Some("op-1"))
     );
 
-    // A run's calls on conversations: each is its own call, and changes no
-    // other run, so needs no operation.
+    // Read-only run queries change no other run and need no operation.
     for (path, name) in [
-        ("/v1/conversations/send", "conversation-send"),
-        ("/v1/conversations/history", "conversation-history"),
-        ("/v1/conversations/delta", "conversation-delta"),
         ("/v1/runs/query", "query-workflow-runs"),
         ("/v1/runs/latest", "get-latest-run"),
     ] {

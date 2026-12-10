@@ -4374,7 +4374,6 @@ async fn start_as_platform(
         );
     }
     native_control.install_engine(execution_engine.clone());
-    native_control.install_conversations(local_engine.conversations());
     {
         let limit = config::max_concurrent_executions();
         if !runtara_control_contract::capacity_satisfiable(u32::try_from(limit).unwrap_or(u32::MAX))

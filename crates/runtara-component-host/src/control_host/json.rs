@@ -393,13 +393,6 @@ pub async fn dispatch(
             ),
             ControlCall::Pause(id) => command_result(&host.pause(authority, id).await?),
             ControlCall::Resume(id) => command_result(&host.resume(authority, id).await?),
-            ControlCall::ConversationSend(body) => host.conversation_send(authority, body).await?,
-            ControlCall::ConversationHistory(body) => {
-                host.conversation_history(authority, body).await?
-            }
-            ControlCall::ConversationDelta(body) => {
-                host.conversation_delta(authority, body).await?
-            }
             ControlCall::RunsQuery(body) => host.runs_query(authority, body).await?,
             ControlCall::RunsLatest(body) => host.runs_latest(authority, body).await?,
         })
