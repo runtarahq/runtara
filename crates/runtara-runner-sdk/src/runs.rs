@@ -30,8 +30,8 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::protocol::{
-    ARTIFACTS_PATH, MAX_ARTIFACT_BYTES, Place, RUN_PROTOCOL, Registered, RunIdentity, RunSpec,
-    RunState, RunnerDescription, valid_digest, valid_tenant,
+    ARTIFACTS_PATH, GuestLimits, MAX_ARTIFACT_BYTES, Place, RUN_PROTOCOL, Registered, RunIdentity,
+    RunSpec, RunState, RunnerDescription, valid_digest, valid_tenant,
 };
 use crate::tls::{Client, Identity};
 
@@ -106,11 +106,15 @@ pub struct Ended {
 }
 
 /// A workflow a run needs: `artifact` (a component's SHA-256) kept for
-/// `tenant`.
+/// `tenant`, and what its guest needs beyond a run's usual.
 #[derive(Clone, Copy, Debug)]
 pub struct Work<'a> {
     pub tenant: &'a str,
     pub artifact: &'a str,
+    /// The server's own guests' limits ([`crate::protocol::Place::limits`]):
+    /// what a launcher that meters a guest or sizes its stack below them
+    /// must give it. None for a tenant's run, or a prewarm.
+    pub limits: GuestLimits,
 }
 
 /// Why a run was not placed.
@@ -571,6 +575,7 @@ impl<L: Launcher> Runs<L> {
         let work = Work {
             tenant: &tenant,
             artifact: &artifact,
+            limits: GuestLimits::default(),
         };
         if self.launcher.ready(&work).is_some() {
             return Ok(());
@@ -583,6 +588,7 @@ impl<L: Launcher> Runs<L> {
             let work = Work {
                 tenant: &tenant,
                 artifact: &artifact,
+                limits: GuestLimits::default(),
             };
             match runs.launcher.prepare(&work, &channel).await {
                 Ok(_) => tracing::info!(%tenant, %artifact, "prewarmed a workflow"),
@@ -609,8 +615,9 @@ impl<L: Launcher> Runs<L> {
             for_tenant,
             // What a launcher that meters or sizes below them needs; one
             // that gives every guest more has nothing to do.
-            limits: _,
+            limits,
         } = place;
+        let limits = limits.unwrap_or_default();
         let works_for = for_tenant.as_deref().unwrap_or(&tenant);
         if !self.serves(works_for) {
             return Err(PlaceError::NotServed(works_for.to_owned()));
@@ -654,6 +661,7 @@ impl<L: Launcher> Runs<L> {
         let work = Work {
             tenant: &tenant,
             artifact: &artifact,
+            limits,
         };
         let started = match self.launcher.ready(&work) {
             Some(ready) => Some(
@@ -692,6 +700,7 @@ impl<L: Launcher> Runs<L> {
                     started,
                     &tenant,
                     &artifact,
+                    limits,
                     upstream,
                     relay,
                     &spec,
@@ -719,6 +728,7 @@ impl<L: Launcher> Runs<L> {
         started: Option<L::Guest>,
         tenant: &str,
         artifact: &str,
+        limits: GuestLimits,
         upstream: Arc<Upstream>,
         relay: Relay,
         spec: &RunSpec,
@@ -727,7 +737,11 @@ impl<L: Launcher> Runs<L> {
             match started {
                 Some(started) => Ok(started),
                 None => {
-                    let work = Work { tenant, artifact };
+                    let work = Work {
+                        tenant,
+                        artifact,
+                        limits,
+                    };
                     let channel = RunChannel(upstream.clone());
                     let prepared = tokio::select! {
                         prepared = self.launcher.prepare(&work, &channel) => prepared,
