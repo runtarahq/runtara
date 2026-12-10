@@ -87,8 +87,6 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "resume_execution"
         | "submit_signal_response"
         | "submit_action_response"
-        | "conversation_send"
-        | "conversation_stop"
         | "eval_repl"
         | "dry_run_prepare"
         | "dry_run"
@@ -101,8 +99,6 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "get_step_summaries"
         | "inspect_step"
         | "why_execution_failed"
-        | "conversation_read"
-        | "conversation_list"
         | "list_pending_signals"
         | "query_runs"
         | "describe_run_state" => ToolAuthz::Needs(InvocationHistoryRead),
@@ -174,10 +170,6 @@ mod tests {
         "bulk_delete_instances",
         "bulk_update_instances",
         "compile_workflow",
-        "conversation_list",
-        "conversation_read",
-        "conversation_send",
-        "conversation_stop",
         "create_object_instance",
         "create_object_schema",
         "create_trigger",

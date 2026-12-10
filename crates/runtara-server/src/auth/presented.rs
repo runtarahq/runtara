@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(seen, vec![Some(bearer("abc")), Some(bearer("abc"))]);
     }
 
-    /// A conversation's stream reads the engine again and again after the
+    /// A live SSE stream reads the engine again and again after the
     /// request has returned; each read is the tenant's, not only the first.
     #[tokio::test]
     async fn a_stream_keeps_the_tenants_scope_after_the_request_is_over() {

@@ -1,6 +1,5 @@
 pub mod agents;
 pub mod connections;
-pub mod conversations;
 pub mod dry_run;
 pub mod executions;
 pub mod internal_api;

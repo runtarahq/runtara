@@ -145,10 +145,6 @@ pub(crate) fn stream_owner_key(auth: &AuthContext) -> String {
             }
         },
         AuthMethod::Jwt | AuthMethod::Unauthenticated => format!("user:{}", auth.user_id),
-        AuthMethod::ConversationToken => {
-            let jti = auth.jti.as_deref().unwrap_or("");
-            format!("conv:{}:{jti}", auth.user_id)
-        }
     };
     hex::encode(Sha256::digest(raw.as_bytes()))
 }
