@@ -953,47 +953,14 @@ async fn my_tenants_handler(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let by_membership = auth.auth_method == crate::auth::AuthMethod::Jwt
-        && auth_state.provider.kind() == crate::auth::AuthProviderKind::Oidc;
-    if !by_membership {
-        return Json(serde_json::json!({
-            "tenants": [{ "id": auth.org_id, "name": null, "role": auth.role.map(|r| r.as_str()) }],
-        }))
-        .into_response();
-    }
-    let unavailable = || {
-        (
+    match api::services::my_tenants::of_caller(&auth_state, engine.as_ref(), auth).await {
+        Ok(tenants) => Json(serde_json::json!({ "tenants": tenants })).into_response(),
+        Err(api::services::my_tenants::MembershipUnavailable) => (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": "Membership unavailable" })),
         )
-            .into_response()
-    };
-    let mut tenants = match engine.my_tenants(auth).await {
-        Ok(tenants) => tenants,
-        Err(error) => {
-            tracing::warn!(%error, "listing the caller's tenants failed");
-            return unavailable();
-        }
-    };
-    // Where a provisioning plane says which tenants are ready, only those are offered.
-    if config::tenant_status_required() {
-        let Some(manager) = auth_state.valkey.as_ref() else {
-            return unavailable();
-        };
-        let mut ready = Vec::with_capacity(tenants.len());
-        for tenant in tenants {
-            match crate::valkey::auth::tenant_is_ready(manager, &tenant.id).await {
-                Ok(true) => ready.push(tenant),
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(tenant_id = %tenant.id, %error, "tenant status lookup failed");
-                    return unavailable();
-                }
-            }
-        }
-        tenants = ready;
+            .into_response(),
     }
-    Json(serde_json::json!({ "tenants": tenants })).into_response()
 }
 
 /// Maximum request body size for tenant-scoped API routes.
@@ -1803,6 +1770,7 @@ fn api_app(parts: ApiParts) -> Router {
         internal_router,
         config::mcp_allowed_hosts().to_vec(),
         mcp_session_store,
+        mcp_auth_state.clone(),
     )
     .layer(from_fn_with_state(
         (pool.clone(), live_bus.clone()),

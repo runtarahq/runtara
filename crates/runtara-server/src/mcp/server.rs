@@ -29,6 +29,10 @@ pub struct SmoMcpServer {
     pub(crate) internal_router: axum::Router,
     /// Serializes MCP graph read-modify-write mutations per tenant/workflow.
     pub(crate) workflow_mutation_locks: Arc<DashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// How MCP callers are authenticated, for what a tool call verifies
+    /// itself (`list_workspaces`, a workspace named per call). `None` outside
+    /// the HTTP transport.
+    pub(crate) mcp_auth_state: Option<crate::auth::AuthState>,
 }
 
 impl SmoMcpServer {
@@ -55,7 +59,14 @@ impl SmoMcpServer {
             tenant_id,
             internal_router,
             workflow_mutation_locks: Arc::new(DashMap::new()),
+            mcp_auth_state: None,
         }
+    }
+
+    /// Verify MCP callers as `auth_state` does.
+    pub fn with_mcp_auth_state(mut self, auth_state: crate::auth::AuthState) -> Self {
+        self.mcp_auth_state = Some(auth_state);
+        self
     }
 
     // ===== Workflow Lifecycle Tools =====
@@ -943,6 +954,22 @@ impl ServerHandler for SmoMcpServer {
             .get::<axum::http::request::Parts>()
             .and_then(|parts| parts.extensions.get::<crate::auth::presented::Presented>())
             .cloned();
+        let tenancy = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<super::McpTenancy>())
+            .cloned();
+
+        if request.name == super::workspaces::LIST_WORKSPACES {
+            return super::workspaces::list_workspaces(
+                self.mcp_auth_state.as_ref(),
+                self.engine.as_ref(),
+                tenancy,
+                caller,
+                presented,
+            )
+            .await;
+        }
 
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         let call = async {
@@ -998,6 +1025,7 @@ impl ServerHandler for SmoMcpServer {
             .tool_router
             .list_all()
             .into_iter()
+            .chain([super::workspaces::list_workspaces_tool()])
             .filter(|tool| super::tool_permissions::scope_allows_tool(scope, tool.name.as_ref()))
             .collect();
         Ok(ListToolsResult {
@@ -1058,6 +1086,7 @@ pub fn create_mcp_router(
     internal_router: axum::Router,
     mcp_allowed_hosts: Vec<String>,
     session_store: Option<Arc<dyn SessionStore>>,
+    mcp_auth_state: crate::auth::AuthState,
 ) -> Router {
     let mut config = if mcp_allowed_hosts.is_empty() {
         StreamableHttpServerConfig::default()
@@ -1073,7 +1102,8 @@ pub fn create_mcp_router(
                 engine.clone(),
                 tenant_id.clone(),
                 internal_router.clone(),
-            ))
+            )
+            .with_mcp_auth_state(mcp_auth_state.clone()))
         },
         LocalSessionManager::default().into(),
         config,
@@ -1082,13 +1112,15 @@ pub fn create_mcp_router(
     Router::new().fallback_service(service)
 }
 
-/// The names of every registered tool.
+/// The names of every tool, those of the router and those `call_tool`
+/// answers itself.
 #[cfg(test)]
 pub(crate) fn registered_tool_names() -> Vec<String> {
     SmoMcpServer::tool_router()
         .list_all()
         .into_iter()
         .map(|tool| tool.name.to_string())
+        .chain([super::workspaces::LIST_WORKSPACES.to_string()])
         .collect()
 }
 

@@ -43,6 +43,8 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
     match tool {
         // ── Metadata: static schemas and catalogs, no tenant data ───────────────────────
         "get_workflow_authoring_schema"
+        // The caller's own workspaces, as `/me/tenants` answers them.
+        | "list_workspaces"
         | "list_agents"
         | "search_capabilities"
         | "get_agent"
@@ -223,6 +225,7 @@ mod tests {
         "list_triggers",
         "list_workflow_folders",
         "list_workflows",
+        "list_workspaces",
         "move_workflow",
         "pause_execution",
         "preflight_compile",
