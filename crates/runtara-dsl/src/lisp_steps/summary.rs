@@ -314,20 +314,6 @@ pub fn collect_static_connections(workflow: &LispWorkflow) -> Vec<LispConnection
     found
 }
 
-/// Whether the workflow takes part in a conversation: it waits for a signal,
-/// or calls the built-in `conversation` agent.
-pub fn supports_chat(workflow: &LispWorkflow) -> bool {
-    let mut chats = false;
-    each_node(&expand(&workflow.body), None, &mut |node, _| match node {
-        KExpr::Await(Await::WaitForSignal(_)) => chats = true,
-        KExpr::Effect(Effect::Agent(a)) if canonical_agent_id(&a.agent_id) == "conversation" => {
-            chats = true;
-        }
-        _ => {}
-    });
-    chats
-}
-
 /// The workflow's metadata as the API gives it: its name, description,
 /// schemas, variables, time limits, durability and label policy, with no
 /// steps.
@@ -628,22 +614,6 @@ mod tests {
                 .iter()
                 .any(|c| c.is_ai_agent && c.agent_id == "ai-agent")
         );
-    }
-
-    #[test]
-    fn a_workflow_that_waits_or_talks_takes_part_in_a_conversation() {
-        assert!(!supports_chat(&workflow(
-            r#"{:name "x"}"#,
-            r#"(http/ping)"#
-        )));
-        assert!(supports_chat(&workflow(
-            r#"{:name "x"}"#,
-            "(if (:ask data) (wf/wait-for-signal {:timeout-ms 1000}) nil)"
-        )));
-        assert!(supports_chat(&workflow(
-            r#"{:name "x"}"#,
-            r#"(mapv (fn [m] (chat/reply {:text m})) (:messages data))"#
-        )));
     }
 
     #[test]
