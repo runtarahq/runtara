@@ -3,6 +3,7 @@
 //! Exposes workflow management, execution monitoring, object model,
 //! and agent discovery capabilities via Streamable HTTP transport.
 
+mod per_call;
 pub mod server;
 mod session_store;
 mod tenancy;

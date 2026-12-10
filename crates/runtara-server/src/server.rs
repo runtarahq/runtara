@@ -1770,7 +1770,10 @@ fn api_app(parts: ApiParts) -> Router {
         internal_router,
         config::mcp_allowed_hosts().to_vec(),
         mcp_session_store,
-        mcp_auth_state.clone(),
+        mcp::server::McpCallers {
+            auth_state: mcp_auth_state.clone(),
+            live_bus: live_bus.clone(),
+        },
     )
     .layer(from_fn_with_state(
         (pool.clone(), live_bus.clone()),
@@ -1976,25 +1979,36 @@ async fn mcp_ai_tool_hook(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let tenant_id = request
-        .extensions()
-        .get::<crate::auth::AuthContext>()
-        .map(|ctx| ctx.org_id.clone());
+    // Only a connection fixed to one tenant connects that tenant: one that
+    // names its workspace per call connects each as it is called
+    // (`SmoMcpServer::call_tool`).
+    let tenant_id = match request.extensions().get::<crate::mcp::McpTenancy>() {
+        Some(crate::mcp::McpTenancy::Fixed(tenant)) => Some(tenant.clone()),
+        _ => None,
+    };
     let response = next.run(request).await;
     if response.status().is_success()
         && let Some(tenant_id) = tenant_id
     {
-        let onboarding = crate::api::services::onboarding::OnboardingService::new(
-            crate::api::repositories::spaces::SpaceRepository::new(pool),
-        );
-        if let Ok((true, state)) = onboarding.notify_mcp_connected(&tenant_id).await {
-            crate::api::services::live_events::publish_ai_tool_connected(
-                &live_bus, &tenant_id, state,
-            )
-            .await;
-        }
+        notify_ai_tool_connected(pool, &live_bus, &tenant_id).await;
     }
     response
+}
+
+/// Record that an AI tool reached `tenant_id` over MCP, and tell its console
+/// the first time.
+pub(crate) async fn notify_ai_tool_connected(
+    pool: PgPool,
+    live_bus: &crate::valkey::live_bus::LiveEventBus,
+    tenant_id: &str,
+) {
+    let onboarding = crate::api::services::onboarding::OnboardingService::new(
+        crate::api::repositories::spaces::SpaceRepository::new(pool),
+    );
+    if let Ok((true, state)) = onboarding.notify_mcp_connected(tenant_id).await {
+        crate::api::services::live_events::publish_ai_tool_connected(live_bus, tenant_id, state)
+            .await;
+    }
 }
 
 /// What every role's start-up establishes first: configuration, telemetry,

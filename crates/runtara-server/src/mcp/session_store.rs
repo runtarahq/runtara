@@ -16,13 +16,21 @@ pub async fn scope_session_tenant(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    match request
-        .extensions()
-        .get::<crate::auth::AuthContext>()
-        .map(|auth| auth.org_id.clone())
-    {
-        Some(tenant) => REQUEST_TENANT.scope(tenant, next.run(request)).await,
+    match session_scope(&request) {
+        Some(scope) => REQUEST_TENANT.scope(scope, next.run(request)).await,
         None => next.run(request).await,
+    }
+}
+
+/// What a request's sessions are kept under: the tenant a fixed connection
+/// acts in, else, where each call names its tenant, the caller (sessions then
+/// carry no tenant, and one caller cannot restore another's).
+fn session_scope(request: &axum::extract::Request) -> Option<String> {
+    let caller = request.extensions().get::<crate::auth::AuthContext>()?;
+    match request.extensions().get::<super::McpTenancy>() {
+        Some(super::McpTenancy::PerCall) => Some(crate::middleware::auth::mcp_caller_key(caller)),
+        Some(super::McpTenancy::Fixed(tenant)) => Some(tenant.clone()),
+        None => Some(caller.org_id.clone()),
     }
 }
 
@@ -110,6 +118,55 @@ mod tests {
         assert_eq!(
             session_key("tenant-a", "session-1"),
             "runtara:mcp:sessions:tenant-a:session-1"
+        );
+    }
+
+    fn request_with(
+        caller: Option<crate::auth::AuthContext>,
+        tenancy: Option<super::super::McpTenancy>,
+    ) -> axum::extract::Request {
+        let mut request = axum::extract::Request::new(axum::body::Body::empty());
+        if let Some(caller) = caller {
+            request.extensions_mut().insert(caller);
+        }
+        if let Some(tenancy) = tenancy {
+            request.extensions_mut().insert(tenancy);
+        }
+        request
+    }
+
+    #[test]
+    fn sessions_are_kept_under_the_tenant_or_the_caller() {
+        use super::super::McpTenancy;
+        use crate::auth::{AuthContext, AuthMethod};
+        let alice = AuthContext::new("primary".into(), "auth0|alice".into(), AuthMethod::Jwt);
+        let bob = AuthContext::new("primary".into(), "auth0|bob".into(), AuthMethod::Jwt);
+
+        assert_eq!(
+            session_scope(&request_with(
+                Some(alice.clone()),
+                Some(McpTenancy::Fixed("acme".into()))
+            )),
+            Some("acme".to_owned())
+        );
+        // Per call: never the primary the provider fell back to, and one
+        // caller's sessions are not another's.
+        let alices = session_scope(&request_with(
+            Some(alice.clone()),
+            Some(McpTenancy::PerCall),
+        ))
+        .unwrap();
+        let bobs = session_scope(&request_with(Some(bob), Some(McpTenancy::PerCall))).unwrap();
+        assert!(alices.starts_with("mcp-caller-"));
+        assert!(!alices.contains("primary") && !alices.contains("alice"));
+        assert_ne!(alices, bobs);
+        assert_eq!(
+            session_key(&alices, "s-1"),
+            format!("runtara:mcp:sessions:{alices}:s-1")
+        );
+        assert_eq!(
+            session_scope(&request_with(None, Some(McpTenancy::PerCall))),
+            None
         );
     }
 
