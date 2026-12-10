@@ -509,21 +509,6 @@ fn components_dir() -> PathBuf {
         })
 }
 
-fn an_agent_graph() -> Value {
-    json!({
-        "name": "Placed",
-        "entryPoint": "echo",
-        "steps": {
-            "echo": {"id": "echo", "stepType": "Agent", "agentId": "testkit", "capabilityId": "return-input",
-                     "inputMapping": {"value": {"valueType": "immediate", "value": 7}}},
-            "finish": {"id": "finish", "stepType": "Finish",
-                       "inputMapping": {"out": {"valueType": "reference", "value": "steps.echo.outputs"}}}
-        },
-        "executionPlan": [{"fromStep": "echo", "toStep": "finish"}],
-        "variables": {}, "inputSchema": {}, "outputSchema": {}
-    })
-}
-
 impl Deployment {}
 
 // ---- Save-time validation placed on an executor ----
