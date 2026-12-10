@@ -74,7 +74,8 @@ RUNTARA_EXECUTOR_NO_LANDLOCK="${RUNTARA_EXECUTOR_NO_LANDLOCK:-false}" \
 RUNTARA_EXECUTOR_RUN_BIN="${TARGET_DIR}/debug/runtara-run" \
     "${EXECUTOR_BIN}" >"${EXECUTOR_LOG}" 2>&1 &
 EXECUTOR_PID=$!
-for _ in $(seq 1 50); do
+# Up to a minute: a debug build checks its sandbox first, slowly on a busy host.
+for _ in $(seq 1 300); do
     grep -q " listening" "${EXECUTOR_LOG}" && break
     kill -0 "${EXECUTOR_PID}" 2>/dev/null || { cat "${EXECUTOR_LOG}" >&2; echo "the executor did not start" >&2; exit 1; }
     sleep 0.2
