@@ -64,6 +64,10 @@ pub struct Config {
     /// Run with no sandbox at all (`RUNTARA_EXECUTOR_UNSANDBOXED=true`): for
     /// development on a host that has none. Never for a deployment.
     pub unsandboxed: bool,
+    /// The name the servers' placement groups know this executor by
+    /// (`RUNTARA_EXECUTOR_NAME`). Unset, it is in no group: it serves every
+    /// tenant that has none.
+    pub name: Option<String>,
 }
 
 impl Config {
@@ -98,6 +102,13 @@ impl Config {
             run_binary,
             no_landlock: flag("RUNTARA_EXECUTOR_NO_LANDLOCK"),
             unsandboxed: flag("RUNTARA_EXECUTOR_UNSANDBOXED"),
+            name: match var("RUNTARA_EXECUTOR_NAME") {
+                Some(name) if protocol::valid_runner_name(&name) => Some(name),
+                Some(_) => {
+                    return Err("RUNTARA_EXECUTOR_NAME must be 1 to 64 of [A-Za-z0-9_.-]".into());
+                }
+                None => None,
+            },
         })
     }
 
@@ -152,14 +163,17 @@ impl Executor {
             .local_addr()
             .map_err(|error| error.to_string())?
             .port();
-        let registrar = Arc::new(registration::Registrars::new(
-            identity.clone(),
-            registration::servers(&config.server_url)?,
-            config.advertise_url.clone(),
-            port,
-            config.max_runs,
-            runs.clone(),
-        ));
+        let registrar = Arc::new(
+            registration::Registrars::new(
+                identity.clone(),
+                registration::servers(&config.server_url)?,
+                config.advertise_url.clone(),
+                port,
+                config.max_runs,
+                runs.clone(),
+            )
+            .named(config.name.clone()),
+        );
         Ok(Self {
             listener,
             tls,

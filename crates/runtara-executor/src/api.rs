@@ -14,7 +14,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use crate::protocol::{MAX_WAIT_MS, Place, Placed, Refusal};
+use crate::protocol::{MAX_WAIT_MS, Place, Placed, Refusal, TENANT_NOT_SERVED};
 use crate::runs::{PlaceError, Runs};
 
 /// What the routes act on.
@@ -34,6 +34,14 @@ fn refuse(status: StatusCode, error: &str, message: impl Into<String>) -> Respon
         .into_response()
 }
 
+fn not_served(tenant: &str) -> Response {
+    refuse(
+        StatusCode::FORBIDDEN,
+        TENANT_NOT_SERVED,
+        format!("this executor does not serve tenant {tenant}"),
+    )
+}
+
 async fn place(State(api): State<Api>, Json(place): Json<Place>) -> Response {
     match api.runs.place(place).await {
         Ok(run) => Json(Placed { run }).into_response(),
@@ -43,6 +51,7 @@ async fn place(State(api): State<Api>, Json(place): Json<Place>) -> Response {
             "capacity",
             "every run slot is taken",
         ),
+        Err(PlaceError::NotServed(tenant)) => not_served(&tenant),
         Err(PlaceError::Internal(message)) => {
             tracing::error!(%message, "placing a run failed");
             refuse(
@@ -61,6 +70,7 @@ async fn prewarm(
     match api.runs.prewarm(prewarm) {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(PlaceError::Invalid(message)) => refuse(StatusCode::BAD_REQUEST, "invalid", message),
+        Err(PlaceError::NotServed(tenant)) => not_served(&tenant),
         Err(_) => refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

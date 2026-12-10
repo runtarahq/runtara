@@ -221,12 +221,23 @@ impl Deployment {
             run_binary: runner(),
             no_landlock: std::env::var_os("RUNTARA_RUN_TEST_NO_LANDLOCK").is_some(),
             unsandboxed: !cfg!(target_os = "linux"),
+            name: None,
         })
         .await
         .unwrap();
         let address = format!("https://{}", executor.address());
         let registrar = executor.registrar();
+        let runs = executor.runs();
         let serving = tokio::spawn(executor.serve());
+        // A server places runs only with an executor it has answered, and
+        // the executor takes none before it has read that answer.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !runs.told() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the executor is told what it serves");
 
         let client = tls::client(
             server.client_config(&for_server.ca_pem, None).unwrap(),
@@ -648,7 +659,17 @@ async fn an_executor_tells_its_server_it_is_here_until_it_stops() {
         assert_eq!((method.as_str(), from.as_str()), ("PUT", boot.as_str()));
         assert_eq!(
             registration,
-            json!({"address": null, "port": port, "max_runs": 4, "running": 0, "links_workflow_stdlib": true})
+            json!({
+                "address": null, "port": port, "max_runs": 4, "running": 0,
+                "links_workflow_stdlib": true,
+                // What it is; no name, so in no placement group.
+                "runner": {
+                    "kind": "process",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "isolation": "process",
+                    "capabilities": ["prewarm"],
+                },
+            })
         );
     }
     // It says what it holds.
@@ -743,6 +764,7 @@ async fn an_executor_tells_every_engine_it_is_here() {
         run_binary: runner(),
         no_landlock: std::env::var_os("RUNTARA_RUN_TEST_NO_LANDLOCK").is_some(),
         unsandboxed: !cfg!(target_os = "linux"),
+        name: None,
     })
     .await
     .unwrap();

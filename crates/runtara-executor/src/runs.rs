@@ -58,6 +58,9 @@ pub enum PlaceError {
     Invalid(String),
     /// Every slot stayed taken; the server offers the run again.
     Capacity,
+    /// The tenant it works for is not one this executor serves now
+    /// ([`crate::protocol::Registered::serves`]).
+    NotServed(String),
     Internal(String),
 }
 
@@ -353,6 +356,9 @@ async fn read_capped(reader: Option<impl tokio::io::AsyncRead + Unpin>, limit: u
 /// Every run this executor holds.
 pub struct Runs {
     runs: Mutex<HashMap<String, Arc<Run>>>,
+    /// The tenants the server last said this executor serves: none until
+    /// it has answered once, so nothing is taken on a guess.
+    served: Mutex<Option<crate::protocol::Registered>>,
     slots: Arc<tokio::sync::Semaphore>,
     artifacts: Arc<Artifacts>,
     identity: Arc<Identity>,
@@ -368,6 +374,7 @@ impl Runs {
     ) -> Arc<Self> {
         Arc::new(Self {
             runs: Mutex::default(),
+            served: Mutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(max_runs)),
             artifacts,
             identity,
@@ -381,6 +388,45 @@ impl Runs {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(run)
             .cloned()
+    }
+
+    /// The server says which tenants this executor serves now. Runs it
+    /// holds go on whatever it says; only what it is asked next is held to
+    /// it.
+    pub fn serve(&self, told: &crate::protocol::Registered) {
+        let mut served = self
+            .served
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let changed = served.as_ref().is_none_or(|served| {
+            served.tenants != told.tenants || served.except_tenants != told.except_tenants
+        });
+        if changed {
+            tracing::info!(
+                tenants = ?told.tenants,
+                except = ?told.except_tenants,
+                "the tenants this executor serves changed"
+            );
+            *served = Some(told.clone());
+        }
+    }
+
+    /// Whether a server has said which tenants this executor serves.
+    pub fn told(&self) -> bool {
+        self.served
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
+    /// Whether this executor serves `tenant` now: never before a server
+    /// has said.
+    pub fn serves(&self, tenant: &str) -> bool {
+        self.served
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|served| served.serves(tenant))
     }
 
     /// Runs in flight.
@@ -409,6 +455,9 @@ impl Runs {
             return Err(PlaceError::Invalid(
                 "not a tenant and a workflow's SHA-256".to_owned(),
             ));
+        }
+        if !self.serves(&tenant) {
+            return Err(PlaceError::NotServed(tenant));
         }
         if self.artifacts.has(&tenant, &artifact) {
             return Ok(());
@@ -439,8 +488,16 @@ impl Runs {
             slot_wait_ms,
             // This executor keeps every tenant's runs apart already: a guest
             // kept under another tenant runs as that one, whose work it does.
-            for_tenant: _,
+            // Whether it is here to serve that tenant at all is asked first.
+            for_tenant,
+            // `runtara-run` gives every guest a 2 MiB stack and meters no
+            // instructions: more than any limit asks today.
+            limits: _,
         } = place;
+        let works_for = for_tenant.as_deref().unwrap_or(&tenant);
+        if !self.serves(works_for) {
+            return Err(PlaceError::NotServed(works_for.to_owned()));
+        }
         if spec.protocol != RUN_PROTOCOL {
             return Err(PlaceError::Invalid(format!(
                 "run protocol {} is not {RUN_PROTOCOL}",

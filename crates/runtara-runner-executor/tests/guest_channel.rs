@@ -67,6 +67,7 @@ async fn runs_reach_the_guest_listener_without_a_certificate_and_only_by_credent
         runner_limit: 4,
         warm_compilers: None,
         prewarm: false,
+        placement_groups: Vec::new(),
         guest: Some(runtara_runner_executor::GuestChannel {
             listen: guest,
             endpoint: format!("https://{guest}"),

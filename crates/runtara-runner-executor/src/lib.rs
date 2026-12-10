@@ -6,8 +6,11 @@
 //!
 //! With `RUNTARA_RUNNER=executor` no workflow runs in the server's process.
 //! Each launch is placed with one of the executors that told this server
-//! they are here ([`registry`]): the one with the most room, and the next if
-//! that one is full or cannot be reached. The executor fetches the launch's
+//! they are here ([`registry`]) and serve its tenant: the one with the most
+//! room, and the next if that one is full or cannot be reached. Which
+//! executors serve which tenants is the server's placement groups
+//! (`RUNTARA_PLACEMENT_GROUPS`); without any, every executor serves every
+//! tenant. The executor fetches the launch's
 //! workflow from the run channel's listener if it does not hold it; the
 //! guest reaches the workflow API over the run channel this process serves,
 //! each call carrying the credential minted for its launch; and the run ends
@@ -41,11 +44,11 @@ use runtara_environment::runner::{
 };
 use runtara_executor::protocol::{
     ARTIFACTS_PATH, EXECUTOR_NAME, Placed, Refusal, RunState, SERVER_NAME, STDLIB_PATH,
-    valid_digest, valid_tenant,
+    TENANT_NOT_SERVED, valid_digest, valid_tenant,
 };
 use runtara_executor::tls::{self, Identity};
 
-use crate::registry::{Executor, Registry};
+use crate::registry::{Executor, PlacementGroup, PlacementGroups, Registry};
 use runtara_workflow_api::Binding;
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -101,6 +104,10 @@ pub struct Config {
     /// (`RUNTARA_EXECUTOR_PREWARM=true`). Unset, an executor does so when
     /// the first run is placed with it.
     pub prewarm: bool,
+    /// Which executors serve which tenants (`RUNTARA_PLACEMENT_GROUPS`, a
+    /// JSON list of `{"name", "tenants", "runners"}`). Empty, every executor
+    /// serves every tenant.
+    pub placement_groups: Vec<PlacementGroup>,
 }
 
 /// The run channel for runs that present no client certificate.
@@ -173,6 +180,18 @@ impl Config {
                 Some("true") => true,
                 Some(_) => return Err("RUNTARA_EXECUTOR_PREWARM is true or false".into()),
             },
+            placement_groups: match var("RUNTARA_PLACEMENT_GROUPS") {
+                None => Vec::new(),
+                Some(json) => {
+                    let groups: Vec<PlacementGroup> =
+                        serde_json::from_str(&json).map_err(|error| {
+                            format!("RUNTARA_PLACEMENT_GROUPS is not a list of groups: {error}")
+                        })?;
+                    // Refused at boot, not at the first placement.
+                    PlacementGroups::new(groups.clone())?;
+                    groups
+                }
+            },
         }))
     }
 }
@@ -237,6 +256,70 @@ async fn call(
     tokio::time::timeout(timeout, exchange)
         .await
         .map_err(|_| sent("the executor did not answer in time".to_owned()))?
+}
+
+fn meter() -> opentelemetry::metrics::Meter {
+    opentelemetry::global::meter("runtara-runner-executor")
+}
+
+/// Guests that found no executor here to serve their tenant: a group whose
+/// runners are away, or none at all. They wait and are offered again.
+fn unplaced() -> &'static opentelemetry::metrics::Counter<u64> {
+    static UNPLACED: std::sync::OnceLock<opentelemetry::metrics::Counter<u64>> =
+        std::sync::OnceLock::new();
+    UNPLACED.get_or_init(|| {
+        meter()
+            .u64_counter("runtara.executor.group.unplaced")
+            .with_description("Guests that found no executor serving their tenant's group")
+            .build()
+    })
+}
+
+/// Reports how many executors each placement group has here
+/// (`runtara.executor.group.live_runners`, by `group`; `shared` for those in
+/// none), while `executors` lives.
+fn report_groups(executors: &Arc<Registry>) {
+    static LIVE: std::sync::OnceLock<opentelemetry::metrics::ObservableGauge<u64>> =
+        std::sync::OnceLock::new();
+    let executors = Arc::downgrade(executors);
+    // One registry per server process; a second (tests) is not reported.
+    LIVE.get_or_init(move || {
+        meter()
+            .u64_observable_gauge("runtara.executor.group.live_runners")
+            .with_description("Executors here now, by placement group")
+            .with_callback(move |observer| {
+                if let Some(executors) = executors.upgrade() {
+                    for (group, live) in executors.live_by_group() {
+                        observer.observe(live, &[opentelemetry::KeyValue::new("group", group)]);
+                    }
+                }
+            })
+            .build()
+    });
+}
+
+/// A `POST /v1/runs` body: `spec`'s guest of `artifact`, kept under
+/// `tenant`, working for `for_tenant` when another's. A guest kept under
+/// another tenant than the one it works for is one of the server's own (the
+/// workflow compiler, the validator), placed with their limits.
+fn placement(spec: &Value, artifact: &str, tenant: &str, for_tenant: Option<&str>) -> Value {
+    let mut place = json!({
+        "tenant": tenant_segment(tenant),
+        "artifact": artifact,
+        "spec": spec,
+    });
+    if let Some(for_tenant) = for_tenant {
+        place["for_tenant"] = json!(tenant_segment(for_tenant));
+        if for_tenant != tenant {
+            place["limits"] = json!(runtara_executor::protocol::PLATFORM_GUEST_LIMITS);
+        }
+    }
+    place
+}
+
+/// Whether an executor refused because it does not serve the tenant.
+fn not_served(body: &[u8]) -> bool {
+    serde_json::from_slice::<Refusal>(body).is_ok_and(|refusal| refusal.error == TENANT_NOT_SERVED)
 }
 
 fn refusal(status: http::StatusCode, body: &[u8]) -> String {
@@ -333,6 +416,12 @@ impl Provider for ExecutorProvider {
         self.executors.candidates().is_empty()
     }
 
+    fn none_here_for(&self, tenant: &str) -> bool {
+        self.executors
+            .candidates_for(&tenant_segment(tenant))
+            .is_empty()
+    }
+
     fn links_workflow_stdlib(&self) -> bool {
         self.links_stdlib && self.executors.all_link_workflow_stdlib()
     }
@@ -391,8 +480,8 @@ impl Provider for ExecutorProvider {
         }
     }
 
-    /// Offered to every executor here, each answering at once; one that
-    /// does not prewarm answers 404, and is passed over.
+    /// Offered to every executor here that serves `tenant`, each answering
+    /// at once; one that does not prewarm answers 404, and is passed over.
     async fn prewarm(&self, tenant: &str, artifact: &str, channel: Value) {
         if !self.prewarm {
             return;
@@ -408,7 +497,7 @@ impl Provider for ExecutorProvider {
             Ok(body) => Bytes::from(body),
             Err(_) => return,
         };
-        for executor in self.executors.candidates() {
+        for executor in self.executors.candidates_for(&tenant_segment(tenant)) {
             let _ = call(
                 &executor,
                 http::Method::POST,
@@ -476,9 +565,12 @@ impl Provider for ExecutorProvider {
 
 impl ExecutorProvider {
     /// Places a guest kept under `tenant` with the executor that has the
-    /// most room, and with the next if that one is full or was never
-    /// reached. An executor that may have taken the run is not followed by
-    /// another: a run must not start twice.
+    /// most room among those that serve the tenant it works for
+    /// (`for_tenant`, else `tenant`), and with the next if that one is full,
+    /// was never reached, or does not serve it. An executor that may have
+    /// taken the run is not followed by another: a run must not start twice.
+    /// None serving it is a refusal for now: the run is recovered later, not
+    /// placed with another tenant's executors.
     async fn place_with(
         &self,
         spec: Value,
@@ -486,17 +578,27 @@ impl ExecutorProvider {
         tenant: &str,
         for_tenant: Option<&str>,
     ) -> Result<String, String> {
-        let candidates = self.executors.candidates();
-        let mut refused = "no executor is here to place a run with".to_owned();
+        let works_for = tenant_segment(for_tenant.unwrap_or(tenant));
+        let candidates = self.executors.candidates_for(&works_for);
+        if candidates.is_empty() {
+            unplaced().add(
+                1,
+                &[opentelemetry::KeyValue::new(
+                    "group",
+                    self.executors
+                        .groups()
+                        .group_of_tenant(&works_for)
+                        .to_owned(),
+                )],
+            );
+        }
+        let mut refused = if self.executors.groups().is_empty() {
+            "no executor is here to place a run with".to_owned()
+        } else {
+            format!("no executor that serves tenant {works_for} is here")
+        };
         for (index, executor) in candidates.iter().enumerate() {
-            let mut place = json!({
-                "tenant": tenant_segment(tenant),
-                "artifact": artifact,
-                "spec": spec,
-            });
-            if let Some(for_tenant) = for_tenant {
-                place["for_tenant"] = json!(tenant_segment(for_tenant));
-            }
+            let mut place = placement(&spec, artifact, tenant, for_tenant);
             // With another to try, a full executor says so at once.
             if index + 1 < candidates.len() {
                 place["slot_wait_ms"] = json!(0);
@@ -519,6 +621,13 @@ impl ExecutorProvider {
                 Ok((http::StatusCode::SERVICE_UNAVAILABLE, body)) => {
                     self.executors.pass_over(&executor.boot, FULL_FOR);
                     refused = refusal(http::StatusCode::SERVICE_UNAVAILABLE, &body);
+                }
+                // It has not yet heard which tenants it serves now (its group
+                // changed since its last call): it took nothing, so the next
+                // may.
+                Ok((status, body)) if not_served(&body) => {
+                    self.executors.pass_over(&executor.boot, FULL_FOR);
+                    refused = refusal(status, &body);
                 }
                 Ok((status, body)) => return Err(refusal(status, &body)),
                 Err(unanswered) if unanswered.never_sent => {
@@ -660,7 +769,12 @@ pub async fn prepare_with_stdlib(
             in_platform_scope(runs_router.clone()),
         ));
     }
-    let executors = Arc::new(Registry::new(identity));
+    let groups = PlacementGroups::new(config.placement_groups)?;
+    if !groups.is_empty() {
+        tracing::info!(groups = groups.len(), "runs are placed by placement groups");
+    }
+    let executors = Arc::new(Registry::with_groups(identity, groups));
+    report_groups(&executors);
     tokio::spawn(tls::serve(
         listener,
         server_config,
@@ -731,6 +845,25 @@ mod tests {
             Some(ProviderEnd::Failed(_))
         ));
         assert!(end_of(RunState::Running).is_none());
+    }
+
+    #[test]
+    fn the_servers_own_guests_are_placed_with_their_limits_and_runs_without() {
+        let spec = json!({"wasm_memory_bytes": 1});
+        let run = placement(&spec, "d", "acme", None);
+        assert!(run.get("limits").is_none() && run.get("for_tenant").is_none());
+        let compile = placement(&spec, "d", "runtara-compiler", Some("acme"));
+        assert_eq!(compile["for_tenant"], "acme");
+        assert_eq!(
+            serde_json::from_value::<runtara_executor::protocol::GuestLimits>(
+                compile["limits"].clone()
+            )
+            .unwrap(),
+            runtara_executor::protocol::PLATFORM_GUEST_LIMITS
+        );
+        // A test or a dry run is kept under the tenant it works for.
+        let test = placement(&spec, "d", "acme", Some("acme"));
+        assert!(test.get("limits").is_none());
     }
 
     #[test]

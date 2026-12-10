@@ -69,16 +69,104 @@ pub struct Registration {
     /// precompiled `.cwasm` passed read-only on descriptor 5 to `runtara-run`).
     #[serde(default)]
     pub links_workflow_stdlib: bool,
+    /// The name its placer knows it by: what a placement group lists it as
+    /// ([`valid_runner_name`]). Left out, it is in no group: a shared
+    /// runner. It is not a credential: who may say it is the deployment's
+    /// business (one operator's executors share a certificate; a fleet
+    /// tells its nodes apart by their enrolled keys).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What kind of runner it is and what it can do. Left out (a runner
+    /// from before it was asked), a `process` runner that sizes by
+    /// `max_runs` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<RunnerDescription>,
+}
+
+/// What a runner says it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunnerDescription {
+    /// Its kind: `process`, `oci`, `kvm`, or another's own.
+    pub kind: String,
+    /// Its release, for whoever operates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// What keeps one run from another and from the host.
+    pub isolation: Isolation,
+    /// Memory it gives runs, in MiB. Left out, it sizes by `max_runs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mib: Option<u64>,
+    /// CPU it gives runs, in thousandths of a core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_millis: Option<u64>,
+    /// What it does beyond placing runs ([`capability`]). A placer asks
+    /// nothing of a runner that does not list it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+}
+
+/// The boundary around one run, weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Isolation {
+    /// A sandboxed process (seccomp, Landlock).
+    Process,
+    /// A container of its own: namespaces and a cgroup.
+    Container,
+    /// A virtual machine of its own.
+    Vm,
+}
+
+/// Capabilities a runner may list in [`RunnerDescription::capabilities`].
+pub mod capability {
+    /// It answers [`super::PREWARM_PATH`].
+    pub const PREWARM: &str = "prewarm";
+}
+
+/// A runner's name: 1 to 64 of `[A-Za-z0-9_.-]`.
+pub fn valid_runner_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 /// The server's answer to a [`Registration`].
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Registered {
     /// How long until the executor calls again.
     pub heartbeat_ms: u64,
     /// How long without a call until no run is placed with it.
     pub away_after_ms: u64,
+    /// The tenants it now serves, as the placer's placement groups say:
+    /// those alone, as their path segments in [`Place::tenant`]. Left out,
+    /// it is a shared runner, serving every tenant but
+    /// [`except_tenants`](Self::except_tenants). Sent on every answer, so a
+    /// runner moved between groups learns it on its next call; runs it
+    /// already holds go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenants: Option<Vec<String>>,
+    /// For a shared runner, the tenants it must not serve: those that have a
+    /// group of their own, whose runs go to that group alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except_tenants: Vec<String>,
 }
+
+impl Registered {
+    /// Whether a runner told this serves `tenant` (a [`Place::tenant`]
+    /// segment): the tenant whose work a guest does, its `for_tenant` when
+    /// it has one.
+    pub fn serves(&self, tenant: &str) -> bool {
+        match &self.tenants {
+            Some(tenants) => tenants.iter().any(|served| served == tenant),
+            None => !self.except_tenants.iter().any(|other| other == tenant),
+        }
+    }
+}
+
+/// The [`Refusal::error`] of a runner asked to place, or prewarm, for a
+/// tenant it does not serve. A placer that sees it tries another runner.
+pub const TENANT_NOT_SERVED: &str = "tenant_not_served";
 
 /// The name in the server's certificate. Connections are verified against
 /// these names, not against the hosts they were reached at, so a deployment
@@ -130,7 +218,33 @@ pub struct Place {
     /// try sends 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_wait_ms: Option<u64>,
+    /// What the guest needs beyond a run's usual: set for the server's own
+    /// guests (the workflow compiler, the validator), which recurse deep on a
+    /// large workflow and compute for long without yielding to I/O. Here
+    /// rather than in the [`RunSpec`] so that a runner that knows nothing of
+    /// it ignores it; one whose guests are given more than this already
+    /// (`runtara-run`) has nothing to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<GuestLimits>,
 }
+
+/// A guest's needs beyond a run's usual ([`Place::limits`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestLimits {
+    /// The WebAssembly stack it needs, in KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_stack_kib: Option<u64>,
+    /// A runner that meters a guest's instructions refills it each time it
+    /// yields, bounding it by its lifetime rather than by a count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuel_on_yield: bool,
+}
+
+/// What the server's own guests are placed with.
+pub const PLATFORM_GUEST_LIMITS: GuestLimits = GuestLimits {
+    wasm_stack_kib: Some(8192),
+    refuel_on_yield: true,
+};
 
 /// `POST /v1/prewarm`: hold `tenant`'s workflow `artifact` ahead of its
 /// first run, fetched over `channel` (whose credential opens that workflow
@@ -181,7 +295,8 @@ pub enum RunState {
 /// Why a call was refused.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Refusal {
-    /// `invalid`, `not_found`, `capacity` or `internal`.
+    /// `invalid`, `not_found`, `capacity`, [`TENANT_NOT_SERVED`] or
+    /// `internal`.
     pub error: String,
     pub message: String,
 }
@@ -282,6 +397,87 @@ mod tests {
         assert!(valid_digest(&"0a".repeat(32)));
         assert!(!valid_digest(&"0A".repeat(32)));
         assert!(!valid_digest("0a"));
+    }
+
+    #[test]
+    fn a_runner_serves_its_group_or_else_every_tenant_without_one() {
+        let grouped = Registered {
+            tenants: Some(vec!["acme".into(), "acme-eu".into()]),
+            ..Registered::default()
+        };
+        assert!(grouped.serves("acme"));
+        assert!(grouped.serves("acme-eu"));
+        assert!(!grouped.serves("other"));
+        let shared = Registered {
+            except_tenants: vec!["acme".into()],
+            ..Registered::default()
+        };
+        assert!(!shared.serves("acme"));
+        assert!(shared.serves("other"));
+        assert!(Registered::default().serves("anyone"));
+        // An empty group serves no one.
+        let empty = Registered {
+            tenants: Some(Vec::new()),
+            ..Registered::default()
+        };
+        assert!(!empty.serves("acme"));
+    }
+
+    #[test]
+    fn a_registration_from_before_names_reads_and_a_new_one_round_trips() {
+        let old: Registration = serde_json::from_value(serde_json::json!({
+            "port": 7443, "max_runs": 4, "running": 0,
+        }))
+        .unwrap();
+        assert!(old.name.is_none() && old.runner.is_none());
+        let new: Registration = serde_json::from_value(serde_json::json!({
+            "port": 7443, "max_runs": 4, "running": 0, "name": "exec-a",
+            "runner": {"kind": "process", "isolation": "process", "capabilities": ["prewarm"]},
+        }))
+        .unwrap();
+        assert_eq!(new.name.as_deref(), Some("exec-a"));
+        let runner = new.runner.unwrap();
+        assert_eq!(runner.isolation, Isolation::Process);
+        assert!(Isolation::Vm > Isolation::Container && Isolation::Container > Isolation::Process);
+        // An answer from a server before groups leaves the runner shared.
+        let answer: Registered = serde_json::from_value(
+            serde_json::json!({"heartbeat_ms": 5000, "away_after_ms": 15000}),
+        )
+        .unwrap();
+        assert!(answer.tenants.is_none() && answer.serves("anyone"));
+    }
+
+    #[test]
+    fn a_placement_without_limits_reads_and_one_with_them_round_trips() {
+        let spec = serde_json::json!({
+            "protocol": 1,
+            "run": {"execution": "l", "generation": 1},
+            "channel": {"endpoint": "https://s", "credential": "c", "trust": {"ca_pem": ""}},
+            "wasm_memory_bytes": 1, "lifetime_seconds": 1,
+        });
+        let plain: Place = serde_json::from_value(serde_json::json!({
+            "tenant": "t", "artifact": "a", "spec": spec,
+        }))
+        .unwrap();
+        assert!(plain.limits.is_none());
+        let limited: Place = serde_json::from_value(serde_json::json!({
+            "tenant": "t", "artifact": "a", "spec": spec,
+            "limits": {"wasm_stack_kib": 8192, "refuel_on_yield": true},
+        }))
+        .unwrap();
+        assert_eq!(limited.limits, Some(PLATFORM_GUEST_LIMITS));
+        assert_eq!(
+            serde_json::to_value(GuestLimits::default()).unwrap(),
+            serde_json::json!({})
+        );
+    }
+
+    #[test]
+    fn a_runner_name_is_a_plain_label() {
+        assert!(valid_runner_name("exec-a.eu_1"));
+        assert!(!valid_runner_name(""));
+        assert!(!valid_runner_name("a/b"));
+        assert!(!valid_runner_name(&"a".repeat(65)));
     }
 
     #[test]
