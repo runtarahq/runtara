@@ -123,13 +123,6 @@ pub mod lisp_declarations;
 ))]
 pub mod lisp_forms;
 
-/// A workflow compiled by the Runtara Lisp compiler to a core module.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-pub mod lisp_module;
-
 /// A workflow compiled by the Runtara Lisp compiler to the logic of a
 /// workflow component.
 #[cfg(all(

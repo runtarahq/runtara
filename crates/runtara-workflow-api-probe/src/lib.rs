@@ -436,6 +436,40 @@ mod probe {
                             .map_err(|_| ())?,
                     )
                 }
+                Some("fenced-steps") => {
+                    use runtara_workflow_api::{OutboundDestination, OutboundMeta};
+                    if runtara_workflow_sdk::get_checkpoint("probe~0.step-1")
+                        .await
+                        .map_err(|_| ())?
+                        .is_none()
+                    {
+                        runtara_workflow_sdk::checkpoint("probe~0.step-1", b"1".to_vec())
+                            .await
+                            .map_err(|_| ())?;
+                    }
+                    let meta = OutboundMeta {
+                        method: "GET".into(),
+                        destination: OutboundDestination::Public("https://fence.test/step".into()),
+                        headers: Vec::new(),
+                        timeout_ms: Some(15_000),
+                        max_response_bytes: None,
+                        has_body: false,
+                        stream: false,
+                    };
+                    let _ = runtara_workflow_sdk::http(&meta, None)
+                        .await
+                        .map_err(|_| ())?;
+                    let second = runtara_workflow_sdk::checkpoint("probe~0.step-2", b"2".to_vec())
+                        .await
+                        .map_err(|_| ())?;
+                    PostedOutcome::Completed(
+                        serde_json::to_vec(&json!({
+                            "step2Stored": second.stored,
+                            "step2": String::from_utf8_lossy(&second.state),
+                        }))
+                        .map_err(|_| ())?,
+                    )
+                }
                 Some("suspend") => PostedOutcome::Suspended(Suspension {
                     wakes: vec![Wake::At(
                         data.get("wakeAt").and_then(Value::as_u64).unwrap_or(0),

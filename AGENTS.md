@@ -51,12 +51,6 @@ scoped README files, examples.
   /api/runtime/expressions/evaluate`, a dry run's function mock). Nothing
   interprets one, and the browser evaluates none: do not add an evaluator
   of expressions, or a WASM binding that evaluates one.
-- The bare module (`runtara-workflows`' `lisp_module`,
-  `crates/runtara-lisp-module`, `runtara-component-host`'s `lisp_module`
-  and `lisp_effects`) is a test harness: a host answers the module's
-  imports, with stand-ins for agents. Nothing that runs a workflow uses it.
-  An effect the component's runtime module answers must do what
-  `lisp_effects` does for the bare module.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.

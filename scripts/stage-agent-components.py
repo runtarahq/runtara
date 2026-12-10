@@ -54,9 +54,6 @@ TOOLS = [
     # (RUNTARA_VALIDATOR_WASM), and placed on an executor as the compiler is.
     "runtara-validate-guest.wasm",
     "runtara-validate-placed.wasm",
-    # The runtime module of a workflow compiled to a bare core module, which
-    # tests run against a host that answers its imports.
-    "runtara_lisp_module.wasm",
 ]
 
 

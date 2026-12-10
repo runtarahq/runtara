@@ -20,7 +20,6 @@ mod outbound_fixture;
 #[path = "support/managed_inputs.rs"]
 mod direct_managed_inputs;
 mod lisp_component;
-mod lisp_module;
 #[path = "support/test_components.rs"]
 mod test_components;
 

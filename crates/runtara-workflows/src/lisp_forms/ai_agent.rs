@@ -39,7 +39,7 @@ use runtara_lisp_forms::{
 use serde_json::{Map, Value, json};
 
 use super::{RuntaraForms, WORKFLOW_NAMESPACE_PREFIX, lit};
-use crate::lisp_module::CORE_NAMESPACE;
+use crate::lisp_declarations::CORE_NAMESPACE;
 
 /// The agent that asks a model, and its capabilities the form calls.
 const MODEL_AGENT: &str = "ai-tools";

@@ -171,15 +171,6 @@ if [ "${RUNTARA_ONLY_WORKFLOW_COMPONENTS:-}" != "1" ]; then
         --bin runtara-validate-guest --bin runtara-validate-placed
 fi
 
-# Runtara's runtime module for a workflow the Runtara Lisp compiler compiles
-# to a bare core module (runtara_workflows::lisp_module), which tests run
-# against a host that answers its imports. It is a core module itself, built
-# for wasm32-unknown-unknown with a profile of its own, and kept beside the
-# components.
-echo "==> runtara-lisp-module"
-cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-lisp-module
-cp "$target_dir/wasm32-unknown-unknown/lisp-module/runtara_lisp_module.wasm" "$out_dir/runtara_lisp_module.wasm"
-
 # The plain runtime module: the language's runtime and nothing else. An
 # expression the engine evaluates outside a run (a dry run's function mock,
 # the editor's evaluation) is compiled with it and run with no imports

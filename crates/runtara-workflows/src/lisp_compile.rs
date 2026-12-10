@@ -324,72 +324,67 @@ fn read_runtime_module(options: &LispCompileOptions, file: &str) -> Result<Vec<u
     })
 }
 
-/// Compile a workflow with the Runtara Lisp compiler to a bare core module
-/// (`crate::lisp_module`), written as the build directory's `workflow.wasm`:
-/// what `WorkflowExecutor::execute_lisp_module` runs, with a host answering
-/// its imports. It is how the module lowering is tested, kinds a component
-/// cannot have yet included; [`compile_lisp_workflow`] under that lowering
-/// makes a component.
-pub fn compile_lisp_workflow_to_module(
-    source: &str,
-    child_lisp_sources: &HashMap<String, String>,
-    options: LispCompileOptions,
-) -> Result<NativeCompilationResult, String> {
-    let discovered = discover_lisp_agents(&options.agents_dirs)?;
-    compile_as_module(source, child_lisp_sources, &discovered, options)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
 
-fn compile_as_module(
-    source: &str,
-    child_lisp_sources: &HashMap<String, String>,
-    discovered: &[DiscoveredLispAgent],
-    options: LispCompileOptions,
-) -> Result<NativeCompilationResult, String> {
-    use crate::lisp_module::{RUNTIME_MODULE_FILE, compile_lisp_module};
+    fn write_agent(dir: &Path, filename_stem: &str, meta_id: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(format!("{filename_stem}.wasm")), b"\0asm").unwrap();
+        let meta = json!({
+            "id": meta_id,
+            "name": meta_id,
+            "description": "test agent",
+            "hasSideEffects": false,
+            "supportsConnections": false,
+            "integrationIds": [],
+            "capabilities": [],
+        });
+        fs::write(
+            dir.join(format!("{filename_stem}.meta.json")),
+            meta.to_string(),
+        )
+        .unwrap();
+    }
 
-    let catalog = AgentCatalog::from_agents(
-        discovered
-            .iter()
-            .map(|a| a.namespace_info.clone())
-            .collect(),
-    );
-    let runtime_module = read_runtime_module(&options, RUNTIME_MODULE_FILE)?;
-    let compiled = compile_lisp_module(source, child_lisp_sources, &catalog, &runtime_module)
-        .map_err(|e| format!("compilation failed: {e}"))?;
-    let build_dir = options.output_dir.join(format!(
-        "{}-v{}-module",
-        options.workflow_id, options.version
-    ));
-    fs::create_dir_all(&build_dir)
-        .map_err(|e| format!("failed to create {}: {e}", build_dir.display()))?;
-    let binary_path = build_dir.join("workflow.wasm");
-    fs::write(&binary_path, &compiled.module)
-        .map_err(|e| format!("failed to write {}: {e}", binary_path.display()))?;
-    let description_path = build_dir.join("description.json");
-    fs::write(&description_path, compiled.description.to_string())
-        .map_err(|e| format!("failed to write {}: {e}", description_path.display()))?;
-    let default_variables = runtara_lisp::parse_workflow(source)
-        .map(|workflow| {
-            serde_json::Value::Object(
-                workflow
-                    .variables
-                    .iter()
-                    .map(|(name, variable)| (name.clone(), variable.value.clone()))
-                    .collect(),
-            )
-        })
-        .map_err(|d| format!("parse error: {d}"))?;
-    Ok(NativeCompilationResult {
-        binary_size: compiled.module.len(),
-        binary_checksum: format!("{:x}", Sha256::digest(&compiled.module)),
-        package_size: compiled.module.len(),
-        binary_path,
-        build_dir,
-        // A child is compiled into the module: nothing depends on it once
-        // the module is made.
-        child_dependencies: Vec::new(),
-        default_variables,
-        compiler_mode: WorkflowCompilerMode::DirectWasm,
-        trusted_pins: Vec::new(),
-    })
+    #[test]
+    fn discover_lisp_agents_handles_hierarchical_namespaces_overrides_and_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_a = tmp.path().join("a");
+        let dir_b = tmp.path().join("b");
+        write_agent(&dir_a.join("common"), "testkit", "testkit");
+        write_agent(&dir_a.join("premium"), "runtara_agent_crypto", "crypto");
+        // Shared runtime modules are ignored even without sidecars.
+        fs::write(dir_a.join("runtara_lisp_component.wasm"), b"\0asm").unwrap();
+        fs::write(dir_a.join("runtara_api_component.wasm"), b"\0asm").unwrap();
+        // Later dir overrides earlier dir on the same namespace.
+        write_agent(&dir_b.join("common"), "testkit", "common.testkit");
+        write_agent(&dir_b, "text", "text");
+
+        let found = discover_lisp_agents(&[dir_a.clone(), dir_b.clone()]).unwrap();
+        let by_ns: HashMap<_, _> = found
+            .into_iter()
+            .map(|a| (a.namespace.clone(), a))
+            .collect();
+        assert_eq!(by_ns.len(), 3);
+        assert_eq!(by_ns["common.testkit"].component_id, "testkit");
+        assert!(by_ns["common.testkit"].wasm_path.starts_with(&dir_b));
+        assert_eq!(by_ns["premium.crypto"].component_id, "crypto");
+        assert_eq!(by_ns["text"].component_id, "text");
+
+        // Missing sidecar fails loudly.
+        let bad = tmp.path().join("bad");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("orphan.wasm"), b"\0asm").unwrap();
+        let err = discover_lisp_agents(&[bad]).unwrap_err();
+        assert!(err.contains("missing sidecar metadata"), "{err}");
+
+        // Duplicate namespace inside one root fails loudly.
+        let dup = tmp.path().join("dup");
+        write_agent(&dup, "testkit", "testkit");
+        write_agent(&dup, "runtara_agent_testkit", "testkit");
+        let err = discover_lisp_agents(&[dup]).unwrap_err();
+        assert!(err.contains("duplicate agent namespace"), "{err}");
+    }
 }

@@ -2,15 +2,18 @@
 //! workflow's world, run by the executor as any workflow is: the route by
 //! which a real run uses the module lowering (`docs/lisp-module.md`).
 //!
-//! `lisp_module` runs the same lowering as a bare core module, with a host
-//! answering its imports. Here `compile_lisp_workflow` under that lowering
-//! makes the artifact, with the agents it calls composed into it, and nothing
-//! but the ordinary component path runs it.
+//! `compile_lisp_workflow` makes the artifact, with the agents it calls
+//! composed into it, and nothing but the ordinary component path runs it.
 //!
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
 //! include the runtime module such a workflow is linked with.
-use super::lisp_module::{Connections, OtherRuns, Provider};
 use super::*;
+use runtara_component_host::InstanceWaitHost;
+use runtara_component_host::instance_wait_host::{
+    InstanceWaitAuthority, InstanceWaitError, InstanceWaitErrorCode, InstanceWaitMode,
+    InstanceWaitOutcome, InstanceWaitPoll, InstanceWaitRequest, InstanceWaitResolution,
+    InstanceWaitStatus,
+};
 use runtara_component_host::lifecycle::WorkflowWake;
 use runtara_component_host::outbound_http::{
     Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
@@ -19,6 +22,261 @@ use runtara_component_host::{InvokeExit, InvokeRunResult, WorkflowExecutor, Work
 use runtara_workflows::compile::NativeCompilationResult;
 use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use serde_json::json;
+
+/// A model provider (and optional MCP server), where the host sends an
+/// agent's outbound HTTP requests: answers with what a test gave it in order,
+/// and keeps what it was sent. A queued `Value::Null` (or empty queue) answers
+/// HTTP 500 so tests can exercise transient retries.
+#[derive(Default)]
+struct Provider {
+    answers: Mutex<std::collections::VecDeque<Value>>,
+    requests: Mutex<Vec<Value>>,
+    timeouts_ms: Mutex<Vec<Option<u64>>>,
+    mcp_requests: Mutex<Vec<(Value, Option<u64>)>>,
+}
+
+#[async_trait::async_trait]
+impl OutboundHttpHost for Provider {
+    async fn request(
+        &self,
+        _context: &OutboundContext,
+        request: RequestOptions,
+    ) -> Result<Response, OutboundError> {
+        let is_mcp = matches!(
+            &request.destination,
+            Destination::Connection(conn) if conn.connection_id.starts_with("mcp:")
+        );
+        let sent = request.body.as_deref().unwrap_or(b"null");
+        let body: Value = serde_json::from_slice(sent).unwrap_or(Value::Null);
+        if is_mcp {
+            let method = body["method"].as_str().unwrap_or_default().to_string();
+            self.mcp_requests
+                .lock()
+                .unwrap()
+                .push((body.clone(), request.timeout_ms));
+            return Ok(match method.as_str() {
+                "initialize" => Response {
+                    status: 200,
+                    headers: vec![
+                        ("Content-Type".into(), "application/json".into()),
+                        ("Mcp-Session-Id".into(), "sess-1".into()),
+                    ],
+                    body: json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "crm", "version": "1.0"}
+                        }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                },
+                "notifications/initialized" => Response {
+                    status: 202,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                },
+                "tools/list" => Response {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "result": {
+                            "tools": [{
+                                "name": "list_orders",
+                                "description": "List open orders",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {"open": {"type": "boolean"}}
+                                }
+                            }]
+                        }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                },
+                "tools/call" => Response {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: json!({
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "result": {
+                            "content": [{"type": "text", "text": "{\"orders\":2}"}]
+                        }
+                    })
+                    .to_string()
+                    .into_bytes(),
+                },
+                _ => Response {
+                    status: 400,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: json!({"error": format!("unexpected MCP method {method}")})
+                        .to_string()
+                        .into_bytes(),
+                },
+            });
+        }
+        self.requests.lock().unwrap().push(body);
+        self.timeouts_ms.lock().unwrap().push(request.timeout_ms);
+        let answer = self.answers.lock().unwrap().pop_front();
+        match answer {
+            Some(val) if !val.is_null() => Ok(Response {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: val.to_string().into_bytes(),
+            }),
+            _ => Ok(Response {
+                status: 500,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: json!({"error": {"message": "transient provider error"}})
+                    .to_string()
+                    .into_bytes(),
+            }),
+        }
+    }
+}
+
+/// The host's connection service, as a test has it: every connection is of
+/// the integration its id names, and one named `absent` does not exist.
+struct Connections;
+
+#[async_trait::async_trait]
+impl runtara_component_host::ConnectionResolverHost for Connections {
+    async fn describe(&self, _tenant: &str, connection_id: String) -> Result<Vec<u8>, String> {
+        if connection_id == "absent" {
+            return Err("there is no such connection".to_string());
+        }
+        let integration = match connection_id.split_once(':') {
+            Some((integration, _)) => integration.to_string(),
+            None => format!("kind-of-{connection_id}"),
+        };
+        Ok(json!({
+            "connectionId": connection_id,
+            "integrationId": integration,
+        })
+        .to_string()
+        .into_bytes())
+    }
+
+    async fn resolve_resource(
+        &self,
+        _tenant: &str,
+        _connection_id: String,
+        _request: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
+        Err("a test's connections have no resources".to_string())
+    }
+}
+
+/// The runs a workflow waits on, as a test says they ended: a wait is open
+/// until every run it names has, or any of them under `:mode :any`.
+#[derive(Default)]
+struct OtherRuns {
+    ended: Mutex<Vec<InstanceWaitOutcome>>,
+    waits: Mutex<HashMap<String, InstanceWaitRequest>>,
+    refused: Mutex<HashMap<String, InstanceWaitError>>,
+}
+
+impl OtherRuns {
+    fn refuse(&self, instance_id: &str, error: InstanceWaitError) {
+        self.refused
+            .lock()
+            .unwrap()
+            .insert(instance_id.to_string(), error);
+    }
+
+    fn admit(&self, instance_id: &str) {
+        self.refused.lock().unwrap().remove(instance_id);
+    }
+
+    fn forget_waits(&self) {
+        self.waits.lock().unwrap().clear();
+    }
+
+    fn end(&self, instance_id: &str, output: Value) {
+        self.ended.lock().unwrap().push(InstanceWaitOutcome {
+            instance_id: instance_id.to_string(),
+            status: InstanceWaitStatus::Completed,
+            finished_at_ms: Some(1),
+            output: Some(output.to_string().into_bytes()),
+            output_bytes: None,
+            output_omitted: false,
+            error: None,
+            error_omitted: false,
+        });
+    }
+
+    fn read(&self, request: &InstanceWaitRequest) -> InstanceWaitPoll {
+        let ended = self.ended.lock().unwrap();
+        let finished: Vec<InstanceWaitOutcome> = ended
+            .iter()
+            .filter(|run| request.instance_ids.contains(&run.instance_id))
+            .cloned()
+            .collect();
+        let remaining: Vec<String> = request
+            .instance_ids
+            .iter()
+            .filter(|id| !finished.iter().any(|run| &run.instance_id == *id))
+            .cloned()
+            .collect();
+        let settled = match request.mode {
+            InstanceWaitMode::All => remaining.is_empty(),
+            InstanceWaitMode::Any => !finished.is_empty(),
+        };
+        InstanceWaitPoll {
+            mode: request.mode,
+            resolution: settled.then_some(InstanceWaitResolution::Satisfied),
+            finished,
+            remaining,
+            deadline_ms: request.deadline_ms,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl InstanceWaitHost for OtherRuns {
+    async fn register(
+        &self,
+        _authority: &InstanceWaitAuthority,
+        wait_id: &str,
+        request: InstanceWaitRequest,
+    ) -> Result<InstanceWaitPoll, InstanceWaitError> {
+        let refused = self.refused.lock().unwrap();
+        if let Some(error) = request.instance_ids.iter().find_map(|id| refused.get(id)) {
+            return Err(error.clone());
+        }
+        drop(refused);
+        let poll = self.read(&request);
+        self.waits
+            .lock()
+            .unwrap()
+            .insert(wait_id.to_string(), request);
+        Ok(poll)
+    }
+
+    async fn poll(
+        &self,
+        _authority: &InstanceWaitAuthority,
+        wait_id: &str,
+    ) -> Result<InstanceWaitPoll, InstanceWaitError> {
+        let request = self.waits.lock().unwrap().get(wait_id).cloned();
+        match request {
+            Some(request) => Ok(self.read(&request)),
+            None => Err(InstanceWaitError::new(
+                InstanceWaitErrorCode::NotFound,
+                "no such wait",
+            )),
+        }
+    }
+}
+
+fn wrapped_input(data: Value) -> Value {
+    json!({"data": data, "variables": {}})
+}
 
 /// An executor of this module's own, with a state service: the run's state
 /// is kept by the executor's, and a test must not read another's.
@@ -582,7 +840,7 @@ impl Harness {
             .expect("the control host is set once");
         // A directory of agents holds agents only.
         let agents = tempfile::tempdir().expect("tempdir");
-        for agent in ["testkit", "http", "ai_tools"] {
+        for agent in ["testkit", "http", "ai_tools", "mcp"] {
             for extension in ["wasm", "meta.json"] {
                 let file = format!("runtara_agent_{agent}.{extension}");
                 fs::copy(
@@ -1849,7 +2107,7 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn parallel_bodies_give_what_the_bare_module_gives() {
+fn parallel_bodies_and_pmap_replay_their_results() {
     let source = r#"(ns demo.fanout (:require [testkit :as tk]))
 (def config {:name "fan out"})
 (defn run [data]
@@ -1866,8 +2124,9 @@ fn parallel_bodies_give_what_the_bare_module_gives() {
     let harness = Harness::new();
     let built = harness.build(source);
     let host = Arc::new(CheckpointingRuntimeHost::new());
-    let output = completed(harness.launch(&built, &host, super::lisp_module::input(data.clone())));
+    let output = completed(harness.launch(&built, &host, wrapped_input(data.clone())));
     assert_eq!(output["futures"][0], "hello");
+    assert_eq!(output["futures"][1], json!(42.0));
     assert_eq!(
         output["futures"][2],
         json!({"agent": "testkit", "capability": "calculate"})
@@ -1875,22 +2134,9 @@ fn parallel_bodies_give_what_the_bare_module_gives() {
     assert_eq!(output["each"], json!([1, 4, 9, 16, 25]));
     assert_eq!(output["none"], json!([]));
 
-    // The same source as a bare module, where the calls overlap.
-    let bare = super::lisp_module::Harness::new();
-    let module = bare.compile(source);
-    let bare_host = Arc::new(CheckpointingRuntimeHost::new());
-    assert_eq!(
-        super::lisp_module::completed(bare.launch(
-            &module,
-            bare_host,
-            super::lisp_module::input(data.clone())
-        )),
-        output
-    );
-
     // Launched again over the same checkpoints, it gives the same.
     assert_eq!(
-        completed(harness.launch(&built, &host, super::lisp_module::input(data))),
+        completed(harness.launch(&built, &host, wrapped_input(data))),
         output
     );
 }
@@ -4139,4 +4385,827 @@ fn a_control_call_that_is_not_durable_is_made_again_under_the_same_operation() {
     let again = harness.children.operations.lock().unwrap().clone();
     assert_eq!(again.len(), 2);
     assert_eq!(again[0], again[1], "{operations:?}");
+}
+
+// ---------------------------------------------------------------------------
+// AI agent (migrated from the bare-module harness onto runtara-lisp-component)
+// ---------------------------------------------------------------------------
+
+fn ai_workflow(agent: &str) -> String {
+    format!(
+        r#"(ns demo.ai (:require [runtara.core :as wf]))
+(def config {{:name "ai"}})
+(defn run [data]
+  (let [reply (wf/ai-agent {agent})]
+    reply))"#
+    )
+}
+
+fn openai_answer(text: &str) -> Value {
+    json!({
+        "choices": [{"message": {"role": "assistant", "content": text}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    })
+}
+
+fn openai_tools(calls: &[(&str, &str, Value)]) -> Value {
+    let tool_calls: Vec<Value> = calls
+        .iter()
+        .map(|(id, name, args)| {
+            json!({
+                "id": id,
+                "type": "function",
+                "function": {"name": name, "arguments": args.to_string()},
+            })
+        })
+        .collect();
+    json!({
+        "choices": [{"message": {"role": "assistant", "content": null, "tool_calls": tool_calls}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    })
+}
+
+fn said(role: &str, text: &str) -> Value {
+    json!({"role": role, "content": [{"type": "text", "text": text}]})
+}
+
+#[test]
+fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(&ai_workflow(
+        r#"{:id "triage" :connection (:llm data) :model "model-a" :temperature 0.2 :max-tokens 100
+            :system "Be brief." :user (:prompt data)}"#,
+    ));
+    *provider.answers.lock().unwrap() = [openai_answer("hello")].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = wrapped_input(json!({"prompt": "say hello", "llm": "openai_api_key:test"}));
+    let output = completed(harness.launch(&built, &host, asked_with.clone()));
+    assert_eq!(
+        output,
+        json!({"response": "hello", "iterations": 1, "toolCalls": []})
+    );
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], "model-a");
+    assert!((requests[0]["temperature"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+    assert_eq!(requests[0]["max_tokens"], 100);
+    assert_eq!(requests[0]["messages"][0]["role"], "system");
+    assert_eq!(requests[0]["messages"][0]["content"], "Be brief.");
+    assert_eq!(requests[0]["messages"][1]["role"], "user");
+    assert_eq!(requests[0]["messages"][1]["content"], "say hello");
+
+    // A relaunch reads the checkpointed turn and does not ask the provider again.
+    assert_eq!(completed(harness.launch(&built, &host, asked_with)), output);
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    // An absent connection fails before reaching the provider.
+    let absent_host = Arc::new(CheckpointingRuntimeHost::new());
+    let absent = wrapped_input(json!({"prompt": "say hello", "llm": "absent"}));
+    let (error, _) = failed(harness.launch(&built, &absent_host, absent));
+    assert_eq!(error.code, "CONNECTION_NOT_RESOLVED", "{error:?}");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build_tracked_with(
+        &ai_workflow(
+            r#"{:connection "openai_api_key:test" :model "model-a" :system "Use the tools." :user (:prompt data)
+                :tools {:compute {:tool-type :agent :agent-id "testkit" :capability-id "calculate"
+                                  :description "Work out an expression"
+                                  :fixed-inputs {:variables {:x (:x data)}}
+                                  :max-retries 0}}}
+               {:id "helper"}"#,
+        ),
+        &HashMap::new(),
+    );
+    *provider.answers.lock().unwrap() = [
+        openai_tools(&[
+            ("call-1-0", "compute", json!({"expression": "x + 1"})),
+            (
+                "call-1-1",
+                "compute",
+                json!({"expression": "x * 2", "variables": {"x": 100}}),
+            ),
+        ]),
+        openai_answer("11 and 20"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = wrapped_input(json!({"prompt": "compute", "x": 10}));
+
+    // Pause when the first turn is recorded: stops after 1 model request before any tool runs.
+    *host.pause_on_write.lock().unwrap() = Some("_e".into());
+    assert!(matches!(
+        harness.launch(&built, &host, asked_with.clone()),
+        InvokeExit::Suspended(_)
+    ));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    // Resumed, it calls the tools from the recorded turn and asks for turn 2 only.
+    let output = completed(harness.launch(&built, &host, asked_with.clone()));
+    assert_eq!(
+        output,
+        json!({
+            "response": "11 and 20",
+            "iterations": 2,
+            "toolCalls": [
+                {"tool_name": "compute", "arguments": {"expression": "x + 1"}},
+                {"tool_name": "compute", "arguments": {"expression": "x * 2", "variables": {"x": 100}}},
+            ],
+        })
+    );
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+
+    // Fixed input `variables` is hidden from the model's offered tool schema.
+    let offered = &requests[0]["tools"];
+    assert_eq!(offered.as_array().map(Vec::len), Some(1), "{offered}");
+    assert_eq!(offered[0]["function"]["name"], "compute");
+    assert_eq!(
+        offered[0]["function"]["description"],
+        "Work out an expression"
+    );
+    let properties = offered[0]["function"]["parameters"]["properties"]
+        .as_object()
+        .unwrap();
+    assert!(properties.contains_key("expression"), "{offered}");
+    assert!(!properties.contains_key("variables"), "{offered}");
+
+    // Second turn carries the tool outputs computed with the fixed input overriding the model's.
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let tool_msgs: Vec<&Value> = messages.iter().filter(|m| m["role"] == "tool").collect();
+    assert_eq!(tool_msgs.len(), 2, "{messages:?}");
+    assert_eq!(tool_msgs[0]["tool_call_id"], "call-1-0");
+    assert_eq!(tool_msgs[0]["content"], "11.0");
+    assert_eq!(tool_msgs[1]["tool_call_id"], "call-1-1");
+    assert_eq!(tool_msgs[1]["content"], "20.0");
+
+    // Relaunch asks nothing more.
+    assert_eq!(completed(harness.launch(&built, &host, asked_with)), output);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+
+    // Step events record turns, tool calls, and the agent in order.
+    let ended: Vec<Value> = host
+        .custom_events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(kind, _)| kind == "step_debug_end")
+        .map(|(_, payload)| {
+            let step: Value = serde_json::from_slice(payload).unwrap();
+            json!([step["step_id"], step["step_type"], step["loop_indices"]])
+        })
+        .collect();
+    assert_eq!(
+        json!(ended),
+        json!([
+            ["helper-turn", "Agent", [0]],
+            ["helper-tool-compute", "Agent", [0, 0]],
+            ["helper-tool-compute", "Agent", [0, 1]],
+            ["helper-turn", "Agent", [1]],
+            ["helper", "AiAgent", []],
+        ])
+    );
+}
+
+#[test]
+fn a_tool_s_failure_is_the_model_s_to_read_and_its_turns_run_out() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(&ai_workflow(
+        r#"{:connection "openai_api_key:test" :model "model-a" :system "Use the tools." :user "go" :max-iterations 2
+            :tools {:compute {:tool-type :agent :agent-id "testkit" :capability-id "calculate"
+                              :fixed-inputs {:variables {}}}}}"#,
+    ));
+    *provider.answers.lock().unwrap() = [
+        openai_tools(&[
+            ("call-1-0", "compute", json!({"expression": "1 +"})),
+            ("call-1-1", "another", json!({})),
+        ]),
+        openai_tools(&[("call-2-0", "compute", json!({"expression": "1 + 1"}))]),
+        openai_answer("unreachable"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, wrapped_input(json!({}))));
+    assert_eq!(output["response"], Value::Null);
+    assert_eq!(output["iterations"], 2);
+    assert_eq!(output["toolCalls"].as_array().map(Vec::len), Some(3));
+
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let tool_msgs: Vec<&Value> = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    assert_eq!(tool_msgs.len(), 2, "{tool_msgs:?}");
+    let err_payload: Value =
+        serde_json::from_str(tool_msgs[0]["content"].as_str().unwrap()).unwrap();
+    assert!(err_payload["code"].is_string(), "{err_payload}");
+    assert_eq!(err_payload["agentId"], "testkit");
+    assert_eq!(tool_msgs[1]["content"], "[]");
+
+    assert_eq!(
+        completed(harness.launch(&built, &host, wrapped_input(json!({})))),
+        output
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn the_ai_agent_s_answer_is_held_to_its_output_schema() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(&ai_workflow(
+        r#"{:connection "openai_api_key:test" :model "model-a" :system "Decide." :user "refund?"
+            :output-schema {:decision {:type :string :required true :enum ["yes" "no"]}
+                            :reason {:type :string}}}"#,
+    ));
+    *provider.answers.lock().unwrap() = [openai_answer(r#"{"decision":"yes"}"#)].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, wrapped_input(json!({}))));
+    assert_eq!(output["response"], json!({"decision": "yes"}));
+
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]["response_format"]["json_schema"]["schema"],
+        json!({
+            "type": "object",
+            "properties": {
+                "decision": {"type": "string", "enum": ["yes", "no"]},
+                "reason": {"type": "string"},
+            },
+            "required": ["decision"],
+            "additionalProperties": false,
+        })
+    );
+    assert_eq!(
+        completed(harness.launch(&built, &host, wrapped_input(json!({})))),
+        output
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_child_workflow_is_a_tool_of_the_ai_agent() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let child = r#"(ns workflow.pricing (:require [testkit :as tk]))
+(def config {:name "pricing"
+             :description "Price a quantity"
+             :inputs {:n {:type :integer :required true :description "How many"}
+                      :rate {:type :integer :required true}}})
+(defn run [data]
+  (let [echo (tk/return-input {:value (:n data)})]
+    {:total (* (:n data) (:rate data)) :echo echo}))"#;
+    let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
+    let built = harness.build_with(
+        &ai_workflow(
+            r#"{:connection "openai_api_key:test" :model "model-a" :system "Price things." :user "how much for 4?"
+                :tools {:price {:tool-type :embed-workflow :child-workflow-id "pricing"
+                                :fixed-inputs {:rate (:rate data)}}}}"#,
+        ),
+        &children,
+    );
+    *provider.answers.lock().unwrap() = [
+        openai_tools(&[("call-1-0", "price", json!({"n": 4, "rate": 1000}))]),
+        openai_answer("12"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = wrapped_input(json!({"rate": 3}));
+    let output = completed(harness.launch(&built, &host, asked_with.clone()));
+    assert_eq!(output["response"], "12");
+    assert_eq!(output["iterations"], 2);
+
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let offered = &requests[0]["tools"][0]["function"];
+    assert_eq!(offered["name"], "price");
+    assert_eq!(offered["description"], "Price a quantity");
+    assert_eq!(
+        offered["parameters"]["properties"],
+        json!({"n": {"type": "integer", "description": "How many"}})
+    );
+    assert_eq!(offered["parameters"]["required"], json!(["n"]));
+    let tool_msg = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    let answered: Value = serde_json::from_str(tool_msg["content"].as_str().unwrap()).unwrap();
+    assert_eq!(answered["total"], 12, "{answered}");
+
+    assert_eq!(completed(harness.launch(&built, &host, asked_with)), output);
+    assert_eq!(provider.requests.lock().unwrap().len(), 2);
+}
+
+const AI_MEMORY_TEMPLATE: &str = r#"{:connection "openai_api_key:test" :model "model-a" :system "Remember." :user (:prompt data)
+            :memory {:agent-id "object-model" :connection "conn-db"
+                     :conversation-id (:session data)
+                     :compaction COMPACTION}}"#;
+
+fn build_ai_memory_dry_run(source: &str) -> Vec<u8> {
+    use runtara_dsl::agent_meta::AgentCatalog;
+    use runtara_workflows::compile_request::{
+        DryRunCompile, LispCompilationInput, compile_lisp_workflow_direct,
+    };
+    let temp = tempfile::tempdir().expect("tempdir");
+    let staged = shared_components_dir();
+    let mut catalog_agents = Vec::new();
+    for file in [
+        "runtara_agent_ai_tools.meta.json",
+        "runtara_agent_object_model.meta.json",
+    ] {
+        let info: runtara_dsl::agent_meta::AgentInfo =
+            serde_json::from_slice(&fs::read(staged.join(file)).expect(file)).expect("meta json");
+        catalog_agents.push(info);
+    }
+    let options = request_options(temp.path());
+    let compiled = compile_lisp_workflow_direct(
+        LispCompilationInput {
+            workflow_id: "ai-memory".into(),
+            tenant_id: "lisp-component".into(),
+            version: 1,
+            lisp_source: source.into(),
+            track_events: false,
+            child_workflows: Vec::new(),
+            agent_catalog: Some(Arc::new(AgentCatalog::from_agents(catalog_agents))),
+            agent_slug: None,
+            dry_run: Some(DryRunCompile {
+                real_agents: ["ai-tools".to_string()].into(),
+            }),
+        },
+        options,
+    )
+    .unwrap_or_else(|e| panic!("compile ai memory dry-run: {e}"));
+    fs::read(&compiled.binary_path).expect("dry-run wasm")
+}
+
+#[test]
+fn the_ai_agent_starts_from_the_conversation_its_memory_kept_and_saves_what_was_said() {
+    use runtara_component_host::dry_run::{DryRunSetup, UnmockedMode};
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let source = ai_workflow(
+        &AI_MEMORY_TEMPLATE.replace("COMPACTION", "{:max-messages 3 :strategy :sliding-window}"),
+    );
+    let wasm = build_ai_memory_dry_run(&source);
+    *provider.answers.lock().unwrap() = [openai_answer("Ada")].into();
+    let remembered = vec![said("user", "my name is Ada"), said("assistant", "noted")];
+    let setup = DryRunSetup {
+        mocks: json!({
+            "reply-memory-load": {"messages": remembered},
+            "reply-memory-save": {"success": true},
+        })
+        .as_object()
+        .cloned()
+        .unwrap(),
+        clock_ms: 1_700_000_000_000,
+        seed: 7,
+        unmocked: UnmockedMode::Error,
+        capabilities: Default::default(),
+        child_workflows: Default::default(),
+    };
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm,
+        json!({"prompt": "what is my name?", "session": "s-1"}),
+        setup,
+    );
+    let output = completed(exit);
+    assert_eq!(output["response"], "Ada");
+
+    // Provider received the remembered conversation before the new prompt.
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1);
+    let messages = requests[0]["messages"].as_array().unwrap();
+    assert_eq!(messages[1]["content"], "my name is Ada");
+    assert_eq!(messages[2]["content"], "noted");
+    assert_eq!(messages[3]["content"], "what is my name?");
+
+    // Save-memory received the 3 newest messages (sliding window dropped oldest).
+    let trace = host.trace();
+    let load = trace
+        .iter()
+        .find(|t| t.key == "reply-memory-load")
+        .expect("load-memory trace");
+    assert_eq!(load.input["conversation_id"], "s-1");
+    let save = trace
+        .iter()
+        .find(|t| t.key == "reply-memory-save")
+        .expect("save-memory trace");
+    assert_eq!(save.input["conversation_id"], "s-1");
+    let saved = save.input["messages"].as_array().unwrap();
+    assert_eq!(saved.len(), 3, "{saved:?}");
+    assert_eq!(saved[0]["role"], "assistant");
+    assert_eq!(saved[0]["content"][0]["text"], "noted");
+    assert_eq!(saved[1]["role"], "user");
+    assert_eq!(saved[1]["content"][0]["text"], "what is my name?");
+    assert_eq!(saved[2]["role"], "assistant");
+    assert_eq!(saved[2]["content"][0]["text"], "Ada");
+}
+
+#[test]
+fn a_conversation_over_its_limit_is_summarized_by_a_model_before_it_is_saved() {
+    use runtara_component_host::dry_run::{DryRunSetup, UnmockedMode};
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let source = ai_workflow(
+        &AI_MEMORY_TEMPLATE.replace("COMPACTION", "{:max-messages 3 :strategy :summarize}"),
+    );
+    let wasm = build_ai_memory_dry_run(&source);
+    // First answer is for chat-turn; second answer is for summarize-memory.
+    *provider.answers.lock().unwrap() = [openai_answer("Ada"), openai_answer("short")].into();
+    let remembered = vec![said("user", "my name is Ada"), said("assistant", "noted")];
+    let setup = DryRunSetup {
+        mocks: json!({
+            "reply-memory-load": {"messages": remembered},
+            "reply-memory-save": {"success": true},
+        })
+        .as_object()
+        .cloned()
+        .unwrap(),
+        clock_ms: 1_700_000_000_000,
+        seed: 7,
+        unmocked: UnmockedMode::Error,
+        capabilities: Default::default(),
+        child_workflows: Default::default(),
+    };
+    let (exit, host) = dry_run(
+        &harness.executor,
+        wasm,
+        json!({"prompt": "what is my name?", "session": "s-1"}),
+        setup,
+    );
+    let output = completed(exit);
+    assert_eq!(output["response"], "Ada");
+
+    // Two model calls: turn + summarize-memory.
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[1]["model"], "model-a");
+    assert!(
+        requests[1]["messages"][0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("conversation summarizer"),
+        "{}",
+        requests[1]
+    );
+
+    // Save-memory received the summary message + newest 3 messages.
+    let trace = host.trace();
+    let save = trace
+        .iter()
+        .find(|t| t.key == "reply-memory-save")
+        .expect("save-memory trace");
+    let saved = save.input["messages"].as_array().unwrap();
+    assert_eq!(saved.len(), 4, "{saved:?}");
+    assert_eq!(
+        saved[0],
+        said("user", "[Previous conversation summary]: short")
+    );
+}
+
+#[test]
+fn an_mcp_server_is_two_tools_of_the_ai_agent() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(&ai_workflow(
+        r#"{:connection "openai_api_key:test" :model "model-a" :system "Use the CRM." :user "how many orders?"
+            :mcp {:crm {:connection (:crm data)}}}"#,
+    ));
+    *provider.answers.lock().unwrap() = [
+        openai_tools(&[(
+            "call-1-0",
+            "crm_search",
+            json!({"query": "orders", "limit": 3}),
+        )]),
+        openai_tools(&[(
+            "call-2-0",
+            "crm_invoke",
+            json!({"tool_name": "list_orders", "args": {"open": true}}),
+        )]),
+        openai_answer("2"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = wrapped_input(json!({"crm": "mcp:crm"}));
+    let output = completed(harness.launch(&built, &host, asked_with.clone()));
+    assert_eq!(output["response"], "2");
+    assert_eq!(output["iterations"], 3);
+
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    let offered: Vec<&str> = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(offered, ["crm_search", "crm_invoke"]);
+    let system_prompt = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system_prompt.contains("`crm`"), "{system_prompt}");
+
+    // Real MCP agent performed tools/list and tools/call over conn-mcp.
+    let mcp_methods: Vec<String> = provider
+        .mcp_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(body, _)| body["method"].as_str().map(String::from))
+        .collect();
+    assert!(
+        mcp_methods.iter().any(|m| m == "tools/list"),
+        "{mcp_methods:?}"
+    );
+    assert!(
+        mcp_methods.iter().any(|m| m == "tools/call"),
+        "{mcp_methods:?}"
+    );
+
+    // Relaunch asks neither provider nor MCP again.
+    let mcp_count = provider.mcp_requests.lock().unwrap().len();
+    assert_eq!(completed(harness.launch(&built, &host, asked_with)), output);
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+    assert_eq!(provider.mcp_requests.lock().unwrap().len(), mcp_count);
+}
+
+#[test]
+fn a_wait_for_a_signal_is_a_tool_of_the_ai_agent_and_its_turn_is_not_asked_again() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(&ai_workflow(
+        r#"{:id "clerk" :connection "openai_api_key:test" :model "model-a" :system "Ask before refunds." :user "refund order 7"
+            :tools {:ask-human {:tool-type :wait-for-signal
+                                :description "Ask a person to approve"
+                                :response-schema {:approved {:type :boolean :required true}}
+                                :action {:key "refund_approval" :correlation {:order (:order data)}}}}}"#,
+    ));
+    *provider.answers.lock().unwrap() = [
+        openai_tools(&[("call-1-0", "ask-human", json!({}))]),
+        openai_answer("refunded"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let asked_with = wrapped_input(json!({"order": 7}));
+    let signal = match harness.launch(&built, &host, asked_with.clone()) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [WorkflowWake::OnSignal(wait)] => {
+                assert_eq!(wait.deadline_ms, None);
+                wait.checkpoint_id.clone()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not wait: {other:?}"),
+    };
+    assert!(signal.contains("clerk-tool-ask-human"), "{signal}");
+    let offered = provider.requests.lock().unwrap()[0]["tools"][0]["function"].clone();
+    assert_eq!(offered["name"], "ask-human");
+    assert_eq!(offered["description"], "Ask a person to approve");
+
+    // Relaunched with no answer, it stays suspended without asking the model again.
+    assert!(matches!(
+        harness.launch(&built, &host, asked_with.clone()),
+        InvokeExit::Suspended(_)
+    ));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    host.accept_response(&signal, br#"{"approved":true}"#);
+    let output = completed(harness.launch(&built, &host, asked_with));
+    assert_eq!(output["response"], "refunded");
+    let requests = provider.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    let tool_msg = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool")
+        .unwrap();
+    let answered: Value = serde_json::from_str(tool_msg["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        answered,
+        json!({"status": "received", "human_response": {"approved": true}})
+    );
+}
+
+#[test]
+fn a_turn_a_tool_and_the_whole_agent_have_time_limits() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let built = harness.build(&ai_workflow(
+        r#"{:connection "openai_api_key:test" :model "model-a" :system "Use the tools." :user "go"
+            :turn-timeout-ms 60000 :timeout-ms 600000
+            :tools {:find {:tool-type :agent :agent-id "mcp" :capability-id "mcp-tool-search"
+                           :connection "mcp:crm" :timeout-ms 7000}
+                    :wait {:tool-type :wait-for-signal}}}"#,
+    ));
+    *provider.answers.lock().unwrap() = [
+        openai_tools(&[
+            ("call-1-0", "find", json!({"query": "x"})),
+            ("call-1-1", "wait", json!({})),
+        ]),
+        openai_answer("never said"),
+    ]
+    .into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let signal = match harness.launch(&built, &host, wrapped_input(json!({}))) {
+        InvokeExit::Suspended(wakes) => match wakes.as_slice() {
+            [WorkflowWake::OnSignal(wait)] => wait.checkpoint_id.clone(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("the run did not wait: {other:?}"),
+    };
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert_eq!(provider.timeouts_ms.lock().unwrap()[0], Some(60_000));
+    assert!(
+        provider
+            .mcp_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(body, _)| body["method"] == "tools/list")
+    );
+
+    // Answered after the agent's own timeout has passed: next turn fails STEP_TIMEOUT
+    // without calling the model again.
+    *host.clock_offset_ms.lock().unwrap() = 600_001;
+    host.accept_response(&signal, b"{}");
+    let (error, _) = failed(harness.launch(&built, &host, wrapped_input(json!({}))));
+    assert_eq!(error.code, "STEP_TIMEOUT", "{error:?}");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_turn_that_fails_is_asked_again_only_when_the_agent_has_retries() {
+    let provider = Arc::new(Provider::default());
+    let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
+    let agent = r#"{:connection "openai_api_key:test" :model "model-a" :system "Be brief." :user "hi" OPTIONS}"#;
+
+    // With no retries, the first transient provider failure fails the agent.
+    let built = harness.build(&ai_workflow(&agent.replace("OPTIONS", "")));
+    *provider.answers.lock().unwrap() = [Value::Null, openai_answer("hello")].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let (_, details) = failed(harness.launch(&built, &host, wrapped_input(json!({}))));
+    assert_eq!(details["stepId"], "reply-turn", "{details}");
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+
+    // With 2 retries, two transient provider failures succeed on the 3rd attempt.
+    provider.requests.lock().unwrap().clear();
+    let built = harness.build(&ai_workflow(
+        &agent.replace("OPTIONS", ":max-retries 2 :retry-delay-ms 5"),
+    ));
+    *provider.answers.lock().unwrap() = [Value::Null, Value::Null, openai_answer("hello")].into();
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(harness.launch(&built, &host, wrapped_input(json!({}))));
+    assert_eq!(output["response"], "hello");
+    assert_eq!(provider.requests.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn what_the_ai_agent_cannot_do_is_refused_when_it_is_compiled() {
+    let harness = Harness::new();
+    let agents_dir = harness.agents.path().to_path_buf();
+    let base = r#":connection "c" :system "s" :user "u""#;
+    for (agent, why) in [
+        (format!("{{{base} :durable false}}"), "`:durable false`"),
+        (format!("{{{base} :breakpoint true}}"), "`:breakpoint true`"),
+        (format!("{{{base} :stream true}}"), "`:stream`"),
+        (r#"{:system "s"}"#.to_string(), "`:user`"),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :agent :agent-id \"testkit\" :capability-id \"nothing\"}}}}}}"
+            ),
+            "unknown capability `nothing` on agent `testkit`",
+        ),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :embed-workflow :child-workflow-id \"absent\"}}}}}}"
+            ),
+            "the workflow `absent`, whose source was not given",
+        ),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :embed-workflow :child-workflow-id \"a] [b\"}}}}}}"
+            ),
+            "which is not a workflow's id",
+        ),
+        (
+            format!(
+                "{{{base} :tools {{:t {{:tool-type :embed-workflow :child-workflow-id \"absent\" :timeout-ms 5}}}}}}"
+            ),
+            "`:timeout-ms`, which a child workflow run in place does not have yet",
+        ),
+        (
+            format!(
+                "{{{base} :mcp {{:crm {{:connection \"m\"}}}} :tools {{:crm_search {{:tool-type :wait-for-signal}}}}}}"
+            ),
+            "two tools named `crm_search`",
+        ),
+        (
+            format!("{{{base} :memory {{:agent-id \"testkit\" :conversation-id \"s\"}}}}"),
+            "[E131]",
+        ),
+    ] {
+        let refusal = refused(&ai_workflow(&agent), vec![agents_dir.clone()]);
+        assert!(refusal.contains(why), "{agent}\n{refusal}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Durable boundaries, unread failing futures, and effectful `if` truthiness
+// (migrated from runtara-lisp-cli/tests/differential_wasm.rs)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn futures_fail_only_when_dereferenced_and_durable_boundaries_preserve_values() {
+    let executor = executor();
+    let built = build(
+        r#"(ns demo.boundaries
+  (:require [runtara.core :as wf]))
+
+(def config {:name "Boundaries" :state {:stage {:type :string} :tags {:type :array}}})
+
+(defn run [data]
+  (let [_        (wf/set-state {:stage :shipped :tags #{"b" "a" "c"}} {:id "save"})
+        st       (wf/get-state)
+        nested   (let [_ (wf/log :info "n")] {:z #{3 1 2} :a :kw :l (map inc [1 2]) :v [:x]})
+        fut-ok   (future (let [_ (wf/log :info "f")] #{1}))
+        fut-bad  (future (fail {:category :permanent :code "FUT" :message "bad"}))
+        _unread  (future (fail {:category :permanent :code "UNREAD" :message "never read"}))
+        between  (let [_ (wf/log :info "between")] :kw)
+        caught   (try (fn [] @fut-bad) (fn [err] (:code err)))
+        nontail  (try (fn [] (let [_ (when (:z data) (fail {:category :permanent :code "NT" :message "x"}))] 1))
+                      (fn [err] (:code err)))
+        t1       (try (fn [] (fail {:category :permanent :code "T1" :message "a"})) (fn [err] (:code err)))
+        t2       (try (fn [] (fail {:category :permanent :code "T2" :message "b"})) (fn [err] (:code err)))]
+    {:stageIsShipped (= (:stage st) :shipped)
+     :stage (:stage st)
+     :nestedTypes [(set? (:z nested)) (string? (:a nested)) (vector? (:l nested)) (string? (first (:v nested)))]
+     :futures [(set? @fut-ok) (string? between) caught nontail]
+     :tries [t1 t2]}))"#,
+    );
+    let host = Arc::new(CheckpointingRuntimeHost::new());
+    let output = completed(launch(&executor, &built, host, json!({"z": 1})));
+    assert_eq!(output["stageIsShipped"], json!(true), "{output}");
+    assert_eq!(output["stage"], json!("shipped"));
+    assert_eq!(output["nestedTypes"], json!([true, true, true, true]));
+    assert_eq!(output["futures"], json!([true, true, "FUT", "NT"]));
+    assert_eq!(output["tries"], json!(["T1", "T2"]));
+}
+
+#[test]
+fn effectful_if_truthiness_treats_only_false_and_nil_as_falsy() {
+    let harness = Harness::new();
+    let src = r#"(ns demo.truthiness
+  (:require [runtara.core :as wf]
+            [testkit :as testkit]))
+
+(def config
+  {:name "Truthiness"
+   :inputs {:msg {:type :string :required true}}})
+
+(defn run [data]
+  (let [chosen (if (:flag data)
+                 (testkit/return-input-string {:value (str "truthy:" (:msg data))} {:id "t-branch"})
+                 (testkit/return-input-string {:value (str "falsy:" (:msg data))} {:id "f-branch"}))
+        final  (testkit/return-input-string {:value (str "wrapped:" chosen)} {:id "wrap"})]
+    {:chosen chosen :final final}))"#;
+
+    for track_events in [false, true] {
+        let built = harness.build_tracking(src, &HashMap::new(), track_events);
+        assert!(built.compiled.build_dir.join("description.json").exists());
+        assert!(!built.compiled.build_dir.join("manifest.json").exists());
+
+        for (flag, msg, prefix) in [
+            (json!(true), "hi", "truthy"),
+            (json!(0), "zero", "truthy"),
+            (json!(""), "empty", "truthy"),
+            (json!([]), "vec", "truthy"),
+            (json!(false), "no", "falsy"),
+            (json!(null), "nil", "falsy"),
+        ] {
+            let host = Arc::new(CheckpointingRuntimeHost::new());
+            let output =
+                completed(harness.launch(&built, &host, json!({"flag": flag, "msg": msg})));
+            let expected_chosen = format!("{prefix}:{msg}");
+            assert_eq!(
+                output,
+                json!({
+                    "chosen": expected_chosen,
+                    "final": format!("wrapped:{prefix}:{msg}"),
+                }),
+                "track_events={track_events} flag={flag}"
+            );
+        }
+    }
 }

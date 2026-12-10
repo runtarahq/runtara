@@ -14,11 +14,6 @@ way a workflow becomes wasm, and no switch.
 | Where an agent runs | Inside the workflow's artifact, once |
 | What records a step | The module's plug, through `runtara:api` |
 
-The module is also made as a **bare module**, run by a host that answers its
-imports: that is a test harness (the AI agent's loop, tools, memory and time
-limits are tested there with stand-ins for the agents), and nothing that
-runs a workflow uses it. See "As a component" for the route a run takes.
-
 Some sections below still compare with "the way in use": that was the
 manifest lowering, which is deleted. Read such a sentence as history.
 
@@ -26,11 +21,9 @@ manifest lowering, which is deleted. Read such a sentence as history.
 
 | Part | Where | What it does |
 |---|---|---|
-| Runtime module | `crates/runtara-lisp-module` | The language's runtime, the durable plug over the run's checkpoints, and step events. Built for `wasm32-unknown-unknown`, staged as `runtara_lisp_module.wasm` |
 | Effect declarations | `runtara_workflows::lisp_declarations` | Tells the compiler what a workflow may call: every capability of every agent in the catalog, and the engine's own effects under `runtara.core` |
 | Forms | `runtara_workflows::lisp_forms` | What a call means when it is more than one call of an effect: retries, a child workflow run in place, a wait's handlers, the AI agent |
-| Module host | `runtara_component_host::lisp_module` | Instantiates the bare module and satisfies its imports |
-| Effects | `runtara_component_host::lisp_effects` | Answers each effect of the bare module with the services every run is served |
+| Module metadata | `runtara_component_host::lisp_module` | Reads step/site descriptions and computes retry record targets |
 | Runtime module for a component | `crates/runtara-lisp-component` | The language's runtime, the durable plug over `runtara:api/checkpoints`, step events, the engine's own effects and every agent's call answered inside the module, and the workflow's entry. Staged as `runtara_lisp_component.wasm` |
 | Component | `runtara_workflows::lisp_component`, `direct_wasm::compose_lisp_component` | Compiles against that runtime module, refuses what it cannot do yet, encodes the module as the workflow's logic and composes the artifact with the agents it calls |
 | Where Runtara compiles | `runtara_workflows::compile_request` | `compile_lisp_workflow_direct`, and a request handed to a compiler elsewhere, make that artifact. See "Where Runtara compiles" |
@@ -43,17 +36,12 @@ scripts/build-agent-components.sh        # also builds the runtime module
 RUNTARA_AGENT_COMPONENTS_DIR=target/agent-components cargo test -p runtara-workflows \
   --features direct-wasm-integration-tests \
   --config 'profile.dev.package.runtara-component-host.opt-level=3' \
-  --test direct_wasm_execute lisp_module::
+  --test direct_wasm_execute lisp_component::
 ```
 
-`runtara_workflows::lisp_compile::compile_lisp_workflow` (the CLI's and the
-REPL's entry) and `compile_request::compile_lisp_workflow_direct` (the
-server's) make a component: see "As a component". The tests of it are
-`lisp_component::` in the same test target.
-
-A bare module is made by `lisp_module::compile_lisp_module`, or written as a
-build's `workflow.wasm` by `lisp_compile::compile_lisp_workflow_to_module`.
-`WorkflowExecutor::prepare_lisp_module` and `execute_lisp_module` run one.
+`runtara_workflows::lisp_compile::compile_lisp_workflow` and
+`compile_request::compile_lisp_workflow_direct` (the server's) make a
+component: see "As a component".
 
 ## What a workflow is written in
 
@@ -212,8 +200,7 @@ the plug answers every step that was recorded.
 
 Each has a test in `crates/runtara-workflows/tests/lisp_component/mod.rs`,
 run through `WorkflowExecutor::prepare_path` and `execute_prepared_invoke`.
-An effect does what `runtara_component_host::lisp_effects` does for the bare
-module, with the run's services reached through `runtara:api`.
+Each effect reaches the run's services through `runtara:api`.
 
 | Kind | How |
 |---|---|
