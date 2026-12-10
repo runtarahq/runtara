@@ -22,8 +22,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::artifacts::{Artifacts, Runner, StageError};
 
 /// The most of a process's report line, and of its output, kept.
-const MAX_REPORT_BYTES: u64 = 64 * 1024;
-const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+pub const MAX_REPORT_BYTES: u64 = 64 * 1024;
+pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Starts each guest as a `runtara-run` process.
 pub struct ProcessLauncher {
@@ -107,18 +107,8 @@ impl Launcher for ProcessLauncher {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        // What the process is told: the guest's limits, and nothing of where
-        // its calls go or as whom.
-        let mut told = json!({
-            "wasm_memory_bytes": spec.wasm_memory_bytes,
-            "lifetime_seconds": spec.lifetime_seconds,
-            "env": spec.env,
-        });
-        if let Some(dry_run) = spec.dry_run {
-            told["dry_run"] = json!({ "seed": dry_run.seed });
-        }
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(told.to_string().as_bytes()).await?;
+            stdin.write_all(told(spec).to_string().as_bytes()).await?;
         }
         relay.serve(ours);
         let report = tokio::spawn(read_capped(child.stdout.take(), MAX_REPORT_BYTES));
@@ -151,77 +141,10 @@ impl Guest for Process {
             Some(report) => report.await.unwrap_or_default(),
             None => Vec::new(),
         };
-        let report: Value = String::from_utf8_lossy(&report)
-            .lines()
-            .last()
-            .and_then(|line| serde_json::from_str(line).ok())
-            .unwrap_or(Value::Null);
         if let Some(output) = self.output.take() {
             self.captured = output.await.unwrap_or_default();
         }
-        let output = self.captured.clone();
-        if !output.is_empty() {
-            tracing::debug!(execution = %self.execution, output = %String::from_utf8_lossy(&output), "run output");
-        }
-        let status = match status {
-            Ok(status) => status,
-            Err(error) => {
-                return Ended {
-                    state: RunState::Failed {
-                        reason: format!("waiting for the process failed: {error}"),
-                    },
-                    failure: Some(Failure::permanent(
-                        "GUEST_KILLED",
-                        "the run's process was lost",
-                    )),
-                };
-            }
-        };
-        match status.code() {
-            Some(code) => {
-                let reason = report["reason"].as_str().unwrap_or_default();
-                let failure = match (code, report["ended"].as_str()) {
-                    (_, Some("timeout")) => Failure::lifetime(),
-                    (_, Some("trapped")) => {
-                        Failure::permanent("GUEST_FAILED", format!("the run trapped: {reason}"))
-                    }
-                    (_, Some("returned" | "failed")) => {
-                        Failure::permanent("NO_OUTCOME", "the run ended without posting an outcome")
-                    }
-                    (2, _) => Failure::permanent("LAUNCH_FAILED", "the run could not be started"),
-                    _ => Failure::permanent(
-                        "GUEST_FAILED",
-                        format!("the run's process exited with {code}"),
-                    ),
-                };
-                if code == 2 {
-                    tracing::error!(
-                        execution = %self.execution,
-                        output = %String::from_utf8_lossy(&output),
-                        "the runner refused to start a run"
-                    );
-                }
-                Ended {
-                    state: RunState::Exited {
-                        code: i64::from(code),
-                    },
-                    failure: Some(failure),
-                }
-            }
-            None => {
-                use std::os::unix::process::ExitStatusExt;
-                let signal = status.signal().unwrap_or_default();
-                Ended {
-                    state: RunState::Failed {
-                        reason: format!("killed by signal {signal}"),
-                    },
-                    failure: Some(Failure::permanent(
-                        "GUEST_KILLED",
-                        format!("the run's process was killed by signal {signal}"),
-                    )),
-                }
-            }
-        }
+        run_ended(status, &report, &self.captured, &self.execution)
     }
 
     async fn kill(&mut self) {
@@ -238,7 +161,104 @@ impl Guest for Process {
     }
 }
 
-async fn read_capped(reader: Option<impl tokio::io::AsyncRead + Unpin>, limit: u64) -> Vec<u8> {
+/// What `runtara-run run` is told on its standard input for `spec`: the
+/// guest's limits, and nothing of where its calls go or as whom.
+pub fn told(spec: &RunSpec) -> Value {
+    let mut told = json!({
+        "wasm_memory_bytes": spec.wasm_memory_bytes,
+        "lifetime_seconds": spec.lifetime_seconds,
+        "env": spec.env,
+    });
+    if let Some(dry_run) = spec.dry_run {
+        told["dry_run"] = json!({ "seed": dry_run.seed });
+    }
+    told
+}
+
+/// How a `runtara-run run` ended, from its exit `status`, the `report` it
+/// printed on standard output (`{"ended": "returned" | "failed" | "trapped"
+/// | "timeout", "reason": ...}`, its last line) and its `output` on standard
+/// error: the run's state, and the failed outcome to post for a guest that
+/// posted none. For any launcher that starts `runtara-run` itself (in a
+/// process, a container), as `ProcessLauncher` does.
+pub fn run_ended(
+    status: std::io::Result<std::process::ExitStatus>,
+    report: &[u8],
+    output: &[u8],
+    execution: &str,
+) -> Ended {
+    let report: Value = String::from_utf8_lossy(report)
+        .lines()
+        .last()
+        .and_then(|line| serde_json::from_str(line).ok())
+        .unwrap_or(Value::Null);
+    if !output.is_empty() {
+        tracing::debug!(execution = %execution, output = %String::from_utf8_lossy(output), "run output");
+    }
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => {
+            return Ended {
+                state: RunState::Failed {
+                    reason: format!("waiting for the process failed: {error}"),
+                },
+                failure: Some(Failure::permanent(
+                    "GUEST_KILLED",
+                    "the run's process was lost",
+                )),
+            };
+        }
+    };
+    match status.code() {
+        Some(code) => {
+            let reason = report["reason"].as_str().unwrap_or_default();
+            let failure = match (code, report["ended"].as_str()) {
+                (_, Some("timeout")) => Failure::lifetime(),
+                (_, Some("trapped")) => {
+                    Failure::permanent("GUEST_FAILED", format!("the run trapped: {reason}"))
+                }
+                (_, Some("returned" | "failed")) => {
+                    Failure::permanent("NO_OUTCOME", "the run ended without posting an outcome")
+                }
+                (2, _) => Failure::permanent("LAUNCH_FAILED", "the run could not be started"),
+                _ => Failure::permanent(
+                    "GUEST_FAILED",
+                    format!("the run's process exited with {code}"),
+                ),
+            };
+            if code == 2 {
+                tracing::error!(
+                    execution = %execution,
+                    output = %String::from_utf8_lossy(output),
+                    "the runner refused to start a run"
+                );
+            }
+            Ended {
+                state: RunState::Exited {
+                    code: i64::from(code),
+                },
+                failure: Some(failure),
+            }
+        }
+        None => {
+            use std::os::unix::process::ExitStatusExt;
+            let signal = status.signal().unwrap_or_default();
+            Ended {
+                state: RunState::Failed {
+                    reason: format!("killed by signal {signal}"),
+                },
+                failure: Some(Failure::permanent(
+                    "GUEST_KILLED",
+                    format!("the run's process was killed by signal {signal}"),
+                )),
+            }
+        }
+    }
+}
+
+/// Reads up to `limit` bytes of `reader`, then reads on and keeps nothing: a
+/// process blocked on a full pipe would never end.
+pub async fn read_capped(reader: Option<impl tokio::io::AsyncRead + Unpin>, limit: u64) -> Vec<u8> {
     let mut bytes = Vec::new();
     if let Some(reader) = reader {
         let mut reader = reader.take(limit);
