@@ -72,12 +72,6 @@ run_test "AI Agent tool schemas and fixed inputs" "${SCRIPT_DIR}/test_ai_tools.s
 # and do not depend on ./start.sh. They need docker + python3 + openssl.
 run_test "Teams outbound send-message (mock Bot Connector)" "${SCRIPT_DIR}/test_teams_send_message.sh"
 
-# Trusted built-in upgrade. Self-contained (own server + Valkey); needs docker,
-# jq and prebuilt components (scripts/build-agent-components.sh). Checks the
-# boot-time installed pin set, recorded pins, recompile-once readiness, the
-# terminal republish failure and the old run's call-time failure.
-run_test "Trusted built-in upgrade (pins, readiness, call-time failure)" "${SCRIPT_DIR}/test_trusted_pin_upgrade.sh"
-
 # Connection named endpoints. Also self-contained (own server + Valkey); needs
 # docker + python3 + jq. Nothing egresses — every case fail-closes at the proxy.
 run_test "Connection named endpoints (QuickBooks Online)" "${SCRIPT_DIR}/test_connection_named_endpoint.sh"

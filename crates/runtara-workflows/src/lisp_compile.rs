@@ -309,7 +309,6 @@ fn compile_as_component(
         // the module is made.
         child_dependencies: Vec::new(),
         default_variables: default_lisp_variables(&root),
-        trusted_pins: composed.trusted_pins,
     })
 }
 

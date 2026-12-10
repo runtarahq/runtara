@@ -41,8 +41,8 @@ pub fn build_runner(
 /// Native services shared across runs; each invocation supplies its own identity.
 #[derive(Default)]
 pub struct HostServices {
-    /// Approved isolated built-in capabilities.
-    pub trusted: Option<std::sync::Arc<runtara_component_host::trusted::TrustedExecutor>>,
+    /// Host-side presigned URL generation via seal.
+    pub presign: Option<std::sync::Arc<dyn runtara_component_host::PresignHost>>,
     /// Safe connection metadata and resource resolution.
     pub connections: Option<std::sync::Arc<dyn runtara_component_host::ConnectionResolverHost>>,
     /// Native SQL execution against connection-owned databases.
@@ -101,8 +101,8 @@ pub fn build_embedded_runner(parts: RunnerParts) -> Result<std::sync::Arc<dyn Ru
     if let Some(waits) = services.instance_waits {
         runner = runner.with_instance_wait_host(waits)?;
     }
-    if let Some(trusted) = services.trusted {
-        runner = runner.with_trusted_executor(trusted)?;
+    if let Some(presign) = services.presign {
+        runner = runner.with_presign_host(presign)?;
     }
     if let Some(observer) = event_observer {
         runner = runner.with_event_observer(observer);

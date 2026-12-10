@@ -100,10 +100,6 @@ pub struct NativeCompilationResult {
     /// Callers should include these in image metadata so the environment
     /// can enrich stored input with defaults at instance start time.
     pub default_variables: Value,
-    /// Approved trusted built-in versions the artifact pins (its top-level
-    /// `runtara:trusted-artifacts/*` imports), sorted. Readiness requires every
-    /// one to be installed, so a trusted-agent upgrade recompiles the workflow.
-    pub trusted_pins: Vec<String>,
 }
 
 pub(crate) fn direct_compile_error_to_io(err: DirectCompileError) -> io::Error {
@@ -111,8 +107,6 @@ pub(crate) fn direct_compile_error_to_io(err: DirectCompileError) -> io::Error {
         DirectCompileError::Serialize(err) => io::Error::new(io::ErrorKind::InvalidData, err),
         DirectCompileError::Io(err) => err,
         DirectCompileError::Component(err) => io::Error::other(err),
-        // Kept typed: the server downcasts it to record the stale pins.
-        err @ DirectCompileError::StaleTrustedDependency { .. } => io::Error::other(err),
     }
 }
 

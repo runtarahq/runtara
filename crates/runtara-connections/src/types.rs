@@ -1086,60 +1086,6 @@ pub struct ConnectionTypeResponse {
 // Runtara Runtime Connection DTOs
 // ============================================================================
 
-/// Rate limit state for runtara-workflows runtime
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub struct RuntimeRateLimitState {
-    /// Whether the connection is currently rate limited
-    pub is_limited: bool,
-    /// Remaining requests in the current window (if known)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub remaining: Option<u32>,
-    /// Unix timestamp when the rate limit resets (if known)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reset_at: Option<i64>,
-    /// Milliseconds to wait before retrying (if rate limited)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-}
-
-/// Connection response for runtara-workflows runtime
-///
-/// SECURITY NOTE: This response INCLUDES connection_parameters (credentials).
-/// This endpoint should only be called by runtara-workflows internally, not exposed to clients.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "snake_case")]
-pub struct RuntimeConnectionResponse {
-    /// Connection configuration, each secret seal's marker
-    pub parameters: serde_json::Value,
-    /// Connection type identifier (e.g., "mcp", "bearer", "api_key")
-    pub integration_id: String,
-    /// Optional subtype for connections with variants
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    /// Current rate limit state (optional)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit: Option<RuntimeRateLimitState>,
-}
-
-/// Query parameters for the internal runtime connection endpoint
-/// Used to pass context about which agent/step is requesting the connection
-#[derive(Debug, Clone, Deserialize, Default)]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeConnectionQuery {
-    /// Tag identifying the caller (e.g. agent name like "shopify_graphql")
-    pub tag: Option<String>,
-    /// Step ID that triggered this connection request
-    pub step_id: Option<String>,
-    /// Workflow ID that is executing
-    pub workflow_id: Option<String>,
-    /// Instance ID of the execution
-    pub instance_id: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

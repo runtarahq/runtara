@@ -3929,56 +3929,6 @@ fn classify_object_model_op(op: &str) -> (bool, bool) {
     (is_read, is_write)
 }
 
-fn unwrap_value_source_str(val: &Value) -> Option<String> {
-    if let Some(s) = val.as_str() {
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-        return None;
-    }
-    if let Some(obj) = val.as_object()
-        && obj.get("valueType").and_then(Value::as_str) == Some("immediate")
-        && let Some(inner) = obj.get("value").and_then(Value::as_str)
-    {
-        let trimmed = inner.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    None
-}
-
-fn extract_schema_ref_json(step: &Value) -> Option<String> {
-    let keys = [
-        "schema_name",
-        "schemaName",
-        "schema_id",
-        "schemaId",
-        "table_name",
-        "tableName",
-        "table",
-        "schema",
-    ];
-    for container in [
-        Some(step),
-        step.get("inputMapping"),
-        step.get("config"),
-        step.get("input"),
-        step.get("parameters"),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        for key in keys {
-            if let Some(val) = container.get(key).and_then(unwrap_value_source_str) {
-                return Some(val);
-            }
-        }
-    }
-    None
-}
-
 fn extract_schema_ref_lisp(
     input: &BTreeMap<String, runtara_lisp::Spanned<runtara_lisp::ast::Expr>>,
 ) -> Option<String> {
@@ -4417,157 +4367,11 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
     Some(out)
 }
 
-fn inspect_workflow_full(def: Option<&Value>, lisp_source: Option<&str>) -> InspectedWorkflow {
-    if let Some(src) = lisp_source.filter(|s| !s.trim().is_empty())
-        && let Some(lisp_info) = inspect_lisp_workflow(src)
-    {
-        return lisp_info;
-    }
-
-    let mut out = InspectedWorkflow::default();
-    let Some(def) = def else {
-        return out;
-    };
-    let mut seen_conns = HashSet::new();
-    let mut seen_reads = HashSet::new();
-    let mut seen_writes = HashSet::new();
-    let mut seen_handoffs = HashSet::new();
-
-    #[allow(clippy::too_many_arguments)]
-    fn walk_json(
-        graph: &Value,
-        out: &mut InspectedWorkflow,
-        seen_conns: &mut HashSet<String>,
-        seen_reads: &mut HashSet<String>,
-        seen_writes: &mut HashSet<String>,
-        seen_handoffs: &mut HashSet<String>,
-    ) {
-        let Some(steps) = graph.get("steps").and_then(Value::as_object) else {
-            return;
-        };
-        for (step_key, step) in steps {
-            out.step_count += 1;
-            let idx = out.steps.len() + 1;
-            let step_type = step
-                .get("stepType")
-                .and_then(Value::as_str)
-                .unwrap_or("Step");
-            let agent_id = step
-                .get("agentId")
-                .or_else(|| step.get("operator"))
-                .or_else(|| step.pointer("/config/agentId"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let capability = step
-                .get("capabilityId")
-                .or_else(|| step.get("capability"))
-                .or_else(|| step.get("operation"))
-                .or_else(|| step.get("action"))
-                .or_else(|| step.pointer("/config/capabilityId"))
-                .or_else(|| step.pointer("/config/operation"))
-                .or_else(|| step.pointer("/input/operation"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let name = step
-                .get("name")
-                .or_else(|| step.get("stepName"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(step_key)
-                .to_string();
-            let kind_label = if !agent_id.is_empty() {
-                format_connection_display_name(agent_id)
-            } else {
-                step_type.to_string()
-            };
-            out.steps.push(WorkflowStepSummary {
-                number: idx,
-                name,
-                kind_label,
-            });
-
-            if let Some(cid) = step
-                .get("connectionId")
-                .or_else(|| step.pointer("/config/connectionId"))
-                .or_else(|| step.pointer("/input/connectionId"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| {
-                    step.get("connectionRef")
-                        .or_else(|| step.pointer("/inputMapping/connectionId"))
-                        .and_then(unwrap_value_source_str)
-                })
-            {
-                push_unique(&mut out.referenced_connections, seen_conns, &cid);
-            }
-
-            let canonical_agent = runtara_dsl::agent_meta::canonical_agent_id(agent_id);
-            let is_object_model =
-                canonical_agent == "object-model" || step_type.eq_ignore_ascii_case("ObjectModel");
-            if is_object_model && let Some(schema_ref) = extract_schema_ref_json(step) {
-                let (is_read, is_write) = classify_object_model_op(capability);
-                if is_read {
-                    push_unique(&mut out.reads, seen_reads, &schema_ref);
-                }
-                if is_write {
-                    push_unique(&mut out.writes, seen_writes, &schema_ref);
-                }
-                if !is_read && !is_write {
-                    push_unique(&mut out.reads, seen_reads, &schema_ref);
-                }
-            }
-
-            if let Some(child_wf) = step
-                .get("childWorkflowId")
-                .or_else(|| step.get("targetWorkflowId"))
-                .or_else(|| step.get("workflowId"))
-                .or_else(|| step.pointer("/config/childWorkflowId"))
-                .or_else(|| step.pointer("/config/workflowId"))
-                .and_then(Value::as_str)
-                .filter(|_| {
-                    matches!(
-                        step_type,
-                        "EmbedWorkflow" | "Subflow" | "SubWorkflow" | "InvokeWorkflow" | "Workflow"
-                    )
-                })
-            {
-                let embed_step_id = step
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(step_key);
-                out.embed_steps
-                    .entry(embed_step_id.to_string())
-                    .or_insert_with(|| child_wf.to_string());
-                push_unique(&mut out.hands_work_to, seen_handoffs, child_wf);
-            }
-
-            if let Some(sub) = step.get("subgraph") {
-                walk_json(sub, out, seen_conns, seen_reads, seen_writes, seen_handoffs);
-            }
-            if let Some(on_wait) = step.get("onWait") {
-                walk_json(
-                    on_wait,
-                    out,
-                    seen_conns,
-                    seen_reads,
-                    seen_writes,
-                    seen_handoffs,
-                );
-            }
-        }
-    }
-
-    walk_json(
-        def,
-        &mut out,
-        &mut seen_conns,
-        &mut seen_reads,
-        &mut seen_writes,
-        &mut seen_handoffs,
-    );
-    out
+fn inspect_workflow_full(_def: Option<&Value>, lisp_source: Option<&str>) -> InspectedWorkflow {
+    lisp_source
+        .filter(|s| !s.trim().is_empty())
+        .and_then(inspect_lisp_workflow)
+        .unwrap_or_default()
 }
 
 fn trigger_to_start(tenant_id: &str, t: &WorkflowTriggerRecord) -> Start {
@@ -5487,378 +5291,8 @@ pub(crate) fn ordered_workflow_steps(
         }
     }
 
-    let Some(def_val) = def else {
-        return Vec::new();
-    };
-    let graph = if def_val.get("steps").is_some() {
-        def_val
-    } else {
-        def_val.get("executionGraph").unwrap_or(def_val)
-    };
-
-    fn switch_route_ranks(step: &Value) -> HashMap<&str, usize> {
-        let mut ranks = HashMap::new();
-        if let Some(cases) = step.pointer("/config/cases").and_then(Value::as_array) {
-            for (i, c) in cases.iter().enumerate() {
-                if let Some(route) = c
-                    .get("route")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    ranks.entry(route).or_insert(i);
-                }
-            }
-            ranks.entry("default").or_insert(cases.len());
-        }
-        ranks
-    }
-
-    fn build_step_meta(
-        step_key: &str,
-        step: &Value,
-        root_step_id: &str,
-        loop_path: &[(String, String)],
-    ) -> OrderedWorkflowStep {
-        let step_type = step
-            .get("stepType")
-            .and_then(Value::as_str)
-            .unwrap_or("Step")
-            .to_string();
-        let agent_id = step
-            .get("agentId")
-            .or_else(|| step.get("operator"))
-            .or_else(|| step.pointer("/config/agentId"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let step_name = step
-            .get("name")
-            .or_else(|| step.get("stepName"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(step_key)
-            .to_string();
-        let kind_label = if !agent_id.is_empty() {
-            format_connection_display_name(agent_id)
-        } else {
-            match step_type.as_str() {
-                "AiAgent" => "AI Agent".to_string(),
-                "EmbedWorkflow" => "Workflow".to_string(),
-                "WaitForSignal" => "Decision".to_string(),
-                _ => step_type.clone(),
-            }
-        };
-        let connection_id = step
-            .get("connectionId")
-            .or_else(|| step.pointer("/config/connectionId"))
-            .or_else(|| step.pointer("/input/connectionId"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| {
-                step.get("connectionRef")
-                    .or_else(|| step.pointer("/inputMapping/connectionId"))
-                    .and_then(unwrap_value_source_str)
-            });
-        OrderedWorkflowStep {
-            step_id: step_key.to_string(),
-            number: 0,
-            step_name,
-            step_type,
-            kind_label,
-            connection_id,
-            root_step_id: root_step_id.to_string(),
-            loop_path: loop_path.to_vec(),
-            graph_scope: Vec::new(),
-            named: true,
-            continuation_of: None,
-        }
-    }
-
-    fn traverse_graph(
-        graph: &Value,
-        root_override: Option<&str>,
-        loop_path: &[(String, String)],
-        out: &mut Vec<OrderedWorkflowStep>,
-    ) {
-        use std::cmp::Reverse;
-        use std::collections::BinaryHeap;
-
-        let Some(steps_map) = graph.get("steps").and_then(Value::as_object) else {
-            return;
-        };
-        let switch_routes: HashMap<&str, HashMap<&str, usize>> = steps_map
-            .iter()
-            .filter_map(|(k, v)| {
-                if v.get("stepType").and_then(Value::as_str) == Some("Switch") {
-                    Some((k.as_str(), switch_route_ranks(v)))
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        let mut outgoing: HashMap<&str, Vec<(u8, usize, usize, &str)>> = HashMap::new();
-        if let Some(plan) = graph.get("executionPlan").and_then(Value::as_array) {
-            for (idx, edge) in plan.iter().enumerate() {
-                let Some(from) = edge.get("fromStep").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(to) = edge.get("toStep").and_then(Value::as_str) else {
-                    continue;
-                };
-                if from == to || !steps_map.contains_key(from) || !steps_map.contains_key(to) {
-                    continue;
-                }
-                let label = edge
-                    .get("label")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-
-                let (rank, subrank) = if let Some(lbl) = label {
-                    if lbl.eq_ignore_ascii_case("true") {
-                        (0u8, 0usize)
-                    } else if lbl.eq_ignore_ascii_case("false") {
-                        (2u8, 0usize)
-                    } else if lbl.eq_ignore_ascii_case("onError")
-                        || lbl.eq_ignore_ascii_case("on_error")
-                        || lbl.eq_ignore_ascii_case("error")
-                    {
-                        (3u8, 0usize)
-                    } else if let Some(routes) = switch_routes.get(from) {
-                        (1u8, routes.get(lbl).copied().unwrap_or(usize::MAX))
-                    } else {
-                        (1u8, 0usize)
-                    }
-                } else {
-                    // Fallback only when canonical `label` is absent.
-                    let edge_type = edge
-                        .get("edgeType")
-                        .and_then(Value::as_str)
-                        .unwrap_or("normal");
-                    let cond_str = edge.get("condition").and_then(|c| match c {
-                        Value::String(s) => Some(s.as_str()),
-                        Value::Bool(true) => Some("true"),
-                        Value::Bool(false) => Some("false"),
-                        _ => None,
-                    });
-                    if edge_type.eq_ignore_ascii_case("error")
-                        || edge_type.eq_ignore_ascii_case("on_error")
-                    {
-                        (3u8, 0usize)
-                    } else if cond_str == Some("true") {
-                        (0u8, 0usize)
-                    } else if cond_str == Some("false") {
-                        (2u8, 0usize)
-                    } else {
-                        (1u8, 0usize)
-                    }
-                };
-                outgoing
-                    .entry(from)
-                    .or_default()
-                    .push((rank, subrank, idx, to));
-            }
-            for targets in outgoing.values_mut() {
-                targets.sort_by_key(|(rank, subrank, idx, _)| (*rank, *subrank, *idx));
-                let mut seen_targets = HashSet::new();
-                targets.retain(|(_, _, _, to)| seen_targets.insert(*to));
-            }
-        }
-
-        #[derive(Default)]
-        struct DfsState<'a> {
-            visited: HashSet<&'a str>,
-            on_stack: HashSet<&'a str>,
-            discovery: HashMap<&'a str, usize>,
-            back_edges: HashSet<(&'a str, &'a str)>,
-            next_id: usize,
-        }
-
-        // Run DFS on a seed list within `allowed` (or all nodes if `allowed` is None)
-        // to compute branch-priority discovery order and detect any cycle back-edges.
-        fn dfs_discover<'a>(
-            node: &'a str,
-            allowed: Option<&HashSet<&'a str>>,
-            outgoing: &HashMap<&'a str, Vec<(u8, usize, usize, &'a str)>>,
-            state: &mut DfsState<'a>,
-        ) {
-            if allowed.is_some_and(|set| !set.contains(node)) {
-                return;
-            }
-            if !state.visited.insert(node) {
-                return;
-            }
-            state.discovery.insert(node, state.next_id);
-            state.next_id += 1;
-            state.on_stack.insert(node);
-            if let Some(neighbors) = outgoing.get(node) {
-                for &(_, _, _, next) in neighbors {
-                    if allowed.is_some_and(|set| !set.contains(next)) {
-                        continue;
-                    }
-                    if state.on_stack.contains(next) {
-                        state.back_edges.insert((node, next));
-                    } else if !state.visited.contains(next) {
-                        dfs_discover(next, allowed, outgoing, state);
-                    }
-                }
-            }
-            state.on_stack.remove(node);
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn emit_kahn_component<'a>(
-            nodes: &HashSet<&'a str>,
-            discovery: &HashMap<&'a str, usize>,
-            outgoing: &HashMap<&'a str, Vec<(u8, usize, usize, &'a str)>>,
-            back_edges: &HashSet<(&'a str, &'a str)>,
-            steps_map: &'a serde_json::Map<String, Value>,
-            emitted: &mut HashSet<&'a str>,
-            root_override: Option<&str>,
-            loop_path: &[(String, String)],
-            out: &mut Vec<OrderedWorkflowStep>,
-        ) {
-            if nodes.is_empty() {
-                return;
-            }
-            let mut in_degree: HashMap<&'a str, usize> =
-                nodes.iter().map(|&n| (n, 0usize)).collect();
-            let mut dag_outgoing: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
-            for &u in nodes {
-                if let Some(neighbors) = outgoing.get(u) {
-                    for &(_, _, _, v) in neighbors {
-                        if nodes.contains(v) && !back_edges.contains(&(u, v)) {
-                            dag_outgoing.entry(u).or_default().push(v);
-                            *in_degree.entry(v).or_insert(0) += 1;
-                        }
-                    }
-                }
-            }
-
-            let mut ready: BinaryHeap<Reverse<(usize, &'a str)>> = BinaryHeap::new();
-            for (&node, &deg) in &in_degree {
-                if deg == 0 {
-                    let rank = discovery.get(node).copied().unwrap_or(usize::MAX);
-                    ready.push(Reverse((rank, node)));
-                }
-            }
-
-            #[allow(clippy::too_many_arguments)]
-            fn emit_node<'a>(
-                node: &'a str,
-                steps_map: &'a serde_json::Map<String, Value>,
-                emitted: &mut HashSet<&'a str>,
-                root_override: Option<&str>,
-                loop_path: &[(String, String)],
-                out: &mut Vec<OrderedWorkflowStep>,
-            ) {
-                let Some(step) = steps_map.get(node) else {
-                    return;
-                };
-                if !emitted.insert(node) {
-                    return;
-                }
-                let effective_root = root_override.unwrap_or(node);
-                let meta = build_step_meta(node, step, effective_root, loop_path);
-                let step_type = meta.step_type.clone();
-                out.push(meta);
-
-                if matches!(step_type.as_str(), "Split" | "While")
-                    && let Some(sub) = step.get("subgraph")
-                {
-                    let mut child_loop_path = loop_path.to_vec();
-                    child_loop_path.push((step_type, node.to_string()));
-                    traverse_graph(sub, Some(effective_root), &child_loop_path, out);
-                }
-            }
-
-            while let Some(Reverse((_, node))) = ready.pop() {
-                emit_node(node, steps_map, emitted, root_override, loop_path, out);
-                if let Some(nexts) = dag_outgoing.get(node) {
-                    for &next in nexts {
-                        if let Some(deg) = in_degree.get_mut(next) {
-                            *deg = deg.saturating_sub(1);
-                            if *deg == 0 {
-                                let rank = discovery.get(next).copied().unwrap_or(usize::MAX);
-                                ready.push(Reverse((rank, next)));
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Defensive fallback if any node in `nodes` was not emitted.
-            let mut leftover: Vec<&'a str> = nodes
-                .iter()
-                .copied()
-                .filter(|n| !emitted.contains(n))
-                .collect();
-            if !leftover.is_empty() {
-                leftover.sort_by_key(|n| (discovery.get(n).copied().unwrap_or(usize::MAX), *n));
-                for node in leftover {
-                    emit_node(node, steps_map, emitted, root_override, loop_path, out);
-                }
-            }
-        }
-
-        let mut emitted: HashSet<&str> = HashSet::new();
-
-        // Phase 1: Topological ordering on the reachable subgraph from `entryPoint`.
-        if let Some(entry) = graph
-            .get("entryPoint")
-            .and_then(Value::as_str)
-            .filter(|e| steps_map.contains_key(*e))
-        {
-            let mut dfs = DfsState::default();
-            dfs_discover(entry, None, &outgoing, &mut dfs);
-            emit_kahn_component(
-                &dfs.visited,
-                &dfs.discovery,
-                &outgoing,
-                &dfs.back_edges,
-                steps_map,
-                &mut emitted,
-                root_override,
-                loop_path,
-                out,
-            );
-        }
-
-        // Phase 2: Any disconnected / unreachable steps remaining in `steps_map`.
-        let remaining: HashSet<&str> = steps_map
-            .keys()
-            .map(String::as_str)
-            .filter(|k| !emitted.contains(*k))
-            .collect();
-        if !remaining.is_empty() {
-            let mut dfs = DfsState::default();
-            for key in steps_map.keys() {
-                let k = key.as_str();
-                if remaining.contains(k) && !dfs.visited.contains(k) {
-                    dfs_discover(k, Some(&remaining), &outgoing, &mut dfs);
-                }
-            }
-            emit_kahn_component(
-                &remaining,
-                &dfs.discovery,
-                &outgoing,
-                &dfs.back_edges,
-                steps_map,
-                &mut emitted,
-                root_override,
-                loop_path,
-                out,
-            );
-        }
-    }
-
-    let mut out = Vec::new();
-    traverse_graph(graph, None, &[], &mut out);
-    for (i, step) in out.iter_mut().enumerate() {
-        step.number = (i + 1) as i32;
-    }
-    out
+    let _ = def;
+    Vec::new()
 }
 
 /// Compute the retry truncation targets starting from 1-based `from_step`:
@@ -5868,12 +5302,10 @@ pub(crate) fn ordered_workflow_steps(
 /// retrying one branch or a downstream merge never truncates unrelated sibling
 /// branches.
 pub(crate) fn reachable_retry_steps<'a>(
-    def: Option<&Value>,
+    _def: Option<&Value>,
     ordered_steps: &'a [OrderedWorkflowStep],
     from_step: i32,
 ) -> (Vec<&'a OrderedWorkflowStep>, Vec<String>) {
-    use std::collections::VecDeque;
-
     let mut target_root_ids: HashSet<String> = HashSet::new();
     let mut target_step_id_set: HashSet<String> = HashSet::new();
 
@@ -5889,50 +5321,12 @@ pub(crate) fn reachable_retry_steps<'a>(
         return (target_steps, target_step_ids);
     }
 
-    let Some(start_step) = ordered_steps.iter().find(|s| s.number == from_step) else {
+    if !ordered_steps.iter().any(|s| s.number == from_step) {
         return (Vec::new(), Vec::new());
-    };
+    }
 
-    let graph_opt = def.map(|d| {
-        if d.get("steps").is_some() {
-            d
-        } else {
-            d.get("executionGraph").unwrap_or(d)
-        }
-    });
-
-    if let Some(graph) = graph_opt
-        && graph.get("steps").and_then(Value::as_object).is_some()
-    {
-        let mut outgoing: HashMap<&str, Vec<&str>> = HashMap::new();
-        if let Some(plan) = graph.get("executionPlan").and_then(Value::as_array) {
-            for edge in plan {
-                if let (Some(from), Some(to)) = (
-                    edge.get("fromStep").and_then(Value::as_str),
-                    edge.get("toStep").and_then(Value::as_str),
-                ) {
-                    outgoing.entry(from).or_default().push(to);
-                }
-            }
-        }
-        let mut queue = VecDeque::new();
-        let start_root = start_step.root_step_id.as_str();
-        if target_root_ids.insert(start_root.to_string()) {
-            queue.push_back(start_root);
-        }
-        while let Some(curr) = queue.pop_front() {
-            if let Some(nexts) = outgoing.get(curr) {
-                for &next in nexts {
-                    if target_root_ids.insert(next.to_string()) {
-                        queue.push_back(next);
-                    }
-                }
-            }
-        }
-    } else {
-        for s in ordered_steps.iter().filter(|s| s.number >= from_step) {
-            target_root_ids.insert(s.root_step_id.clone());
-        }
+    for s in ordered_steps.iter().filter(|s| s.number >= from_step) {
+        target_root_ids.insert(s.root_step_id.clone());
     }
 
     let target_steps: Vec<&OrderedWorkflowStep> = ordered_steps
@@ -6728,21 +6122,16 @@ mod tests {
         assert_eq!(local_email, "local@local.invalid");
         assert_eq!(local_role, MemberRole::Owner);
 
-        let def = serde_json::json!({
-            "steps": {
-                "s1": { "stepType": "Agent", "connectionId": "conn_1" },
-                "s2": {
-                    "stepType": "Split",
-                    "subgraph": {
-                        "steps": {
-                            "s3": { "stepType": "Agent", "config": { "connectionId": "conn_2" } }
-                        }
-                    }
-                }
-            }
-        });
-        let inspected = inspect_workflow_full(Some(&def), None);
-        assert_eq!(inspected.step_count, 3);
+        let lisp = r#"
+            (ns test.conns
+              (:require [http :as http]))
+            (def config {:name "Conns"})
+            (defn run [data]
+              (let [_ (http/request {:url "https://a.test"} {:connection "conn_1"})]
+                (mapv (fn [x] (http/request {:url x} {:connection "conn_2"})) (:items data))))
+        "#;
+        let inspected = inspect_workflow_full(None, Some(lisp));
+        assert!(inspected.step_count >= 2);
         assert_eq!(inspected.referenced_connections, vec!["conn_1", "conn_2"]);
     }
 
@@ -6781,35 +6170,6 @@ mod tests {
 
     #[test]
     fn inspect_workflow_full_extracts_object_model_reads_writes_and_handoffs_from_json_and_lisp() {
-        let json_def = serde_json::json!({
-            "steps": {
-                "read_step": {
-                    "stepType": "Agent",
-                    "name": "Load orders",
-                    "agentId": "object-model",
-                    "capabilityId": "query-instances",
-                    "config": { "schema": "orders" }
-                },
-                "write_step": {
-                    "stepType": "Agent",
-                    "name": "Save invoice",
-                    "agentId": "object-model",
-                    "capabilityId": "create-instance",
-                    "config": { "schema_name": "invoices" }
-                },
-                "handoff": {
-                    "stepType": "SubWorkflow",
-                    "name": "Notify",
-                    "workflowId": "wf_notify"
-                }
-            }
-        });
-        let inspected = inspect_workflow_full(Some(&json_def), None);
-        assert_eq!(inspected.reads, vec!["orders"]);
-        assert_eq!(inspected.writes, vec!["invoices"]);
-        assert_eq!(inspected.hands_work_to, vec!["wf_notify"]);
-        assert_eq!(inspected.steps.len(), 3);
-
         let lisp = r#"
             (ns test.orders
               (:require [runtara.core :as wf]
@@ -7100,45 +6460,6 @@ mod tests {
         assert!(json_ov["attention"].is_array());
     }
 
-    #[test]
-    fn ordered_workflow_steps_traverses_true_branch_before_false_and_hashes_set_state() {
-        // Put "false" and "onError" BEFORE "true" in executionPlan to verify canonical
-        // `ExecutionPlanEdge.label` ranking: true (0) < normal (1) < false (2) < onError (3).
-        let graph = serde_json::json!({
-            "entryPoint": "entry",
-            "steps": {
-                "alt_finish": { "stepType": "Finish", "name": "Alt Finish" },
-                "alt_log": { "stepType": "Log", "name": "Alt Log" },
-                "decide": { "stepType": "Conditional", "name": "Decide" },
-                "entry": { "stepType": "SetState", "name": "Set Flag" },
-                "err_finish": { "stepType": "Finish", "name": "Error Finish" },
-                "main_finish": { "stepType": "Finish", "name": "Main Finish" }
-            },
-            "executionPlan": [
-                { "fromStep": "entry", "toStep": "decide" },
-                { "fromStep": "decide", "toStep": "err_finish", "label": "onError" },
-                { "fromStep": "decide", "toStep": "alt_log", "label": "false" },
-                { "fromStep": "decide", "toStep": "main_finish", "label": "true" },
-                { "fromStep": "alt_log", "toStep": "alt_finish" }
-            ]
-        });
-        let steps = ordered_workflow_steps(Some(&graph), None);
-        let ids: Vec<&str> = steps.iter().map(|s| s.step_id.as_str()).collect();
-        let nums: Vec<i32> = steps.iter().map(|s| s.number).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "entry",
-                "decide",
-                "main_finish",
-                "alt_log",
-                "alt_finish",
-                "err_finish"
-            ]
-        );
-        assert_eq!(nums, vec![1, 2, 3, 4, 5, 6]);
-    }
-
     /// A step's graph scope names the graph it is in: an `onWait` handler's
     /// step is told apart from the main graph's.
     #[test]
@@ -7165,209 +6486,6 @@ mod tests {
     }
 
     #[test]
-    fn ordered_workflow_steps_traverses_subgraphs_and_switch_routes() {
-        let graph = serde_json::json!({
-            "entryPoint": "loop",
-            "steps": {
-                "loop": {
-                    "stepType": "While",
-                    "name": "Loop",
-                    "subgraph": {
-                        "entryPoint": "inner_set",
-                        "steps": {
-                            "inner_set": { "stepType": "SetState", "name": "Inner Set" },
-                            "inner_done": { "stepType": "Finish", "name": "Inner Done" }
-                        },
-                        "executionPlan": [
-                            { "fromStep": "inner_set", "toStep": "inner_done" }
-                        ]
-                    }
-                },
-                "route": {
-                    "stepType": "Switch",
-                    "name": "Route",
-                    "config": {
-                        "value": { "valueType": "reference", "value": "data.tier" },
-                        "cases": [
-                            { "matchType": "exact", "match": "vip", "output": {}, "route": "vip" },
-                            { "matchType": "exact", "match": "std", "output": {}, "route": "standard" }
-                        ]
-                    }
-                },
-                "vip_split": {
-                    "stepType": "Split",
-                    "name": "VIP Split",
-                    "subgraph": {
-                        "entryPoint": "vip_call",
-                        "steps": {
-                            "vip_call": { "stepType": "Agent", "name": "VIP Call", "agentId": "http" }
-                        },
-                        "executionPlan": []
-                    }
-                },
-                "std_finish": { "stepType": "Finish", "name": "Standard Finish" },
-                "def_finish": { "stepType": "Finish", "name": "Default Finish" }
-            },
-            "executionPlan": [
-                { "fromStep": "loop", "toStep": "route" },
-                { "fromStep": "route", "toStep": "def_finish", "label": "default" },
-                { "fromStep": "route", "toStep": "std_finish", "label": "standard" },
-                { "fromStep": "route", "toStep": "vip_split", "label": "vip" }
-            ]
-        });
-        let steps = ordered_workflow_steps(Some(&graph), None);
-        let ids: Vec<&str> = steps.iter().map(|s| s.step_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec![
-                "loop",
-                "inner_set",
-                "inner_done",
-                "route",
-                "vip_split",
-                "vip_call",
-                "std_finish",
-                "def_finish"
-            ]
-        );
-        let inner_set = &steps[1];
-        assert_eq!(inner_set.root_step_id, "loop");
-        assert_eq!(
-            inner_set.loop_path,
-            vec![("While".to_string(), "loop".to_string())]
-        );
-    }
-
-    #[test]
-    fn ordered_workflow_steps_topological_diamond_switch_parallel_and_cycle() {
-        // 1. Classic diamond DAG: cond -> {true: main_step, false: alt_step} -> join_step -> finish
-        // Put false branch first in executionPlan to prove edge-label ordering + Kahn topological sort.
-        let diamond = serde_json::json!({
-            "entryPoint": "cond",
-            "steps": {
-                "cond": { "stepType": "Conditional", "name": "Branch" },
-                "main_step": { "stepType": "Agent", "name": "Main", "agentId": "http" },
-                "alt_step": { "stepType": "Agent", "name": "Alt", "agentId": "http" },
-                "join_step": { "stepType": "Log", "name": "Join" },
-                "finish": { "stepType": "Finish", "name": "Done" }
-            },
-            "executionPlan": [
-                { "fromStep": "cond", "toStep": "alt_step", "label": "false" },
-                { "fromStep": "cond", "toStep": "main_step", "label": "true" },
-                { "fromStep": "main_step", "toStep": "join_step" },
-                { "fromStep": "alt_step", "toStep": "join_step" },
-                { "fromStep": "join_step", "toStep": "finish" }
-            ]
-        });
-        let steps = ordered_workflow_steps(Some(&diamond), None);
-        let numbered: Vec<(&str, i32)> = steps
-            .iter()
-            .map(|s| (s.step_id.as_str(), s.number))
-            .collect();
-        assert_eq!(
-            numbered,
-            vec![
-                ("cond", 1),
-                ("main_step", 2),
-                ("alt_step", 3),
-                ("join_step", 4),
-                ("finish", 5),
-            ]
-        );
-
-        let (_, targets_from_2) = reachable_retry_steps(Some(&diamond), &steps, 2);
-        assert_eq!(targets_from_2, vec!["finish", "join_step", "main_step"]);
-
-        let (_, targets_from_3) = reachable_retry_steps(Some(&diamond), &steps, 3);
-        assert_eq!(targets_from_3, vec!["alt_step", "finish", "join_step"]);
-
-        let (_, targets_from_4) = reachable_retry_steps(Some(&diamond), &steps, 4);
-        assert_eq!(targets_from_4, vec!["finish", "join_step"]);
-
-        // 2. Switch fanout-merge with Split subgraph inside first route + Parallel fanout-merge
-        let switch_and_parallel = serde_json::json!({
-            "entryPoint": "sw",
-            "steps": {
-                "sw": {
-                    "stepType": "Switch",
-                    "config": {
-                        "value": { "valueType": "reference", "value": "data.tier" },
-                        "cases": [
-                            { "matchType": "exact", "match": "vip", "output": {}, "route": "vip" },
-                            { "matchType": "exact", "match": "std", "output": {}, "route": "std" }
-                        ]
-                    }
-                },
-                "vip_split": {
-                    "stepType": "Split",
-                    "subgraph": {
-                        "entryPoint": "vip_sub",
-                        "steps": {
-                            "vip_sub": { "stepType": "Agent", "agentId": "http" }
-                        },
-                        "executionPlan": []
-                    }
-                },
-                "std_step": { "stepType": "Log" },
-                "def_step": { "stepType": "Log" },
-                "sw_join": { "stepType": "Log" },
-                "par_a": { "stepType": "Log" },
-                "par_a2": { "stepType": "Log" },
-                "par_b": { "stepType": "Log" },
-                "par_merge": { "stepType": "Finish" }
-            },
-            "executionPlan": [
-                { "fromStep": "sw", "toStep": "def_step", "label": "default" },
-                { "fromStep": "sw", "toStep": "std_step", "label": "std" },
-                { "fromStep": "sw", "toStep": "vip_split", "label": "vip" },
-                { "fromStep": "vip_split", "toStep": "sw_join" },
-                { "fromStep": "std_step", "toStep": "sw_join" },
-                { "fromStep": "def_step", "toStep": "sw_join" },
-                { "fromStep": "sw_join", "toStep": "par_a" },
-                { "fromStep": "sw_join", "toStep": "par_b" },
-                { "fromStep": "par_a", "toStep": "par_a2" },
-                { "fromStep": "par_a2", "toStep": "par_merge" },
-                { "fromStep": "par_b", "toStep": "par_merge" }
-            ]
-        });
-        let sw_steps = ordered_workflow_steps(Some(&switch_and_parallel), None);
-        let sw_ids: Vec<&str> = sw_steps.iter().map(|s| s.step_id.as_str()).collect();
-        assert_eq!(
-            sw_ids,
-            vec![
-                "sw",
-                "vip_split",
-                "vip_sub",
-                "std_step",
-                "def_step",
-                "sw_join",
-                "par_a",
-                "par_a2",
-                "par_b",
-                "par_merge",
-            ]
-        );
-
-        // 3. Cycle back-edge breaking completes deterministically without dropping steps.
-        let cyclic = serde_json::json!({
-            "entryPoint": "a",
-            "steps": {
-                "a": { "stepType": "Log" },
-                "b": { "stepType": "Log" },
-                "c": { "stepType": "Finish" }
-            },
-            "executionPlan": [
-                { "fromStep": "a", "toStep": "b" },
-                { "fromStep": "b", "toStep": "a" },
-                { "fromStep": "b", "toStep": "c" }
-            ]
-        });
-        let cyc_steps = ordered_workflow_steps(Some(&cyclic), None);
-        let cyc_ids: Vec<&str> = cyc_steps.iter().map(|s| s.step_id.as_str()).collect();
-        assert_eq!(cyc_ids, vec!["a", "b", "c"]);
-    }
-
-    #[test]
     fn compute_rollup_counts_cross_space_embed_workflow_handoffs() {
         let dims = vec![mk_dim("d_fn", "function", "team", 0)];
         let spaces = vec![
@@ -7378,19 +6496,14 @@ mod tests {
         let tree = SpaceTree::from_records(&spaces, &dims).unwrap();
         let now = Utc::now();
 
-        let parent_def = serde_json::json!({
-            "entryPoint": "handoff",
-            "steps": {
-                "handoff": {
-                    "id": "handoff",
-                    "stepType": "EmbedWorkflow",
-                    "childWorkflowId": "wf_child"
-                },
-                "done": { "id": "done", "stepType": "Finish" }
-            },
-            "executionPlan": [{ "fromStep": "handoff", "toStep": "done" }]
-        });
-        let inspected_parent = inspect_workflow_full(Some(&parent_def), None);
+        let parent_lisp = r#"
+            (ns test.parent
+              (:require [workflow.wf_child :as child]))
+            (def config {:name "Parent Flow"})
+            (defn run [data]
+              (child/run {} {:id "handoff"}))
+        "#;
+        let inspected_parent = inspect_workflow_full(None, Some(parent_lisp));
         assert_eq!(
             inspected_parent
                 .embed_steps
@@ -7408,8 +6521,8 @@ mod tests {
                 created_by: None,
                 created_at: now,
                 updated_at: now,
-                definition: Some(parent_def),
-                lisp_source: None,
+                definition: None,
+                lisp_source: Some(parent_lisp.to_string()),
                 version: 1,
             },
             effective_space_id: "sp_a".to_string(),
@@ -7489,95 +6602,6 @@ mod tests {
         assert_eq!(rollup.hands_work_to[0].to_space_id, "sp_b");
         assert_eq!(rollup.hands_work_to[0].workflow_id, "wf_child");
         assert_eq!(rollup.hands_work_to[0].count_today, 2);
-    }
-
-    #[test]
-    fn reachable_retry_steps_and_targets_disambiguate_duplicate_step_ids() {
-        let graph = serde_json::json!({
-            "entryPoint": "dup",
-            "steps": {
-                "dup": { "stepType": "SetState", "name": "Root Dup" },
-                "split_1": {
-                    "stepType": "Split",
-                    "name": "Split 1",
-                    "subgraph": {
-                        "entryPoint": "dup",
-                        "steps": {
-                            "dup": { "stepType": "SetState", "name": "Sub Dup" }
-                        },
-                        "executionPlan": []
-                    }
-                }
-            },
-            "executionPlan": [
-                { "fromStep": "dup", "toStep": "split_1" }
-            ]
-        });
-
-        let ordered = ordered_workflow_steps(Some(&graph), None);
-        assert_eq!(ordered.len(), 3);
-        assert_eq!(ordered[0].step_id, "dup");
-        assert!(ordered[0].loop_path.is_empty());
-        assert_eq!(ordered[1].step_id, "split_1");
-        assert_eq!(ordered[2].step_id, "dup");
-        assert_eq!(
-            ordered[2].loop_path,
-            vec![("Split".to_string(), "split_1".to_string())]
-        );
-
-        let (targets_from_2, _) = reachable_retry_steps(Some(&graph), &ordered, 2);
-        let scopes = retry_step_targets(&targets_from_2);
-        assert_eq!(scopes.len(), 2);
-        assert!(
-            scopes
-                .iter()
-                .any(|t| t.step_id == "split_1" && t.loop_path.is_empty())
-        );
-        assert!(
-            scopes
-                .iter()
-                .any(|t| t.step_id == "dup" && !t.loop_path.is_empty())
-        );
-        assert!(
-            !scopes
-                .iter()
-                .any(|t| t.step_id == "dup" && t.loop_path.is_empty())
-        );
-
-        // Also when Split precedes a root step sharing the same id, retrying from the
-        // later root step must NOT pull in the earlier Split's substep.
-        let graph2 = serde_json::json!({
-            "entryPoint": "split_0",
-            "steps": {
-                "split_0": {
-                    "stepType": "Split",
-                    "name": "Split 0",
-                    "subgraph": {
-                        "entryPoint": "dup",
-                        "steps": {
-                            "dup": { "stepType": "SetState", "name": "Sub Dup" }
-                        },
-                        "executionPlan": []
-                    }
-                },
-                "dup": { "stepType": "SetState", "name": "Later Root Dup" }
-            },
-            "executionPlan": [
-                { "fromStep": "split_0", "toStep": "dup" }
-            ]
-        });
-        let ordered2 = ordered_workflow_steps(Some(&graph2), None);
-        let later_root_num = ordered2
-            .iter()
-            .find(|s| s.step_id == "dup" && s.loop_path.is_empty())
-            .unwrap()
-            .number;
-        let (targets_from_root, _) =
-            reachable_retry_steps(Some(&graph2), &ordered2, later_root_num);
-        let scopes2 = retry_step_targets(&targets_from_root);
-        assert_eq!(scopes2.len(), 1);
-        assert_eq!(scopes2[0].step_id, "dup");
-        assert!(scopes2[0].loop_path.is_empty());
     }
 
     #[test]

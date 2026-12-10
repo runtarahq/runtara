@@ -43,5 +43,5 @@ pub use router::{connections_router, oauth_callback_router};
 pub use tenant::{Caller, CallerChannel, TenantId};
 pub use types::{
     ConnectionDto, ConnectionStatus, CreateConnectionRequest, RateLimitConfigDto,
-    RateLimitEventType, RuntimeConnectionResponse, UpdateConnectionRequest,
+    RateLimitEventType, UpdateConnectionRequest,
 };

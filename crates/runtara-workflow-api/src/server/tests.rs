@@ -1414,13 +1414,14 @@ async fn control_calls_route_to_their_names_with_the_operation() {
 }
 
 #[tokio::test]
-async fn trusted_calls_need_a_connection_and_an_input() {
+async fn presign_calls_validate_shape_and_forward_to_backend() {
     let app = outbound_app();
     for body in [
-        r#"{"input":{}}"#,
-        r#"{"connectionId":"c","input":{},"extra":1}"#,
+        r#"{"method":"GET"}"#,
+        r#"{"method":"GET","path":"/b/k","expiresInSeconds":60,"extra":1}"#,
     ] {
-        let (status, _, answer) = send(&app, write("POST", "/v1/trusted/a/b", body, body)).await;
+        let (status, _, answer) =
+            send(&app, write("POST", "/v1/connections/c/presign", body, body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(error_code(&answer), "invalid");
     }
@@ -1428,9 +1429,9 @@ async fn trusted_calls_need_a_connection_and_an_input() {
         &app,
         write(
             "POST",
-            "/v1/trusted/a/b",
+            "/v1/connections/c/presign",
             "ok",
-            r#"{"connectionId":"c","input":{}}"#,
+            r#"{"method":"GET","path":"/b/k","expiresInSeconds":60}"#,
         ),
     )
     .await;

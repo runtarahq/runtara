@@ -278,8 +278,6 @@ impl WasiHttpHooks for WorkflowHooks {
 
 /// Store data for a workflow run.
 pub struct WorkflowState {
-    /// The trusted pins of the run, when the host runs trusted agents.
-    trusted_pins: Option<Arc<std::collections::HashSet<String>>>,
     wasi: WasiCtx,
     http: WasiHttpCtx,
     table: ResourceTable,
@@ -395,7 +393,7 @@ pub struct WorkflowExecutor {
     outbound_http: std::sync::OnceLock<Arc<dyn crate::OutboundHttpHost>>,
     database: std::sync::OnceLock<Arc<dyn crate::DatabaseHost>>,
     connection_resolver: std::sync::OnceLock<Arc<dyn crate::ConnectionResolverHost>>,
-    trusted: std::sync::OnceLock<Arc<crate::trusted::TrustedExecutor>>,
+    presign: std::sync::OnceLock<Arc<dyn crate::PresignHost>>,
     control_host: std::sync::OnceLock<Arc<dyn crate::control_host::ControlHost>>,
     instance_waits: std::sync::OnceLock<Arc<dyn crate::InstanceWaitHost>>,
     run_state: std::sync::OnceLock<Arc<dyn crate::RunStateHost>>,
@@ -429,43 +427,18 @@ impl WorkflowExecutor {
             .map_err(|_| anyhow::anyhow!("connection resolver already configured"))
     }
 
-    fn linker_with_trusted_pins(
+    fn linker_for_component(
         &self,
         component: &Component,
     ) -> Result<wasmtime::component::Linker<WorkflowState>> {
-        // Empty instance imports describe dependencies, and Wasmtime does not
-        // require a linker definition for them, so a pin for a trusted
-        // version this host no longer runs still links. That artifact's
-        // trusted calls are decided per call (`TrustedExecutor::admits`):
-        // TRUSTED_VERSION_REQUIRED before any credential lookup, except a
-        // wake or resume under an approved earlier pin, which runs the
-        // installed bytes; everything else in it keeps running.
         crate::removed_abi::refuse(&self.engine, component)?;
-        let mut linker = self.linker.clone();
-        if let Some(executor) = self.trusted.get() {
-            executor.add_artifact_pins(&mut linker)?;
-        }
-        Ok(linker)
+        Ok(self.linker.clone())
     }
 
-    fn trusted_pins(&self, component: &Component) -> Arc<std::collections::HashSet<String>> {
-        Arc::new(
-            component
-                .component_type()
-                .imports(&self.engine)
-                .filter(|(name, _)| name.starts_with(crate::trusted::PIN_PREFIX))
-                .map(|(name, _)| name.to_owned())
-                .collect(),
-        )
-    }
-
-    pub fn set_trusted_executor(
-        &self,
-        executor: Arc<crate::trusted::TrustedExecutor>,
-    ) -> anyhow::Result<()> {
-        self.trusted
-            .set(executor)
-            .map_err(|_| anyhow::anyhow!("trusted executor already configured"))
+    pub fn set_presign_host(&self, host: Arc<dyn crate::PresignHost>) -> anyhow::Result<()> {
+        self.presign
+            .set(host)
+            .map_err(|_| anyhow::anyhow!("presign host already configured"))
     }
 
     /// Serve every run's control calls with `host`. Without one, every
@@ -508,8 +481,8 @@ impl WorkflowExecutor {
             if let Some(host) = self.control_host.get() {
                 let _ = launches.set_control_host(Arc::clone(host));
             }
-            if let Some(executor) = self.trusted.get() {
-                let _ = launches.set_trusted_executor(Arc::clone(executor));
+            if let Some(host) = self.presign.get() {
+                let _ = launches.set_presign_host(Arc::clone(host));
             }
             if let Some(host) = self.instance_waits.get() {
                 let _ = launches.set_instance_wait_host(Arc::clone(host));
@@ -550,7 +523,7 @@ impl WorkflowExecutor {
         wasmtime_wasi::p3::add_to_linker(&mut linker)?;
         wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
         Ok(Self {
-            trusted: std::sync::OnceLock::new(),
+            presign: std::sync::OnceLock::new(),
             control_host: std::sync::OnceLock::new(),
             instance_waits: std::sync::OnceLock::new(),
             run_state: std::sync::OnceLock::new(),
@@ -596,19 +569,11 @@ impl WorkflowExecutor {
         let Some(runtime) = runtime else {
             let binding = local();
             let launches = Arc::clone(self.workflow_api());
-            // The store's own trusted pins bind its trusted calls, as its
-            // host-linked calls were bound.
-            use crate::api_launches::StandaloneTrust;
-            let trust = store
-                .data()
-                .trusted_pins
-                .clone()
-                .map_or(StandaloneTrust::Denied, StandaloneTrust::Pinned);
             // A run without a host was never granted control.
             let control = crate::api_launches::StandaloneControl::Denied;
             let alarm = Some(store.data().cleanup_alarm.clone());
             if let Err(error) =
-                launches.begin_standalone_with_alarm(binding.clone(), trust, control, alarm)
+                launches.begin_standalone_with_alarm(binding.clone(), control, alarm)
             {
                 tracing::warn!(%error, "the store is not served the workflow API");
                 return None;
@@ -639,19 +604,13 @@ impl WorkflowExecutor {
                 standalone: false,
             });
         }
-        use crate::trusted::TrustedLaunch;
         let info = runtara_workflow_api::RunInfo {
             instance_id: binding.instance_id.clone(),
             tenant_id: binding.tenant_id.clone(),
             workflow_id: None,
             version: None,
             attempt: None,
-            launch_kind: match runtime.trusted_launch() {
-                TrustedLaunch::Start => "start",
-                TrustedLaunch::Wake => "wake",
-                TrustedLaunch::Resume => "resume",
-            }
-            .into(),
+            launch_kind: runtime.launch_kind().into(),
             // Read from the run's host when the guest asks (`GET /v1/run`).
             debug: false,
             deadline_ms: None,
@@ -661,7 +620,6 @@ impl WorkflowExecutor {
         let deadline = store.data().api_deadline.clone();
         let controls = crate::runtime_host::WorkflowApiControls {
             shorten_deadline: Arc::new(move |after| deadline.shorten(after)),
-            trusted_pins: store.data().trusted_pins.clone().unwrap_or_default(),
             cleanup_alarm: Some(store.data().cleanup_alarm.clone()),
             alarm_shortens_deadline: false,
         };
@@ -721,7 +679,7 @@ impl WorkflowExecutor {
         .context("workflow component compile task panicked")??;
 
         let instance_pre = Arc::new(
-            self.linker_with_trusted_pins(&component)?
+            self.linker_for_component(&component)?
                 .instantiate_pre(&component)
                 .map_err(|e| anyhow::anyhow!("link workflow component: {e:#}"))?,
         );
@@ -784,7 +742,7 @@ impl WorkflowExecutor {
             "workflow component does not export the workflow entry `{}`",
             crate::lifecycle::ENTRY_INTERFACE_NAME
         );
-        let mut linker = self.linker_with_trusted_pins(&component)?;
+        let mut linker = self.linker_for_component(&component)?;
         crate::dry_run::add_mocks_to_linker(&mut linker)?;
         let instance_pre = Arc::new(
             linker
@@ -814,7 +772,7 @@ impl WorkflowExecutor {
             crate::lifecycle::ENTRY_INTERFACE_NAME
         );
         let instance_pre = Arc::new(
-            self.linker_with_trusted_pins(&component)?
+            self.linker_for_component(&component)?
                 .instantiate_pre(&component)
                 .map_err(|error| {
                     anyhow::anyhow!("link precompiled workflow component: {error:#}")
@@ -994,10 +952,6 @@ impl WorkflowExecutor {
         let initial_deadline = tokio::time::Instant::now() + spec.timeout;
         let api_binding = Arc::new(std::sync::OnceLock::new());
         let state = WorkflowState {
-            trusted_pins: self
-                .trusted
-                .get()
-                .map(|_| self.trusted_pins(pre.component())),
             wasi: builder.build(),
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
@@ -1256,7 +1210,6 @@ impl WorkflowExecutor {
         let limits = WorkflowLimits::default();
         let deadline = tokio::time::Instant::now() + crate::outbound_http::MAX_TIMEOUT;
         let state = WorkflowState {
-            trusted_pins: None,
             wasi: WasiCtxBuilder::new()
                 .allow_tcp(false)
                 .allow_udp(false)

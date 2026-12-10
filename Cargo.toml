@@ -28,7 +28,6 @@ members = [
     # Every runtara WIT contract, and the per-agent package generator
     "crates/runtara-wit",
     # Guest helpers for trusted agents
-    "crates/runtara-agent-trusted",
     # Typed agent suspension: caps, layout and guest types
     "crates/runtara-agent-suspension",
     # Control service contract: caps, codes, capacity share, start schema

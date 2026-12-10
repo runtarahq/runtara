@@ -1945,55 +1945,37 @@ mod workflow_api_control {
     }
 }
 
-mod workflow_api_trusted {
+mod workflow_api_presign {
     use super::*;
-    use runtara_agent_trusted::{TrustedContext, error};
-    use runtara_component_host::ComponentDispatcherService;
-    use runtara_component_host::trusted::TrustedCredentials;
+    use runtara_component_host::{PresignError, PresignHost};
+    use runtara_workflow_api::{PresignRequest, PresignResponse};
 
-    #[derive(Default)]
-    struct Credentials(AtomicUsize);
+    struct FakePresignHost;
 
     #[async_trait::async_trait]
-    impl TrustedCredentials for Credentials {
-        async fn resolve(
+    impl PresignHost for FakePresignHost {
+        async fn presign(
             &self,
-            _: &str,
-            _: &str,
-            _: &str,
-            _: &[String],
-        ) -> Result<TrustedContext, String> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(error("DENIED", "not in this test"))
+            tenant_id: &str,
+            connection_id: &str,
+            request: PresignRequest,
+        ) -> std::result::Result<PresignResponse, PresignError> {
+            Ok(PresignResponse {
+                url: format!(
+                    "https://storage.example/{tenant_id}/{connection_id}{}?method={}",
+                    request.path, request.method
+                ),
+                expires_in_seconds: request.expires_in_seconds,
+            })
         }
     }
 
-    /// A trusted call over the workflow API is decided by the run's artifact
-    /// pins like on the old ABI: a run that pins no trusted artifact is
-    /// refused before any credential lookup. (The probe cannot pin one; a
-    /// pinned success lands with the emitter's move to the new ABI.)
     #[tokio::test(flavor = "multi_thread")]
-    async fn workflow_api_trusted_calls_fail_closed_without_a_pin() {
+    async fn workflow_api_presign_forwards_to_host() {
         let h = harness().await;
-        let release = components_dir();
-        let bundle = tempfile::tempdir().unwrap();
-        for suffix in ["wasm", "meta.json"] {
-            let file = format!("runtara_agent_s3_storage.{suffix}");
-            std::fs::copy(release.join(&file), bundle.path().join(&file)).unwrap_or_else(|e| {
-                panic!("missing {file}: run scripts/build-agent-components.sh ({e})")
-            });
-        }
-        let dispatcher = ComponentDispatcherService::from_dir(bundle.path())
-            .await
-            .unwrap();
-        let credentials = Arc::new(Credentials::default());
-        dispatcher
-            .trusted_executor()
-            .set_credentials(credentials.clone())
-            .unwrap();
         let runner = EmbeddedWasmRunner::new(
             WorkflowRunnerConfig {
-                data_dir: h.dir.path().join("trusted"),
+                data_dir: h.dir.path().join("presign"),
                 default_timeout: Duration::from_secs(30),
                 skip_cert_verification: false,
             },
@@ -2002,12 +1984,12 @@ mod workflow_api_trusted {
         )
         .unwrap()
         .with_in_process_precompiler_for_tests()
-        .with_trusted_executor(dispatcher.trusted_executor())
+        .with_presign_host(Arc::new(FakePresignHost))
         .unwrap();
         let probe = workflow_api_probe();
-        let inst_id = unique("inst-workflow-api-trusted");
+        let inst_id = unique("inst-workflow-api-presign");
         let input =
-            serde_json::to_vec(&serde_json::json!({"data": {"mode": "trusted"}, "variables": {}}))
+            serde_json::to_vec(&serde_json::json!({"data": {"mode": "presign"}, "variables": {}}))
                 .unwrap();
         assert!(
             h.persistence
@@ -2039,24 +2021,18 @@ mod workflow_api_trusted {
         let output: serde_json::Value =
             serde_json::from_slice(instance.output.as_deref().unwrap()).unwrap();
         assert_eq!(
-            output["refusal"],
-            serde_json::json!({"code": "trusted-error", "envelope": "TRUSTED_VERSION_REQUIRED"})
+            output["presign"],
+            serde_json::json!({
+                "url": "https://storage.example/embedded-test/s3/b/k?method=GET",
+                "expiresInSeconds": 60,
+            })
         );
-        assert_eq!(credentials.0.load(Ordering::SeqCst), 0);
     }
 }
 
 /// The built components: `RUNTARA_AGENT_COMPONENTS_DIR` when set (the same
 /// directory the runner takes the stdlib from), else the workspace's
 /// `target/wasm32-wasip2/release`.
-fn components_dir() -> PathBuf {
-    std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
-        })
-}
-
 /// Where this binary's launches find the components they wrote.
 fn artifacts() -> &'static std::sync::Arc<runtara_artifact_store::test_support::FileMapStore> {
     static STORE: std::sync::OnceLock<

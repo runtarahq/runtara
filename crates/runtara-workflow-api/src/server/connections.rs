@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 
 use super::{Failure, WorkflowApiState, binding_of};
-use crate::{ApiError, ErrorCode, OutboundMeta, SqlOperation, headers};
+use crate::{ApiError, ErrorCode, OutboundMeta, PresignRequest, SqlOperation, headers};
 
 /// A successful outbound call: the upstream status, headers and body.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +104,23 @@ pub(super) async fn post_sql(
         .sql(&binding, &connection_id, operation, body.to_vec())
         .await?;
     Ok(with_type(result, "application/json", StatusCode::OK))
+}
+
+pub(super) async fn post_presign(
+    State(state): State<WorkflowApiState>,
+    Path(connection_id): Path<String>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let binding = binding_of(&request)?;
+    let body = to_bytes(request.into_body(), state.caps.request_body_bytes)
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::TooLarge, "presign request is over the cap"))?;
+    let req: PresignRequest = serde_json::from_slice(&body)
+        .map_err(|e| ApiError::new(ErrorCode::Invalid, format!("presign request: {e}")))?;
+    let response = state.backend.presign(&binding, &connection_id, req).await?;
+    let bytes = serde_json::to_vec(&response)
+        .map_err(|e| ApiError::new(ErrorCode::Unavailable, e.to_string()))?;
+    Ok(with_type(bytes, "application/json", StatusCode::OK))
 }
 
 pub(super) async fn post_http(

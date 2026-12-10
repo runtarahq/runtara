@@ -368,15 +368,11 @@ sleep 2
 [ "$(instance_status "${P2}")" = "suspended" ] || { print_error "One answer woke an \`all\` wait: $(instance_row "${P2}")"; exit 1; }
 P1_IMAGE=$(bound_image "${P1}"); P2_IMAGE=$(bound_image "${P2}")
 [ -n "${P1_IMAGE}" ] && [ -n "${P2_IMAGE}" ] || { print_error "Parked parents have no bound image"; exit 1; }
-[ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
-    || { print_error "Release N approved a control version"; exit 1; }
 
 print_step "Upgrading: stopping N, starting N+1 on the same databases..."
 stop_server
 rm -rf "${BUNDLE_DIR}" && mv "${NEXT_BUNDLE}" "${BUNDLE_DIR}"
 start_server "${RUNTARA_SERVER_BIN_NEXT}"
-[ "$(psql_quiet -d "${TEST_DB_RUNTIME}" -c "SELECT count(*) FROM approved_builtin_artifacts WHERE agent_id = 'control'")" = "0" ] \
-    || { print_error "N+1 approved a control version"; exit 1; }
 for parent in "${P1}" "${P2}"; do
     [ "$(instance_status "${parent}")" = "suspended" ] || { print_error "Parent ${parent} did not stay parked: $(instance_row "${parent}")"; exit 1; }
 done

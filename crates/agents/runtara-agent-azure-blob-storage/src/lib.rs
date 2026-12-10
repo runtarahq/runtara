@@ -10,16 +10,13 @@
 //! Routing model: `runtara-http` invokes the typed outbound host service.
 //! The explicit connection ID selects host-side credentials, signing, and
 //! destination resolution. Ordinary component instances never receive secrets.
-//! Presigning uses a fresh restricted trusted instance with signing credentials;
-//! that instance performs no network I/O.
+//! Presigning calls `POST /v1/connections/{id}/presign` so seal signs the URL
+//! on the host without exposing any credential to the component.
 //!
 //! The capability surface mirrors the s3_storage agent so workflows can be
 //! ported between providers with minimal rewiring. "bucket" maps to a container
 //! and "key" maps to a blob name.
 #![allow(clippy::result_large_err)]
-
-mod azure_sas;
-mod presign;
 
 use base64::Engine as _;
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
@@ -1164,7 +1161,6 @@ pub struct GeneratePresignedUrlOutput {
 }
 
 #[capability(
-    trusted = true,
     module = "azure_blob_storage",
     display_name = "Generate Presigned URL",
     description = "Generate a time-limited Shared Access Signature URL for downloading, uploading, or deleting a blob. Callers consume the URL directly without going through runtara.",
@@ -1174,8 +1170,19 @@ pub struct GeneratePresignedUrlOutput {
 )]
 pub async fn storage_generate_presigned_url(
     input: GeneratePresignedUrlInput,
-    context: &runtara_agent_trusted::TrustedContext,
 ) -> Result<GeneratePresignedUrlOutput, AgentError> {
+    if input.bucket.is_empty() || input.key.is_empty() {
+        return Err(AgentError::permanent(
+            "INVALID_INPUT",
+            "Bucket and object key are required",
+        ));
+    }
+    let connection_id = input
+        ._connection
+        .as_ref()
+        .map(|c| c.connection_id.trim())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AgentError::permanent("CONNECTION_REQUIRED", "A connection is required"))?;
     let method = match input.operation.to_lowercase().as_str() {
         "download" | "get" | "read" => "GET",
         "upload" | "put" | "write" | "create" => "PUT",
@@ -1193,33 +1200,42 @@ pub async fn storage_generate_presigned_url(
         }
     };
 
-    let path = format!("/{}/{}", input.bucket, input.key);
-    let expires = input
-        .expires_in_seconds
-        .unwrap_or(DEFAULT_PRESIGN_EXPIRES_SECONDS);
+    let request = runtara_workflow_api::PresignRequest {
+        method: method.to_owned(),
+        path: format!("/{}/{}", input.bucket, input.key),
+        expires_in_seconds: input
+            .expires_in_seconds
+            .unwrap_or(DEFAULT_PRESIGN_EXPIRES_SECONDS),
+        content_type: input.content_type,
+    };
 
-    Ok(
-        match presign::presign(
-            context,
-            method,
-            &path,
-            expires,
-            input.content_type.as_deref(),
-        ) {
-            Ok(result) => GeneratePresignedUrlOutput {
-                success: true,
-                url: Some(result.url),
-                expires_in_seconds: Some(result.expires_in_seconds),
-                error: None,
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(
+            match runtara_workflow_sdk::presign(connection_id, &request).await {
+                Ok(result) => GeneratePresignedUrlOutput {
+                    success: true,
+                    url: Some(result.url),
+                    expires_in_seconds: Some(result.expires_in_seconds),
+                    error: None,
+                },
+                Err(e) => GeneratePresignedUrlOutput {
+                    success: false,
+                    url: None,
+                    expires_in_seconds: None,
+                    error: Some(e.to_string()),
+                },
             },
-            Err(e) => GeneratePresignedUrlOutput {
-                success: false,
-                url: None,
-                expires_in_seconds: None,
-                error: Some(e.to_string()),
-            },
-        },
-    )
+        )
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (connection_id, request);
+        Err(AgentError::permanent(
+            "HOST_REQUIRED",
+            "Presigning requires a component host",
+        ))
+    }
 }
 
 // ============================================================================
@@ -1324,7 +1340,6 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
 
 runtara_agent_macro::agent_component!(
     agent = "azure-blob-storage",
-    trusted = true,
     capabilities = [
         storage_create_bucket,
         storage_list_buckets,
@@ -1399,32 +1414,5 @@ mod tests {
             parse_azure_error(body),
             "ContainerNotFound: The specified container does not exist."
         );
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl bindings::exports::runtara::trusted::execution::Guest for Component {
-    async fn invoke(
-        capability_id: String,
-        input: Vec<u8>,
-        context: Vec<u8>,
-    ) -> Result<Vec<u8>, String> {
-        if capability_id != "storage-generate-presigned-url" {
-            return Err(runtara_agent_trusted::error(
-                "TRUSTED_CAPABILITY_DENIED",
-                "Capability is not trusted",
-            ));
-        }
-        let input = serde_json::from_slice(&input).map_err(|_| {
-            runtara_agent_trusted::error("INVALID_INPUT", "Invalid capability input")
-        })?;
-        let context: runtara_agent_trusted::TrustedContext = serde_json::from_slice(&context)
-            .map_err(|_| {
-                runtara_agent_trusted::error("INVALID_CONTEXT", "Invalid trusted context")
-            })?;
-        let result = __trusted_executor_storage_generate_presigned_url(input, &context).await?;
-        serde_json::to_vec(&result).map_err(|_| {
-            runtara_agent_trusted::error("INVALID_OUTPUT", "Invalid capability output")
-        })
     }
 }

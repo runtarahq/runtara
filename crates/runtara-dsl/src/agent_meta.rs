@@ -39,8 +39,6 @@ pub struct CapabilityMeta {
     pub is_idempotent: bool,
     /// Whether this capability requires rate limiting (external API calls)
     pub rate_limited: bool,
-    /// Requires isolated, credential-bearing execution by an approved built-in.
-    pub trusted: bool,
     /// May answer with the `suspended` outcome instead of `completed`; a
     /// workflow calls it only inside an operation scope.
     pub suspends: bool,
@@ -182,31 +180,6 @@ pub struct OutputTypeMeta {
     pub fields: &'static [OutputFieldMeta],
 }
 
-/// Get all registered capability metadata
-pub fn get_all_capabilities() -> std::iter::Empty<&'static CapabilityMeta> {
-    std::iter::empty()
-}
-
-/// Get all registered input type metadata
-pub fn get_all_input_types() -> std::iter::Empty<&'static InputTypeMeta> {
-    std::iter::empty()
-}
-
-/// Get all registered output type metadata
-pub fn get_all_output_types() -> std::iter::Empty<&'static OutputTypeMeta> {
-    std::iter::empty()
-}
-
-/// Find input type metadata by type name
-pub fn find_input_type(type_name: &str) -> Option<&'static InputTypeMeta> {
-    get_all_input_types().find(|m| m.type_name == type_name)
-}
-
-/// Find output type metadata by type name
-pub fn find_output_type(type_name: &str) -> Option<&'static OutputTypeMeta> {
-    get_all_output_types().find(|m| m.type_name == type_name)
-}
-
 // ============================================================================
 // API-Compatible Types (for REST API serialization)
 // ============================================================================
@@ -275,9 +248,6 @@ pub struct CapabilityInfo {
     pub is_idempotent: bool,
     #[serde(rename = "rateLimited")]
     pub rate_limited: bool,
-    /// Host-enforced execution mode; never a workflow-controlled permission.
-    #[serde(default)]
-    pub trusted: bool,
     /// May answer with a typed suspension instead of a result. Omitted when
     /// false, so existing catalogs stay byte-identical.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -443,112 +413,6 @@ pub struct AgentModuleConfig {
     /// Only secure agents (http) should have this set to true.
     /// This prevents connection credentials from leaking through non-secure agents.
     pub secure: bool,
-}
-
-/// Built-in agent module configurations
-pub const BUILTIN_AGENT_MODULES: &[AgentModuleConfig] = &[
-    AgentModuleConfig {
-        id: "utils",
-        name: "Utils",
-        description: "Utility capabilities for random numbers, calculations, delays, timestamps, and country lookups",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "transform",
-        name: "Transform",
-        description: "Transform capabilities for data manipulation, filtering, sorting, and JSON operations",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "crypto",
-        name: "Crypto",
-        description: "Cryptographic capabilities for hashing data with SHA-256, SHA-512, SHA-1, MD5 and creating HMAC authentication codes",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "csv",
-        name: "Csv",
-        description: "CSV capabilities for parsing and working with CSV data",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "text",
-        name: "Text",
-        description: "Text capabilities for string manipulation, formatting, and text processing",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "xml",
-        name: "Xml",
-        description: "XML capabilities for parsing and working with XML data",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "http",
-        name: "HTTP",
-        description: "HTTP capabilities for making web requests with JSON/text/binary support (has side effects)",
-        has_side_effects: true,
-        supports_connections: true,
-        integration_ids: &[
-            "http_bearer",
-            "http_api_key",
-            "microsoft_entra_client_credentials",
-        ],
-        secure: true,
-    },
-    AgentModuleConfig {
-        id: "compression",
-        name: "Compression",
-        description: "Archive capabilities for creating and extracting ZIP archives, listing contents, and extracting individual files",
-        has_side_effects: false,
-        supports_connections: false,
-        integration_ids: &[],
-        secure: false,
-    },
-    AgentModuleConfig {
-        id: "object-model",
-        name: "Object Model",
-        description: "Object Model capabilities for database CRUD operations - create, query, and check instances in object model schemas (has side effects)",
-        has_side_effects: true,
-        supports_connections: true,
-        integration_ids: &["postgres"],
-        secure: false,
-    },
-];
-
-/// Get built-in agent modules.
-///
-/// Full agent catalogs are loaded from WASM component metadata.
-pub fn get_all_agent_modules() -> Vec<&'static AgentModuleConfig> {
-    BUILTIN_AGENT_MODULES.iter().collect()
-}
-
-/// Find agent module config by id (matched canonically; see
-/// [`canonical_agent_id`], so legacy `object_model` resolves to
-/// `object-model`).
-pub fn find_agent_module(id: &str) -> Option<&'static AgentModuleConfig> {
-    let query = canonical_agent_id(id);
-    get_all_agent_modules()
-        .into_iter()
-        .find(|m| canonical_agent_id(m.id) == query)
 }
 
 // ============================================================================
@@ -1044,16 +908,6 @@ pub struct ConnectionTypeMeta {
     pub named_endpoints: &'static [NamedEndpoint],
 }
 
-/// Get all registered connection type metadata
-pub fn get_all_connection_types() -> std::iter::Empty<&'static ConnectionTypeMeta> {
-    std::iter::empty()
-}
-
-/// Find connection type metadata by integration_id
-pub fn find_connection_type(integration_id: &str) -> Option<&'static ConnectionTypeMeta> {
-    get_all_connection_types().find(|m| m.integration_id == integration_id)
-}
-
 // ============================================================================
 // Conversion Functions (static metadata -> API types)
 // ============================================================================
@@ -1433,11 +1287,13 @@ trait NestedTypes {
 
 /// Writes every nested type inline, as deep as [`can_descend`] lets it: the
 /// expanded form.
+#[cfg(test)]
 struct Inline<'r, 'a> {
     output_types: &'r OutputTypeRegistry<'a>,
     visited: Vec<String>,
 }
 
+#[cfg(test)]
 impl Inline<'_, '_> {
     fn fields(&mut self, meta: &OutputTypeMeta) -> Vec<OutputField> {
         let output_types = self.output_types;
@@ -1448,6 +1304,7 @@ impl Inline<'_, '_> {
     }
 }
 
+#[cfg(test)]
 impl NestedTypes for Inline<'_, '_> {
     fn fields_of(&mut self, meta: &OutputTypeMeta) -> Option<Vec<OutputField>> {
         if !can_descend(meta.type_name, &self.visited) {
@@ -1620,6 +1477,7 @@ impl NestedTypes for Referenced<'_, '_> {
 
 /// Convert OutputFieldMeta to OutputField, resolving nested struct types
 /// through the registry inline (the expanded form).
+#[cfg(test)]
 pub fn output_field_to_api_with_types(
     field: &OutputFieldMeta,
     output_types: &OutputTypeRegistry<'_>,
@@ -1633,6 +1491,7 @@ pub fn output_field_to_api_with_types(
 
 /// Convert OutputFieldMeta to OutputField without a type registry: nested
 /// struct fields stay unresolved (shape unknown), but scalar types are exact.
+#[cfg(test)]
 pub fn output_field_to_api(field: &OutputFieldMeta) -> OutputField {
     output_field_to_api_with_types(field, &OutputTypeRegistry::new())
 }
@@ -1713,6 +1572,7 @@ pub fn capability_to_api_with_types(
 /// stopping at a type already being written. This is what
 /// [`FieldTypeInfo::expanded`] gives for [`capability_to_api_with_types`]'s
 /// compact output; it can be many times larger.
+#[cfg(test)]
 pub fn capability_to_api_expanded(
     cap: &CapabilityMeta,
     input_type_meta: Option<&InputTypeMeta>,
@@ -1821,7 +1681,6 @@ fn capability_info(
         has_side_effects: cap.has_side_effects,
         is_idempotent: cap.is_idempotent,
         rate_limited: cap.rate_limited,
-        trusted: cap.trusted,
         suspends: cap.suspends,
         known_errors,
         tags: cap.tags.iter().map(|s| s.to_string()).collect(),
@@ -1991,293 +1850,6 @@ fn expand_type(
         nullable: info.nullable,
         type_ref: None,
         definitions: None,
-    }
-}
-
-/// Build API-compatible agent list from this crate's local metadata.
-pub fn get_agents() -> Vec<AgentInfo> {
-    use std::collections::HashMap;
-
-    // Collect all input types into a map for lookup
-    let input_types: HashMap<&str, &InputTypeMeta> =
-        get_all_input_types().map(|m| (m.type_name, m)).collect();
-
-    // Collect all output types into a map for lookup
-    let output_types: HashMap<&str, &OutputTypeMeta> =
-        get_all_output_types().map(|m| (m.type_name, m)).collect();
-
-    // Group capabilities by module. Keyed canonically — capability macros
-    // may declare `module = "object_model"` while the module config id is
-    // kebab; both must land in the same bucket.
-    let mut caps_by_module: HashMap<String, Vec<&CapabilityMeta>> = HashMap::new();
-    for cap in get_all_capabilities() {
-        let module = canonical_agent_id(cap.module.unwrap_or("unknown"));
-        caps_by_module.entry(module).or_default().push(cap);
-    }
-
-    // Build agent info for each module
-    let mut agents = Vec::new();
-
-    for config in get_all_agent_modules() {
-        let caps = caps_by_module
-            .get(&canonical_agent_id(config.id))
-            .cloned()
-            .unwrap_or_default();
-
-        if caps.is_empty() {
-            continue;
-        }
-
-        let capabilities: Vec<CapabilityInfo> = caps
-            .iter()
-            .map(|cap| {
-                let input_meta = input_types.get(cap.input_type).copied();
-                let output_meta = output_types.get(cap.output_type).copied();
-                capability_to_api_with_types(cap, input_meta, output_meta, &output_types)
-            })
-            .collect();
-
-        agents.push(AgentInfo {
-            id: config.id.to_string(),
-            name: config.name.to_string(),
-            description: config.description.to_string(),
-            has_side_effects: config.has_side_effects,
-            supports_connections: config.supports_connections,
-            integration_ids: config
-                .integration_ids
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            capabilities,
-        });
-    }
-
-    agents
-}
-
-/// Get input field definitions for a specific capability.
-/// Returns None if the agent or capability is not found.
-pub fn get_capability_inputs(agent_id: &str, capability_id: &str) -> Option<Vec<CapabilityField>> {
-    use std::collections::HashMap;
-
-    // Collect all input types into a map for lookup
-    let input_types: HashMap<&str, &InputTypeMeta> =
-        get_all_input_types().map(|m| (m.type_name, m)).collect();
-
-    // Find the capability (case-insensitive module match)
-    let agent_lower = agent_id.to_lowercase();
-    for cap in get_all_capabilities() {
-        let module = cap.module.unwrap_or("unknown");
-        if module == agent_lower && cap.capability_id == capability_id {
-            // Get input type metadata
-            let input_meta = input_types.get(cap.input_type).copied();
-
-            // Build the inputs list using the existing conversion function
-            let inputs: Vec<CapabilityField> = if let Some(meta) = input_meta {
-                meta.fields.iter().map(input_field_to_api).collect()
-            } else {
-                Vec::new()
-            };
-
-            return Some(inputs);
-        }
-    }
-
-    None
-}
-
-// ============================================================================
-// Validation Functions
-// ============================================================================
-
-/// Primitive types that don't require CapabilityOutput registration
-const PRIMITIVE_OUTPUT_TYPES: &[&str] = &[
-    "()",   // Unit type
-    "bool", // Boolean
-    "i8",
-    "i16",
-    "i32",
-    "i64",
-    "i128",
-    "isize", // Signed integers
-    "u8",
-    "u16",
-    "u32",
-    "u64",
-    "u128",
-    "usize", // Unsigned integers
-    "f32",
-    "f64",               // Floats
-    "String",            // String
-    "Value",             // serde_json::Value - dynamic JSON (short form)
-    "serde_json::Value", // serde_json::Value - dynamic JSON (fully qualified)
-];
-
-/// Check if a type is a primitive that doesn't need CapabilityOutput
-fn is_primitive_output_type(type_name: &str) -> bool {
-    // Check exact matches
-    if PRIMITIVE_OUTPUT_TYPES.contains(&type_name) {
-        return true;
-    }
-
-    // Check Vec<T> where T is primitive
-    if let Some(inner) = type_name
-        .strip_prefix("Vec<")
-        .and_then(|s| s.strip_suffix('>'))
-    {
-        return is_primitive_output_type(inner);
-    }
-
-    // Check Option<T> where T is primitive
-    if let Some(inner) = type_name
-        .strip_prefix("Option<")
-        .and_then(|s| s.strip_suffix('>'))
-    {
-        return is_primitive_output_type(inner);
-    }
-
-    // Check HashMap<K, V> where V is primitive (common for headers, etc.)
-    if type_name.starts_with("HashMap<") || type_name.starts_with("BTreeMap<") {
-        return true; // Allow map types as they're typically dynamic
-    }
-
-    false
-}
-
-/// Validation error for missing agent metadata
-#[derive(Debug, Clone)]
-pub struct AgentValidationError {
-    pub module: String,
-    pub capability_id: String,
-    pub missing_input: bool,
-    pub missing_output: bool,
-    pub input_type: String,
-    pub output_type: String,
-}
-
-impl std::fmt::Display for AgentValidationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut issues = Vec::new();
-        if self.missing_input {
-            issues.push(format!("missing CapabilityInput for '{}'", self.input_type));
-        }
-        if self.missing_output {
-            issues.push(format!(
-                "missing CapabilityOutput for '{}'",
-                self.output_type
-            ));
-        }
-        write!(
-            f,
-            "{}:{} - {}",
-            self.module,
-            self.capability_id,
-            issues.join(", ")
-        )
-    }
-}
-
-/// Validate that all registered capabilities have corresponding input and output metadata.
-///
-/// Returns a list of validation errors. If the list is empty, all capabilities are valid.
-///
-/// # Example
-/// ```ignore
-/// let errors = validate_agent_metadata();
-/// if !errors.is_empty() {
-///     for error in &errors {
-///         eprintln!("Agent validation error: {}", error);
-///     }
-///     panic!("Agent metadata validation failed");
-/// }
-/// ```
-pub fn validate_agent_metadata() -> Vec<AgentValidationError> {
-    use std::collections::HashMap;
-
-    let input_types: HashMap<&str, &InputTypeMeta> =
-        get_all_input_types().map(|m| (m.type_name, m)).collect();
-
-    let output_types: HashMap<&str, &OutputTypeMeta> =
-        get_all_output_types().map(|m| (m.type_name, m)).collect();
-
-    // Helper to check if output type is valid (primitive, registered, or Vec/Option of registered)
-    let is_valid_output = |type_name: &str| -> bool {
-        if is_primitive_output_type(type_name) {
-            return true;
-        }
-        if output_types.contains_key(type_name) {
-            return true;
-        }
-        // Check Vec<T> (or Vec<Option<T>>) where T is a registered output type
-        if let Some(inner) = type_name
-            .strip_prefix("Vec<")
-            .and_then(|s| s.strip_suffix('>'))
-        {
-            let item = inner
-                .strip_prefix("Option<")
-                .and_then(|s| s.strip_suffix('>'))
-                .unwrap_or(inner);
-            return is_primitive_output_type(inner) || output_types.contains_key(item);
-        }
-        // Check Option<T> where T is a registered output type
-        if let Some(inner) = type_name
-            .strip_prefix("Option<")
-            .and_then(|s| s.strip_suffix('>'))
-        {
-            return is_primitive_output_type(inner) || output_types.contains_key(inner);
-        }
-        false
-    };
-
-    let mut errors = Vec::new();
-
-    for cap in get_all_capabilities() {
-        let module = cap.module.unwrap_or("unknown").to_string();
-        let missing_input = !input_types.contains_key(cap.input_type);
-        let missing_output = !is_valid_output(cap.output_type);
-
-        if missing_input || missing_output {
-            errors.push(AgentValidationError {
-                module,
-                capability_id: cap.capability_id.to_string(),
-                missing_input,
-                missing_output,
-                input_type: cap.input_type.to_string(),
-                output_type: cap.output_type.to_string(),
-            });
-        }
-    }
-
-    errors
-}
-
-/// Validate agent metadata and panic if any capabilities are missing input/output definitions.
-///
-/// Call this at application startup to ensure all agents are properly defined.
-///
-/// # Panics
-/// Panics with a detailed error message listing all capabilities with missing metadata.
-pub fn validate_agent_metadata_or_panic() {
-    let errors = validate_agent_metadata();
-    if !errors.is_empty() {
-        let error_list: Vec<String> = errors.iter().map(|e| format!("  - {}", e)).collect();
-        panic!(
-            "Agent metadata validation failed!\n\
-             The following capabilities are missing CapabilityInput or CapabilityOutput definitions:\n\
-             {}\n\n\
-             To fix this:\n\
-             1. For input types: Add #[derive(CapabilityInput)] to the input struct\n\
-             2. For output types: Add #[derive(CapabilityOutput)] to the output struct\n\
-             \n\
-             Example:\n\
-             #[derive(Serialize, Deserialize, CapabilityOutput)]\n\
-             #[capability_output(display_name = \"My Output\")]\n\
-             pub struct MyCapabilityOutput {{\n\
-                 #[field(display_name = \"Result\", description = \"The capability result\")]\n\
-                 pub result: String,\n\
-             }}",
-            error_list.join("\n")
-        );
     }
 }
 
@@ -2542,7 +2114,6 @@ pub fn workflow_agent_info(
             has_side_effects: true,
             is_idempotent: false,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: Vec::new(),
             tags: vec![capability_tags::WORKFLOW_AGENT.to_string()],
@@ -3086,7 +2657,6 @@ mod output_schema_tests {
             has_side_effects: false,
             is_idempotent: true,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: &[],
             tags: &[],
@@ -3556,7 +3126,6 @@ mod catalog_tests {
                 has_side_effects: false,
                 is_idempotent: true,
                 rate_limited: false,
-                trusted: false,
                 suspends: false,
                 known_errors: vec![],
                 tags: vec![],
@@ -3822,7 +3391,7 @@ mod workflow_agent_info_tests {
         assert_eq!(cap.tags, vec!["workflow-agent"]);
         // A workflow-agent parks through its outcome, never as a suspending
         // agent capability.
-        assert!(!cap.suspends && !cap.trusted);
+        assert!(!cap.suspends);
     }
 
     #[test]
@@ -3984,343 +3553,9 @@ mod slug_tests {
     }
 }
 
-/// The bytes of an agent's metadata sidecar that its trusted pin binds: the
-/// JSON without the whitespace around it. A release stores the metadata as a
-/// JSON value, which keeps every byte of it but not what surrounds it, so the
-/// compiler (reading the sidecar file) and the host (reading the release)
-/// hash the same bytes only this way.
-pub fn pinned_metadata(meta: &[u8]) -> &[u8] {
-    let json_space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
-    let start = meta
-        .iter()
-        .position(|byte| !json_space(byte))
-        .unwrap_or(meta.len());
-    let end = meta
-        .iter()
-        .rposition(|byte| !json_space(byte))
-        .map_or(start, |end| end + 1);
-    &meta[start..end]
-}
-
-/// Content-bound import used to pin a workflow's privileged built-in dependency.
-/// The host only provides this marker for its approved installed artifact.
-pub fn trusted_artifact_import(agent_id: &str, wasm_sha256: &str, metadata_sha256: &str) -> String {
-    format!(
-        "runtara:trusted-artifacts/{}-h{wasm_sha256}-h{metadata_sha256}@0.1.0",
-        canonical_agent_id(agent_id)
-    )
-}
-
-/// The component SHA-256 a [`trusted_artifact_import`] name binds, or `None`
-/// when `import` is not such a name.
-pub fn trusted_artifact_import_wasm_sha256(import: &str) -> Option<&str> {
-    parse_trusted_artifact_import(import).map(|(_, wasm)| wasm)
-}
-
-/// The canonical agent id a [`trusted_artifact_import`] name pins, or `None`
-/// when `import` is not such a name.
-pub fn trusted_artifact_import_agent_id(import: &str) -> Option<&str> {
-    parse_trusted_artifact_import(import).map(|(agent, _)| agent)
-}
-
-/// Prefix of every [`builtin_artifact_import`] name.
-pub const BUILTIN_ARTIFACTS_PREFIX: &str = "runtara:builtin-artifacts/";
-
-/// The content pin artifacts carried for the control agent before it became an
-/// ordinary composed agent. Nothing produces one any more; it is kept so the
-/// compiler and readiness recognise legacy artifacts (and workflow-agents)
-/// that still carry it, and treat them as stale.
-pub fn builtin_artifact_import(agent_id: &str, wasm_sha256: &str, metadata_sha256: &str) -> String {
-    format!(
-        "{BUILTIN_ARTIFACTS_PREFIX}{}-h{wasm_sha256}-h{metadata_sha256}@0.1.0",
-        canonical_agent_id(agent_id)
-    )
-}
-
-/// `(agent id, component sha256)` of a [`builtin_artifact_import`] name, or
-/// `None` when `import` is not such a name.
-pub fn parse_builtin_artifact_import(import: &str) -> Option<(&str, &str)> {
-    parse_artifact_import(BUILTIN_ARTIFACTS_PREFIX, import)
-}
-
-fn parse_trusted_artifact_import(import: &str) -> Option<(&str, &str)> {
-    parse_artifact_import("runtara:trusted-artifacts/", import)
-}
-
-fn parse_artifact_import<'a>(prefix: &str, import: &'a str) -> Option<(&'a str, &'a str)> {
-    let (rest, metadata) = import
-        .strip_prefix(prefix)?
-        .strip_suffix("@0.1.0")?
-        .rsplit_once("-h")?;
-    let (agent, wasm) = rest.rsplit_once("-h")?;
-    let digest = |value: &str| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit());
-    (!agent.is_empty() && digest(wasm) && digest(metadata)).then_some((agent, wasm))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A sidecar's trusted pin binds its JSON, whatever whitespace surrounds
-    /// it, as a release keeps it; any change inside is another version.
-    #[test]
-    fn pinned_metadata_is_the_json_without_surrounding_whitespace() {
-        assert_eq!(pinned_metadata(b"{\"a\":1}"), b"{\"a\":1}");
-        assert_eq!(pinned_metadata(b"\r\n {\"a\": 1}\n\t "), b"{\"a\": 1}");
-        assert_ne!(
-            pinned_metadata(b"{\"a\": 1}"),
-            pinned_metadata(b"{\"a\":1}")
-        );
-        assert_eq!(pinned_metadata(b" \n "), b"");
-        assert_eq!(pinned_metadata(b""), b"");
-    }
-
-    #[test]
-    fn trusted_artifact_import_names_round_trip_their_component_digest() {
-        let wasm = "a".repeat(64);
-        let import = trusted_artifact_import("s3_storage", &wasm, &"b".repeat(64));
-        assert_eq!(
-            trusted_artifact_import_wasm_sha256(&import),
-            Some(wasm.as_str())
-        );
-        // Agent ids may contain "-h"; the digests are taken from the right.
-        assert_eq!(
-            trusted_artifact_import_agent_id(&import),
-            Some("s3-storage")
-        );
-        let import = trusted_artifact_import("fetch-http", &wasm, &"c".repeat(64));
-        assert_eq!(
-            trusted_artifact_import_wasm_sha256(&import),
-            Some(wasm.as_str())
-        );
-        assert_eq!(
-            trusted_artifact_import_agent_id(&import),
-            Some("fetch-http")
-        );
-        for name in [
-            "runtara:trusted/executor@1.0.0",
-            "runtara:trusted-artifacts/s3-storage-hab-hcd@0.1.0",
-            &format!("runtara:trusted-artifacts/-h{wasm}-h{wasm}@0.1.0"),
-            &format!("runtara:trusted-artifacts/x-h{wasm}-h{wasm}@0.2.0"),
-        ] {
-            assert_eq!(trusted_artifact_import_wasm_sha256(name), None, "{name}");
-            assert_eq!(trusted_artifact_import_agent_id(name), None, "{name}");
-        }
-    }
-
-    #[test]
-    fn builtin_artifact_imports_are_distinct_from_trusted_pins() {
-        let wasm = "a".repeat(64);
-        let import = builtin_artifact_import(CONTROL_AGENT_ID, &wasm, &"b".repeat(64));
-        assert!(import.starts_with("runtara:builtin-artifacts/control-h"));
-        assert_eq!(
-            parse_builtin_artifact_import(&import),
-            Some((CONTROL_AGENT_ID, wasm.as_str()))
-        );
-        assert_eq!(trusted_artifact_import_agent_id(&import), None);
-        let trusted = trusted_artifact_import(CONTROL_AGENT_ID, &wasm, &"b".repeat(64));
-        assert_eq!(parse_builtin_artifact_import(&trusted), None);
-    }
-
-    #[test]
-    fn test_builtin_agent_modules_count() {
-        // Verify we have the expected number of built-in modules
-        assert_eq!(
-            BUILTIN_AGENT_MODULES.len(),
-            9,
-            "Expected 9 built-in agent modules"
-        );
-    }
-
-    #[test]
-    fn test_builtin_agent_modules_ids() {
-        let ids: Vec<&str> = BUILTIN_AGENT_MODULES.iter().map(|m| m.id).collect();
-
-        assert!(ids.contains(&"utils"), "Missing utils module");
-        assert!(ids.contains(&"transform"), "Missing transform module");
-        assert!(ids.contains(&"csv"), "Missing csv module");
-        assert!(ids.contains(&"text"), "Missing text module");
-        assert!(ids.contains(&"xml"), "Missing xml module");
-        assert!(
-            !ids.contains(&"datetime"),
-            "Retired datetime module (now `runtara.time` + `wf/now`) must not be advertised"
-        );
-        assert!(ids.contains(&"http"), "Missing http module");
-        assert!(ids.contains(&"compression"), "Missing compression module");
-        assert!(
-            !ids.contains(&"sftp"),
-            "Removed SFTP module must not be advertised"
-        );
-        assert!(ids.contains(&"object-model"), "Missing object-model module");
-    }
-
-    #[test]
-    fn test_builtin_agent_module_ids_are_canonical() {
-        // Registered dispatcher modules are kebab-canonical; the builtin
-        // list must match so id comparisons never depend on spelling.
-        for module in BUILTIN_AGENT_MODULES {
-            assert_eq!(
-                module.id,
-                canonical_agent_id(module.id),
-                "builtin module id `{}` is not canonical kebab",
-                module.id
-            );
-        }
-    }
-
-    #[test]
-    fn test_get_all_agent_modules_includes_builtins() {
-        let modules = get_all_agent_modules();
-
-        // Should include all built-in modules
-        assert!(
-            modules.len() >= BUILTIN_AGENT_MODULES.len(),
-            "get_all_agent_modules should include at least all built-in modules"
-        );
-
-        // Verify built-in module IDs are present
-        let module_ids: Vec<&str> = modules.iter().map(|m| m.id).collect();
-        for builtin in BUILTIN_AGENT_MODULES {
-            assert!(
-                module_ids.contains(&builtin.id),
-                "Built-in module {} should be in get_all_agent_modules()",
-                builtin.id
-            );
-        }
-    }
-
-    #[test]
-    fn test_get_all_agent_modules_deduplication() {
-        let modules = get_all_agent_modules();
-
-        // Check for duplicates
-        let mut seen_ids = std::collections::HashSet::new();
-        for module in &modules {
-            assert!(
-                seen_ids.insert(module.id),
-                "Duplicate module id found: {}",
-                module.id
-            );
-        }
-    }
-
-    #[test]
-    fn test_find_agent_module_existing() {
-        let http_module = find_agent_module("http");
-        assert!(http_module.is_some(), "Should find http module");
-
-        let module = http_module.unwrap();
-        assert_eq!(module.id, "http");
-        assert_eq!(module.name, "HTTP");
-        assert!(module.has_side_effects);
-        assert!(module.supports_connections);
-        assert!(module.secure);
-    }
-
-    #[test]
-    fn test_find_agent_module_non_existing() {
-        let result = find_agent_module("non_existent_module");
-        assert!(result.is_none(), "Should not find non-existent module");
-    }
-
-    #[test]
-    fn test_secure_modules() {
-        // Only http should be secure
-        for module in BUILTIN_AGENT_MODULES {
-            match module.id {
-                "http" => {
-                    assert!(module.secure, "{} module should be secure", module.id);
-                }
-                _ => {
-                    assert!(!module.secure, "{} module should not be secure", module.id);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_find_agent_module_legacy_snake_case() {
-        // Legacy DSL graphs and operator config may still spell the id
-        // snake_case; the lookup folds to the canonical kebab module.
-        let module = find_agent_module("object_model");
-        assert!(module.is_some(), "object_model should fold to object-model");
-        assert_eq!(module.unwrap().id, "object-model");
-    }
-
-    #[test]
-    fn test_side_effects_modules() {
-        // http and object-model have side effects
-        for module in BUILTIN_AGENT_MODULES {
-            match module.id {
-                "http" | "object-model" => {
-                    assert!(
-                        module.has_side_effects,
-                        "{} module should have side effects",
-                        module.id
-                    );
-                }
-                _ => {
-                    assert!(
-                        !module.has_side_effects,
-                        "{} module should not have side effects",
-                        module.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_connection_supporting_modules() {
-        // http and object-model support connections
-        for module in BUILTIN_AGENT_MODULES {
-            match module.id {
-                "http" | "object-model" => {
-                    assert!(
-                        module.supports_connections,
-                        "{} module should support connections",
-                        module.id
-                    );
-                    assert!(
-                        !module.integration_ids.is_empty(),
-                        "{} module should have integration IDs",
-                        module.id
-                    );
-                }
-                _ => {
-                    assert!(
-                        !module.supports_connections,
-                        "{} module should not support connections",
-                        module.id
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn test_http_integration_ids() {
-        let http_module = find_agent_module("http").unwrap();
-        let integration_ids = http_module.integration_ids;
-
-        assert!(
-            integration_ids.contains(&"http_bearer"),
-            "http should support http_bearer"
-        );
-        assert!(
-            integration_ids.contains(&"http_api_key"),
-            "http should support http_api_key"
-        );
-    }
-
-    #[test]
-    fn removed_sftp_module_is_not_resolvable() {
-        assert!(find_agent_module("sftp").is_none());
-    }
-
-    // ========================================================================
-    // Error Introspection Tests
-    // ========================================================================
 
     #[test]
     fn test_error_kind_as_str() {
@@ -4485,7 +3720,6 @@ mod tests {
             has_side_effects: true,
             is_idempotent: false,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: vec![
                 KnownErrorInfo {
@@ -4541,7 +3775,6 @@ mod tests {
             has_side_effects: false,
             is_idempotent: true,
             rate_limited: false,
-            trusted: false,
             suspends: false,
             known_errors: vec![],
             tags: vec![],
@@ -4551,33 +3784,6 @@ mod tests {
         let json = serde_json::to_value(&info).unwrap();
         // Empty knownErrors should be skipped due to skip_serializing_if
         assert!(json.get("knownErrors").is_none());
-    }
-}
-
-#[cfg(test)]
-mod trusted_metadata_tests {
-    use super::*;
-    #[test]
-    fn old_metadata_defaults_false_and_explicit_trust_round_trips() {
-        let info = workflow_agent_info(
-            "workflow",
-            "Workflow",
-            "",
-            &Default::default(),
-            &Default::default(),
-        );
-        assert!(!info.capabilities[0].trusted);
-        let mut value = serde_json::to_value(&info.capabilities[0]).unwrap();
-        value.as_object_mut().unwrap().remove("trusted");
-        assert!(
-            !serde_json::from_value::<CapabilityInfo>(value.clone())
-                .unwrap()
-                .trusted
-        );
-        value["trusted"] = serde_json::Value::Bool(true);
-        let trusted: CapabilityInfo = serde_json::from_value(value).unwrap();
-        assert!(trusted.trusted);
-        assert_eq!(serde_json::to_value(trusted).unwrap()["trusted"], true);
     }
 }
 

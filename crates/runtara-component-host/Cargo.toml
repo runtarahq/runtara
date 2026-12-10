@@ -53,11 +53,6 @@ path = "tests/attachment_downloads.rs"
 required-features = ["component-integration-tests"]
 
 [[test]]
-name = "trusted"
-path = "tests/trusted.rs"
-required-features = ["component-integration-tests"]
-
-[[test]]
 name = "control_agent"
 path = "tests/control_agent.rs"
 required-features = ["component-integration-tests"]
@@ -78,7 +73,6 @@ runtara-tenant-scope = { path = "../runtara-tenant-scope" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 runtara-database-contract = { path = "../runtara-database-contract" }
 runtara-artifact-store = { path = "../runtara-artifact-store" }
-runtara-agent-trusted = { path = "../runtara-agent-trusted" }
 runtara-agent-suspension = { path = "../runtara-agent-suspension" }
 runtara-control-contract = { path = "../runtara-control-contract" }
 # Used as the canonical AgentInfo shape for sidecar meta.json files. The host

@@ -321,7 +321,6 @@ mod tests {
                 .expect("compiles in the sandbox");
             assert_eq!(sandboxed.binary_checksum, native.binary_checksum);
             assert_eq!(sandboxed.binary_size, native.binary_size);
-            assert_eq!(sandboxed.trusted_pins, native.trusted_pins);
             assert_eq!(
                 std::fs::read(&sandboxed.binary_path).unwrap(),
                 std::fs::read(&native.binary_path).unwrap()

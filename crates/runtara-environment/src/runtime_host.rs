@@ -81,8 +81,8 @@ pub struct PersistenceRuntimeHost {
     interrupt_guest: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The instance's tenant, read once for instance-wait calls.
     tenant: tokio::sync::OnceCell<String>,
-    /// The durable launch's kind, which trusted calls are judged by.
-    trusted_launch: runtara_component_host::trusted::TrustedLaunch,
+    /// The durable launch's kind (`"start"`, `"wake"`, or `"resume"`).
+    launch_kind: &'static str,
     /// Where a run on the workflow API ABI is served from; `None` keeps the
     /// workflow API unreachable for this run.
     workflow_api: Option<Arc<runtara_component_host::api_launches::ApiLaunches>>,
@@ -117,7 +117,7 @@ impl PersistenceRuntimeHost {
             cancel_token: None,
             interrupt_guest: None,
             tenant: tokio::sync::OnceCell::new(),
-            trusted_launch: Default::default(),
+            launch_kind: "start",
             workflow_api: None,
         }
     }
@@ -152,15 +152,10 @@ impl PersistenceRuntimeHost {
         self.root_lease.get()
     }
 
-    /// The kind of the durable launch this run executes (from the launch
-    /// queue row, never the guest). Unset, it is `Start`, the strictest:
-    /// only a wake or resume may run a trusted call under an earlier approved
-    /// pin.
-    pub fn with_trusted_launch(
-        mut self,
-        launch: runtara_component_host::trusted::TrustedLaunch,
-    ) -> Self {
-        self.trusted_launch = launch;
+    /// The kind of the durable launch this run executes (`"start"`, `"wake"`,
+    /// or `"resume"`), from the launch queue row rather than the guest.
+    pub fn with_launch_kind(mut self, launch_kind: &'static str) -> Self {
+        self.launch_kind = launch_kind;
         self
     }
 
@@ -510,8 +505,8 @@ const TERMINAL_WRITE_ATTEMPTS: u32 = 5;
 
 #[async_trait::async_trait]
 impl RuntimeHost for PersistenceRuntimeHost {
-    fn trusted_launch(&self) -> runtara_component_host::trusted::TrustedLaunch {
-        self.trusted_launch
+    fn launch_kind(&self) -> &'static str {
+        self.launch_kind
     }
 
     fn superseded(&self) -> bool {

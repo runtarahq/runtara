@@ -55,7 +55,7 @@ mod api {
     use super::{envelope, json, json_text};
     use crate::bindings::exports::runtara::api::{
         checkpoints, connections, control, debug, events, inputs, operations, run, signals, state,
-        tasks, time, trusted, types, waits,
+        tasks, time, types, waits,
     };
     use types::{ApiError, Wake};
 
@@ -606,28 +606,6 @@ mod api {
             operation_id: Option<String>,
         ) -> Result<Vec<u8>, ApiError> {
             call_control(wire::ControlCall::Resume(instance_id), operation_id).await
-        }
-    }
-
-    impl trusted::Guest for Api {
-        async fn invoke(
-            agent_id: String,
-            capability_id: String,
-            connection_id: String,
-            input: Vec<u8>,
-            operation_id: Option<String>,
-        ) -> Result<Vec<u8>, ApiError> {
-            let input = body(&input, "a trusted input")?;
-            sdk::trusted(
-                &agent_id,
-                &capability_id,
-                &connection_id,
-                &input,
-                operation_id.as_deref(),
-            )
-            .await
-            .map(|answer| json_bytes(&answer))
-            .map_err(api_error)
         }
     }
 

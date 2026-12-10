@@ -436,17 +436,16 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         Err(unsupported_service("control calls"))
     }
 
-    /// Run the approved built-in `capability_id` of `agent_id` with the
-    /// tenant's `connection_id`; `input` and the answer are JSON bytes. The
-    /// host checks the run's artifact pins before any credential lookup.
-    async fn trusted(
+    /// Generate a time-limited presigned URL for a sealed storage connection
+    /// (`POST /v1/connections/{id}/presign`).
+    async fn presign(
         &self,
         binding: &Binding,
-        operation: Option<&str>,
-        call: TrustedCall,
-    ) -> Result<Vec<u8>, ApiError> {
-        let _ = (binding, operation, call);
-        Err(unsupported_service("trusted calls"))
+        connection_id: &str,
+        request: crate::PresignRequest,
+    ) -> Result<crate::PresignResponse, ApiError> {
+        let _ = (binding, connection_id, request);
+        Err(unsupported_service("presigning"))
     }
 
     /// Answer one agent call of a dry run with its mock
@@ -459,16 +458,6 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = (binding, request);
         Err(unsupported_service("dry runs"))
     }
-}
-
-/// One `POST /v1/trusted/{agentId}/{capabilityId}`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrustedCall {
-    pub agent_id: String,
-    pub capability_id: String,
-    pub connection_id: String,
-    /// The capability input, as JSON bytes.
-    pub input: Vec<u8>,
 }
 
 fn unsupported_service(service: &str) -> ApiError {
@@ -867,6 +856,10 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route(
             "/v1/connections/{connection_id}/sql/{operation}",
             post(connections::post_sql).route_layer(paced()),
+        )
+        .route(
+            "/v1/connections/{connection_id}/presign",
+            post(connections::post_presign).route_layer(paced()),
         )
         .route(
             "/v1/http",

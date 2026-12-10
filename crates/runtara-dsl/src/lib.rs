@@ -51,11 +51,6 @@ pub mod paths;
 pub mod pure_expr {
     pub use runtara_lisp::pure_expr::*;
 }
-/// The language's values.
-pub mod pure_value {
-    pub use runtara_lisp::pure_value::*;
-}
-
 /// Variable names the runtime binds itself: identity, iteration and scope
 /// bookkeeping. Authored variables (declared or Split/While
 /// `config.variables`) must not use them, or they would shadow the real
@@ -108,12 +103,6 @@ pub const PUBLIC_RUNTIME_VARIABLES: &[(&str, &str)] = &[
         "Inside any Split or While body: the index of every enclosing iteration, outermost first",
     ),
 ];
-
-/// Whether `name` is a runtime-owned variable binding (see
-/// [`RUNTIME_VARIABLE_NAMES`]).
-pub fn is_runtime_variable_name(name: &str) -> bool {
-    RUNTIME_VARIABLE_NAMES.contains(&name)
-}
 
 // Agent capability metadata types for runtime introspection
 pub mod agent_meta;
@@ -475,7 +464,10 @@ mod tests {
     #[test]
     fn public_runtime_variables_are_reserved() {
         for (name, _) in PUBLIC_RUNTIME_VARIABLES {
-            assert!(is_runtime_variable_name(name), "{name} is not reserved");
+            assert!(
+                RUNTIME_VARIABLE_NAMES.contains(name),
+                "{name} is not reserved"
+            );
         }
     }
 

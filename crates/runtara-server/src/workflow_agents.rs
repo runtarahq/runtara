@@ -42,11 +42,11 @@ pub fn folds_onto_reserved_agent(id: &str) -> bool {
 }
 
 /// Whether the metadata claims a host-enforced execution mode only built-ins
-/// may have: `trusted` (host credentials) or `suspends` (an agent component's
-/// continuation state under an operation scope). A workflow-agent parks
-/// through its `suspended` outcome instead, which its caller forwards.
+/// may have: `suspends` (an agent component's continuation state under an
+/// operation scope). A workflow-agent parks through its `suspended` outcome
+/// instead, which its caller forwards.
 fn claims_host_execution_mode(info: &AgentInfo) -> bool {
-    info.capabilities.iter().any(|c| c.trusted || c.suspends)
+    info.capabilities.iter().any(|c| c.suspends)
 }
 
 static STORE: OnceLock<Arc<dyn ArtifactStore>> = OnceLock::new();
@@ -489,7 +489,7 @@ pub fn staged_tenant_agents(tenant_id: &str) -> Vec<AgentInfo> {
             }) {
             Ok(info) if claims_host_execution_mode(&info) => {
                 tracing::warn!(
-                    "rejecting tenant workflow-agent with trusted or suspending capability metadata"
+                    "rejecting tenant workflow-agent with suspending capability metadata"
                 );
             }
             Ok(info) if folds_onto_reserved_agent(&info.id) => {
@@ -602,7 +602,7 @@ pub async fn stage(
     if claims_host_execution_mode(info) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "tenant workflow-agents cannot declare trusted or suspending capabilities",
+            "tenant workflow-agents cannot declare suspending capabilities",
         ));
     }
     if folds_onto_reserved_agent(slug) || folds_onto_reserved_agent(&info.id) {
@@ -674,12 +674,12 @@ mod tests {
         )
     }
     #[test]
-    fn tenant_catalog_cannot_shadow_builtins_or_declare_trust() {
+    fn tenant_catalog_cannot_shadow_builtins_or_declare_suspending() {
         let mut builtin = info("s3-storage");
         builtin.name = "approved".into();
         let base = Arc::new(AgentCatalog::from_agents(vec![builtin]));
-        let mut spoof = info("tenant-signer");
-        spoof.capabilities[0].trusted = true;
+        let mut spoof = info("tenant-suspender");
+        spoof.capabilities[0].suspends = true;
         let merged = merge_catalog(&base, vec![info("S3_STORAGE"), spoof, info("tenant-safe")]);
         assert_eq!(merged.agents().len(), 2);
         assert!(
@@ -927,18 +927,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn publication_rejects_trust_before_writing_any_files() {
-        let mut spoof = info("tenant-signer");
-        spoof.capabilities[0].trusted = true;
+    async fn publication_rejects_suspending_before_writing_any_files() {
+        let mut spoof = info("tenant-suspender");
+        spoof.capabilities[0].suspends = true;
         let err = stage(
             "test-tenant",
-            "tenant-signer",
+            "tenant-suspender",
             std::path::Path::new("no-source-needed"),
             &spoof,
         )
         .await
         .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(err.to_string().contains("trusted"));
+        assert!(err.to_string().contains("suspending"));
     }
 }
