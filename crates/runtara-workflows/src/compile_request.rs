@@ -1002,7 +1002,6 @@ fn write_build(
 #[cfg(test)]
 mod digest_tests {
     use super::*;
-    use runtara_dsl::ExecutionGraph;
 
     /// A component's digest is read again once the file is rewritten, even
     /// to the same size, and not otherwise.
@@ -1043,17 +1042,15 @@ mod digest_tests {
         // 1. Valid Lisp closure passes via `validate_closure_request`
         let ok_req = ClosureValidationRequest {
             root_workflow_id: "parent".to_string(),
-            root: ExecutionGraph::default(),
             catalog: AgentCatalog::default(),
-            children: Vec::new(),
-            lisp: Some(LispClosureValidationInput {
+            lisp: LispClosureValidationInput {
                 root_source: parent_src.to_string(),
                 children: vec![LispClosureChild {
                     workflow_id: "doubler".to_string(),
                     version: 1,
                     lisp_source: child_src.to_string(),
                 }],
-            }),
+            },
         };
         let ok_report = validate_closure_request(&ok_req);
         assert!(ok_report.is_ok(), "{ok_report:?}");
@@ -1061,13 +1058,11 @@ mod digest_tests {
         // 2. Missing child surfaces E124
         let missing_req = ClosureValidationRequest {
             root_workflow_id: "parent".to_string(),
-            root: ExecutionGraph::default(),
             catalog: AgentCatalog::default(),
-            children: Vec::new(),
-            lisp: Some(LispClosureValidationInput {
+            lisp: LispClosureValidationInput {
                 root_source: parent_src.to_string(),
                 children: Vec::new(),
-            }),
+            },
         };
         let missing_report = validate_closure_request(&missing_req);
         assert!(!missing_report.is_ok());
@@ -1079,17 +1074,15 @@ mod digest_tests {
 (defn run [data] (parent/run {:x 1}))"#;
         let cycle_req = ClosureValidationRequest {
             root_workflow_id: "parent".to_string(),
-            root: ExecutionGraph::default(),
             catalog: AgentCatalog::default(),
-            children: Vec::new(),
-            lisp: Some(LispClosureValidationInput {
+            lisp: LispClosureValidationInput {
                 root_source: parent_src.to_string(),
                 children: vec![LispClosureChild {
                     workflow_id: "doubler".to_string(),
                     version: 1,
                     lisp_source: cyclic_child.to_string(),
                 }],
-            }),
+            },
         };
         let cycle_report = validate_closure_request(&cycle_req);
         assert!(!cycle_report.is_ok());
