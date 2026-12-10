@@ -393,3 +393,68 @@ fn compile_as_module(
         trusted_pins: Vec::new(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn write_agent(dir: &Path, filename_stem: &str, meta_id: &str) {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(format!("{filename_stem}.wasm")), b"\0asm").unwrap();
+        let meta = json!({
+            "id": meta_id,
+            "name": meta_id,
+            "description": "test agent",
+            "hasSideEffects": false,
+            "supportsConnections": false,
+            "integrationIds": [],
+            "capabilities": [],
+        });
+        fs::write(
+            dir.join(format!("{filename_stem}.meta.json")),
+            meta.to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn discover_lisp_agents_handles_hierarchical_namespaces_overrides_and_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_a = tmp.path().join("a");
+        let dir_b = tmp.path().join("b");
+        write_agent(&dir_a.join("common"), "testkit", "testkit");
+        write_agent(&dir_a.join("premium"), "runtara_agent_crypto", "crypto");
+        // Shared runtime modules are ignored even without sidecars.
+        fs::write(dir_a.join("runtara_lisp_component.wasm"), b"\0asm").unwrap();
+        fs::write(dir_a.join("runtara_api_component.wasm"), b"\0asm").unwrap();
+        // Later dir overrides earlier dir on the same namespace.
+        write_agent(&dir_b.join("common"), "testkit", "common.testkit");
+        write_agent(&dir_b, "text", "text");
+
+        let found = discover_lisp_agents(&[dir_a.clone(), dir_b.clone()]).unwrap();
+        let by_ns: HashMap<_, _> = found
+            .into_iter()
+            .map(|a| (a.namespace.clone(), a))
+            .collect();
+        assert_eq!(by_ns.len(), 3);
+        assert_eq!(by_ns["common.testkit"].component_id, "testkit");
+        assert!(by_ns["common.testkit"].wasm_path.starts_with(&dir_b));
+        assert_eq!(by_ns["premium.crypto"].component_id, "crypto");
+        assert_eq!(by_ns["text"].component_id, "text");
+
+        // Missing sidecar fails loudly.
+        let bad = tmp.path().join("bad");
+        fs::create_dir_all(&bad).unwrap();
+        fs::write(bad.join("orphan.wasm"), b"\0asm").unwrap();
+        let err = discover_lisp_agents(&[bad]).unwrap_err();
+        assert!(err.contains("missing sidecar metadata"), "{err}");
+
+        // Duplicate namespace inside one root fails loudly.
+        let dup = tmp.path().join("dup");
+        write_agent(&dup, "testkit", "testkit");
+        write_agent(&dup, "runtara_agent_testkit", "testkit");
+        let err = discover_lisp_agents(&[dup]).unwrap_err();
+        assert!(err.contains("duplicate agent namespace"), "{err}");
+    }
+}

@@ -2064,3 +2064,345 @@ fn artifacts() -> &'static std::sync::Arc<runtara_artifact_store::test_support::
     > = std::sync::OnceLock::new();
     STORE.get_or_init(Default::default)
 }
+
+/// Migrated from `e2e/test_lost_executor_fenced.sh`: a lost executor is
+/// reported `RunExitReport::Lost` while its guest is still running, recovery
+/// revokes its root lease, the zombie guest's next checkpoint write is fenced
+/// (superseded) and its guest stopped, and launch 2 replays checkpoint 1 and
+/// finishes the run once.
+mod lost_executor_fenced {
+    use super::*;
+    use runtara_component_host::outbound_http::{
+        OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
+    };
+    use runtara_core::domain::InstanceStatus;
+    use runtara_environment::launch_dispatcher::{LaunchDispatcher, LaunchLifecycleObservers};
+    use runtara_environment::launch_queue::{EnqueueRequest, LaunchKind, LaunchRepository};
+    use runtara_environment::runner::{ContainerMetrics, RunnerHandle};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    /// Holds launch 1's outbound HTTP call so the test can deterministically
+    /// report launch 1 lost while the guest is live, then release launch 1 so
+    /// it hits its next checkpoint and proves fencing.
+    struct GateHttp {
+        calls: AtomicUsize,
+        first_entered: Notify,
+        release_first: Notify,
+        released: AtomicBool,
+    }
+
+    impl GateHttp {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                first_entered: Notify::new(),
+                release_first: Notify::new(),
+                released: AtomicBool::new(false),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl OutboundHttpHost for GateHttp {
+        async fn request(
+            &self,
+            _context: &OutboundContext,
+            _request: RequestOptions,
+        ) -> Result<Response, OutboundError> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                self.first_entered.notify_waiters();
+                while !self.released.load(Ordering::SeqCst) {
+                    self.release_first.notified().await;
+                }
+            }
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: b"ok".to_vec(),
+            })
+        }
+    }
+
+    /// Wraps `EmbeddedWasmRunner` and reports the 1st launch lost when
+    /// `lose_first` fires while keeping the inner guest running (`stop` is a
+    /// no-op for the lost handle, as on an unreachable node).
+    struct LosingRunner {
+        inner: Arc<EmbeddedWasmRunner>,
+        launches: AtomicUsize,
+        lost_handle: Mutex<Option<RunnerHandle>>,
+        lose_requested: AtomicBool,
+        lose_now: Notify,
+        lost_reported: AtomicBool,
+    }
+
+    impl LosingRunner {
+        fn new(inner: Arc<EmbeddedWasmRunner>) -> Self {
+            Self {
+                inner,
+                launches: AtomicUsize::new(0),
+                lost_handle: Mutex::new(None),
+                lose_requested: AtomicBool::new(false),
+                lose_now: Notify::new(),
+                lost_reported: AtomicBool::new(false),
+            }
+        }
+
+        fn lose_first(&self) {
+            self.lose_requested.store(true, Ordering::SeqCst);
+            self.lose_now.notify_waiters();
+        }
+
+        fn is_lost(&self, handle: &RunnerHandle) -> bool {
+            self.lost_reported.load(Ordering::SeqCst)
+                && self
+                    .lost_handle
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|h| h.handle_id == handle.handle_id)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Runner for LosingRunner {
+        fn runner_type(&self) -> &'static str {
+            "losing-test"
+        }
+
+        fn links_workflow_stdlib(&self) -> bool {
+            self.inner.links_workflow_stdlib()
+        }
+
+        async fn try_launch_detached(&self, options: &LaunchOptions) -> RunnerResult<RunnerHandle> {
+            let count = self.launches.fetch_add(1, Ordering::SeqCst) + 1;
+            let handle = self.inner.try_launch_detached(options).await?;
+            if count == 1 {
+                *self.lost_handle.lock().unwrap() = Some(handle.clone());
+            }
+            Ok(handle)
+        }
+
+        async fn is_running(&self, handle: &RunnerHandle) -> bool {
+            !self.is_lost(handle) && self.inner.is_running(handle).await
+        }
+
+        async fn stop(&self, handle: &RunnerHandle) -> RunnerResult<()> {
+            if self.is_lost(handle) {
+                return Ok(());
+            }
+            self.inner.stop(handle).await
+        }
+
+        async fn take_exit_report(&self, handle: &RunnerHandle) -> Option<RunExitReport> {
+            if self.is_lost(handle) {
+                return Some(RunExitReport::Lost {
+                    reason: "simulated lost executor".into(),
+                });
+            }
+            self.inner.take_exit_report(handle).await
+        }
+
+        async fn collect_result(
+            &self,
+            handle: &RunnerHandle,
+        ) -> (Option<serde_json::Value>, Option<String>, ContainerMetrics) {
+            self.inner.collect_result(handle).await
+        }
+
+        async fn wait_for_exit(&self, handle: &RunnerHandle, poll_interval: Duration) {
+            let is_first = self
+                .lost_handle
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|h| h.handle_id == handle.handle_id);
+            if !is_first {
+                return self.inner.wait_for_exit(handle, poll_interval).await;
+            }
+            let notified = self.lose_now.notified();
+            if self.lose_requested.load(Ordering::SeqCst) {
+                self.lost_reported.store(true, Ordering::SeqCst);
+                return;
+            }
+            tokio::select! {
+                _ = self.inner.wait_for_exit(handle, poll_interval) => {}
+                _ = notified => {
+                    self.lost_reported.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_executor_is_fenced_and_its_run_finishes_once() {
+        let h = harness().await;
+        let probe = workflow_api_probe();
+        assert!(
+            probe.exists(),
+            "missing {}: run scripts/build-agent-components.sh",
+            probe.display()
+        );
+        let gate_http = Arc::new(GateHttp::new());
+        let embedded = Arc::new(
+            EmbeddedWasmRunner::new(
+                WorkflowRunnerConfig {
+                    data_dir: h.dir.path().join("fenced"),
+                    default_timeout: Duration::from_secs(30),
+                    skip_cert_verification: false,
+                },
+                Arc::clone(&h.persistence),
+                artifacts().clone(),
+            )
+            .unwrap()
+            .with_in_process_precompiler_for_tests()
+            .with_outbound_http(gate_http.clone())
+            .unwrap(),
+        );
+        let runner = Arc::new(LosingRunner::new(embedded.clone()));
+
+        let inst_id = unique("lost-fenced");
+        let image_id = unique("lost-fenced-img");
+        let tenant = "embedded-test";
+        let input = serde_json::to_vec(&serde_json::json!({
+            "data": {"mode": "fenced-steps"},
+            "variables": {}
+        }))
+        .unwrap();
+        assert!(
+            h.persistence
+                .try_register_instance(&inst_id, tenant, Some(&input))
+                .await
+                .unwrap()
+        );
+        let digest = artifacts().add(&probe);
+        sqlx::query(
+            "INSERT INTO images (image_id, tenant_id, name, binary_path, binary_digest) VALUES ($1, $2, $1, $3, $4)",
+        )
+        .bind(&image_id)
+        .bind(tenant)
+        .bind(probe.to_string_lossy().as_ref())
+        .bind(digest.as_str())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO instance_images (instance_id, image_id, tenant_id, env, timeout_seconds, created_at) VALUES ($1, $2, $3, NULL, 30, NOW())",
+        )
+        .bind(&inst_id)
+        .bind(&image_id)
+        .bind(tenant)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+        let repo = LaunchRepository::new(h.pool.clone());
+        let launch_1 = unique("launch-1");
+        repo.enqueue(EnqueueRequest::immediate(
+            launch_1,
+            &inst_id,
+            tenant,
+            &image_id,
+            LaunchKind::Start,
+            Duration::from_secs(60),
+        ))
+        .await
+        .unwrap();
+
+        let dispatcher = LaunchDispatcher::new(
+            h.pool.clone(),
+            Arc::clone(&h.persistence),
+            runner.clone(),
+            Arc::new(Notify::new()),
+            LaunchLifecycleObservers::default(),
+        );
+
+        // 1. RUN: launch 1 writes checkpoint step-1 and pauses in GateHttp.
+        let entered = gate_http.first_entered.notified();
+        assert_eq!(dispatcher.dispatch_once().await.unwrap(), 1);
+        tokio::time::timeout(Duration::from_secs(15), entered)
+            .await
+            .expect("launch 1 did not reach step HTTP call");
+        assert!(
+            !h.persistence
+                .list_checkpoints(&inst_id, Some("probe~0.step-1"), 10, 0, None, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "launch 1 must have checkpointed step-1 before losing executor"
+        );
+
+        // 2. LOSE: report launch 1 lost; dispatcher suspends with executor_lost
+        //    (revoking launch 1's root lease).
+        runner.lose_first();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let meta = h.persistence.get_instance(&inst_id).await.unwrap().unwrap();
+                if meta.status == InstanceStatus::Suspended
+                    && meta.termination_reason.as_deref() == Some("executor_lost")
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("lost launch was not handed to recovery as executor_lost");
+
+        // 3. FENCE: unblock zombie launch 1; its next checkpoint (step-2) must
+        //    be refused (superseded) and its inner guest stopped without writing step-2.
+        let first_handle = runner.lost_handle.lock().unwrap().clone().unwrap();
+        gate_http.released.store(true, Ordering::SeqCst);
+        gate_http.release_first.notify_waiters();
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            embedded.wait_for_exit(&first_handle, Duration::from_millis(25)),
+        )
+        .await
+        .expect("zombie launch 1 guest was not stopped by fencing");
+        assert!(
+            h.persistence
+                .list_checkpoints(&inst_id, Some("probe~0.step-2"), 10, 0, None, None)
+                .await
+                .unwrap()
+                .is_empty(),
+            "fenced zombie guest must NOT write step-2"
+        );
+        let meta = h.persistence.get_instance(&inst_id).await.unwrap().unwrap();
+        assert_eq!(meta.status, InstanceStatus::Suspended);
+
+        // 4. ONCE: relaunch as launch 2, which replays step-1, writes step-2, and completes.
+        let launch_2 = unique("launch-2");
+        repo.enqueue(EnqueueRequest::immediate(
+            launch_2,
+            &inst_id,
+            tenant,
+            &image_id,
+            LaunchKind::Resume,
+            Duration::from_secs(60),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(dispatcher.dispatch_once().await.unwrap(), 1);
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let meta = h.persistence.get_instance(&inst_id).await.unwrap().unwrap();
+                if meta.status == InstanceStatus::Completed {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("launch 2 did not complete the run");
+
+        assert_eq!(runner.launches.load(Ordering::SeqCst), 2);
+        let final_inst = h.persistence.get_instance(&inst_id).await.unwrap().unwrap();
+        let output: serde_json::Value =
+            serde_json::from_slice(final_inst.output.as_deref().unwrap()).unwrap();
+        assert_eq!(output["step2Stored"], serde_json::json!(true), "{output}");
+        assert_eq!(output["step2"], serde_json::json!("2"), "{output}");
+    }
+}
