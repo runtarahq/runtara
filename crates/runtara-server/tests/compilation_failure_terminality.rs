@@ -169,10 +169,8 @@ async fn record_ready(
     sqlx::query(
         "INSERT INTO workflow_compilations
             (tenant_id, workflow_id, version, compilation_status, translated_path,
-             registered_image_id, source_checksum, track_events, template_major, lowering_mode,
-             trusted_pins)
-         VALUES ($1, $2, 1, 'success', '/tmp/ready-artifact', 'ready-image', $3, $4, $5, $6,
-                 '{}'::text[])",
+             registered_image_id, source_checksum, track_events, template_major, lowering_mode)
+         VALUES ($1, $2, 1, 'success', '/tmp/ready-artifact', 'ready-image', $3, $4, $5, $6)",
     )
     .bind(tenant)
     .bind(workflow_id)
