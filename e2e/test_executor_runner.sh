@@ -10,6 +10,10 @@
 # over the run channel. Checks that the suites' launches went through the
 # executor. Executors coming and going: e2e/test_scalable_executors.sh.
 #
+# EXECUTOR_BIN runs another runner built on runtara's runner SDK in the
+# executor's place (runtarahq/runtara-runner-process does, in its CI): it is
+# started as runtara-executor is, with runtara-run from this build.
+#
 # Usage: e2e/test_executor_runner.sh [suite ...]
 #   suites are e2e/test_<suite>.sh names; default: workflow_agent_parity
 #   child_run_fan_out child_run_deadline.
@@ -47,6 +51,7 @@ cleanup() {
 trap cleanup EXIT
 SERVER_LOG="${WORK_DIR}/server.log"
 EXECUTOR_LOG="${WORK_DIR}/executor.log"
+EXECUTOR_BIN="${EXECUTOR_BIN:-${TARGET_DIR}/debug/runtara-executor}"
 
 echo "Building runtara-server, runtara-executor and runtara-run..."
 (cd "${PROJECT_ROOT}" && SQLX_OFFLINE="${SQLX_OFFLINE:-true}" \
@@ -66,14 +71,15 @@ RUNTARA_EXECUTOR_TLS_DIR="${WORK_DIR}/pki-executor" \
 RUNTARA_EXECUTOR_STATE_DIR="${WORK_DIR}/executor-state" \
 RUNTARA_EXECUTOR_UNSANDBOXED="${UNSANDBOXED}" \
 RUNTARA_EXECUTOR_NO_LANDLOCK="${RUNTARA_EXECUTOR_NO_LANDLOCK:-false}" \
-    "${TARGET_DIR}/debug/runtara-executor" >"${EXECUTOR_LOG}" 2>&1 &
+RUNTARA_EXECUTOR_RUN_BIN="${TARGET_DIR}/debug/runtara-run" \
+    "${EXECUTOR_BIN}" >"${EXECUTOR_LOG}" 2>&1 &
 EXECUTOR_PID=$!
 for _ in $(seq 1 50); do
-    grep -q "executor listening" "${EXECUTOR_LOG}" && break
+    grep -q " listening" "${EXECUTOR_LOG}" && break
     kill -0 "${EXECUTOR_PID}" 2>/dev/null || { cat "${EXECUTOR_LOG}" >&2; echo "the executor did not start" >&2; exit 1; }
     sleep 0.2
 done
-grep -q "executor listening" "${EXECUTOR_LOG}" || { cat "${EXECUTOR_LOG}" >&2; echo "the executor did not start" >&2; exit 1; }
+grep -q " listening" "${EXECUTOR_LOG}" || { cat "${EXECUTOR_LOG}" >&2; echo "the executor did not start" >&2; exit 1; }
 
 # The suites run whatever RUNTARA_SERVER_BIN names; this one is the stock
 # server told to use the executor, and keeps the runner's launch lines, which

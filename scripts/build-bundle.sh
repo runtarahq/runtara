@@ -10,6 +10,11 @@
 #   - License files
 #   - VERSION and MANIFEST.json
 #
+# Beside it, runtara-run on its own (runtara-run-<version>-<os>-<arch>.tar.gz:
+# the binary, its license and VERSION), for runners built elsewhere that start
+# it per run (docs/runner-split.md, R51). Its name puts the OS first so that no
+# lookup of the bundle (`runtara-*-<arch>-<os>.tar.gz`) can match it.
+#
 # Workflow compilation is fully in-process (the direct WASM emitter byte-emits
 # the workflow-logic module and composes the final workflow.wasm via wac-graph),
 # so the bundle ships NO Rust toolchain, wac CLI, or source
@@ -261,6 +266,28 @@ create_tarball() {
     echo ""
 }
 
+# ─── runtara-run on its own ──────────────────────────────────────────────────
+
+create_runner_tarball() {
+    step "Creating the runtara-run tarball"
+
+    local basename="runtara-run-${RUNTARA_VERSION}-${OS}-${ARCH}"
+    local dir="${OUTPUT_DIR}/${basename}"
+    rm -rf "$dir"
+    mkdir -p "$dir"/{bin,licenses}
+    cp "${BUNDLE_DIR}/bin/runtara-run" "$dir/bin/"
+    cp "$ROOT_DIR/LICENSE" "$dir/licenses/LICENSE-runtara-AGPL-3.0"
+    echo "$RUNTARA_STAMP_VERSION" > "$dir/VERSION"
+    (cd "$OUTPUT_DIR" && tar czf "${basename}.tar.gz" "${basename}/")
+
+    local sha_cmd="sha256sum"
+    if ! command -v sha256sum > /dev/null 2>&1; then
+        sha_cmd="shasum -a 256"
+    fi
+    (cd "$OUTPUT_DIR" && $sha_cmd "${basename}.tar.gz" > "${basename}.tar.gz.sha256")
+    info "runtara-run: ${OUTPUT_DIR}/${basename}.tar.gz"
+}
+
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 main() {
@@ -272,6 +299,7 @@ main() {
     build_agent_components
     assemble_bundle
     create_tarball
+    create_runner_tarball
 }
 
 main "$@"

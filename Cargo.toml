@@ -60,6 +60,9 @@ members = [
     "crates/runtara-executor",
     # The placement protocol's messages alone, for executors written elsewhere
     "crates/runtara-executor-protocol",
+    # What every runner is built on: registration, the placement API, the
+    # run channel; a runner supplies how it starts one guest.
+    "crates/runtara-runner-sdk",
     # The server's side of it: the runner that places runs there.
     "crates/runtara-runner-executor",
     # Every workflow agent component; scripts/build-agent-components.sh builds

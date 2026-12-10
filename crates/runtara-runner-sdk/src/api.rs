@@ -15,12 +15,19 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::protocol::{MAX_WAIT_MS, Place, Placed, Refusal, TENANT_NOT_SERVED};
-use crate::runs::{PlaceError, Runs};
+use crate::runs::{Launcher, PlaceError, Runs};
 
 /// What the routes act on.
-#[derive(Clone)]
-pub struct Api {
-    pub runs: Arc<Runs>,
+pub struct Api<L: Launcher> {
+    pub runs: Arc<Runs<L>>,
+}
+
+impl<L: Launcher> Clone for Api<L> {
+    fn clone(&self) -> Self {
+        Self {
+            runs: self.runs.clone(),
+        }
+    }
 }
 
 fn refuse(status: StatusCode, error: &str, message: impl Into<String>) -> Response {
@@ -42,7 +49,7 @@ fn not_served(tenant: &str) -> Response {
     )
 }
 
-async fn place(State(api): State<Api>, Json(place): Json<Place>) -> Response {
+async fn place<L: Launcher>(State(api): State<Api<L>>, Json(place): Json<Place>) -> Response {
     match api.runs.place(place).await {
         Ok(run) => Json(Placed { run }).into_response(),
         Err(PlaceError::Invalid(message)) => refuse(StatusCode::BAD_REQUEST, "invalid", message),
@@ -63,8 +70,8 @@ async fn place(State(api): State<Api>, Json(place): Json<Place>) -> Response {
     }
 }
 
-async fn prewarm(
-    State(api): State<Api>,
+async fn prewarm<L: Launcher>(
+    State(api): State<Api<L>>,
     Json(prewarm): Json<crate::protocol::Prewarm>,
 ) -> Response {
     match api.runs.prewarm(prewarm) {
@@ -85,8 +92,8 @@ struct Wait {
     wait_ms: u64,
 }
 
-async fn state(
-    State(api): State<Api>,
+async fn state<L: Launcher>(
+    State(api): State<Api<L>>,
     Path(run): Path<String>,
     Query(wait): Query<Wait>,
 ) -> Response {
@@ -97,7 +104,7 @@ async fn state(
     }
 }
 
-async fn stop(State(api): State<Api>, Path(run): Path<String>) -> Response {
+async fn stop<L: Launcher>(State(api): State<Api<L>>, Path(run): Path<String>) -> Response {
     if api.runs.stop(&run) {
         StatusCode::NO_CONTENT.into_response()
     } else {
@@ -106,10 +113,10 @@ async fn stop(State(api): State<Api>, Path(run): Path<String>) -> Response {
 }
 
 /// The placement API.
-pub fn router(api: Api) -> Router {
+pub fn router<L: Launcher>(api: Api<L>) -> Router {
     Router::new()
-        .route("/v1/runs", post(place))
-        .route(crate::protocol::PREWARM_PATH, post(prewarm))
-        .route("/v1/runs/{run}", get(state).delete(stop))
+        .route("/v1/runs", post(place::<L>))
+        .route(crate::protocol::PREWARM_PATH, post(prewarm::<L>))
+        .route("/v1/runs/{run}", get(state::<L>).delete(stop::<L>))
         .with_state(api)
 }

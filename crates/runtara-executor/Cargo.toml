@@ -23,6 +23,8 @@ component-integration-tests = []
 [dependencies]
 runtara-workflow-api = { path = "../runtara-workflow-api" }
 runtara-executor-protocol = { path = "../runtara-executor-protocol" }
+runtara-runner-sdk = { path = "../runtara-runner-sdk" }
+async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http2", "json", "query", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "fs", "signal"] }
 hyper = { version = "1", features = ["client", "server", "http2"] }
