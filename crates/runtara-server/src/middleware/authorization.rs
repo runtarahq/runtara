@@ -318,7 +318,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         // ── Workflows: execute / run control ─────────────────────────────
         ("POST", "/api/runtime/workflows/{id}/versions/{version}/compile") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/{id}/execute") => WorkflowExecute,
-        ("POST", "/api/runtime/workflows/{id}/schedule") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/stop") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/pause") => WorkflowExecute,
         ("POST", "/api/runtime/workflows/instances/{instanceId}/resume") => WorkflowExecute,
@@ -364,9 +363,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
             InvocationHistoryRead
         }
         ("GET", "/api/runtime/workflows/instances/{instanceId}") => InvocationHistoryRead,
-        ("GET", "/api/runtime/workflows/instances/{instanceId}/steps/{stepId}/subinstances") => {
-            InvocationHistoryRead
-        }
         ("GET", "/api/runtime/workflows/{workflowId}/instances/{instanceId}/step-events") => {
             InvocationHistoryRead
         }

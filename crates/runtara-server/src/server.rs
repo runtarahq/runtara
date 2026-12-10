@@ -80,7 +80,6 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::list_instance_checkpoints_handler,
         api::handlers::workflows::delete_workflow_handler,
         api::handlers::workflows::clone_workflow_handler,
-        api::handlers::workflows::schedule_workflow_handler,
         api::handlers::workflows::set_current_version_handler,
         api::handlers::workflows::stop_instance_handler,
         api::handlers::workflows::pause_instance_handler,
@@ -88,7 +87,6 @@ use runtime_client::RuntimeClient;
         api::handlers::workflows::replay_instance_handler,
         api::handlers::workflows::retry_instance_handler,
         api::handlers::workflows::validate_graph_handler,
-        api::handlers::workflows::get_step_subinstances_handler,
         api::handlers::workflows::get_version_schemas_handler,
         // Folder management endpoints
         api::handlers::workflows::move_workflow_handler,
@@ -264,10 +262,6 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::CheckpointMetadataDto,
             api::dto::workflows::ListCheckpointsQuery,
             api::dto::workflows::ListCheckpointsResponse,
-            api::dto::workflows::StepSubinstancesResponse,
-            api::dto::workflows::StepEvent,
-            api::dto::workflows::StepEventsData,
-            api::dto::workflows::GetStepEventsResponse,
             api::dto::workflows::VersionSchemasResponse,
             api::dto::workflows::ValidationErrorDto,
             api::dto::workflows::WorkflowValidationErrorResponse,
@@ -575,7 +569,6 @@ use runtime_client::RuntimeClient;
         (name = "steps-controller", description = "Step type discovery API endpoints"),
         (name = "agents-controller", description = "Agent discovery API endpoints"),
         (name = "workflow-step-type-api", description = "Workflow step type metadata endpoints"),
-        (name = "object-storage-legacy", description = "Legacy object storage API endpoints"),
         (name = "object-model", description = "Object model schema and instance management API endpoints"),
         (name = "connections-controller", description = "Connection management API endpoints (credentials never exposed in responses)"),
         (name = "metrics-controller", description = "Metrics and analytics API endpoints"),
@@ -1118,10 +1111,6 @@ fn api_app(parts: ApiParts) -> Router {
             post(api::handlers::workflows::clone_workflow_handler),
         )
         .route(
-            "/api/runtime/workflows/{id}/schedule",
-            post(api::handlers::workflows::schedule_workflow_handler),
-        )
-        .route(
             "/api/runtime/workflows/{id}/versions/{versionNumber}/set-current",
             post(api::handlers::workflows::set_current_version_handler),
         )
@@ -1148,10 +1137,6 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/workflows/graph/validate",
             post(api::handlers::workflows::validate_graph_handler),
-        )
-        .route(
-            "/api/runtime/workflows/instances/{instanceId}/steps/{stepId}/subinstances",
-            get(api::handlers::workflows::get_step_subinstances_handler),
         )
         // Step Events endpoint (track-events mode - raw events)
         .route(

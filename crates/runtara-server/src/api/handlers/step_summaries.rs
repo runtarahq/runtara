@@ -1727,26 +1727,13 @@ mod tests {
     #[test]
     fn duplicate_step_id_across_root_and_split_subgraph_scopes_separately() {
         let now = Utc::now();
-        let def = json!({
-            "entryPoint": "dup",
-            "steps": {
-                "dup": { "stepType": "SetState", "name": "Root Dup" },
-                "split_1": {
-                    "stepType": "Split",
-                    "name": "Loop",
-                    "subgraph": {
-                        "entryPoint": "dup",
-                        "steps": {
-                            "dup": { "stepType": "SetState", "name": "Loop Dup" }
-                        },
-                        "executionPlan": []
-                    }
-                }
-            },
-            "executionPlan": [
-                { "fromStep": "dup", "toStep": "split_1" }
-            ]
-        });
+        let lisp_src = r#"
+(ns wf.dup (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [_ (wf/set-state {:k 1} {:id "dup" :name "Root Dup"})]
+    ^{:id "split_1" :name "Loop"}
+    (mapv (fn [x] (wf/set-state {:k x} {:id "dup" :name "Loop Dup"})) (:items data))))
+"#;
 
         let summaries = vec![
             crate::runtime_types::StepSummary {
@@ -1819,8 +1806,8 @@ mod tests {
             InstanceStatus::Failed,
             None,
             None,
-            Some(&def),
             None,
+            Some(lisp_src),
             summaries,
             vec![],
             &HashMap::new(),
@@ -1951,29 +1938,18 @@ mod tests {
             .expect("paginated fetch succeeds");
         assert_eq!(summaries.len(), 1005);
 
-        let def = json!({
-            "entryPoint": "split_1",
-            "steps": {
-                "split_1": {
-                    "stepType": "Split",
-                    "name": "Split 1",
-                    "subgraph": {
-                        "entryPoint": "loop_body",
-                        "steps": {
-                            "loop_body": { "stepType": "SetState", "name": "Loop Body" }
-                        },
-                        "executionPlan": []
-                    }
-                }
-            },
-            "executionPlan": []
-        });
+        let lisp_src = r#"
+(ns wf.pag (:require [runtara.core :as wf]))
+(defn run [data]
+  ^{:id "split_1" :name "Split 1"}
+  (mapv (fn [x] (wf/set-state {:k x} {:id "loop_body" :name "Loop Body"})) (:items data)))
+"#;
         let steps = assemble_run_steps_from_parts(
             InstanceStatus::Failed,
             None,
             None,
-            Some(&def),
             None,
+            Some(lisp_src),
             summaries,
             vec![],
             &HashMap::new(),
@@ -2090,40 +2066,20 @@ mod tests {
 
     #[test]
     fn assemble_run_steps_disambiguates_sc_a_1_b_0_via_scope_enter_ancestry() {
-        let def = json!({
-            "entryPoint": "a",
-            "steps": {
-                "a": {
-                    "stepType": "Split",
-                    "name": "Split a",
-                    "subgraph": {
-                        "entryPoint": "b",
-                        "steps": {
-                            "b": {
-                                "stepType": "While",
-                                "name": "While b",
-                                "subgraph": {
-                                    "entryPoint": "child",
-                                    "steps": { "child": { "stepType": "SetState", "name": "Nested Child" } },
-                                    "executionPlan": []
-                                }
-                            }
-                        },
-                        "executionPlan": []
-                    }
-                },
-                "a_1_b": {
-                    "stepType": "Split",
-                    "name": "Split a_1_b",
-                    "subgraph": {
-                        "entryPoint": "child",
-                        "steps": { "child": { "stepType": "SetState", "name": "Flat Child" } },
-                        "executionPlan": []
-                    }
-                }
-            },
-            "executionPlan": [{ "fromStep": "a", "toStep": "a_1_b" }]
-        });
+        let lisp_src = r#"
+(ns wf.ambig (:require [runtara.core :as wf]))
+(defn run [data]
+  (let [_ ^{:id "a" :name "Split a"}
+          (mapv (fn [item]
+                  ^{:id "b" :name "While b"}
+                  (loop [prev nil i 0]
+                    (if (< i 2)
+                      (recur (wf/set-state {:k item} {:id "child" :name "Nested Child"}) (inc i))
+                      prev)))
+                (:items data))]
+    ^{:id "a_1_b" :name "Split a_1_b"}
+    (mapv (fn [item] (wf/set-state {:k item} {:id "child" :name "Flat Child"})) (:items data))))
+"#;
         let now = Utc::now();
         let events = vec![crate::runtime_types::EventSummary {
             id: 1,
@@ -2161,20 +2117,19 @@ mod tests {
             InstanceStatus::Failed,
             None,
             None,
-            Some(&def),
             None,
+            Some(lisp_src),
             summaries,
             vec![],
             &HashMap::new(),
             Some(&ancestry),
         );
-        assert_eq!(steps.len(), 5);
-        // Step 3 is Split a -> While b -> child: must stay not_run!
-        assert_eq!(steps[2]["stepId"], "child");
-        assert_eq!(steps[2]["status"], "not_run");
-        // Step 5 is Split a_1_b -> child: must receive sc_a_1_b_0 failure!
-        assert_eq!(steps[4]["stepId"], "child");
-        assert_eq!(steps[4]["status"], "failed");
+        let children: Vec<_> = steps.iter().filter(|s| s["stepId"] == "child").collect();
+        assert_eq!(children.len(), 2, "{steps:?}");
+        // First child is Split a -> While b -> child: must stay not_run!
+        assert_eq!(children[0]["status"], "not_run");
+        // Second child is Split a_1_b -> child: must receive sc_a_1_b_0 failure!
+        assert_eq!(children[1]["status"], "failed");
     }
 
     /// A run compiled to a module is listed over the steps of its module:

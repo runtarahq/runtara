@@ -1188,120 +1188,6 @@ impl WorkflowRepository {
     // Workflow Definition (Version) Operations
     // ============================================================================
 
-    /// Create a new version of a workflow
-    /// Returns the new version number
-    pub async fn create_version(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        definition: &Value,
-    ) -> Result<i32, sqlx::Error> {
-        // Calculate file size from JSON definition
-        let definition_bytes = serde_json::to_vec(definition).unwrap_or_default();
-        let file_size = definition_bytes.len();
-
-        // Get the next version number
-        let next_version_row = sqlx::query!(
-            r#"
-            SELECT COALESCE(MAX(version), 0) + 1 as "next_version!"
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2
-            "#,
-            tenant_id,
-            workflow_id
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
-        let version_num = next_version_row.next_version;
-
-        // Insert workflow definition
-        sqlx::query!(
-            r#"
-            INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size)
-            VALUES ($1, $2, $3, $4, $5)
-            "#,
-            tenant_id,
-            workflow_id,
-            version_num,
-            definition,
-            file_size as i32
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(version_num)
-    }
-
-    /// Get a specific version of a workflow definition
-    pub async fn get_definition(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> Result<Option<Value>, sqlx::Error> {
-        let row = sqlx::query!(
-            r#"
-            SELECT definition
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
-            "#,
-            tenant_id,
-            workflow_id,
-            version
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(row.map(|r| r.definition))
-    }
-
-    /// Get workflow definition and track-events mode.
-    pub async fn get_definition_with_track_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> Result<Option<(Value, bool)>, sqlx::Error> {
-        let row: Option<(Value, bool)> = sqlx::query_as(
-            r#"
-            SELECT definition, track_events
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .bind(version)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(row)
-    }
-
-    /// Get workflow definition, memory (MiB), and track-events mode.
-    pub async fn get_definition_with_memory(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> Result<Option<(Value, u32, bool)>, sqlx::Error> {
-        let row: Option<(Value, i32, bool)> = sqlx::query_as(
-            r#"
-            SELECT definition, memory_mb, track_events
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .bind(version)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(row.map(|r| (r.0, r.1 as u32, r.2)))
-    }
-
     /// Get workflow definition JSON, optional native Lisp source, memory (MiB), and track-events.
     pub async fn get_definition_with_lisp_and_memory(
         &self,
@@ -1809,34 +1695,6 @@ impl WorkflowRepository {
         Ok(recorded)
     }
 
-    /// Get the registered image ID for a compiled workflow
-    ///
-    /// Returns the UUID image_id that was assigned by runtara-environment
-    /// during image registration. This is the ID that must be used for
-    /// start_instance calls.
-    pub async fn get_registered_image_id(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> Result<Option<String>, sqlx::Error> {
-        let result = sqlx::query!(
-            r#"
-            SELECT registered_image_id
-            FROM workflow_compilations
-            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3
-                AND compilation_status = 'success'
-            "#,
-            tenant_id,
-            workflow_id,
-            version
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(result.and_then(|r| r.registered_image_id))
-    }
-
     /// Every successfully compiled live workflow version of the tenant with
     /// its registered image: `(workflow_id, version, image_id)`.
     pub async fn registered_images(
@@ -2076,81 +1934,6 @@ impl WorkflowRepository {
         .await?;
 
         // Update workflows table metadata (only version info, name/description are in execution graph)
-        sqlx::query!(
-            r#"
-            UPDATE workflows
-            SET latest_version = $1,
-                version_count = version_count + 1,
-                updated_at = NOW()
-            WHERE tenant_id = $2 AND workflow_id = $3
-            "#,
-            next_version,
-            tenant_id,
-            workflow_id
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(next_version)
-    }
-
-    /// Create a new version of a workflow authored in native DSL 4.0 Lisp.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_workflow_with_lisp(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        metadata_definition: &Value,
-        lisp_source: &str,
-        layout_sidecar: Option<&Value>,
-        memory_mb: Option<u32>,
-        track_events: Option<bool>,
-    ) -> Result<i32, sqlx::Error> {
-        let file_size = lisp_source.len() as i32;
-
-        let current: (i32, Option<i32>, Option<bool>) = sqlx::query_as(
-            r#"
-            SELECT (COALESCE(MAX(version), 0) + 1)::INT as next_version,
-                   (SELECT memory_mb FROM workflow_definitions
-                    WHERE tenant_id = $1 AND workflow_id = $2
-                    ORDER BY version DESC LIMIT 1) as current_memory_mb,
-                   (SELECT track_events FROM workflow_definitions
-                    WHERE tenant_id = $1 AND workflow_id = $2
-                    ORDER BY version DESC LIMIT 1) as current_track_events
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .fetch_one(&self.pool)
-        .await?;
-
-        let next_version = current.0;
-        let memory_mb = memory_mb
-            .or(current.1.map(|mb| mb as u32))
-            .unwrap_or(DEFAULT_MEMORY_MB);
-        let track_events_value = track_events.or(current.2).unwrap_or(true);
-
-        sqlx::query(
-            r#"
-            INSERT INTO workflow_definitions
-                (tenant_id, workflow_id, version, definition, lisp_source, layout_sidecar, file_size, memory_mb, track_events)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .bind(next_version)
-        .bind(metadata_definition)
-        .bind(lisp_source)
-        .bind(layout_sidecar)
-        .bind(file_size)
-        .bind(memory_mb as i32)
-        .bind(track_events_value)
-        .execute(&self.pool)
-        .await?;
-
         sqlx::query!(
             r#"
             UPDATE workflows
@@ -2427,40 +2210,6 @@ impl WorkflowRepository {
         ))
     }
 
-    /// Update an existing version's Lisp source and optional layout sidecar in place.
-    pub async fn update_version_lisp(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-        metadata_definition: &Value,
-        lisp_source: &str,
-        layout_sidecar: Option<&Value>,
-    ) -> Result<u64, sqlx::Error> {
-        let file_size = lisp_source.len() as i32;
-        let result = sqlx::query(
-            r#"
-            UPDATE workflow_definitions
-            SET definition = $1,
-                lisp_source = $2,
-                layout_sidecar = COALESCE($3, layout_sidecar),
-                file_size = $4,
-                updated_at = NOW()
-            WHERE tenant_id = $5 AND workflow_id = $6 AND version = $7 AND deleted_at IS NULL
-            "#,
-        )
-        .bind(metadata_definition)
-        .bind(lisp_source)
-        .bind(layout_sidecar)
-        .bind(file_size)
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .bind(version)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected())
-    }
-
     /// Update track-events mode for a specific workflow version.
     /// Uses the legacy `track_events` column for compatibility.
     /// Compilation is only invalidated if the value actually changed.
@@ -2558,49 +2307,6 @@ impl WorkflowRepository {
         .await?;
 
         Ok(())
-    }
-
-    /// Invalidate all compilations for a tenant
-    /// This forces recompilation of all workflows on next execution
-    /// Useful on server startup when code changes may require recompilation
-    pub async fn invalidate_all_compilations(
-        pool: &PgPool,
-        tenant_id: &str,
-    ) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query!(
-            r#"
-            DELETE FROM workflow_compilations
-            WHERE tenant_id = $1
-            "#,
-            tenant_id
-        )
-        .execute(pool)
-        .await?;
-
-        Ok(result.rows_affected())
-    }
-
-    /// Get track-events mode for a specific workflow version.
-    pub async fn get_track_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-    ) -> Result<Option<bool>, sqlx::Error> {
-        let row = sqlx::query_scalar::<_, bool>(
-            r#"
-            SELECT track_events
-            FROM workflow_definitions
-            WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .bind(version)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        Ok(row)
     }
 
     /// Soft delete a workflow and all its versions
@@ -2828,75 +2534,6 @@ impl WorkflowRepository {
     // ============================================================================
     // Workflow Dependency Operations
     // ============================================================================
-
-    /// Record a dependency between parent and child workflows
-    #[allow(clippy::too_many_arguments)]
-    pub async fn create_dependency(
-        &self,
-        tenant_id: &str,
-        parent_workflow_id: &str,
-        parent_version: i32,
-        child_workflow_id: &str,
-        child_version_requested: &str,
-        child_version_resolved: i32,
-        step_id: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query!(
-            r#"
-            INSERT INTO workflow_dependencies (
-                parent_tenant_id,
-                parent_workflow_id,
-                parent_version,
-                child_workflow_id,
-                child_version_requested,
-                child_version_resolved,
-                step_id
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (parent_tenant_id, parent_workflow_id, parent_version, step_id)
-            DO UPDATE SET
-                child_workflow_id = $4,
-                child_version_requested = $5,
-                child_version_resolved = $6,
-                created_at = NOW()
-            "#,
-            tenant_id,
-            parent_workflow_id,
-            parent_version,
-            child_workflow_id,
-            child_version_requested,
-            child_version_resolved,
-            step_id
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
-    /// Delete all dependencies for a specific parent version
-    pub async fn delete_dependencies_for_version(
-        &self,
-        tenant_id: &str,
-        parent_workflow_id: &str,
-        parent_version: i32,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query!(
-            r#"
-            DELETE FROM workflow_dependencies
-            WHERE parent_tenant_id = $1
-                AND parent_workflow_id = $2
-                AND parent_version = $3
-            "#,
-            tenant_id,
-            parent_workflow_id,
-            parent_version
-        )
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
 
     /// Get all dependencies for a parent workflow (all versions or specific version)
     pub async fn get_dependencies(

@@ -2770,43 +2770,6 @@ pub async fn retry_instance_handler(
     }
 }
 
-/// Schedule a workflow execution (placeholder - not implemented)
-#[utoipa::path(
-    post,
-    path = "/api/runtime/workflows/{id}/schedule",
-    params(
-        ("id" = String, Path, description = "Workflow identifier")
-    ),
-    request_body = Value,
-    responses(
-        (status = 501, description = "Not implemented", body = Value)
-    ),
-    tag = "workflow-controller"
-)]
-#[instrument(fields(workflow_id = %id))]
-pub async fn schedule_workflow_handler(
-    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
-    Path(id): Path<String>,
-    Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    // Scheduling requires additional infrastructure:
-    // 1. workflow_schedules table
-    // 2. Background scheduler service (e.g., tokio-cron-scheduler)
-    // 3. Schedule execution logic
-    let response = json!({
-        "success": false,
-        "error": "not_implemented",
-        "code": "not_implemented",
-        "message": "Workflow scheduling requires additional infrastructure (scheduling service, cron scheduler). This endpoint is a placeholder for future implementation.",
-        "endpoint": format!("/api/runtime/{}/workflows/{}/schedule", tenant_id, id),
-        "workflowId": id,
-        "requestedSchedule": body.get("schedule"),
-        "status": 501,
-        "suggestion": "Use the execute endpoint to run workflows immediately, or implement a scheduling service externally"
-    });
-    (StatusCode::NOT_IMPLEMENTED, Json(response))
-}
-
 // ============================================================================
 // Error Mapping
 // ============================================================================
@@ -3108,42 +3071,6 @@ pub async fn validate_graph_handler(
         "message": "Workflow validation requires a `lispSource` string"
     });
     (StatusCode::BAD_REQUEST, Json(error_response))
-}
-
-/// Get step subinstances (execution events) for a specific step
-///
-/// Note: This endpoint is currently not implemented as execution event data
-/// is stored in runtara-environment and requires querying the environment.
-#[utoipa::path(
-    get,
-    path = "/api/runtime/workflows/instances/{instance_id}/steps/{step_id}/subinstances",
-    params(
-        ("instance_id" = String, Path, description = "Instance identifier (UUID)"),
-        ("step_id" = String, Path, description = "Step identifier")
-    ),
-    responses(
-        (status = 501, description = "Not implemented", body = Value),
-        (status = 404, description = "Instance not found", body = ErrorResponse),
-        (status = 500, description = "Internal server error", body = ErrorResponse)
-    ),
-    tag = "workflow-controller"
-)]
-#[instrument(skip(_pool), fields(instance_id = %instance_id, step_id = %step_id))]
-pub async fn get_step_subinstances_handler(
-    crate::middleware::tenant_auth::OrgId(_tenant_id): crate::middleware::tenant_auth::OrgId,
-    State(_pool): State<PgPool>,
-    Path((instance_id, step_id)): Path<(String, String)>,
-) -> (StatusCode, Json<Value>) {
-    // Step subinstances query is not currently supported - execution event data is in runtara-environment
-    let response = json!({
-        "success": false,
-        "error": "not_implemented",
-        "code": "not_implemented",
-        "message": "Step subinstances functionality requires querying execution events from runtara-environment. This feature is pending implementation.",
-        "instanceId": instance_id,
-        "stepId": step_id
-    });
-    (StatusCode::NOT_IMPLEMENTED, Json(response))
 }
 
 // ============================================================================

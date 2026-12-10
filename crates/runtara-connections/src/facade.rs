@@ -4,7 +4,7 @@
 //! usable without going through HTTP. This is the primary integration
 //! surface for host applications and other crates.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -112,26 +112,6 @@ pub enum SignatureCheck {
 impl ConnectionsFacade {
     pub fn new(state: ConnectionsState) -> Self {
         Self { state }
-    }
-
-    /// Checks a webhook's HMAC-SHA256 signature, given in hex, against the
-    /// connection's signing secret in `field`. `message` is what the provider
-    /// signs; the caller builds it, and checks any timestamp itself.
-    ///
-    /// The secret is sealed, and seal checks the signature against it, saying
-    /// only yes or no. An error means the check could not be made, and the
-    /// webhook must then be refused.
-    pub async fn check_webhook_signature(
-        &self,
-        connection: &ConnectionWithParameters,
-        tenant_id: &str,
-        field: &str,
-        message: &[u8],
-        signature_hex: &str,
-    ) -> Result<SignatureCheck, ConnectionsError> {
-        let mac = hex::decode(signature_hex).unwrap_or_default();
-        self.check_webhook(connection, tenant_id, field, message, mac)
-            .await
     }
 
     /// Checks what a webhook presents against the connection's secret in
@@ -494,18 +474,6 @@ impl ConnectionsFacade {
     }
 
     // ── Validation ──────────────────────────────────────────────────────
-
-    /// Check which connection IDs exist for a tenant.
-    pub async fn get_existing_ids(
-        &self,
-        tenant_id: &str,
-        connection_ids: &[String],
-    ) -> Result<HashSet<String>, ConnectionsError> {
-        self.repo()
-            .get_existing_ids(tenant_id, connection_ids)
-            .await
-            .map_err(ConnectionsError::Database)
-    }
 
     // ── Auth resolution ─────────────────────────────────────────────────
 
@@ -1207,7 +1175,13 @@ mod signature_tests {
         signature: &str,
     ) -> Result<SignatureCheck, ConnectionsError> {
         facade
-            .check_webhook_signature(connection, "acme", "signing_secret", message, signature)
+            .check_webhook(
+                connection,
+                "acme",
+                "signing_secret",
+                message,
+                hex::decode(signature).unwrap_or_default(),
+            )
             .await
     }
 

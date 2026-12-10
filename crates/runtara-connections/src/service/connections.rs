@@ -5,7 +5,6 @@
 
 use crate::integration_compatibility::{IntegrationCompatibility, OBJECT_STORAGE_DEFAULT_FOR};
 use crate::repository::connections::ConnectionRepository;
-use crate::service::rate_limits::RateLimitService;
 use crate::types::*;
 use crate::util::rate_limit_defaults::get_default_rate_limit_config;
 use std::collections::BTreeSet;
@@ -548,7 +547,6 @@ fn is_allowed_teams_authority(raw: &str) -> bool {
 pub struct ConnectionService {
     repository: Arc<ConnectionRepository>,
     compatibility: Arc<IntegrationCompatibility>,
-    rate_limit_service: Option<Arc<RateLimitService>>,
     tenantless_oauth_callback: bool,
     oauth_apps: Option<Arc<dyn crate::oauth_apps::OAuthApps>>,
     sealed: Arc<crate::sealed::SealedCredentials>,
@@ -843,7 +841,6 @@ impl ConnectionService {
         Self {
             repository,
             compatibility,
-            rate_limit_service: None,
             tenantless_oauth_callback: false,
             oauth_apps: None,
             sealed,
@@ -904,31 +901,6 @@ impl ConnectionService {
         )
         .map(|_| ())
         .map_err(ServiceError::ValidationError)
-    }
-
-    /// Give new authorization-code connections the OAuth callback that names
-    /// no tenant (see [`crate::config::OAuthOptions::tenantless_callback`]).
-    pub fn with_tenantless_oauth_callback(mut self, enabled: bool) -> Self {
-        self.tenantless_oauth_callback = enabled;
-        self
-    }
-
-    /// Create a new connection service with rate limit support for runtime API
-    pub fn with_rate_limit_service(
-        repository: Arc<ConnectionRepository>,
-        compatibility: Arc<IntegrationCompatibility>,
-        rate_limit_service: Arc<RateLimitService>,
-        sealed: Arc<crate::sealed::SealedCredentials>,
-    ) -> Self {
-        Self {
-            repository,
-            compatibility,
-            rate_limit_service: Some(rate_limit_service),
-            tenantless_oauth_callback: false,
-            oauth_apps: None,
-            sealed,
-            host_hooks: Arc::new(crate::config::NoOpConnectionHostHooks),
-        }
     }
 
     fn normalize_default_for(
@@ -2004,87 +1976,6 @@ impl ConnectionService {
             .list_by_operator(tenant_id, integration_ids, status.as_deref())
             .await
             .map_err(|e| ServiceError::DatabaseError(e.to_string()))
-    }
-
-    /// Get connection for runtara-workflows runtime
-    ///
-    /// Returns connection with its parameters (each secret seal's marker) and rate limit state.
-    /// This is an internal endpoint used by runtara-workflows at runtime.
-    /// Also tracks the credential request for rate limit analytics.
-    pub async fn get_for_runtime(
-        &self,
-        connection_id: &str,
-        tenant_id: &str,
-        metadata: Option<serde_json::Value>,
-    ) -> Result<RuntimeConnectionResponse, ServiceError> {
-        // Fetch connection with parameters from repository
-        let connection = self
-            .repository
-            .get_with_parameters(connection_id, tenant_id)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(e.to_string()))?
-            .ok_or_else(|| ServiceError::NotFound("Connection not found".to_string()))?;
-
-        // Get rate limit state if service is available
-        let rate_limit = if let Some(ref rate_limit_service) = self.rate_limit_service {
-            match rate_limit_service
-                .get_connection_rate_limit_status(connection_id, tenant_id)
-                .await
-            {
-                Ok(status) => {
-                    // Convert to RuntimeRateLimitState format
-                    let is_limited = status.metrics.is_rate_limited;
-                    let remaining = status.state.current_tokens.map(|t| t.floor() as u32);
-                    let retry_after_ms = status.metrics.retry_after_ms;
-
-                    // Compute reset_at from retry_after_ms
-                    let reset_at = retry_after_ms.map(|ms| {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_secs() as i64;
-                        now + (ms / 1000) as i64
-                    });
-
-                    // Track the credential request for analytics
-                    // Use different event type based on rate limit status
-                    let event_type = if is_limited {
-                        RateLimitEventType::RateLimited
-                    } else {
-                        RateLimitEventType::Request
-                    };
-
-                    // Record asynchronously, don't block on tracking
-                    let _ = rate_limit_service
-                        .record_credential_request(
-                            connection_id,
-                            tenant_id,
-                            &event_type,
-                            metadata.clone(),
-                        )
-                        .await;
-
-                    Some(RuntimeRateLimitState {
-                        is_limited,
-                        remaining,
-                        reset_at,
-                        retry_after_ms,
-                    })
-                }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        Ok(RuntimeConnectionResponse {
-            parameters: connection
-                .connection_parameters
-                .unwrap_or(serde_json::json!({})),
-            integration_id: connection.integration_id.unwrap_or_default(),
-            connection_subtype: connection.connection_subtype,
-            rate_limit,
-        })
     }
 }
 
