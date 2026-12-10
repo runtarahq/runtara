@@ -17,8 +17,6 @@ members = [
     "crates/runtara-agent-macro",
     # Shared character-encoding vocabulary + detection/decoding for WASM agents
     "crates/runtara-agent-encoding",
-    # Text parsing
-    "crates/runtara-text-parser",
     # Connection management
     "crates/runtara-connections",
     # HTTP API server

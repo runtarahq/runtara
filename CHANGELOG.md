@@ -133,6 +133,15 @@ browser's validator.
 
 ### Removed
 
+- **Orphaned `runtara-text-parser` crate, unused DSL deps/features, and
+  obsolete CLI/scripts.** Removed `crates/runtara-text-parser` (left over from
+  native chat removal), dropped 5 unused dependencies from `runtara-dsl`
+  (including `jiff` with `tzdb-bundle-always`, `indexmap`, and `num-*`),
+  removed the dead `lisp-poc` Cargo feature chain and unused
+  `runtara-environment` → `runtara-agent-suspension` dependency, and deleted
+  the obsolete `runtara-compile` binary, broken `runtara-workflow-stdlib`
+  measurement scripts, `opencode.json`, and completed planning docs.
+
 - **Parallel bare-module Lisp harness and PoC crates (`runtara-lisp-module`,
   `runtara-runner-delegate`, `runtara-lisp-cli`).** Migrated all unique AI
   agent, durable-boundary, truthiness, hierarchical agent discovery, and
