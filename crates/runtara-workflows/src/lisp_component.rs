@@ -4,9 +4,7 @@
 //! that becomes a workflow component: one of the world every workflow's
 //! logic has, composed and run as any workflow is.
 //!
-//! [`crate::lisp_module`] compiles the same workflow to a module a host
-//! runs by answering its imports, which is how its tests run. Here the
-//! module is linked with `runtara-lisp-component` instead: that runtime
+//! The module is linked with `runtara-lisp-component`: that runtime
 //! module answers the engine's own effects itself, reaches the run's services
 //! through `runtara:api`, and has the workflow's entry.
 //!
@@ -34,7 +32,16 @@ use runtara_lisp::ImportName;
 use runtara_lisp_forms::lower_workflow_with;
 
 use crate::lisp_declarations::{CORE_NAMESPACE, child_run_binding, component_effect_declarations};
-use crate::lisp_module::CompiledLispModule;
+/// A workflow compiled to a core module with its JSON description and fingerprint.
+#[derive(Debug, Clone)]
+pub struct CompiledLispModule {
+    /// The wasm core module.
+    pub module: Vec<u8>,
+    /// The description, as JSON.
+    pub description: serde_json::Value,
+    /// What identifies everything the module was made from.
+    pub fingerprint: String,
+}
 
 /// The file name of the runtime module among the staged components.
 pub const RUNTIME_MODULE_FILE: &str = "runtara_lisp_component.wasm";

@@ -49,9 +49,7 @@ members = [
     "crates/runtara-compile-guest",
     "crates/runtara-workflow-api-run",
     # Runtara's runtime module for a workflow compiled by the Runtara Lisp
-    # compiler (wasm32-unknown-unknown)
-    "crates/runtara-lisp-module",
-    # The same for a workflow that becomes a component of the workflow's world
+    # compiler into a component of the workflow's world (wasm32-unknown-unknown)
     "crates/runtara-lisp-component",
     "crates/runtara-api-component",
     "crates/runtara-component-host",
@@ -155,7 +153,7 @@ chardetng = "1.0"
 # rebuilds fast for incremental dev; the one-time dep build is cached in CI.
 # Runtara's runtime module for compiled Lisp workflows is linked into every
 # one of them: one codegen unit, no unwinding, stripped.
-#   cargo build -p runtara-lisp-module --target wasm32-unknown-unknown --profile lisp-module
+#   cargo build -p runtara-lisp-component --target wasm32-unknown-unknown --profile lisp-module
 [profile.lisp-module]
 inherits = "release"
 opt-level = 3

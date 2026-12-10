@@ -33,15 +33,14 @@ class ComponentStagingTests(unittest.TestCase):
         module.stage(self.root, self.source, self.destination)
         # The agent and the shared components (the workflow API's, the
         # dry-run mock and the runtime modules), each a .wasm and a
-        # .meta.json, and the tools (the compiler, the validator and the
-        # runtime module of a bare module); nothing else.
+        # .meta.json, and the tools (the compiler and the validator); nothing else.
         expected = {
             f"{name}.{extension}"
             for name in module.component_names(self.root)
             for extension in ("wasm", "meta.json")
         } | set(module.TOOLS)
         self.assertEqual({path.name for path in self.destination.iterdir()}, expected)
-        self.assertEqual(len(expected), 17)
+        self.assertEqual(len(expected), 16)
         self.assertFalse((self.destination / "runtara_agent_sftp.wasm").exists())
         self.assertTrue((self.source / "runtara_agent_sftp.wasm").exists())
 

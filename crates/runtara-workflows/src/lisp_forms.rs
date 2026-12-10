@@ -43,7 +43,7 @@ use runtara_lisp_forms::{
 };
 use serde_json::json;
 
-use crate::lisp_module::CORE_NAMESPACE;
+use crate::lisp_declarations::CORE_NAMESPACE;
 
 /// How many more times a failed call is made, when its options do not say.
 pub const DEFAULT_MAX_RETRIES: i64 = 3;

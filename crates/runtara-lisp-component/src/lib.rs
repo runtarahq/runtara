@@ -3,9 +3,7 @@
 //! Runtara's runtime module for a workflow compiled by the Runtara Lisp
 //! compiler that becomes a component of the workflow's world.
 //!
-//! `runtara-lisp-module` is the runtime module of a workflow that stays a
-//! core module and is run by a host that answers its imports. This one is
-//! linked into a workflow that is then encoded as a component, composed and
+//! Linked into a workflow that is then encoded as a component, composed and
 //! run as any workflow is (`runtara_workflows::lisp_component`). It is built
 //! for `wasm32-unknown-unknown`:
 //!
@@ -39,10 +37,6 @@
 //! as on a request it sent). An agent that works without giving way runs to
 //! its end inside the call that starts it: nothing overlaps it, and it is
 //! found late only once it has returned.
-//!
-//! An effect here does what `runtara_component_host::lisp_effects` does for
-//! the same workflow compiled to a bare module, with the run's services
-//! reached through `runtara:api` instead of the host's own backend.
 
 /// The runtime's exports are reachable from this crate, which is what puts
 /// them in the module.
@@ -1133,8 +1127,7 @@ mod module {
     // ------------------------------------------------------------------
 
     /// A delay shorter than this is waited out inside the launch; a longer
-    /// one suspends the run until it is due
-    /// (`runtara_component_host::lisp_effects::IN_LAUNCH_DELAY_MS`).
+    /// one suspends the run until it is due.
     const IN_LAUNCH_DELAY_MS: u64 = 1_000;
 
     fn clock() -> Result<u64, Stop> {
