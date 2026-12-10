@@ -3103,7 +3103,7 @@ async fn start_as_platform(
     // runtime can route to; `AgentTestingService` routes test invocations
     // through it; `AgentsService` reads its metadata to override the legacy
     // registry for component-backed agents.
-    let component_dispatcher: Option<Arc<runtara_component_host::ComponentDispatcherService>> = {
+    let (component_dispatcher, raw_agent_catalog, declared_connection_types) = {
         use runtara_component_host::ComponentDispatcherService;
         let Some(release) = &release else {
             eprintln!(
@@ -3115,71 +3115,106 @@ async fn start_as_platform(
             );
             std::process::exit(1);
         };
-        // Agent components reach the host through imports, not HTTP, so
-        // no core URL is exported into their environment.
-        match ComponentDispatcherService::from_release(artifacts.as_ref(), release).await {
-            Ok(dispatcher) => {
-                let loaded: Vec<&str> = dispatcher.agent_ids().collect();
-                if loaded.is_empty() {
-                    // The runtime dispatches ONLY WASM components, so zero
-                    // agents means the server can't run any workflow. Fail
-                    // fast rather than silently serving an empty agent
-                    // surface (a `cargo clean` wiping the build-output
-                    // components dir is the usual cause).
+        if runs_on_executors {
+            // Workflows and agent tests run on remote executors, so this
+            // process never instantiates agent WASM components. Load only the
+            // release manifests to avoid Cranelift JIT compilation at boot.
+            match runtara_component_host::dispatcher::metadata_from_release(
+                artifacts.as_ref(),
+                release,
+            )
+            .await
+            {
+                Ok(meta) => {
+                    let loaded: Vec<&str> = meta
+                        .catalog
+                        .agents()
+                        .iter()
+                        .map(|a| a.id.as_str())
+                        .collect();
+                    if loaded.is_empty() {
+                        eprintln!(
+                            "❌ Release {release_name} holds 0 agent manifests — the server has NO \
+                             runnable agents.\n\
+                             Rebuild them (scripts/build-agent-components.sh) or point \
+                             RUNTARA_AGENT_COMPONENTS_DIR at a populated bundle."
+                        );
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "✓ Loaded metadata for {} agent(s) from release {release_name} (executor mode; no in-process WASM compilation): {}",
+                        loaded.len(),
+                        loaded.join(", ")
+                    );
+                    (None, meta.catalog, meta.declared_connection_types)
+                }
+                Err(e) => {
                     eprintln!(
-                        "❌ Component dispatcher loaded 0 agents from release {release_name}.\n\
-                         It holds no runtara_agent_*.wasm components — the server has NO \
-                         runnable agents.\n\
-                         Rebuild them (scripts/build-agent-components.sh) or point \
-                         RUNTARA_AGENT_COMPONENTS_DIR at a populated bundle."
+                        "❌ Failed to load agent metadata of release {release_name}: {e:#}\n\
+                         The server has NO runnable agents until this is resolved."
                     );
                     std::process::exit(1);
                 }
-                println!(
-                    "✓ Component dispatcher loaded {} agent(s) from release {release_name}: {}",
-                    loaded.len(),
-                    loaded.join(", ")
-                );
-                Some(Arc::new(dispatcher))
             }
-            Err(e) => {
-                eprintln!(
-                    "❌ Failed to load the agents of release {release_name}: {e:#}\n\
-                     The server has NO runnable agents until this is resolved."
-                );
-                std::process::exit(1);
+        } else {
+            // Embedded mode: compile and cache agent components in-process for
+            // direct test_capability execution.
+            match ComponentDispatcherService::from_release(artifacts.as_ref(), release).await {
+                Ok(dispatcher) => {
+                    let loaded: Vec<&str> = dispatcher.agent_ids().collect();
+                    if loaded.is_empty() {
+                        eprintln!(
+                            "❌ Component dispatcher loaded 0 agents from release {release_name}.\n\
+                             It holds no runtara_agent_*.wasm components — the server has NO \
+                             runnable agents.\n\
+                             Rebuild them (scripts/build-agent-components.sh) or point \
+                             RUNTARA_AGENT_COMPONENTS_DIR at a populated bundle."
+                        );
+                        std::process::exit(1);
+                    }
+                    println!(
+                        "✓ Component dispatcher loaded {} agent(s) from release {release_name}: {}",
+                        loaded.len(),
+                        loaded.join(", ")
+                    );
+                    let catalog = dispatcher.catalog();
+                    let declared = dispatcher.declared_connection_types().to_vec();
+                    (Some(Arc::new(dispatcher)), catalog, declared)
+                }
+                Err(e) => {
+                    eprintln!(
+                        "❌ Failed to load the agents of release {release_name}: {e:#}\n\
+                         The server has NO runnable agents until this is resolved."
+                    );
+                    std::process::exit(1);
+                }
             }
         }
     };
 
     // Snapshot the runtime agent catalog once at boot. Validators in app state
-    // read this — sourced from component `meta.json` via the dispatcher — never
-    // the statically-linked agent registry. The dispatcher is guaranteed
-    // present here: startup hard-fails above when it can't be built or loads
-    // zero agents.
+    // read this — sourced from component `meta.json` — never a statically-linked
+    // agent registry.
     //
     // `augment_catalog` resolves the integration ids a component can't declare
     // for itself (the generic http agent's list IS the host's extractor
     // registry). Doing it here, at the one place the catalog is snapshotted,
     // is what keeps the connection picker, `IntegrationCompatibility`, graph
     // validation and the agents API answering the same question the same way.
-    let agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog> = component_dispatcher
-        .as_ref()
-        .map(|d| Arc::new(runtara_agents::extractors::augment_catalog(&d.catalog())))
-        .expect("component dispatcher present after startup hard-fail");
+    let agent_catalog: Arc<runtara_dsl::agent_meta::AgentCatalog> = Arc::new(
+        runtara_agents::extractors::augment_catalog(&raw_agent_catalog),
+    );
 
     // Connection types the loaded agents declare (presets of generic types,
     // e.g. a vendor's branded connection over http_basic). Registered before
     // anything lists or resolves connection types; a declaration that does
     // not validate fails boot, as a malformed agent does.
-    if let Some(dispatcher) = component_dispatcher.as_ref() {
-        match runtara_agents::derived::register(dispatcher.declared_connection_types().to_vec()) {
-            Ok(0) => {}
-            Ok(count) => println!("✓ Connection types declared by agents: {count}"),
-            Err(error) => {
-                eprintln!("❌ Connection types declared by agents: {error}");
-                std::process::exit(1);
-            }
+    match runtara_agents::derived::register(declared_connection_types) {
+        Ok(0) => {}
+        Ok(count) => println!("✓ Connection types declared by agents: {count}"),
+        Err(error) => {
+            eprintln!("❌ Connection types declared by agents: {error}");
+            std::process::exit(1);
         }
     }
 
@@ -4128,6 +4163,13 @@ async fn start_as_platform(
                     .with_agent_catalog(agent_catalog.clone())
                     .with_component_dispatcher(dispatcher.clone()),
             )
+        } else if crate::agent_test_placed::installed() {
+            println!("✓ Agent testing wired to remote executor placement");
+            Some(
+                AgentTestingService::new(true)
+                    .with_connections(connections_facade.clone())
+                    .with_agent_catalog(agent_catalog.clone()),
+            )
         } else {
             println!("⚠ Agent testing requested but no component dispatcher available");
             println!("  (no agent .wasm components staged at $RUNTARA_AGENT_COMPONENTS_DIR)");
@@ -4138,15 +4180,12 @@ async fn start_as_platform(
         None
     };
 
-    // Build the AgentsService once with the component dispatcher attached so
-    // every handler reads the same component-backed metadata view. The catalog
-    // rides along for the integration ids the components don't declare
-    // themselves — same snapshot every other consumer sees.
+    // Build the AgentsService once from the boot-time agent catalog so every
+    // handler reads the same augmented metadata view in both embedded and
+    // executor modes.
     let agents_service = {
         use crate::api::services::operators::AgentsService;
-        AgentsService::new()
-            .with_component_dispatcher(component_dispatcher.clone())
-            .with_agent_catalog(agent_catalog.clone())
+        AgentsService::new().with_agent_catalog(agent_catalog.clone())
     };
 
     // Build the unified execution engine shared by handlers and workers.

@@ -317,6 +317,54 @@ pub fn metadata_from_dir(component_dir: &Path) -> Result<AgentMetadata> {
     })
 }
 
+/// Reads what the agents in `index` say of themselves from their manifests in
+/// `store` alone. Neither the `.wasm` blobs nor Wasmtime are touched: this is
+/// for a server that runs workflows and agent tests on remote executors.
+pub async fn metadata_from_release(
+    store: &dyn runtara_artifact_store::ArtifactStore,
+    index: &runtara_artifact_store::release::ReleaseIndex,
+) -> Result<AgentMetadata> {
+    let mut agents = Vec::with_capacity(index.agents.len());
+    let mut declared_connection_types = Vec::new();
+    for entry in &index.agents {
+        let manifest = store
+            .get_manifest(&entry.manifest)
+            .await
+            .with_context(|| {
+                format!(
+                    "read manifest for agent `{}` of release {}",
+                    entry.id, index.release
+                )
+            })?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "agent `{}` of release {}: no manifest at {}",
+                    entry.id,
+                    index.release,
+                    entry.manifest
+                )
+            })?;
+        anyhow::ensure!(
+            manifest.content == entry.content,
+            "agent `{}` of release {}: manifest names {} but release pinned {}",
+            entry.id,
+            index.release,
+            manifest.content,
+            entry.content
+        );
+        let agent_id = canonical_agent_id(&entry.id);
+        let (info, declared) = agent_metadata(&agent_id, None, manifest.metadata_bytes())?;
+        agents.push(info);
+        declared_connection_types.extend(declared);
+    }
+    agents.sort_by(|a, b| a.id.cmp(&b.id));
+    declared_connection_types.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(AgentMetadata {
+        catalog: Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(agents)),
+        declared_connection_types,
+    })
+}
+
 impl ComponentDispatcherService {
     pub fn set_outbound_http(&self, service: Arc<dyn crate::OutboundHttpHost>) -> Result<()> {
         self.outbound_http
