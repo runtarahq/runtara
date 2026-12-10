@@ -133,6 +133,13 @@ browser's validator.
 
 ### Removed
 
+- **Parallel bare-module Lisp harness and PoC crates (`runtara-lisp-module`,
+  `runtara-runner-delegate`, `runtara-lisp-cli`).** Migrated all unique AI
+  agent, durable-boundary, truthiness, hierarchical agent discovery, and
+  lost-executor fencing tests onto `runtara-lisp-component` and
+  `runtara-environment`, then removed the parallel bare-module runtime and
+  retired the early delegating-runner and Lisp CLI/REPL PoC crates.
+
 - **Object Model CSV import/export HTTP endpoints.** Removed
   `POST /api/runtime/object-model/instances/schema/{name}/export-csv`,
   `.../import-csv/preview`, and `.../import-csv` along with

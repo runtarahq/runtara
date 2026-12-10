@@ -5961,21 +5961,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-lisp-cli"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "runtara-component-host",
- "runtara-core",
- "runtara-dsl",
- "runtara-lisp",
- "runtara-workflows",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "runtara-lisp-component"
 version = "0.0.0"
 dependencies = [
@@ -5995,15 +5980,6 @@ source = "git+https://github.com/runtarahq/runtara-compiler?rev=4f457dd063c4a3e2
 dependencies = [
  "runtara-durable-keys",
  "runtara-lisp",
- "serde_json",
-]
-
-[[package]]
-name = "runtara-lisp-module"
-version = "0.0.0"
-dependencies = [
- "runtara-lisp-rt",
- "runtara-plug-durable",
  "serde_json",
 ]
 
@@ -6087,17 +6063,6 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
-]
-
-[[package]]
-name = "runtara-runner-delegate"
-version = "0.0.0"
-dependencies = [
- "async-trait",
- "runtara-environment",
- "runtara-server",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
