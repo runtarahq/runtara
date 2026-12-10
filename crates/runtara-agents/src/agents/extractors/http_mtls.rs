@@ -6,11 +6,8 @@
 //! server-side connection resolver consumes the PEM fields and configures the
 //! TLS client; the component only ever receives the opaque connection id.
 
-use super::{HttpConnectionConfig, HttpConnectionExtractor};
 use runtara_agent_macro::ConnectionParams;
 use serde::Deserialize;
-use serde_json::Value;
-use std::collections::HashMap;
 
 /// Parameters for an HTTP connection authenticated with mutual TLS.
 #[derive(Deserialize, ConnectionParams)]
@@ -63,54 +60,10 @@ struct HttpMtlsParams {
     server_ca_pem: Option<String>,
 }
 
-/// Extractor for mTLS-authenticated HTTP connections.
-pub struct HttpMtlsExtractor;
-
-impl HttpConnectionExtractor for HttpMtlsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "http_mtls"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        // Do not deserialize/clone write-only PEM material into the extractor:
-        // it is deliberately consumed only by server-side auth resolution.
-        let base_url = params
-            .get("base_url")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "Invalid http_mtls connection parameters: missing Base URL".to_string())?
-            .to_string();
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: base_url,
-            rate_limit_config: None,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use runtara_dsl::form::FieldAccessMode;
-    use serde_json::json;
-
-    #[test]
-    fn extractor_exposes_only_the_pinned_url_and_no_tls_material() {
-        let config = HttpMtlsExtractor
-            .extract(&json!({
-                "base_url": "https://api.example.com/v1",
-                "client_certificate_pem": "certificate",
-                "client_private_key_pem": "private-key",
-                "server_ca_pem": "ca",
-            }))
-            .expect("base URL is enough for host-side extraction");
-
-        assert_eq!(config.url_prefix, "https://api.example.com/v1");
-        assert!(config.headers.is_empty());
-        assert!(config.query_parameters.is_empty());
-    }
 
     #[test]
     fn descriptor_keeps_pem_fields_write_only() {

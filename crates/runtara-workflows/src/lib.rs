@@ -148,7 +148,7 @@ pub mod validation;
 ))]
 pub use compile::{
     ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult, TEMPLATE_MAJOR_VERSION,
-    WorkflowCompilerMode, direct_lowering_tag,
+    direct_lowering_tag,
 };
 pub use dependency_analysis::{DependencyGraph, WorkflowReference};
 pub use input_validation::{

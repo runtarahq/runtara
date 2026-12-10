@@ -2,15 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! HTTP API Key connection extractor
 
-use super::{HttpConnectionConfig, HttpConnectionExtractor};
 use runtara_agent_macro::ConnectionParams;
-use runtara_dsl::derived_connection::{DEFAULT_VALUE_FORMAT, check_header_value_format};
 use serde::Deserialize;
-use serde_json::Value;
-use std::collections::HashMap;
 
 /// Parameters for HTTP API Key authentication
 #[derive(Debug, Deserialize, ConnectionParams)]
+#[allow(dead_code)] // Macro-derived descriptor owns this schema.
 #[connection(
     integration_id = "http_api_key",
     display_name = "HTTP API Key",
@@ -53,40 +50,7 @@ struct HttpApiKeyParams {
     base_url: Option<String>,
 }
 
+#[allow(dead_code)]
 fn default_header_name() -> String {
     "X-API-Key".to_string()
-}
-
-/// Extractor for HTTP API Key connections
-pub struct HttpApiKeyExtractor;
-
-impl HttpConnectionExtractor for HttpApiKeyExtractor {
-    fn integration_id(&self) -> &'static str {
-        "http_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: HttpApiKeyParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid http_api_key connection parameters: {}", e))?;
-
-        let format = match p.value_format.as_deref().filter(|f| !f.trim().is_empty()) {
-            Some(format) => {
-                check_header_value_format(format).map_err(|e| {
-                    format!("Invalid http_api_key connection parameters: value_format {e}")
-                })?;
-                format
-            }
-            None => DEFAULT_VALUE_FORMAT,
-        };
-        let mut headers = HashMap::new();
-        headers.insert(p.header_name, format.replacen("{}", &p.api_key, 1));
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: p.base_url.unwrap_or_default(),
-            rate_limit_config: None,
-        })
-    }
 }

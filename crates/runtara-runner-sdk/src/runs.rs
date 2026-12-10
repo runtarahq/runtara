@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 
 use crate::protocol::{
     ARTIFACTS_PATH, MAX_ARTIFACT_BYTES, Place, RUN_PROTOCOL, Registered, RunIdentity, RunSpec,
-    RunState, RunnerDescription, STDLIB_PATH, valid_digest, valid_tenant,
+    RunState, RunnerDescription, valid_digest, valid_tenant,
 };
 use crate::tls::{Client, Identity};
 
@@ -59,12 +59,6 @@ pub trait Launcher: Send + Sync + 'static {
 
     /// What this runner is, as it tells its servers.
     fn describe(&self) -> RunnerDescription;
-
-    /// Whether it links the pinned workflow stdlib (`RunSpec::stdlib`)
-    /// rather than running a component fused with it.
-    fn links_workflow_stdlib(&self) -> bool {
-        false
-    }
 
     /// `work`'s workflow, ready to start now, if it is held: answered before
     /// a placement is, so it must not wait on anything slow.
@@ -107,12 +101,11 @@ pub struct Ended {
 }
 
 /// A workflow a run needs: `artifact` (a component's SHA-256) kept for
-/// `tenant`, and the pinned workflow stdlib it links, when it does.
+/// `tenant`.
 #[derive(Clone, Copy, Debug)]
 pub struct Work<'a> {
     pub tenant: &'a str,
     pub artifact: &'a str,
-    pub stdlib: Option<&'a str>,
 }
 
 /// Why a run was not placed.
@@ -304,7 +297,7 @@ impl Upstream {
 }
 
 /// A run's channel, as a launcher may use it: to fetch the run's workflow
-/// and the stdlib it links, as that run. The credential stays inside.
+/// as that run. The credential stays inside.
 #[derive(Clone)]
 pub struct RunChannel(Arc<Upstream>);
 
@@ -313,13 +306,6 @@ impl RunChannel {
     pub async fn workflow(&self, digest: &str) -> Result<Bytes, String> {
         self.0
             .fetch(&format!("{ARTIFACTS_PATH}/{digest}"), "the workflow")
-            .await
-    }
-
-    /// The pinned workflow stdlib `digest`.
-    pub async fn stdlib(&self, digest: &str) -> Result<Bytes, String> {
-        self.0
-            .fetch(&format!("{STDLIB_PATH}/{digest}"), "the workflow stdlib")
             .await
     }
 }
@@ -578,7 +564,6 @@ impl<L: Launcher> Runs<L> {
         let work = Work {
             tenant: &tenant,
             artifact: &artifact,
-            stdlib: None,
         };
         if self.launcher.ready(&work).is_some() {
             return Ok(());
@@ -591,7 +576,6 @@ impl<L: Launcher> Runs<L> {
             let work = Work {
                 tenant: &tenant,
                 artifact: &artifact,
-                stdlib: None,
             };
             match runs.launcher.prepare(&work, &channel).await {
                 Ok(_) => tracing::info!(%tenant, %artifact, "prewarmed a workflow"),
@@ -640,13 +624,6 @@ impl<L: Launcher> Runs<L> {
                 "not a tenant and a workflow's SHA-256".to_owned(),
             ));
         }
-        if let Some(stdlib_digest) = spec.stdlib.as_deref()
-            && !valid_digest(stdlib_digest)
-        {
-            return Err(PlaceError::Invalid(
-                "spec.stdlib is not a workflow stdlib SHA-256".to_owned(),
-            ));
-        }
         let upstream = Arc::new(Upstream::new(&self.identity, &spec).map_err(PlaceError::Invalid)?);
         // A burst a little over capacity waits its turn here: runs are
         // short, and a refusal costs the server a recovery. Only a runner
@@ -670,7 +647,6 @@ impl<L: Launcher> Runs<L> {
         let work = Work {
             tenant: &tenant,
             artifact: &artifact,
-            stdlib: spec.stdlib.as_deref(),
         };
         let started = match self.launcher.ready(&work) {
             Some(ready) => Some(
@@ -743,11 +719,7 @@ impl<L: Launcher> Runs<L> {
             match started {
                 Some(started) => Ok(started),
                 None => {
-                    let work = Work {
-                        tenant,
-                        artifact,
-                        stdlib: spec.stdlib.as_deref(),
-                    };
+                    let work = Work { tenant, artifact };
                     let channel = RunChannel(upstream.clone());
                     let prepared = tokio::select! {
                         prepared = self.launcher.prepare(&work, &channel) => prepared,

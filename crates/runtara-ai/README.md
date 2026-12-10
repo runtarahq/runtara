@@ -41,7 +41,7 @@ For host-managed credentials, use `provider::create_openai_model_with_connection
 
 ## Inside Runtara
 
-- Consumed by `runtara-workflows` (workflow codegen emits calls against `CompletionModel`) and `runtara-workflow-stdlib` (stdlib helpers that wrap completions, structured output, and tool-using agent loops).
+- Consumed by AI agents and `runtara-server` (provider ids, catalogs, and completion clients).
 - Built on `runtara-http::HttpClient` so the same binary runs natively and under WASI — no reqwest, no tokio.
 - `provider::structured_output_params` shapes JSON Schema into the provider-specific envelope (OpenAI's `response_format.json_schema`, Bedrock's `outputConfig.textFormat`, Gemini's `generationConfig.responseJsonSchema`).
 - Errors are surfaced through `CompletionError` (`HttpError`, `JsonError`, `RequestError`, `ResponseError`, `ProviderError`) so the workflow runtime can distinguish transport, parse, and upstream failures.

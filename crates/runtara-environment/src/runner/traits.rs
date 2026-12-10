@@ -810,15 +810,6 @@ pub trait Runner: Send + Sync {
     /// Runner type identifier (e.g., "wasm-embedded", "mock")
     fn runner_type(&self) -> &'static str;
 
-    /// Whether this runner links the workflow stdlib into a run, as the
-    /// embedded runner's host does, so workflows may be compiled to import
-    /// it. A runner whose runs get only WASI (a VM running a stock component
-    /// runtime) answers false, and workflows are compiled with the stdlib
-    /// composed in, which every runner runs.
-    fn links_workflow_stdlib(&self) -> bool {
-        false
-    }
-
     /// Runs one call of an agent's capability where this runner runs
     /// workflows, with no run behind it: a test of the capability. `None`
     /// from a runner that runs its guests in this process.

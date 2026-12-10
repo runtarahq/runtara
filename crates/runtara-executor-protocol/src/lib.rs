@@ -31,9 +31,6 @@ pub const MAX_ARTIFACT_BYTES: usize = 128 * 1024 * 1024;
 /// Where, at a run channel's endpoint, an executor fetches a launch's
 /// workflow: `{ARTIFACTS_PATH}/{sha256}`.
 pub const ARTIFACTS_PATH: &str = "/executor/v1/artifacts";
-/// Where, at a run channel's endpoint, an executor fetches a linked workflow's
-/// pinned `runtara_workflow_stdlib.wasm`: `{STDLIB_PATH}/{sha256}`.
-pub const STDLIB_PATH: &str = "/executor/v1/stdlib";
 /// The longest a status call is held open.
 pub const MAX_WAIT_MS: u64 = 30_000;
 
@@ -65,10 +62,6 @@ pub struct Registration {
     pub max_runs: usize,
     /// Runs it holds now.
     pub running: usize,
-    /// Whether this executor supports host-linked workflow stdlib (`DirectStdlibMode::Linked`,
-    /// precompiled `.cwasm` passed read-only on descriptor 5 to `runtara-run`).
-    #[serde(default)]
-    pub links_workflow_stdlib: bool,
     /// The name its placer knows it by: what a placement group lists it as
     /// ([`valid_runner_name`]). Left out, it is in no group: a shared
     /// runner. It is not a credential: who may say it is the deployment's
@@ -316,10 +309,6 @@ pub struct RunSpec {
     pub lifetime_seconds: u64,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Optional SHA-256 of the pinned `runtara_workflow_stdlib.wasm` to link on
-    /// descriptor 5 when the workflow was compiled in `DirectStdlibMode::Linked`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stdlib: Option<String>,
     /// Set for a dry run: the guest's process links
     /// `runtara:dry-run/mocks` (answered over the run's workflow API, so the
     /// mocks never come here) and seeds its randomness. A run without it

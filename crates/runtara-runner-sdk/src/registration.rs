@@ -40,25 +40,14 @@ pub struct Registrar {
     runs: Arc<dyn Held>,
     /// The name its server's placement groups know it by.
     name: Option<String>,
-    /// What it is, and whether it links the workflow stdlib.
+    /// What it is.
     said: Said,
 }
 
-/// What a runner says of itself besides its room: what it is, and whether
-/// it links the pinned workflow stdlib.
-#[derive(Clone, Debug)]
+/// What a runner says of itself besides its room.
+#[derive(Clone, Debug, Default)]
 pub struct Said {
     pub runner: Option<RunnerDescription>,
-    pub links_workflow_stdlib: bool,
-}
-
-impl Default for Said {
-    fn default() -> Self {
-        Self {
-            runner: None,
-            links_workflow_stdlib: true,
-        }
-    }
 }
 
 impl Registrar {
@@ -162,7 +151,6 @@ impl Registrar {
             port: self.port,
             max_runs: self.max_runs,
             running: self.runs.running(),
-            links_workflow_stdlib: self.said.links_workflow_stdlib,
             name: self.name.clone(),
             runner: self.said.runner.clone(),
         };

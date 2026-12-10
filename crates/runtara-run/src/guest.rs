@@ -83,23 +83,6 @@ pub fn compile(engine: &Engine, wasm: &[u8]) -> Result<Vec<u8>, String> {
     component.serialize().map_err(|error| format!("{error:#}"))
 }
 
-/// Compiles `runtara_workflow_stdlib.wasm` for [`engine`], refusing any
-/// component that does not export `runtara:workflow-stdlib/json` or cannot link
-/// against the run's WASI linker.
-pub fn compile_stdlib(engine: &Engine, wasm: &[u8]) -> Result<Vec<u8>, String> {
-    let component = Component::new(engine, wasm).map_err(|error| format!("{error:#}"))?;
-    if !crate::stdlib_link::exports_workflow_stdlib(engine, &component) {
-        return Err(format!(
-            "the component does not export {}",
-            crate::stdlib_link::STDLIB_INTERFACE
-        ));
-    }
-    linker(engine, false)
-        .and_then(|linker| linker.instantiate_pre(&component))
-        .map_err(|error| format!("the workflow stdlib cannot be linked: {error:#}"))?;
-    component.serialize().map_err(|error| format!("{error:#}"))
-}
-
 /// What a run may use.
 #[derive(Clone, Debug)]
 pub struct Limits {
@@ -296,8 +279,6 @@ pub(crate) struct State {
     limiter: Limiter,
     deadline: Instant,
     timed_out: bool,
-    /// The run's linked workflow stdlib instance, when provided on descriptor 5.
-    pub(crate) stdlib: Option<crate::stdlib_link::LinkedStdlib>,
 }
 
 impl WasiView for State {
@@ -363,7 +344,6 @@ fn linker(engine: &Engine, dry_run: bool) -> wasmtime::Result<Linker<State>> {
     }
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-    crate::stdlib_link::add_forwarders(&mut linker)?;
     if dry_run {
         crate::dry_run::add_mocks(&mut linker)?;
     }
@@ -384,19 +364,14 @@ fn reason(error: impl std::fmt::Display) -> String {
 
 /// Runs the precompiled workflow `compiled` (what [`compile`] made, for
 /// [`engine`]) to its end, its workflow API calls sent on `socket`.
-/// When `compiled_stdlib` is `Some`, it is deserialized and instantiated in the
-/// guest's `Store` before the workflow so `DirectStdlibMode::Linked` workflows
-/// execute identically to the embedded runner.
 ///
 /// # Safety
 ///
-/// `compiled` (and `compiled_stdlib`, if present) must be what [`compile`] /
-/// [`compile_stdlib`] returned for this build: Wasmtime runs them as machine
-/// code without checking them.
+/// `compiled` must be what [`compile`] returned for this build: Wasmtime runs
+/// it as machine code without checking it.
 pub async unsafe fn run(
     engine: &Engine,
     compiled: &[u8],
-    compiled_stdlib: Option<&[u8]>,
     limits: Limits,
     socket: SendRequest<Full<Bytes>>,
 ) -> Ended {
@@ -405,19 +380,6 @@ pub async unsafe fn run(
         Ok(component) => component,
         Err(error) => return Ended::Trapped(reason(error)),
     };
-    let stdlib_component = match compiled_stdlib {
-        Some(bytes) => match unsafe { Component::deserialize(engine, bytes) } {
-            Ok(component) => Some(component),
-            Err(error) => return Ended::Trapped(reason(error)),
-        },
-        None => None,
-    };
-    if stdlib_component.is_none() && crate::stdlib_link::imports_linked_stdlib(engine, &component) {
-        return Ended::Trapped(
-            "workflow imports linked stdlib, but no workflow stdlib was provided on fd 5"
-                .to_owned(),
-        );
-    }
     let linker = match linker(engine, limits.dry_run_seed.is_some()) {
         Ok(linker) => linker,
         Err(error) => return Ended::Trapped(reason(error)),
@@ -453,7 +415,6 @@ pub async unsafe fn run(
         deadline: Instant::now() + limits.lifetime,
         timed_out: false,
         command_02: run_export(engine, &component).is_some_and(|entry| entry != RUN_EXPORT),
-        stdlib: None,
     };
     let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limiter);
@@ -476,10 +437,6 @@ pub async unsafe fn run(
     });
 
     let called = async {
-        if let Some(ref stdlib_comp) = stdlib_component {
-            let linked = crate::stdlib_link::instantiate(&linker, stdlib_comp, &mut store).await?;
-            store.data_mut().stdlib = Some(linked);
-        }
         let entry = run_export(engine, &component)
             .ok_or_else(|| wasmtime::Error::msg("no wasi:cli/run export"))?;
         let instance = linker.instantiate_async(&mut store, &component).await?;

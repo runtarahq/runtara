@@ -18,9 +18,7 @@ use runtara_workflows::compile::ProgressCallback;
 use runtara_workflows::direct_wasm::{
     DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME, DirectArtifactMetadata,
 };
-use runtara_workflows::{
-    DirectWorkflowCompileOptions, NativeCompilationResult, WorkflowCompilerMode,
-};
+use runtara_workflows::{DirectWorkflowCompileOptions, NativeCompilationResult};
 
 /// Global semaphore limiting concurrent compilations across all code paths.
 /// Prevents OOM when multiple compilations are triggered simultaneously.
@@ -82,6 +80,9 @@ fn image_component_release(image: &ImageSummary) -> Option<&str> {
         .and_then(|m| m.pointer("/workflow/componentRelease/index"))
         .and_then(|v| v.as_str())
 }
+
+/// Stable compiler-mode tag recorded in image metadata and compilation rows.
+const COMPILER_MODE: &str = "direct-wasm";
 
 fn image_compiler_mode(image: &ImageSummary) -> Option<&str> {
     image
@@ -152,15 +153,10 @@ fn image_binary_checksum(image: &ImageSummary) -> Option<&str> {
 /// turned on would otherwise keep serving its blocking-sleep artifact forever,
 /// since nothing else about it changed. The component release belongs there
 /// for the same reason: new agent or stdlib bytes compose a different artifact.
-fn image_cache_hits(
-    image: &ImageSummary,
-    source_checksum: &str,
-    compiler_mode: WorkflowCompilerMode,
-    track_events: bool,
-) -> bool {
+fn image_cache_hits(image: &ImageSummary, source_checksum: &str, track_events: bool) -> bool {
     image_source_checksum(image) == Some(source_checksum)
         && image_template_major(image) == Some(runtara_workflows::TEMPLATE_MAJOR_VERSION)
-        && image_compiler_mode(image) == Some(compiler_mode.as_str())
+        && image_compiler_mode(image) == Some(COMPILER_MODE)
         && image_lowering_mode(image) == Some(crate::config::workflow_lowering_tag().as_str())
         && image_track_events(image) == Some(track_events)
         && image_component_release(image)
@@ -176,20 +172,15 @@ fn image_cache_hits(
 fn image_matches_compiled_artifact(
     image: &ImageSummary,
     source_checksum: &str,
-    compiler_mode: WorkflowCompilerMode,
     track_events: bool,
     binary_checksum: &str,
 ) -> bool {
-    image_cache_hits(image, source_checksum, compiler_mode, track_events)
+    image_cache_hits(image, source_checksum, track_events)
         && image_binary_checksum(image) == Some(binary_checksum)
 }
 
 /// Fingerprint the declared compilation provenance used for cache identity.
-fn workflow_compilation_fingerprint(
-    source_checksum: &str,
-    compiler_mode: WorkflowCompilerMode,
-    track_events: bool,
-) -> String {
+fn workflow_compilation_fingerprint(source_checksum: &str, track_events: bool) -> String {
     let lowering_mode = crate::config::workflow_lowering_tag();
     let mut fingerprint = Sha256::new();
 
@@ -199,7 +190,7 @@ fn workflow_compilation_fingerprint(
     for field in [
         source_checksum,
         runtara_workflows::TEMPLATE_MAJOR_VERSION,
-        compiler_mode.as_str(),
+        COMPILER_MODE,
         lowering_mode.as_str(),
         component_release,
     ] {
@@ -226,13 +217,12 @@ fn workflow_image_name(
     workflow_id: &str,
     version: u32,
     source_checksum: &str,
-    compiler_mode: WorkflowCompilerMode,
     track_events: bool,
     binary_checksum: &str,
 ) -> String {
     format!(
         "{workflow_id}:{version}@{}-{binary_checksum}",
-        workflow_compilation_fingerprint(source_checksum, compiler_mode, track_events)
+        workflow_compilation_fingerprint(source_checksum, track_events)
     )
 }
 
@@ -251,7 +241,7 @@ fn workflow_image_metadata(
         // Major version of `runtara-workflows`. Cache miss on major
         // bump invalidates every workflow on next deploy.
         "templateMajor": runtara_workflows::TEMPLATE_MAJOR_VERSION,
-        "compilerMode": compilation_result.compiler_mode.as_str(),
+        "compilerMode": COMPILER_MODE,
         // Part of cache identity: see `image_cache_hits`.
         "loweringMode": crate::config::workflow_lowering_tag(),
         // Part of cache identity: step-debug instrumentation changes the
@@ -344,10 +334,6 @@ fn records_the_agents_called(
 async fn direct_artifact_metadata_for_image(
     compilation_result: &NativeCompilationResult,
 ) -> Option<DirectArtifactMetadata> {
-    if compilation_result.compiler_mode != WorkflowCompilerMode::DirectWasm {
-        return None;
-    }
-
     let path = compilation_result
         .build_dir
         .join(DIRECT_WORKFLOW_ARTIFACT_METADATA_FILENAME);
@@ -900,8 +886,6 @@ impl CompilationService {
                  graph, which is no longer compiled. Save it again as Runtara Lisp."
             )));
         };
-        let desired_compiler_mode = WorkflowCompilerMode::DirectWasm;
-
         // 5. Check if already registered BEFORE compiling, unless a rebuild was requested.
         // This prevents FK constraint violations when re-compiling workflows that are already registered.
         let step_start = std::time::Instant::now();
@@ -914,7 +898,7 @@ impl CompilationService {
                     tenant_id,
                     workflow_id,
                     version,
-                    desired_compiler_mode.as_str(),
+                    COMPILER_MODE,
                     track_events,
                 )
                 .await
@@ -925,7 +909,7 @@ impl CompilationService {
         debug!(
             duration_ms = step_start.elapsed().as_millis(),
             found = existing_image_id.is_some(),
-            desired_compiler_mode = desired_compiler_mode.as_str(),
+            compiler_mode = COMPILER_MODE,
             "compile: step 5 completed - database check done"
         );
 
@@ -987,7 +971,7 @@ impl CompilationService {
                     tenant_id,
                     workflow_id,
                     version,
-                    desired_compiler_mode.as_str(),
+                    COMPILER_MODE,
                     track_events,
                 )
                 .await
@@ -1062,7 +1046,7 @@ impl CompilationService {
         debug!(
             duration_ms = compile_start_time.elapsed().as_millis(),
             binary_size = result.binary_size,
-            compiler_mode = result.compiler_mode.as_str(),
+            compiler_mode = COMPILER_MODE,
             "compile: step 6 completed - workflow artifact compiled"
         );
 
@@ -1153,7 +1137,7 @@ impl CompilationService {
                 binary_checksum: &result.binary_checksum,
                 definition: &definition,
                 source_checksum: &source_checksum,
-                compiler_mode: result.compiler_mode.as_str(),
+                compiler_mode: COMPILER_MODE,
                 track_events,
                 trusted_pins: &result.trusted_pins,
                 memory_floor_bytes,
@@ -1194,7 +1178,6 @@ impl CompilationService {
             registration.workflow_id,
             registration.version,
             registration.source_checksum,
-            result.compiler_mode,
             registration.track_events,
             &result.binary_checksum,
         );
@@ -1212,7 +1195,6 @@ impl CompilationService {
                 if image_matches_compiled_artifact(
                     &existing_image,
                     &source_checksum,
-                    result.compiler_mode,
                     track_events,
                     &result.binary_checksum,
                 ) && image_memory_limit_bytes(&existing_image) == Some(memory_limit_bytes)
@@ -1230,7 +1212,6 @@ impl CompilationService {
                 if image_matches_compiled_artifact(
                     &existing_image,
                     &source_checksum,
-                    result.compiler_mode,
                     track_events,
                     &result.binary_checksum,
                 ) =>
@@ -1282,7 +1263,7 @@ impl CompilationService {
             image_id: &image_id,
             definition: &definition,
             source_checksum: &source_checksum,
-            compiler_mode: Some(result.compiler_mode.as_str()),
+            compiler_mode: Some(COMPILER_MODE),
             track_events,
             trusted_pins: &result.trusted_pins,
         };
@@ -2143,25 +2124,10 @@ mod tests {
         });
         let image = image_summary_with_metadata(metadata);
 
-        assert!(image_cache_hits(
-            &image,
-            "source-sha256",
-            WorkflowCompilerMode::DirectWasm,
-            true,
-        ));
-        assert!(!image_cache_hits(
-            &image,
-            "other-source",
-            WorkflowCompilerMode::DirectWasm,
-            true,
-        ));
+        assert!(image_cache_hits(&image, "source-sha256", true));
+        assert!(!image_cache_hits(&image, "other-source", true));
         assert!(
-            !image_cache_hits(
-                &image,
-                "source-sha256",
-                WorkflowCompilerMode::DirectWasm,
-                false,
-            ),
+            !image_cache_hits(&image, "source-sha256", false),
             "step instrumentation changes the artifact and must miss the cache"
         );
 
@@ -2171,37 +2137,18 @@ mod tests {
                 "templateMajor": runtara_workflows::TEMPLATE_MAJOR_VERSION
             }
         }));
-        assert!(!image_cache_hits(
-            &missing_mode,
-            "source-sha256",
-            WorkflowCompilerMode::DirectWasm,
-            true,
-        ));
+        assert!(!image_cache_hits(&missing_mode, "source-sha256", true));
     }
 
     #[test]
     fn workflow_image_name_is_specific_to_the_compilation_identity() {
         let source = "source-sha256";
-        let current = workflow_image_name(
-            "workflow-a",
-            7,
-            source,
-            WorkflowCompilerMode::DirectWasm,
-            true,
-            "binary-sha256-a",
-        );
+        let current = workflow_image_name("workflow-a", 7, source, true, "binary-sha256-a");
 
         assert!(current.starts_with("workflow-a:7@"));
         assert_eq!(
             current,
-            workflow_image_name(
-                "workflow-a",
-                7,
-                source,
-                WorkflowCompilerMode::DirectWasm,
-                true,
-                "binary-sha256-a",
-            ),
+            workflow_image_name("workflow-a", 7, source, true, "binary-sha256-a"),
             "the same compiled bytes must recover the same orphaned image"
         );
         assert_ne!(
@@ -2210,7 +2157,6 @@ mod tests {
                 "workflow-a",
                 7,
                 "other-source-sha256",
-                WorkflowCompilerMode::DirectWasm,
                 true,
                 "binary-sha256-a",
             ),
@@ -2218,26 +2164,12 @@ mod tests {
         );
         assert_ne!(
             current,
-            workflow_image_name(
-                "workflow-a",
-                7,
-                source,
-                WorkflowCompilerMode::DirectWasm,
-                false,
-                "binary-sha256-a",
-            ),
+            workflow_image_name("workflow-a", 7, source, false, "binary-sha256-a"),
             "opposite step instrumentation must never overwrite this image"
         );
         assert_ne!(
             current,
-            workflow_image_name(
-                "workflow-a",
-                7,
-                source,
-                WorkflowCompilerMode::DirectWasm,
-                true,
-                "binary-sha256-b",
-            ),
+            workflow_image_name("workflow-a", 7, source, true, "binary-sha256-b"),
             "different composed bytes must never share an Environment image"
         );
     }
@@ -2261,13 +2193,9 @@ mod tests {
             }
         }));
         assert!(
-            !image_cache_hits(
-                &stale,
-                "source-sha256",
-                WorkflowCompilerMode::DirectWasm,
-                true,
-            ) || crate::config::workflow_lowering_tag()
-                == "store_freeing_sleep=false,omit_runtime=false",
+            !image_cache_hits(&stale, "source-sha256", true)
+                || crate::config::workflow_lowering_tag()
+                    == "store_freeing_sleep=false,omit_runtime=false",
             "an image built with other lowering must not be reused"
         );
 
@@ -2281,12 +2209,7 @@ mod tests {
             }
         }));
         assert!(
-            image_cache_hits(
-                &current,
-                "source-sha256",
-                WorkflowCompilerMode::DirectWasm,
-                true,
-            ),
+            image_cache_hits(&current, "source-sha256", true),
             "an image built with the current lowering must be reused"
         );
     }
@@ -2302,12 +2225,7 @@ mod tests {
                 "compilerMode": "direct-wasm"
             }
         }));
-        assert!(!image_cache_hits(
-            &legacy,
-            "source-sha256",
-            WorkflowCompilerMode::DirectWasm,
-            true,
-        ));
+        assert!(!image_cache_hits(&legacy, "source-sha256", true));
     }
 
     #[test]
@@ -2334,7 +2252,6 @@ mod tests {
             package_size: 99,
             child_dependencies: vec![],
             default_variables: serde_json::json!({}),
-            compiler_mode: WorkflowCompilerMode::DirectWasm,
             trusted_pins: vec![],
         };
         let metadata =
@@ -2356,7 +2273,6 @@ mod tests {
             package_size: 99,
             child_dependencies: vec![],
             default_variables: serde_json::json!({ "limit": 5 }),
-            compiler_mode: WorkflowCompilerMode::DirectWasm,
             trusted_pins: vec![],
         };
 
@@ -2382,7 +2298,7 @@ mod tests {
 
     #[test]
     fn workflow_image_metadata_records_direct_artifact_provenance() {
-        let result = native_result_with_mode(WorkflowCompilerMode::DirectWasm, "/tmp/build".into());
+        let result = native_result("/tmp/build".into());
         let artifact = direct_artifact_metadata_fixture();
 
         let metadata = workflow_image_metadata(
@@ -2502,8 +2418,7 @@ mod tests {
         )
         .expect("write artifact metadata");
 
-        let direct_result =
-            native_result_with_mode(WorkflowCompilerMode::DirectWasm, build_dir.clone());
+        let direct_result = native_result(build_dir.clone());
         let loaded = direct_artifact_metadata_for_image(&direct_result)
             .await
             .expect("direct artifact metadata should load");
@@ -2512,10 +2427,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(build_dir);
     }
 
-    fn native_result_with_mode(
-        compiler_mode: WorkflowCompilerMode,
-        build_dir: std::path::PathBuf,
-    ) -> NativeCompilationResult {
+    fn native_result(build_dir: std::path::PathBuf) -> NativeCompilationResult {
         NativeCompilationResult {
             binary_path: build_dir.join("workflow.wasm"),
             binary_size: 123,
@@ -2524,7 +2436,6 @@ mod tests {
             package_size: 99,
             child_dependencies: vec![],
             default_variables: serde_json::json!({}),
-            compiler_mode,
             trusted_pins: vec![],
         }
     }

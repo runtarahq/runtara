@@ -435,9 +435,8 @@ jobs:
   # `--workspace --lib` needs no Postgres, Valkey or Docker (verified: 3,508
   # tests, 0 failures on a bare machine), so it is the cheap gate that covers
   # the whole workspace — including the crates that the other, -p-enumerated
-  # jobs never named and therefore never tested: runtara-dsl (253 test fns),
-  # runtara-workflow-stdlib (190),
-  # runtara-text-parser, runtara-ai, runtara-validation-wasm, runtara-http,
+  # jobs never named and therefore never tested: runtara-dsl,
+  # runtara-ai, runtara-validation-wasm, runtara-http,
   # runtara-agent-encoding, runtara-wit and both partially-skipped
   # crates.
   #
@@ -554,9 +553,9 @@ jobs:
         working-directory: crates/runtara-wit
         run: wit-deps lock
 
-      # The self-contained runtara packages parse on their own.
-      # `workflow-stdlib` `use`s runtara:agent; every package, together, is
-      # resolved by runtara-wit's unit tests in the workspace `--lib` job.
+      # The self-contained runtara packages parse on their own; every package,
+      # together, is resolved by runtara-wit's unit tests in the workspace
+      # `--lib` job.
       - name: Validate WIT packages
         run: |
           set -euo pipefail
@@ -666,7 +665,7 @@ jobs:
           psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE outbound_server_test;'
           cargo test -p runtara-server --features db-integration-tests,component-integration-tests --test outbound_http real_http_component_uses_stored_credentials_without_internal_listener -- --exact
 
-      # Direct WASM smoke: use the staged stdlib/runtime/agent component
+      # Direct WASM smoke: use the staged runtime/agent component
       # bundle, then compile direct workflow fixtures, compose them in-process
       # (wac-graph), execute the final artifacts, and assert the fake SDK
       # observed the expected completion/failure/events for the supported
@@ -683,9 +682,6 @@ jobs:
         # safe at the default thread count. The compile happens off the executor
         # lock, so N tests compile concurrently. The few wall-clock-sensitive
         # parallel-split tests self-serialize via PARALLEL_TIMING_LOCK.
-        # Workflows link the stdlib by default: the host's typed forwarders
-        # copy through generic code compiled in runtara-component-host, byte
-        # by byte at opt-level 0, so that one crate is optimized here.
         run: |
           cargo test -p runtara-workflows \
             --features direct-wasm-integration-tests \

@@ -10,8 +10,7 @@ use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use reqwest::header::ACCEPT;
 use runtara_agents::extractors::connection_types::{
-    AwsCredentialsExtractor, AwsCredentialsParams, GEMINI_API_BASE_URL, GeminiApiKeyParams,
-    GeminiExtractor, OpenAiApiKeyParams, OpenAiExtractor,
+    AwsCredentialsParams, GEMINI_API_BASE_URL, GeminiApiKeyParams, OpenAiApiKeyParams,
 };
 use serde_json::{Map, Value, json};
 
@@ -148,8 +147,15 @@ trait ConnectionResourceExtractor: Send + Sync {
     ) -> Result<ConnectionResourcePage, ConnectionsError>;
 }
 
-static RESOURCE_EXTRACTORS: &[&dyn ConnectionResourceExtractor] =
-    &[&OpenAiExtractor, &GeminiExtractor, &AwsCredentialsExtractor];
+struct OpenAiResourceResolver;
+struct GeminiResourceResolver;
+struct AwsResourceResolver;
+
+static RESOURCE_EXTRACTORS: &[&dyn ConnectionResourceExtractor] = &[
+    &OpenAiResourceResolver,
+    &GeminiResourceResolver,
+    &AwsResourceResolver,
+];
 
 fn extractor_for_integration(
     integration_id: &str,
@@ -285,7 +291,7 @@ fn json_body(status: u16, bytes: &[u8], provider: &str) -> Result<Value, Connect
 }
 
 #[async_trait]
-impl ConnectionResourceExtractor for OpenAiExtractor {
+impl ConnectionResourceExtractor for OpenAiResourceResolver {
     fn integration_id(&self) -> &'static str {
         "openai_api_key"
     }
@@ -366,7 +372,7 @@ async fn resolve_openai_models(
 }
 
 #[async_trait]
-impl ConnectionResourceExtractor for GeminiExtractor {
+impl ConnectionResourceExtractor for GeminiResourceResolver {
     fn integration_id(&self) -> &'static str {
         "gemini_api_key"
     }
@@ -453,7 +459,7 @@ async fn resolve_gemini_models(
 }
 
 #[async_trait]
-impl ConnectionResourceExtractor for AwsCredentialsExtractor {
+impl ConnectionResourceExtractor for AwsResourceResolver {
     fn integration_id(&self) -> &'static str {
         "aws_credentials"
     }

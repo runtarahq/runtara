@@ -2,7 +2,7 @@
 //!
 //! This is the workspace-wide generic HTTP client. Unlike a single-service
 //! integration agent (mailgun, hubspot, slack, …), the http agent serves a
-//! *family* of connection types: any registered `HttpConnectionExtractor` on
+//! *family* of connection types: any integration in `HTTP_INTEGRATION_IDS` on
 //! the server side counts as a valid `integration_id` for this agent. That
 //! means the `integration_ids` list is dynamic and lives server-side
 //! (`runtara_agents::extractors::get_http_extractor_ids()` — see
@@ -730,7 +730,7 @@ fn truncate(s: &str, max: usize) -> String {
 // ============================================================================
 //
 // `integration_ids` is intentionally empty here. The http agent is the
-// generic HTTP client: any registered `HttpConnectionExtractor` on the
+// generic HTTP client: any integration in `HTTP_INTEGRATION_IDS` on the
 // server-side is a valid integration for it. The server augments this list
 // at runtime via `runtara_agents::extractors::get_http_extractor_ids()` —
 // see `crates/runtara-server/src/api/services/operators.rs`.

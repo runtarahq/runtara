@@ -154,7 +154,7 @@ runtara-object-store = { path = "../runtara-object-store" }
 uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", features = ["rustls-tls"], default-features = false }
 testcontainers = "0.27"
-runtara-connections = { path = "../runtara-connections" }
+runtara-connections = { path = "../runtara-connections", features = ["test-util"] }
 chrono.workspace = true
 url = "2"
 # Standard composition in cancellation integration fixtures.

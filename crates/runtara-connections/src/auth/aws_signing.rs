@@ -1,8 +1,13 @@
+#[cfg(any(test, feature = "test-util"))]
 use chrono::Utc;
+#[cfg(any(test, feature = "test-util"))]
 use hmac::{Hmac, Mac};
+#[cfg(any(test, feature = "test-util"))]
 use sha2::{Digest, Sha256};
+#[cfg(any(test, feature = "test-util"))]
 use std::collections::{BTreeMap, HashMap};
 
+#[cfg(any(test, feature = "test-util"))]
 type HmacSha256 = Hmac<Sha256>;
 
 /// What a request to AWS is signed for. The key that signs is sealed, and
@@ -12,10 +17,12 @@ pub struct AwsSigningParams {
     pub service: String,
 }
 
-/// Sign an HTTP request using AWS Signature V4.
+/// Sign an HTTP request using AWS Signature V4 (test-only: production signing
+/// runs inside seal over sealed credentials).
 ///
 /// Computes the SigV4 signature and sets the `Authorization`, `X-Amz-Date`,
 /// `X-Amz-Content-Sha256`, and optionally `X-Amz-Security-Token` headers.
+#[cfg(any(test, feature = "test-util"))]
 #[allow(clippy::too_many_arguments)]
 pub fn sign_request_v4(
     method: &str,
@@ -137,12 +144,14 @@ pub fn sign_request_v4(
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(key).expect("HMAC key length");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
 
+#[cfg(any(test, feature = "test-util"))]
 fn canonical_uri(url: &url::Url) -> String {
     let path = url.path();
     if path.is_empty() {

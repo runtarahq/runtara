@@ -24,9 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::compile::{
-    ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult, WorkflowCompilerMode,
-};
+use crate::compile::{ChildDependency, DirectWorkflowCompileOptions, NativeCompilationResult};
 use crate::compile_fs::{MemoryFs, in_memory};
 use crate::direct_wasm::DirectCompileError;
 
@@ -524,7 +522,6 @@ fn compile_lisp_workflow_as_component_here(
             })
             .collect(),
         default_variables: default_lisp_variables(&root),
-        compiler_mode: WorkflowCompilerMode::DirectWasm,
         trusted_pins: composed.trusted_pins,
     })
 }
@@ -873,7 +870,6 @@ pub fn apply(
             })
             .collect(),
         default_variables: outcome.default_variables,
-        compiler_mode: WorkflowCompilerMode::DirectWasm,
         trusted_pins: outcome.trusted_pins,
     })
 }

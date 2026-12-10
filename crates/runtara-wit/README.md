@@ -9,7 +9,6 @@ the compiler composes into every artifact. The other packages:
 | Package | Imported / exported by |
 |---|---|
 | `runtara:agent` | every component (`types`); the agent export shape |
-| `runtara:workflow-stdlib` | the compiler-private JSON stdlib component |
 | `runtara:trusted` | approved trusted agents (`execution`, called by the host executor) |
 | `runtara:dry-run` | the dry-run mock agent only (`mocks`, linked only by the dry-run host) |
 

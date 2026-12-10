@@ -57,18 +57,6 @@ impl Runner {
         three: OwnedFd,
         four: OwnedFd,
     ) -> tokio::process::Command {
-        self.command_with_stdlib(subcommand, three, four, None)
-    }
-
-    /// `runtara-run <subcommand>` with `three` and `four` on descriptors 3 and 4,
-    /// and optional `five` (precompiled workflow stdlib `.cwasm`) on descriptor 5.
-    pub fn command_with_stdlib(
-        &self,
-        subcommand: &str,
-        three: OwnedFd,
-        four: OwnedFd,
-        five: Option<OwnedFd>,
-    ) -> tokio::process::Command {
         use std::os::fd::AsRawFd;
         let mut command = tokio::process::Command::new(&self.binary);
         command
@@ -79,27 +67,18 @@ impl Runner {
         // SAFETY: only fcntl, dup2 and close, which are async-signal-safe.
         unsafe {
             command.pre_exec(move || {
-                // Out of the way first: any descriptor may already sit on 3, 4, or 5.
+                // Out of the way first: either descriptor may already sit on 3 or 4.
                 let high_three = libc::fcntl(three.as_raw_fd(), libc::F_DUPFD, 10);
                 let high_four = libc::fcntl(four.as_raw_fd(), libc::F_DUPFD, 10);
-                let high_five = match five.as_ref() {
-                    Some(fd) => libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD, 10),
-                    None => -2,
-                };
                 if high_three < 0
                     || high_four < 0
-                    || (five.is_some() && high_five < 0)
                     || libc::dup2(high_three, 3) < 0
                     || libc::dup2(high_four, 4) < 0
-                    || (high_five >= 0 && libc::dup2(high_five, 5) < 0)
                 {
                     return Err(std::io::Error::last_os_error());
                 }
                 libc::close(high_three);
                 libc::close(high_four);
-                if high_five >= 0 {
-                    libc::close(high_five);
-                }
                 Ok(())
             });
         }
@@ -163,60 +142,6 @@ impl Artifacts {
         std::fs::File::open(self.compiled(tenant, digest)?).ok()
     }
 
-    fn compiled_stdlib(&self, digest: &str) -> Option<PathBuf> {
-        valid_digest(digest).then(|| {
-            self.root
-                .join("_stdlib")
-                .join(format!("{digest}-{}.cwasm", self.runner.fingerprint))
-        })
-    }
-
-    /// The precompiled workflow stdlib, for a linked run to receive on fd 5.
-    pub fn open_stdlib(&self, digest: &str) -> Option<std::fs::File> {
-        std::fs::File::open(self.compiled_stdlib(digest)?).ok()
-    }
-
-    /// Holds the precompiled workflow stdlib `digest` (shared across tenants,
-    /// SHA-256 verified before compiling via `runtara-run compile-stdlib`).
-    pub async fn ensure_stdlib<F, Fetched>(&self, digest: &str, fetch: F) -> Result<(), StageError>
-    where
-        F: FnOnce() -> Fetched,
-        Fetched: Future<Output = Result<Bytes, String>>,
-    {
-        let compiled = self
-            .compiled_stdlib(digest)
-            .ok_or_else(|| StageError::Invalid("not a workflow stdlib SHA-256".to_owned()))?;
-        let lock = self
-            .compiling
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(compiled.clone())
-            .or_default()
-            .clone();
-        let _one_at_a_time = lock.lock().await;
-        let held = if compiled.exists() {
-            Ok(())
-        } else {
-            match fetch().await {
-                Err(error) => Err(StageError::Fetch(error)),
-                Ok(component) if hex(&sha2::Sha256::digest(&component)) != digest => {
-                    Err(StageError::Invalid(
-                        "the workflow stdlib bytes are not the digest's".to_owned(),
-                    ))
-                }
-                Ok(component) => {
-                    self.compile_subcommand("compile-stdlib", &compiled, &component)
-                        .await
-                }
-            }
-        };
-        self.compiling
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&compiled);
-        held
-    }
-
     /// Holds `tenant`'s workflow `digest`: as it is, or else what `fetch`
     /// answers, checked against the digest and compiled. However many runs
     /// of a workflow wait here, it is fetched and compiled once.
@@ -260,16 +185,6 @@ impl Artifacts {
     }
 
     async fn compile(&self, compiled: &Path, component: &[u8]) -> Result<(), StageError> {
-        self.compile_subcommand("compile", compiled, component)
-            .await
-    }
-
-    async fn compile_subcommand(
-        &self,
-        subcommand: &str,
-        compiled: &Path,
-        component: &[u8],
-    ) -> Result<(), StageError> {
         let internal = |error: std::io::Error| StageError::Internal(error.to_string());
         let directory = compiled.parent().expect("a tenant's directory");
         tokio::fs::create_dir_all(directory)
@@ -286,7 +201,7 @@ impl Artifacts {
             let output = std::fs::File::create(&partial).map_err(internal)?;
             let child = self
                 .runner
-                .command(subcommand, input.into(), output.into())
+                .command("compile", input.into(), output.into())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())

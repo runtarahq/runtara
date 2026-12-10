@@ -206,7 +206,7 @@ workflows in `examples/workflows`.
 | `crates/runtara-run`, `runtara-executor`, `runtara-runner-executor` | Running workflows outside the server, one sandboxed process per run |
 | `crates/runtara-dsl` | Workflow schema and step metadata |
 | `crates/runtara-workflows` | Workflow validation and compilation |
-| `crates/runtara-workflow-stdlib` | Guest-side workflow runtime |
+| `crates/runtara-lisp-component` | Guest-side workflow runtime module |
 | `crates/runtara-component-host` | Loading and invoking WebAssembly components |
 | `crates/runtara-wit` | All WIT contracts |
 | `crates/agents/runtara-agent-*` | Workflow agents, one component crate each |

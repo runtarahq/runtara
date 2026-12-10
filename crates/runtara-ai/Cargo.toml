@@ -12,9 +12,8 @@ categories = ["development-tools"]
 [features]
 default = ["tracing", "completion"]
 
-# Structured logging via the tracing ecosystem. Off for wasm workflow
-# builds that re-export runtara-ai via runtara-workflow-stdlib — those
-# builds have no subscriber and shouldn't carry tracing in the .wasm.
+# Structured logging via the tracing ecosystem. Off for wasm builds
+# that have no subscriber and shouldn't carry tracing in the .wasm.
 tracing = ["dep:tracing"]
 
 # LLM completion over HTTP: the OpenAI, Bedrock and Gemini clients, provider dispatch
@@ -28,7 +27,7 @@ serde_json = { workspace = true }
 thiserror = "2"
 tracing = { version = "0.1", optional = true }
 # DSL constants only (DEFAULT_STEP_TIMEOUT_MS). default-features = false keeps
-# schemars out of the wasm re-export via runtara-workflow-stdlib.
+# schemars out of wasm builds.
 runtara-dsl = { path = "../runtara-dsl", default-features = false }
 
 # Backend selected per target so wasm builds don't drag ureq + rustls + ring +

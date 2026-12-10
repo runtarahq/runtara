@@ -8,7 +8,6 @@
 //! These connection types are included in the static agent registry and returned
 //! by the `/api/runtime/connections/types` endpoint.
 
-use crate::extractors::{HttpConnectionConfig, HttpConnectionExtractor};
 use runtara_agent_macro::ConnectionParams;
 use runtara_dsl::agent_meta::OAuthHosts;
 use serde::Deserialize;
@@ -60,35 +59,6 @@ pub struct ShopifyAccessTokenParams {
 
 fn default_shopify_api_version() -> String {
     "2026-10".to_string()
-}
-
-/// HTTP extractor for Shopify connections
-pub struct ShopifyExtractor;
-
-impl HttpConnectionExtractor for ShopifyExtractor {
-    fn integration_id(&self) -> &'static str {
-        "shopify_access_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: ShopifyAccessTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid shopify_access_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert("X-Shopify-Access-Token".to_string(), p.access_token.clone());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        // Build Shopify GraphQL Admin API URL
-        let shop = p.shop_domain.trim_end_matches('/');
-        let url_prefix = format!("https://{}/admin/api/{}/graphql.json", shop, p.api_version);
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -211,44 +181,6 @@ pub struct ShopifyClientCredentialsParams {
     pub scope_write_fulfillments: Option<bool>,
 }
 
-/// HTTP extractor for Shopify client credentials connections.
-///
-/// Note: This extractor provides the URL and content-type header but NOT the
-/// access token header. The actual token exchange happens in
-/// `shopify::resolve_access_token()` at execution time, since the
-/// `HttpConnectionExtractor` trait is synchronous and cannot perform async HTTP calls.
-pub struct ShopifyClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for ShopifyClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "shopify_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: ShopifyClientCredentialsParams =
-            serde_json::from_value(params.clone()).map_err(|e| {
-                format!(
-                    "Invalid shopify_client_credentials connection parameters: {}",
-                    e
-                )
-            })?;
-
-        let mut headers = HashMap::new();
-        // Access token header is added at execution time by resolve_access_token()
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        let shop = p.shop_domain.trim_end_matches('/');
-        let url_prefix = format!("https://{}/admin/api/{}/graphql.json", shop, p.api_version);
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix,
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // OpenAI Connection Type
 // ============================================================================
@@ -294,37 +226,6 @@ fn default_openai_base_url() -> String {
     "https://api.openai.com/v1".to_string()
 }
 
-/// HTTP extractor for OpenAI connections
-pub struct OpenAiExtractor;
-
-impl HttpConnectionExtractor for OpenAiExtractor {
-    fn integration_id(&self) -> &'static str {
-        "openai_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: OpenAiApiKeyParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid openai_api_key connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert("Authorization".to_string(), format!("Bearer {}", p.api_key));
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        if let Some(org_id) = p.organization_id
-            && !org_id.is_empty()
-        {
-            headers.insert("OpenAI-Organization".to_string(), org_id);
-        }
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: p.base_url,
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // Google Gemini Connection Type
 // ============================================================================
@@ -350,30 +251,6 @@ pub struct GeminiApiKeyParams {
         trim
     )]
     pub api_key: String,
-}
-
-/// HTTP extractor for Google Gemini connections
-pub struct GeminiExtractor;
-
-impl HttpConnectionExtractor for GeminiExtractor {
-    fn integration_id(&self) -> &'static str {
-        "gemini_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: GeminiApiKeyParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid gemini_api_key connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert("x-goog-api-key".to_string(), p.api_key);
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: GEMINI_API_BASE_URL.to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -441,13 +318,6 @@ pub struct AwsCredentialsParams {
     )]
     pub endpoint: Option<String>,
 }
-
-/// Connection-specific extractor marker for AWS credentials.
-///
-/// AWS does not implement [`HttpConnectionExtractor`] because its requests
-/// require service-aware SigV4 signing. Host-side connection facilities use
-/// this same marker to attach AWS-specific resource extraction and routing.
-pub struct AwsCredentialsExtractor;
 
 fn default_aws_region() -> String {
     "us-east-1".to_string()
@@ -673,46 +543,6 @@ fn default_microsoft_entra_authority_host() -> String {
     "https://login.microsoftonline.com".to_string()
 }
 
-/// HTTP extractor for Microsoft Entra client credentials connections.
-///
-/// The bearer token is not resolved here. Workflows forward the connection ID
-/// and the host-side proxy exchanges the token and injects Authorization.
-pub struct MicrosoftEntraClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for MicrosoftEntraClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "microsoft_entra_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: MicrosoftEntraClientCredentialsParams = serde_json::from_value(params.clone())
-            .map_err(|e| {
-                format!(
-                    "Invalid microsoft_entra_client_credentials connection parameters: {}",
-                    e
-                )
-            })?;
-
-        let base_url = p.base_url.trim();
-        if base_url.is_empty() {
-            return Err(
-                "Invalid microsoft_entra_client_credentials connection: missing base_url"
-                    .to_string(),
-            );
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: base_url.trim_end_matches('/').to_string(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // Mailgun Connection Type
 // ============================================================================
@@ -795,41 +625,6 @@ pub struct MailgunParams {
 
 fn default_mailgun_region() -> String {
     "us".to_string()
-}
-
-/// HTTP extractor for Mailgun connections
-pub struct MailgunExtractor;
-
-impl HttpConnectionExtractor for MailgunExtractor {
-    fn integration_id(&self) -> &'static str {
-        "mailgun"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: MailgunParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid mailgun connection parameters: {}", e))?;
-
-        let base_url = match p.region.as_str() {
-            "eu" => format!("https://api.eu.mailgun.net/v3/{}", p.domain),
-            _ => format!("https://api.mailgun.net/v3/{}", p.domain),
-        };
-
-        // Mailgun uses HTTP Basic auth: api:{api_key}
-        let auth = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            format!("api:{}", p.api_key),
-        );
-
-        let mut headers = HashMap::new();
-        headers.insert("Authorization".to_string(), format!("Basic {}", auth));
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: base_url,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -1025,50 +820,6 @@ fn default_quickbooks_scopes() -> String {
     "com.intuit.quickbooks.accounting".to_string()
 }
 
-/// HTTP extractor for QuickBooks Online connections.
-///
-/// Registering this is what lets the generic `http` agent bind a
-/// `quickbooks_online` connection — the agent's `integration_ids` list IS the
-/// extractor registry (`resolve_integration_ids`), so without an entry here the
-/// connection never appears in the step's connection picker. The typed
-/// `quickbooks` agent covers Accounting API v3; the http agent covers everything
-/// Intuit exposes that v3 does not, notably the `graphql` named endpoint above.
-///
-/// No credentials are set here, and `url_prefix` is inert: at runtime the proxy
-/// resolves both the bearer token and the base URL from the connection descriptor
-/// (`describe_oauth_authcode_auth`), which is also what keeps the rotating OAuth
-/// token working. The values below exist for the extractor contract and the
-/// registry's validation role.
-pub struct QuickBooksOnlineExtractor;
-
-impl HttpConnectionExtractor for QuickBooksOnlineExtractor {
-    fn integration_id(&self) -> &'static str {
-        "quickbooks_online"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        // access_token/refresh_token/realm_id arrive later via the OAuth callback,
-        // so the client (its own client_id, or a platform app) is the only thing
-        // guaranteed present on a stored connection.
-        if params.get("client_id").and_then(|v| v.as_str()).is_none()
-            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
-        {
-            return Err("Invalid quickbooks_online connection: missing client_id".to_string());
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Accept".to_string(), "application/json".to_string());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: String::new(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 /// Xero Accounting API, authorized through an OAuth 2.0 web app: the tenant's
 /// own (Client ID and Secret below) or a platform app.
 ///
@@ -1152,37 +903,6 @@ pub struct XeroOAuthParams {
 fn default_xero_scopes() -> String {
     "offline_access accounting.invoices accounting.payments accounting.contacts accounting.settings"
         .to_string()
-}
-
-/// HTTP extractor for Xero connections. As for QuickBooks, the proxy resolves
-/// the token, the base URL and the `xero-tenant-id` header from the
-/// connection, so the values here only serve the extractor contract and let
-/// the generic `http` agent bind a `xero_oauth` connection.
-pub struct XeroOAuthExtractor;
-
-impl HttpConnectionExtractor for XeroOAuthExtractor {
-    fn integration_id(&self) -> &'static str {
-        "xero_oauth"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        if params.get("client_id").and_then(|v| v.as_str()).is_none()
-            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
-        {
-            return Err("Invalid xero_oauth connection: missing client_id".to_string());
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Accept".to_string(), "application/json".to_string());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: String::new(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 /// FreshBooks' accounting API, authorized through a FreshBooks app (its
@@ -1298,37 +1018,6 @@ pub fn freshbooks_account_id(params: &Value) -> Option<&str> {
 /// Whether `account` is spelled as FreshBooks spells an account ID.
 pub fn is_freshbooks_account_id(account: &str) -> bool {
     !account.is_empty() && account.len() <= 64 && account.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// HTTP extractor for FreshBooks connections. As for Xero, the proxy resolves
-/// the token and the base URL (with the account) from the connection, so the
-/// values here only serve the extractor contract and let the generic `http`
-/// agent bind a `freshbooks_oauth` connection.
-pub struct FreshBooksOAuthExtractor;
-
-impl HttpConnectionExtractor for FreshBooksOAuthExtractor {
-    fn integration_id(&self) -> &'static str {
-        "freshbooks_oauth"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        if params.get("client_id").and_then(|v| v.as_str()).is_none()
-            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
-        {
-            return Err("Invalid freshbooks_oauth connection: missing client_id".to_string());
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Accept".to_string(), "application/json".to_string());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: String::new(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 /// Zoho CRM, authorized through a Zoho API Console "server-based application":
@@ -1497,45 +1186,6 @@ pub fn zoho_data_center_of(accounts_server: &str) -> Option<&'static str> {
         .map(|(key, _, _)| *key)
 }
 
-/// HTTP extractor for Zoho CRM connections. The proxy resolves the token and
-/// the region's API host from the connection, so the values here only serve
-/// the extractor contract and let the generic `http` agent bind a
-/// `zoho_crm_oauth` connection.
-pub struct ZohoCrmOAuthExtractor;
-
-impl HttpConnectionExtractor for ZohoCrmOAuthExtractor {
-    fn integration_id(&self) -> &'static str {
-        "zoho_crm_oauth"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        if params.get("client_id").and_then(|v| v.as_str()).is_none()
-            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
-        {
-            return Err("Invalid zoho_crm_oauth connection: missing client_id".to_string());
-        }
-        // The environment is the token's, set when it is authorized: a stale
-        // one must not stop the data centre from being changed.
-        if zoho_hosts(params).is_none() {
-            return Err(format!(
-                "Invalid zoho_crm_oauth connection: no Zoho data centre `{}`",
-                params["data_center"].as_str().unwrap_or("us"),
-            ));
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Accept".to_string(), "application/json".to_string());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: String::new(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 /// eBay's Sell APIs, authorized as an eBay seller through the tenant's own
 /// eBay Developer Program application (its App ID, Cert ID and RuName).
 ///
@@ -1643,41 +1293,6 @@ pub fn ebay_hosts(params: &Value) -> Option<OAuthHosts> {
     })
 }
 
-/// HTTP extractor for eBay connections. The proxy resolves the token and the
-/// environment's API host from the connection, so the values here only serve
-/// the extractor contract and let the generic `http` agent bind an
-/// `ebay_oauth` connection.
-pub struct EbayOAuthExtractor;
-
-impl HttpConnectionExtractor for EbayOAuthExtractor {
-    fn integration_id(&self) -> &'static str {
-        "ebay_oauth"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        if params.get("client_id").and_then(|v| v.as_str()).is_none() {
-            return Err("Invalid ebay_oauth connection: missing client_id".to_string());
-        }
-        if ebay_hosts(params).is_none() {
-            return Err(format!(
-                "Invalid ebay_oauth connection: no eBay environment `{}`",
-                params["environment"].as_str().unwrap_or("production"),
-            ));
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Accept".to_string(), "application/json".to_string());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: String::new(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 /// Dropbox API v2, authorized through a Dropbox scoped app: the tenant's own
 /// (App key and App secret below) or a platform app.
 ///
@@ -1748,71 +1363,6 @@ fn default_dropbox_scopes() -> String {
         .to_string()
 }
 
-/// HTTP extractor for Dropbox connections. The proxy resolves the token, base
-/// URL (`https://api.dropboxapi.com`), and the `content` named endpoint
-/// (`https://content.dropboxapi.com`), so the values here only serve the
-/// extractor contract and let the generic `http` agent bind a `dropbox_oauth`
-/// connection.
-pub struct DropboxOAuthExtractor;
-
-impl HttpConnectionExtractor for DropboxOAuthExtractor {
-    fn integration_id(&self) -> &'static str {
-        "dropbox_oauth"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        if params.get("client_id").and_then(|v| v.as_str()).is_none()
-            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
-        {
-            return Err("Invalid dropbox_oauth connection: missing client_id".to_string());
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Accept".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: String::new(),
-            rate_limit_config: None,
-        })
-    }
-}
-
-/// HTTP extractor for HubSpot connections.
-///
-/// Note: the `Authorization` header is NOT set here because the access token
-/// must be resolved at request time via `resolve_access_token()` in the agent.
-/// This extractor only sets the base URL and Content-Type.
-pub struct HubSpotExtractor;
-
-impl HttpConnectionExtractor for HubSpotExtractor {
-    fn integration_id(&self) -> &'static str {
-        "hubspot_private_app"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        // Validate the client exists, its own client_id or a platform app
-        // (access_token/refresh_token may come later via OAuth callback)
-        if params.get("client_id").and_then(|v| v.as_str()).is_none()
-            && params.get("oauth_app").and_then(|v| v.as_str()).is_none()
-        {
-            return Err("Invalid hubspot_private_app connection: missing client_id".to_string());
-        }
-
-        let mut headers = HashMap::new();
-        // Authorization header is added at execution time by resolve_access_token()
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: "https://api.hubapi.com".to_string(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // HubSpot Connection Type (Static Access Token — Developer Projects)
 // ============================================================================
@@ -1839,34 +1389,6 @@ pub struct HubSpotAccessTokenParams {
         trim
     )]
     pub access_token: String,
-}
-
-/// HTTP extractor for HubSpot access token connections
-pub struct HubSpotAccessTokenExtractor;
-
-impl HttpConnectionExtractor for HubSpotAccessTokenExtractor {
-    fn integration_id(&self) -> &'static str {
-        "hubspot_access_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: HubSpotAccessTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid hubspot_access_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!("Bearer {}", p.access_token),
-        );
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: "https://api.hubapi.com".to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2041,33 +1563,6 @@ pub struct StripeApiKeyParams {
     pub secret_key: String,
 }
 
-/// HTTP extractor for Stripe connections
-pub struct StripeExtractor;
-
-impl HttpConnectionExtractor for StripeExtractor {
-    fn integration_id(&self) -> &'static str {
-        "stripe_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: StripeApiKeyParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid stripe_api_key connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!("Bearer {}", p.secret_key),
-        );
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: "https://api.stripe.com/v1".to_string(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // Pipedrive Connection Type
 // ============================================================================
@@ -2090,31 +1585,6 @@ pub struct PipedriveApiTokenParams {
         trim
     )]
     pub api_token: String,
-}
-
-/// HTTP extractor for Pipedrive connections. The base URL is the bare origin:
-/// callers include the API version in the path (`/api/v2/...`).
-pub struct PipedriveExtractor;
-
-impl HttpConnectionExtractor for PipedriveExtractor {
-    fn integration_id(&self) -> &'static str {
-        "pipedrive_api_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: PipedriveApiTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid pipedrive_api_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert("x-api-token".to_string(), p.api_token);
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: "https://api.pipedrive.com".to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2146,37 +1616,6 @@ pub struct ShippoApiTokenParams {
         trim
     )]
     pub api_token: String,
-}
-
-/// HTTP extractor for Shippo connections.
-pub struct ShippoExtractor;
-
-impl HttpConnectionExtractor for ShippoExtractor {
-    fn integration_id(&self) -> &'static str {
-        "shippo_api_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: ShippoApiTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid shippo_api_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!("ShippoToken {}", p.api_token),
-        );
-        headers.insert(
-            "SHIPPO-API-VERSION".to_string(),
-            SHIPPO_API_VERSION.to_string(),
-        );
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: SHIPPO_API_BASE_URL.to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2233,30 +1672,6 @@ pub struct BigCommerceApiTokenParams {
         trim
     )]
     pub access_token: String,
-}
-
-/// HTTP extractor for BigCommerce connections.
-pub struct BigCommerceExtractor;
-
-impl HttpConnectionExtractor for BigCommerceExtractor {
-    fn integration_id(&self) -> &'static str {
-        "bigcommerce_api_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: BigCommerceApiTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid bigcommerce_api_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert("X-Auth-Token".to_string(), p.access_token);
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: bigcommerce_base_url(&p.store_hash)?,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2369,33 +1784,6 @@ pub struct MagentoAccessTokenParams {
     pub access_token: String,
 }
 
-/// HTTP extractor for Magento connections.
-pub struct MagentoExtractor;
-
-impl HttpConnectionExtractor for MagentoExtractor {
-    fn integration_id(&self) -> &'static str {
-        "magento_access_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: MagentoAccessTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid magento_access_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!("Bearer {}", p.access_token.trim()),
-        );
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: magento_base_url(&p.store_url)?,
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // WooCommerce Connection Type
 // ============================================================================
@@ -2453,41 +1841,6 @@ pub struct WooCommerceApiKeyParams {
         is_required
     )]
     pub consumer_secret: String,
-}
-
-/// HTTP extractor for WooCommerce connections.
-pub struct WooCommerceExtractor;
-
-impl HttpConnectionExtractor for WooCommerceExtractor {
-    fn integration_id(&self) -> &'static str {
-        "woocommerce_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: WooCommerceApiKeyParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid woocommerce_api_key connection parameters: {}", e))?;
-
-        // HTTP Basic with `consumer_key:consumer_secret`, as WooCommerce reads
-        // a key over HTTPS. Both are trimmed here. A sealed connection's
-        // header is made by seal under the connection's policy, not here: its
-        // secret is used exactly as it was sealed.
-        let credentials = format!("{}:{}", p.consumer_key.trim(), p.consumer_secret.trim());
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!(
-                "Basic {}",
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, credentials)
-            ),
-        );
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: woocommerce_base_url(&p.store_url)?,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2556,34 +1909,6 @@ pub struct ShopwareClientCredentialsParams {
         trim
     )]
     pub client_secret: String,
-}
-
-/// HTTP extractor for Shopware connections. The Bearer token is minted and
-/// injected at request time by the connection subsystem
-/// (`describe_connection_auth`); this extractor only pins the store's address.
-pub struct ShopwareClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for ShopwareClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "shopware_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: ShopwareClientCredentialsParams =
-            serde_json::from_value(params.clone()).map_err(|e| {
-                format!(
-                    "Invalid shopware_client_credentials connection parameters: {}",
-                    e
-                )
-            })?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: shopware_base_url(&p.store_url)?,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2664,54 +1989,6 @@ pub struct PrestaShopClientCredentialsParams {
 
 fn default_prestashop_scope() -> String {
     PRESTASHOP_DEFAULT_SCOPE.to_string()
-}
-
-/// HTTP extractor for PrestaShop client-credentials connections.
-///
-/// The Bearer token is minted and attached at request time by `seal`
-/// (`describe_connection_auth`); this extractor validates non-secret fields
-/// only and pins the store's address.
-pub struct PrestaShopClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for PrestaShopClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "prestashop_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let store_url = params
-            .get("store_url")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                "Invalid prestashop_client_credentials connection parameters: missing store_url"
-                    .to_string()
-            })?;
-        params
-            .get("client_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                "Invalid prestashop_client_credentials connection parameters: missing client_id"
-                    .to_string()
-            })?;
-        if let Some(scope) = params.get("scope")
-            && !scope.is_null()
-            && !scope.is_string()
-        {
-            return Err(
-                "Invalid prestashop_client_credentials connection parameters: scope must be a string"
-                    .to_string(),
-            );
-        }
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: prestashop_base_url(store_url)?,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2797,34 +2074,6 @@ pub struct ZendeskClientCredentialsParams {
 
 fn default_zendesk_scope() -> String {
     ZENDESK_DEFAULT_SCOPE.to_string()
-}
-
-/// HTTP extractor for Zendesk client-credentials connections. The Bearer
-/// token is minted and injected at request time by the connection subsystem
-/// (`describe_connection_auth`); this extractor only pins the account's host.
-pub struct ZendeskClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for ZendeskClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "zendesk_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: ZendeskClientCredentialsParams =
-            serde_json::from_value(params.clone()).map_err(|e| {
-                format!(
-                    "Invalid zendesk_client_credentials connection parameters: {}",
-                    e
-                )
-            })?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: zendesk_base_url(&p.subdomain)?,
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -2938,34 +2187,6 @@ pub struct JiraApiTokenParams {
     pub cloud_id: Option<String>,
 }
 
-/// HTTP extractor for Jira API token connections. Jira takes HTTP Basic auth
-/// with `email:api_token`.
-pub struct JiraExtractor;
-
-impl HttpConnectionExtractor for JiraExtractor {
-    fn integration_id(&self) -> &'static str {
-        "jira_api_token"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: JiraApiTokenParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid jira_api_token connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            jira_basic_auth(&p.email, &p.api_token),
-        );
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: jira_base_url(&p.site, p.cloud_id.as_deref())?,
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // UPS Connection Types
 // ============================================================================
@@ -2981,18 +2202,6 @@ pub fn connection_environment(params: &Value) -> Result<&str, String> {
             "Invalid environment `{other}`: use `production` or `sandbox`"
         )),
     }
-}
-
-/// `params` with a null `environment` left out, so that it takes its default
-/// as a missing one does.
-fn without_null_environment(params: &Value) -> Value {
-    let mut params = params.clone();
-    if let Some(fields) = params.as_object_mut()
-        && fields.get("environment").is_some_and(Value::is_null)
-    {
-        fields.remove("environment");
-    }
-    params
 }
 
 /// The UPS API origin for an environment: `production`, or `sandbox` (UPS's
@@ -3050,35 +2259,6 @@ pub struct UpsClientCredentialsParams {
 
 fn default_ups_environment() -> String {
     "production".to_string()
-}
-
-/// HTTP extractor for UPS client-credentials connections. The Bearer token
-/// and UPS's per-request transaction headers are added at request time by the
-/// connection subsystem (`describe_connection_auth`); this extractor only pins
-/// the environment's host.
-pub struct UpsClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for UpsClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "ups_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: UpsClientCredentialsParams =
-            serde_json::from_value(without_null_environment(params)).map_err(|e| {
-                format!(
-                    "Invalid ups_client_credentials connection parameters: {}",
-                    e
-                )
-            })?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: ups_base_url(&p.environment)?.to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -3144,31 +2324,6 @@ fn default_paypal_environment() -> String {
     "production".to_string()
 }
 
-/// HTTP extractor for PayPal connections. The Bearer token is added at
-/// request time by the connection subsystem (`describe_connection_auth`); this
-/// extractor only pins the environment's host.
-pub struct PaypalClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for PaypalClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "paypal_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: PaypalClientCredentialsParams =
-            serde_json::from_value(without_null_environment(params)).map_err(|e| {
-                format!("Invalid paypal_client_credentials connection parameters: {e}")
-            })?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: paypal_base_url(&p.environment)?.to_string(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // Braintree Connection Type
 // ============================================================================
@@ -3231,39 +2386,6 @@ pub struct BraintreeApiKeysParams {
 
 fn default_braintree_environment() -> String {
     "production".to_string()
-}
-
-/// HTTP extractor for Braintree connections.
-pub struct BraintreeExtractor;
-
-impl HttpConnectionExtractor for BraintreeExtractor {
-    fn integration_id(&self) -> &'static str {
-        "braintree_api_keys"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: BraintreeApiKeysParams = serde_json::from_value(without_null_environment(params))
-            .map_err(|e| format!("Invalid braintree_api_keys connection parameters: {e}"))?;
-
-        // HTTP Basic with `public_key:private_key`. Both are trimmed, as a
-        // pasted value often ends in a newline.
-        let credentials = format!("{}:{}", p.public_key.trim(), p.private_key.trim());
-        let mut headers = HashMap::new();
-        headers.insert(
-            "Authorization".to_string(),
-            format!(
-                "Basic {}",
-                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, credentials)
-            ),
-        );
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: braintree_base_url(&p.environment)?.to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -3360,46 +2482,6 @@ pub struct TwilioCredentialsParams {
     pub auth_token: String,
 }
 
-/// HTTP extractor for Twilio connections.
-///
-/// Authentication is attached by `seal` (`twilio_secrets`), never read here,
-/// so a real saved connection whose `auth_token` is stored sealed still
-/// extracts its account-scoped base URL cleanly.
-pub struct TwilioExtractor;
-
-impl HttpConnectionExtractor for TwilioExtractor {
-    fn integration_id(&self) -> &'static str {
-        "twilio_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let account_sid = params
-            .get("account_sid")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                "Invalid twilio_credentials connection parameters: missing account_sid".to_string()
-            })?;
-        let api_key_sid = match params.get("api_key_sid") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(value)) => Some(value.as_str()),
-            Some(_) => {
-                return Err(
-                    "Invalid twilio_credentials connection parameters: api_key_sid must be a string"
-                        .to_string(),
-                );
-            }
-        };
-        twilio_basic_username(account_sid, api_key_sid)?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: twilio_base_url(account_sid)?,
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // SendGrid Connection Type
 // ============================================================================
@@ -3489,41 +2571,6 @@ pub struct SendGridApiKeyParams {
 
 fn default_sendgrid_region() -> String {
     "global".to_string()
-}
-
-/// HTTP extractor for SendGrid connections.
-///
-/// Authentication is attached by `seal`, never read here, so a real saved
-/// connection whose `api_key` is stored sealed extracts its pinned regional
-/// base URL cleanly.
-pub struct SendGridExtractor;
-
-impl HttpConnectionExtractor for SendGridExtractor {
-    fn integration_id(&self) -> &'static str {
-        "sendgrid_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let region = sendgrid_region(params)?;
-        let base_url = sendgrid_base_url(region)?;
-        for optional_field in ["default_from", "default_from_name"] {
-            if let Some(value) = params.get(optional_field)
-                && !value.is_null()
-                && !value.is_string()
-            {
-                return Err(format!(
-                    "Invalid sendgrid_api_key connection parameters: `{optional_field}` must be a string"
-                ));
-            }
-        }
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: base_url.to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -3621,35 +2668,6 @@ pub struct FreshdeskApiKeyParams {
     pub api_key: String,
 }
 
-/// HTTP extractor for Freshdesk connections.
-///
-/// Authentication is attached by `seal`, never read here, so a real saved
-/// connection whose `api_key` is stored sealed extracts its pinned helpdesk
-/// origin cleanly.
-pub struct FreshdeskExtractor;
-
-impl HttpConnectionExtractor for FreshdeskExtractor {
-    fn integration_id(&self) -> &'static str {
-        "freshdesk_api_key"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let subdomain = params
-            .get("subdomain")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                "Invalid freshdesk_api_key connection parameters: missing subdomain".to_string()
-            })?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: freshdesk_base_url(subdomain)?,
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // Zapier Connection Type
 // ============================================================================
@@ -3688,38 +2706,6 @@ pub struct ZapierClientCredentialsParams {
         trim
     )]
     pub client_secret: String,
-}
-
-/// HTTP extractor for Zapier client-credentials connections.
-///
-/// The Bearer token is minted and attached at request time by `seal`
-/// (`describe_connection_auth`); this extractor validates non-secret fields
-/// only and pins the Zapier API origin.
-pub struct ZapierClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for ZapierClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "zapier_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        params
-            .get("client_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                "Invalid zapier_client_credentials connection parameters: missing client_id"
-                    .to_string()
-            })?;
-
-        Ok(HttpConnectionConfig {
-            headers: HashMap::new(),
-            query_parameters: HashMap::new(),
-            url_prefix: ZAPIER_BASE_URL.to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -3850,48 +2836,6 @@ fn default_mcp_auth_mode() -> String {
     "none".to_string()
 }
 
-/// HTTP extractor for MCP connections. The agent embeds the auth choice in
-/// the parameters JSON; the proxy reads `auth_mode` + matching fields at
-/// request time and injects the right `Authorization` / api-key header.
-pub struct McpExtractor;
-
-impl HttpConnectionExtractor for McpExtractor {
-    fn integration_id(&self) -> &'static str {
-        "mcp"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: McpConnectionParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid mcp connection parameters: {}", e))?;
-
-        let url = p.url.trim();
-        if url.is_empty() {
-            return Err("MCP connection: `url` is required".to_string());
-        }
-        // Allow http(s) for local dev / loopback; the proxy is server-side so
-        // there's no risk of leaking the request out of the cluster.
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(format!(
-                "MCP connection: `url` must start with http:// or https://, got `{}`",
-                url
-            ));
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-        for (k, v) in &p.extra_headers {
-            headers.insert(k.clone(), v.clone());
-        }
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: url.to_string(),
-            rate_limit_config: None,
-        })
-    }
-}
-
 // ============================================================================
 // Generic HTTP OAuth2 (Client Credentials) Connection Type
 // ============================================================================
@@ -3982,46 +2926,6 @@ pub struct HttpOAuth2ClientCredentialsParams {
 
 fn default_generic_token_auth() -> String {
     "form_body".to_string()
-}
-
-/// HTTP extractor for generic OAuth2 client-credentials connections.
-///
-/// The Bearer token is minted + injected at request time by the connection
-/// subsystem (`describe_connection_auth`); this extractor only pins the base
-/// URL and Content-Type.
-pub struct HttpOAuth2ClientCredentialsExtractor;
-
-impl HttpConnectionExtractor for HttpOAuth2ClientCredentialsExtractor {
-    fn integration_id(&self) -> &'static str {
-        "http_oauth2_client_credentials"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: HttpOAuth2ClientCredentialsParams =
-            serde_json::from_value(params.clone()).map_err(|e| {
-                format!(
-                    "Invalid http_oauth2_client_credentials connection parameters: {}",
-                    e
-                )
-            })?;
-
-        let base_url = p.base_url.as_deref().map(str::trim).unwrap_or("");
-        if base_url.is_empty() {
-            return Err(
-                "Invalid http_oauth2_client_credentials connection: missing base_url".to_string(),
-            );
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: base_url.trim_end_matches('/').to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 // ============================================================================
@@ -4147,45 +3051,6 @@ pub struct HttpOAuth2AuthorizationCodeParams {
         is_url
     )]
     pub revocation_url: Option<String>,
-}
-
-/// HTTP extractor for generic OAuth2 authorization-code connections.
-///
-/// The Bearer token is resolved (and refreshed) at request time by the
-/// connection subsystem; this extractor only pins the base URL and Content-Type.
-pub struct HttpOAuth2AuthorizationCodeExtractor;
-
-impl HttpConnectionExtractor for HttpOAuth2AuthorizationCodeExtractor {
-    fn integration_id(&self) -> &'static str {
-        "http_oauth2_authorization_code"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: HttpOAuth2AuthorizationCodeParams =
-            serde_json::from_value(params.clone()).map_err(|e| {
-                format!(
-                    "Invalid http_oauth2_authorization_code connection parameters: {}",
-                    e
-                )
-            })?;
-
-        let base_url = p.base_url.as_deref().map(str::trim).unwrap_or("");
-        if base_url.is_empty() {
-            return Err(
-                "Invalid http_oauth2_authorization_code connection: missing base_url".to_string(),
-            );
-        }
-
-        let mut headers = HashMap::new();
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: base_url.trim_end_matches('/').to_string(),
-            rate_limit_config: None,
-        })
-    }
 }
 
 #[cfg(test)]

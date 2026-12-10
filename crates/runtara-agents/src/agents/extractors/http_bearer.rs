@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! HTTP Bearer token connection extractor
 
-use super::{HttpConnectionConfig, HttpConnectionExtractor};
 use runtara_agent_macro::ConnectionParams;
 use serde::Deserialize;
-use serde_json::Value;
-use std::collections::HashMap;
 
 /// Parameters for HTTP Bearer token authentication
 #[derive(Debug, Deserialize, ConnectionParams)]
+#[allow(dead_code)] // Macro-derived descriptor owns this schema.
 #[connection(
     integration_id = "http_bearer",
     display_name = "HTTP Bearer Token",
@@ -38,29 +36,4 @@ struct HttpBearerParams {
         is_required
     )]
     base_url: Option<String>,
-}
-
-/// Extractor for HTTP Bearer token connections
-pub struct HttpBearerExtractor;
-
-impl HttpConnectionExtractor for HttpBearerExtractor {
-    fn integration_id(&self) -> &'static str {
-        "http_bearer"
-    }
-
-    fn extract(&self, params: &Value) -> Result<HttpConnectionConfig, String> {
-        let p: HttpBearerParams = serde_json::from_value(params.clone())
-            .map_err(|e| format!("Invalid http_bearer connection parameters: {}", e))?;
-
-        let mut headers = HashMap::new();
-        headers.insert("Authorization".to_string(), format!("Bearer {}", p.token));
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-
-        Ok(HttpConnectionConfig {
-            headers,
-            query_parameters: HashMap::new(),
-            url_prefix: p.base_url.unwrap_or_default(),
-            rate_limit_config: None,
-        })
-    }
 }

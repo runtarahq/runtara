@@ -9,7 +9,7 @@
 //! `access_token` vs `client_credentials`, or HubSpot `private_app` vs
 //! `access_token`) share one default.
 //!
-//! Every `integration_id` that has a registered `HttpConnectionExtractor`
+//! Every `integration_id` listed in `HTTP_INTEGRATION_IDS`
 //! (i.e. its egress flows through the internal proxy where `check_rate_limit`
 //! runs) MUST be either given a default here or listed in [`RATE_LIMIT_OPT_OUT`].
 //! The `every_http_extractor_has_a_default_or_explicit_opt_out` test enforces
