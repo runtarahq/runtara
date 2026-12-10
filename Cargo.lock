@@ -5815,11 +5815,6 @@ dependencies = [
 name = "runtara-dsl"
 version = "0.0.0"
 dependencies = [
- "indexmap 2.14.0",
- "jiff",
- "num-bigint",
- "num-integer",
- "num-traits",
  "regex",
  "runtara-durable-keys",
  "runtara-lisp",
@@ -5852,7 +5847,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "reqwest 0.12.28",
- "runtara-agent-suspension",
  "runtara-agent-trusted",
  "runtara-artifact-store",
  "runtara-component-host",
@@ -6149,7 +6143,6 @@ dependencies = [
  "runtara-object-store",
  "runtara-runner-executor",
  "runtara-store-postgres",
- "runtara-text-parser",
  "runtara-workflow-api",
  "runtara-workflows",
  "schemars 1.2.1",
@@ -6204,16 +6197,6 @@ name = "runtara-tenant-scope"
 version = "0.0.0"
 dependencies = [
  "tokio",
-]
-
-[[package]]
-name = "runtara-text-parser"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "regex",
- "runtara-dsl",
- "serde_json",
 ]
 
 [[package]]

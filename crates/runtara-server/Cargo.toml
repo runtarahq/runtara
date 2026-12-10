@@ -223,7 +223,6 @@ runtara-artifact-store = { path = "../runtara-artifact-store", features = ["obje
 runtara-control-contract = { path = "../runtara-control-contract" }
 runtara-agent-suspension = { path = "../runtara-agent-suspension" }
 runtara-object-store = { path = "../runtara-object-store" }
-runtara-text-parser = { path = "../runtara-text-parser" }
 runtara-connections = { path = "../runtara-connections", features = ["utoipa"] }
 # Provider ids, model catalogs and defaults only; without `completion` no LLM
 # HTTP client (and no ureq) is linked into the server.
