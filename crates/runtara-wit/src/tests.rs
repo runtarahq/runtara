@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Structural checks of the runtara WIT packages.
 
-use wit_parser::{Package, Resolve, TypeDefKind, WorldItem};
+use wit_parser::{Package, Resolve, TypeDefKind};
 
 use crate::{AgentShape, PACKAGES, agent_package};
 
@@ -36,8 +36,6 @@ fn every_name_constant_names_a_real_interface() {
     for name in [
         crate::agent::TYPES,
         crate::agent::CAPABILITIES,
-        crate::stdlib::JSON,
-        crate::stdlib_link::JSON,
         crate::trusted::EXECUTION,
         crate::dry_run::MOCKS,
     ] {
@@ -51,48 +49,14 @@ fn every_name_constant_names_a_real_interface() {
         .map(|(_, package)| package.name.to_string())
         .filter(|name| name.starts_with("runtara:"))
         .collect();
-    // PACKAGES plus the derived stdlib-link package.
-    assert_eq!(packages.len(), PACKAGES.len() + 1);
+    assert_eq!(packages.len(), PACKAGES.len());
     assert!(names.contains(crate::wasi::MONOTONIC_CLOCK));
     for name in [
         crate::agent::PACKAGE,
-        crate::stdlib::PACKAGE,
-        crate::stdlib_link::PACKAGE,
         crate::trusted::PACKAGE,
         crate::dry_run::PACKAGE,
     ] {
         assert!(packages.iter().any(|package| package == name), "{name}");
-    }
-}
-
-/// The linked stdlib is the stdlib, function for function, every one async.
-#[test]
-fn stdlib_link_mirrors_the_stdlib() {
-    let resolve = resolve();
-    let interface = |name: &str| {
-        resolve
-            .interfaces
-            .iter()
-            .find(|(id, _)| resolve.id_of(*id).as_deref() == Some(name))
-            .map(|(_, interface)| interface)
-            .unwrap_or_else(|| panic!("{name}"))
-    };
-    let stdlib = interface(crate::stdlib::JSON);
-    let link = interface(crate::stdlib_link::JSON);
-    assert_eq!(
-        stdlib.functions.keys().collect::<Vec<_>>(),
-        link.functions.keys().collect::<Vec<_>>()
-    );
-    for (name, function) in &link.functions {
-        let original = &stdlib.functions[name];
-        assert!(function.kind.is_async(), "{name} is async");
-        assert!(!original.kind.is_async(), "{name} is sync in the stdlib");
-        assert_eq!(function.params.len(), original.params.len(), "{name}");
-        assert_eq!(
-            function.result.is_some(),
-            original.result.is_some(),
-            "{name}"
-        );
     }
 }
 
@@ -138,96 +102,6 @@ fn agent_package_resolves_for_every_shape() {
         );
         assert_eq!(exports.len(), 1 + usize::from(trusted), "{exports:?}");
     }
-}
-
-#[test]
-fn stdlib_exports_the_json_world() {
-    let resolve = resolve();
-    let stdlib = package(&resolve, crate::stdlib::PACKAGE);
-    let interface_id = stdlib.interfaces["json"];
-    let interface = &resolve.interfaces[interface_id];
-    for function in [
-        "init-manifest",
-        "build-source",
-        "apply-mapping",
-        "bind-mapping",
-        "eval-condition",
-        "split-items",
-        "split-item-count",
-        "split-item",
-        "split-iteration-variables",
-        "split-validate-input",
-        "split-validate-output",
-        "split-initial-results",
-        "split-append-output",
-        "split-append-error",
-        "split-output",
-        "split-result",
-        "split-output-from-result",
-        "while-max-iterations",
-        "while-initial-state",
-        "while-condition-source",
-        "while-condition",
-        "while-iteration-variables",
-        "while-advance-state",
-        "while-output",
-        "while-result",
-        "while-output-from-result",
-        "log-event",
-        "log",
-        "error-event",
-        "error",
-        "error-steps",
-        "delay-duration-ms",
-        "delay",
-        "invoke-error-fields",
-        "breakpoint-event",
-        "wait-signal-id",
-        "wait-timeout-ms",
-        "wait-timeout-error",
-        "wait-on-wait-variables",
-        "wait-on-wait-error",
-        "wait-poll-interval-ms",
-        "wait-event",
-        "wait-debug-start",
-        "wait-output",
-        "retry-delay-ms",
-        "workflow-error-retryable",
-        "workflow-error-rate-limited",
-        "workflow-error-retry-after-ms",
-        "agent-output",
-        "agent-validate-input",
-        "agent-connection-id",
-        "agent-connection-input",
-        "agent-attempt-envelope",
-        "agent-retry-delay-ms",
-        "agent-retry-error-info",
-        "agent-error",
-        "agent-error-from-info",
-        "agent-debug-error",
-        "step-debug-start",
-        "step-debug-end",
-    ] {
-        assert!(
-            interface.functions.contains_key(function),
-            "missing stdlib function {function}"
-        );
-    }
-    let world = &resolve.worlds[stdlib.worlds["workflow-stdlib"]];
-    // Only the types `json` uses: the stdlib calls no host function.
-    let imports: Vec<_> = world
-        .imports
-        .keys()
-        .map(|key| resolve.name_world_key(key))
-        .collect();
-    assert_eq!(imports, [crate::agent::TYPES]);
-    assert_eq!(world.exports.len(), 1);
-    assert!(
-        world
-            .exports
-            .values()
-            .any(|item| matches!(item, WorldItem::Interface { id, .. } if *id == interface_id))
-    );
 }
 
 /// The host serves no workflow interface: child runs are `runtara:api`'s.
@@ -329,24 +203,6 @@ fn error_info_appends_details_without_moving_a_field() {
         .map(|(offset, _)| offset.size_wasm32())
         .collect();
     assert_eq!(offsets, [0, 8, 16, 24, 32, 40, 56, 68]);
-}
-
-#[test]
-fn a_stdlib_pin_names_its_digest() {
-    let sha256 = "0123456789abcdef".repeat(4);
-    let pin = crate::stdlib_link::pin(&sha256);
-    assert_eq!(
-        crate::stdlib_link::pinned_sha256(&pin),
-        Some(sha256.as_str())
-    );
-    assert_eq!(
-        crate::stdlib_link::pinned_sha256("runtara:stdlib-artifacts/workflow-stdlib-hzz@0.1.0"),
-        None
-    );
-    assert_eq!(
-        crate::stdlib_link::pinned_sha256(crate::stdlib_link::JSON),
-        None
-    );
 }
 
 /// The mock agent world imports the mocks and exports the reference

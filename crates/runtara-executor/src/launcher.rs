@@ -4,8 +4,8 @@
 //! its own, sandboxed (seccomp and Landlock), its workflow compiled ahead and
 //! kept by tenant ([`crate::artifacts::Artifacts`]).
 //!
-//! The process is handed its compiled workflow on descriptor 3, the pinned
-//! workflow stdlib on descriptor 5 when it links one, and on descriptor 4 one
+//! The process is handed its compiled workflow on descriptor 3 and on
+//! descriptor 4 one
 //! end of a socket pair: its workflow API calls come out there, and the
 //! runner's [`Relay`] takes them to the run channel. It prints one line when
 //! its guest ends (`{"ended": "returned" | "failed" | "trapped" | "timeout"}`),
@@ -39,18 +39,13 @@ impl ProcessLauncher {
 
     fn opened(&self, work: &Work<'_>) -> Option<Ready> {
         let compiled = self.artifacts.open(work.tenant, work.artifact)?;
-        let stdlib = match work.stdlib {
-            None => None,
-            Some(digest) => Some(self.artifacts.open_stdlib(digest)?),
-        };
-        Some(Ready { compiled, stdlib })
+        Some(Ready { compiled })
     }
 }
 
-/// A compiled workflow, and the compiled stdlib it links.
+/// A compiled workflow, ready to start.
 pub struct Ready {
     compiled: std::fs::File,
-    stdlib: Option<std::fs::File>,
 }
 
 fn staged(what: &str, error: StageError) -> String {
@@ -81,10 +76,6 @@ impl Launcher for ProcessLauncher {
         }
     }
 
-    fn links_workflow_stdlib(&self) -> bool {
-        true
-    }
-
     fn ready(&self, work: &Work<'_>) -> Option<Ready> {
         self.opened(work)
     }
@@ -96,32 +87,19 @@ impl Launcher for ProcessLauncher {
             })
             .await
             .map_err(|error| staged("the workflow", error))?;
-        if let Some(digest) = work.stdlib {
-            self.artifacts
-                .ensure_stdlib(digest, || channel.stdlib(digest))
-                .await
-                .map_err(|error| staged("the workflow stdlib", error))?;
-        }
         self.opened(work)
             .ok_or_else(|| "the executor could not prepare the workflow".to_owned())
     }
 
-    /// Starts a run's process on its compiled workflow (and optional
-    /// precompiled workflow stdlib on descriptor 5), its calls served by
+    /// Starts a run's process on its compiled workflow, its calls served by
     /// `relay` over a socket pair.
     async fn start(&self, ready: Ready, spec: &RunSpec, relay: &Relay) -> std::io::Result<Process> {
         let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
         ours.set_nonblocking(true)?;
         let ours = tokio::net::UnixStream::from_std(ours)?;
-        let has_linked_stdlib = ready.stdlib.is_some();
         let mut child = self
             .runner
-            .command_with_stdlib(
-                "run",
-                ready.compiled.into(),
-                theirs.into(),
-                ready.stdlib.map(Into::into),
-            )
+            .command("run", ready.compiled.into(), theirs.into())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -132,7 +110,6 @@ impl Launcher for ProcessLauncher {
             "wasm_memory_bytes": spec.wasm_memory_bytes,
             "lifetime_seconds": spec.lifetime_seconds,
             "env": spec.env,
-            "has_linked_stdlib": has_linked_stdlib,
         });
         if let Some(dry_run) = spec.dry_run {
             told["dry_run"] = json!({ "seed": dry_run.seed });

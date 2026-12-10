@@ -134,11 +134,6 @@ pub trait Provider: Send + Sync {
     fn none_here_for(&self, _tenant: &str) -> bool {
         self.none_here()
     }
-    /// Whether this provider supports host-linked workflow stdlib
-    /// (`DirectStdlibMode::Linked`). Defaults to `false` (fused stdlib).
-    fn links_workflow_stdlib(&self) -> bool {
-        false
-    }
     /// Offers `tenant`'s staged workflow `artifact` ahead of its first run,
     /// fetchable over `channel` (a run spec's `channel`, whose credential
     /// opens that workflow alone). Best effort; by default nothing.
@@ -183,44 +178,9 @@ pub trait Provider: Send + Sync {
 pub struct LaunchWorkflows {
     artifacts: std::sync::OnceLock<Arc<dyn runtara_artifact_store::ArtifactStore>>,
     by_launch: Mutex<HashMap<String, runtara_artifact_store::Digest>>,
-    /// Optional host-served `runtara_workflow_stdlib.wasm` `(sha256, bytes)` for
-    /// providers that link the workflow stdlib into guests (`DirectStdlibMode::Linked`).
-    stdlib: std::sync::OnceLock<(String, Vec<u8>)>,
 }
 
 impl LaunchWorkflows {
-    /// Register the platform's `runtara_workflow_stdlib.wasm` bytes and SHA-256
-    /// so executors can fetch it on demand when running `DirectStdlibMode::Linked` workflows.
-    pub fn set_workflow_stdlib(&self, sha256: String, bytes: Vec<u8>) {
-        let _ = self.stdlib.set((sha256, bytes));
-    }
-
-    /// Return the platform's `runtara_workflow_stdlib.wasm` bytes if `digest` matches.
-    pub fn get_stdlib(&self, digest: &str) -> Option<Vec<u8>> {
-        self.stdlib
-            .get()
-            .filter(|(sha, _)| sha == digest)
-            .map(|(_, bytes)| bytes.clone())
-    }
-
-    /// Look up the pinned workflow stdlib SHA-256 imported by the artifact `digest`, if any.
-    pub async fn pinned_stdlib_for(
-        &self,
-        digest: &runtara_artifact_store::Digest,
-    ) -> std::result::Result<Option<String>, String> {
-        let Some(artifacts) = self.artifacts.get() else {
-            return Ok(None);
-        };
-        let Some(bytes) = artifacts
-            .get(digest)
-            .await
-            .map_err(|error| error.to_string())?
-        else {
-            return Ok(None);
-        };
-        runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&bytes)
-            .map_err(|error| error.to_string())
-    }
     /// The component of `launch_id`'s workflow, if `digest` is its digest;
     /// `None` for any other digest and for a launch not being served.
     pub async fn get(
@@ -292,8 +252,6 @@ struct Staged {
     artifact: String,
     component_bytes: u64,
     trusted_pins: Arc<std::collections::HashSet<String>>,
-    /// Pinned workflow stdlib SHA-256 if compiled in `DirectStdlibMode::Linked`.
-    stdlib_pin: Option<String>,
     at: Instant,
 }
 
@@ -442,10 +400,6 @@ impl ProviderRunner {
                 RunnerError::StartFailed(format!("read workflow artifact pins: {error}"))
             })?,
         );
-        let stdlib_pin = runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&component)
-            .map_err(|error| {
-                RunnerError::StartFailed(format!("read workflow stdlib pin: {error}"))
-            })?;
         let artifact = self
             .provider
             .stage(&options.tenant_id, &component)
@@ -455,7 +409,6 @@ impl ProviderRunner {
             artifact,
             component_bytes: component.len() as u64,
             trusted_pins,
-            stdlib_pin,
             at: Instant::now(),
         };
         let mut cache = self.staged.lock().unwrap_or_else(|e| e.into_inner());
@@ -1086,15 +1039,10 @@ async fn place_test(
     launches: Arc<ApiLaunches>,
     channel: &RunChannel,
     workflows: &Arc<LaunchWorkflows>,
-    mut spec: Value,
+    spec: Value,
     test: TestElsewhere,
 ) -> std::result::Result<TestedElsewhere, String> {
     use runtara_component_host::api_launches::StandaloneControl;
-    if provider.links_workflow_stdlib()
-        && let Some(stdlib_pin) = workflows.pinned_stdlib_for(&test.artifact).await?
-    {
-        spec["stdlib"] = json!(stdlib_pin);
-    }
     let binding = Binding {
         tenant_id: test.tenant_id.clone(),
         instance_id: String::new(),
@@ -1337,12 +1285,6 @@ impl Runner for ProviderRunner {
         )
     }
 
-    /// Whether the underlying capacity provider links the workflow stdlib into
-    /// guests (`DirectStdlibMode::Linked`).
-    fn links_workflow_stdlib(&self) -> bool {
-        self.provider.links_workflow_stdlib()
-    }
-
     async fn prewarm(&self, tenant: &str, workflow: &runtara_artifact_store::Digest) {
         let (Some(channel), Some(workflows)) = (self.run_channel.as_ref(), self.workflows.as_ref())
         else {
@@ -1405,7 +1347,6 @@ impl Runner for ProviderRunner {
             artifact,
             component_bytes,
             trusted_pins,
-            stdlib_pin,
             ..
         } = self.staged(options).await?;
         let input = self.input(options).await?;
@@ -1449,12 +1390,7 @@ impl Runner for ProviderRunner {
             exit_reports: self.exit_reports.clone(),
         };
         let metrics = Arc::new(tokio::sync::Mutex::new(ContainerMetrics::default()));
-        let mut spec = self.provider.spec(options, component_bytes);
-        if self.provider.links_workflow_stdlib()
-            && let Some(pin) = stdlib_pin
-        {
-            spec["stdlib"] = json!(pin);
-        }
+        let spec = self.provider.spec(options, component_bytes);
         let placement = Placement {
             provider: self.provider.clone(),
             launches: self.launches.clone(),

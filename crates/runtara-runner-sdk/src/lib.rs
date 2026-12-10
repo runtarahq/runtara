@@ -112,7 +112,6 @@ impl<L: Launcher> Node<L> {
         let tls = identity.server_config()?;
         let said = registration::Said {
             runner: Some(launcher.describe()),
-            links_workflow_stdlib: launcher.links_workflow_stdlib(),
         };
         let runs = Runs::new(launcher, identity.clone(), config.max_runs);
         let listener = tls::bind(config.listen).await?;

@@ -31,7 +31,6 @@
 pub mod dry_run;
 pub mod guest;
 pub mod sandbox;
-pub mod stdlib_link;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -40,13 +39,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-/// The compiled workflow (`run`) or the component to compile (`compile` / `compile-stdlib`).
+/// The compiled workflow (`run`) or the component to compile (`compile`).
 pub const INPUT_DESCRIPTOR: i32 = 3;
-/// The API socket (`run`) or where the compiled component is written
-/// (`compile` / `compile-stdlib`).
+/// The API socket (`run`) or where the compiled component is written (`compile`).
 pub const OUTPUT_DESCRIPTOR: i32 = 4;
-/// Optional precompiled workflow stdlib (`.cwasm`, read-only) for linked workflows (`run`).
-pub const STDLIB_DESCRIPTOR: i32 = 5;
 
 /// The guest's `run` returned ok.
 pub const EXIT_RETURNED: i32 = 0;
@@ -75,10 +71,6 @@ pub struct Spec {
     /// The guest's environment.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Whether descriptor 5 (`STDLIB_DESCRIPTOR`) holds a precompiled workflow stdlib
-    /// to link into this run's `Store` for `DirectStdlibMode::Linked` workflows.
-    #[serde(default)]
-    pub has_linked_stdlib: bool,
     /// Set for a dry run: the guest links `runtara:dry-run/mocks`, answered
     /// over the API socket, and draws its randomness from the seed.
     #[serde(default)]
@@ -141,14 +133,10 @@ fn enter(flags: Flags, profile: sandbox::Profile) -> Result<(), String> {
         eprintln!("runtara-run: NOT SANDBOXED (--unsandboxed)");
         return Ok(());
     }
-    let highest_descriptor = match profile {
-        sandbox::Profile::Run => STDLIB_DESCRIPTOR,
-        sandbox::Profile::Compile => OUTPUT_DESCRIPTOR,
-    };
     sandbox::apply(sandbox::Options {
         profile,
         require_landlock: !flags.no_landlock,
-        highest_descriptor,
+        highest_descriptor: OUTPUT_DESCRIPTOR,
     })
     .map(|_| ())
     .map_err(|error| format!("sandbox: {error}"))
@@ -185,15 +173,6 @@ fn run_guest(flags: Flags) -> Result<guest::Ended, String> {
         MAX_COMPONENT_BYTES,
         "the workflow",
     )?;
-    let compiled_stdlib = if spec.has_linked_stdlib {
-        Some(read_all(
-            inherited(STDLIB_DESCRIPTOR),
-            MAX_COMPONENT_BYTES,
-            "the workflow stdlib",
-        )?)
-    } else {
-        None
-    };
     let socket = std::os::unix::net::UnixStream::from(OwnedFd::from(inherited(OUTPUT_DESCRIPTOR)));
     socket
         .set_nonblocking(true)
@@ -217,17 +196,8 @@ fn run_guest(flags: Flags) -> Result<guest::Ended, String> {
             // The launcher is gone, and with it the only way to say anything.
             std::process::exit(EXIT_ABANDONED);
         });
-        // SAFETY: the launcher hands this process what `compile` / `compile-stdlib` made.
-        Ok(unsafe {
-            guest::run(
-                &engine,
-                &compiled,
-                compiled_stdlib.as_deref(),
-                spec.limits(),
-                sender,
-            )
-        }
-        .await)
+        // SAFETY: the launcher hands this process what `compile` made.
+        Ok(unsafe { guest::run(&engine, &compiled, spec.limits(), sender) }.await)
     })
 }
 
@@ -274,33 +244,6 @@ pub fn compile(flags: Flags) -> i32 {
         inherited(OUTPUT_DESCRIPTOR)
             .write_all(&compiled)
             .map_err(|error| format!("writing the compiled workflow: {error}"))
-    });
-    match written {
-        Ok(()) => 0,
-        Err(error) => {
-            eprintln!("runtara-run: {error}");
-            EXIT_GUEST
-        }
-    }
-}
-
-/// `runtara-run compile-stdlib`: compiles `runtara_workflow_stdlib.wasm` from
-/// descriptor 3 into a serialized `.cwasm` on descriptor 4.
-pub fn compile_stdlib(flags: Flags) -> i32 {
-    if let Err(error) = enter(flags, sandbox::Profile::Compile) {
-        eprintln!("runtara-run: {error}");
-        return EXIT_REFUSED;
-    }
-    let compiled = read_all(
-        inherited(INPUT_DESCRIPTOR),
-        MAX_COMPONENT_BYTES,
-        "the workflow stdlib component",
-    )
-    .and_then(|wasm| guest::compile_stdlib(&guest::engine()?, &wasm));
-    let written = compiled.and_then(|compiled| {
-        inherited(OUTPUT_DESCRIPTOR)
-            .write_all(&compiled)
-            .map_err(|error| format!("writing the compiled workflow stdlib: {error}"))
     });
     match written {
         Ok(()) => 0,
@@ -363,19 +306,6 @@ pub fn selftest(_flags: Flags) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn spec_parses_with_and_without_has_linked_stdlib() {
-        let fused = Spec::parse(br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30}"#)
-            .expect("fused spec parses");
-        assert!(!fused.has_linked_stdlib);
-
-        let linked = Spec::parse(
-            br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30,"has_linked_stdlib":true}"#,
-        )
-        .expect("linked spec parses");
-        assert!(linked.has_linked_stdlib);
-    }
 
     #[test]
     fn a_dry_run_spec_names_its_seed() {

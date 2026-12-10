@@ -661,7 +661,6 @@ async fn an_executor_tells_its_server_it_is_here_until_it_stops() {
             registration,
             json!({
                 "address": null, "port": port, "max_runs": 4, "running": 0,
-                "links_workflow_stdlib": true,
                 // What it is; no name, so in no placement group.
                 "runner": {
                     "kind": "process",

@@ -300,17 +300,6 @@ impl Deployment {
 async fn a_workflow_runs_on_the_executor_and_completes() {
     let deployment = deployment().await;
     assert_eq!(deployment.runner.runner_type(), "executor");
-    let stdlib_configured = std::env::var_os("RUNTARA_DIRECT_WASM_COMPONENTS_DIR")
-        .or_else(|| std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR"))
-        .map(|dir| {
-            PathBuf::from(dir)
-                .join("runtara_workflow_stdlib.wasm")
-                .exists()
-        })
-        .unwrap_or(false)
-        && !std::env::var("RUNTARA_EXECUTOR_LINK_STDLIB")
-            .is_ok_and(|v| v.eq_ignore_ascii_case("false") || v == "0");
-    assert_eq!(deployment.runner.links_workflow_stdlib(), stdlib_configured);
     deployment
         .run("inst-1", "complete", Duration::from_secs(60))
         .await;
@@ -510,7 +499,6 @@ async fn an_executor_whose_host_is_gone_is_passed_over_soon() {
                 port: 7443,
                 max_runs: 1024,
                 running: 0,
-                links_workflow_stdlib: true,
                 name: None,
                 runner: None,
             },
@@ -680,14 +668,6 @@ async fn a_lisp_repl_workflow_runs_on_the_executor() {
     .expect("compile REPL workflow");
 
     let artifact_bytes = std::fs::read(&built.binary_path).unwrap();
-    // The artifact has no stdlib to link (`docs/lisp-module.md`):
-    // `runtara-run` runs it as it is.
-    assert!(
-        runtara_component_host::stdlib_link::pinned_stdlib_from_bytes(&artifact_bytes)
-            .expect("inspect pinned stdlib")
-            .is_none(),
-        "a compiled artifact pins no stdlib"
-    );
     let artifact = deployment.artifacts.put(&artifact_bytes).await.unwrap();
 
     let tested = deployment

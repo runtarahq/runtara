@@ -2172,10 +2172,6 @@ mod lost_executor_fenced {
             "losing-test"
         }
 
-        fn links_workflow_stdlib(&self) -> bool {
-            self.inner.links_workflow_stdlib()
-        }
-
         async fn try_launch_detached(&self, options: &LaunchOptions) -> RunnerResult<RunnerHandle> {
             let count = self.launches.fetch_add(1, Ordering::SeqCst) + 1;
             let handle = self.inner.try_launch_detached(options).await?;
