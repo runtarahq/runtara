@@ -39,7 +39,6 @@ let (rows, total) = store.query_instances(
 
 - Consumed only by `runtara-server`: the `api::repositories::object_model` module wraps `ObjectStore` (via `from_pool`) and caches per-tenant instances.
 - `api::services::object_model` translates HTTP-facing requests into `CreateSchemaRequest`, `UpdateSchemaRequest`, `SimpleFilter`, and `FilterRequest` calls on the store.
-- `api::services::csv_import_export` relies on the store's string-to-integer/decimal coercion when ingesting CSV rows.
 - `api::services::schema_validator` reuses `runtara_object_store::sql::validate_identifier` to guard user-supplied schema/column names.
 - Runs server-side (native), backed by `sqlx` with `tls-rustls`; tenant isolation is achieved by handing the store a different `PgPool` per tenant database.
 

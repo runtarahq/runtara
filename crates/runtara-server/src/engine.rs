@@ -82,7 +82,7 @@ pub enum Served {
     Connections,
     /// The OAuth redirect a provider sends a user back to.
     OAuthCallbacks,
-    /// A tenant's object model: schemas, instances, SQL and CSV.
+    /// A tenant's object model: schemas, instances, and SQL.
     ObjectModel,
     /// Triggers: registering one may register a webhook at its provider.
     Triggers,
@@ -2734,7 +2734,6 @@ mod boundary {
         "api/handlers/workflows_sync.rs",
         "api/handlers/triggers.rs",
         "api/handlers/object_model.rs",
-        "api/handlers/csv_import_export.rs",
     ];
 
     fn sources(dir: &Path, found: &mut Vec<PathBuf>) {

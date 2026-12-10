@@ -25,7 +25,6 @@
 #        - IVFFlat without lists > 0 → 400
 #        - COSINE_DISTANCE on non-vector column → 400
 #        - COSINE_DISTANCE literal length doesn't match column dimension → 400
-#        - vector column in CSV import → 400
 #
 # Prerequisites:
 #   - Postgres + Valkey reachable (matches test_smo_trigram_similarity.sh).

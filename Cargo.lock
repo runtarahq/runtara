@@ -6140,7 +6140,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "croner",
- "csv",
  "dashmap",
  "dotenvy",
  "futures",

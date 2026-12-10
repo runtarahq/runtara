@@ -248,7 +248,7 @@ pub fn require(
 /// - **Compile** → `workflow:execute` (not `update`): it produces a runnable image, and a
 ///   Member who can execute any workflow must be able to compile any workflow to run it.
 /// - **Clone** → `workflow:create`: it produces a new workflow.
-/// - **Graph/mapping validation, preview, render, CSV/SQL read queries** → the resource's
+/// - **Graph/mapping validation, preview, render, SQL read queries** → the resource's
 ///   `read`: they touch no state.
 /// - **`object-model/sql/execute`** → `database:delete`: it runs arbitrary SQL, so it is gated
 ///   at the most destructive write.
@@ -423,11 +423,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("DELETE", "/api/runtime/object-model/instances/{schema_id}/bulk") => DatabaseDelete,
         ("POST", "/api/runtime/object-model/instances/{schema_id}/bulk") => DatabaseCreate,
         ("PATCH", "/api/runtime/object-model/instances/{schema_id}/bulk") => DatabaseUpdate,
-        ("POST", "/api/runtime/object-model/instances/schema/{name}/export-csv") => DatabaseRead,
-        ("POST", "/api/runtime/object-model/instances/schema/{name}/import-csv/preview") => {
-            DatabaseRead
-        }
-        ("POST", "/api/runtime/object-model/instances/schema/{name}/import-csv") => DatabaseCreate,
         // ── Connections (matched on full and nest-relative templates) ────
         ("POST", "/api/runtime/connections") | ("POST", "/connections") => ConnectionCreate,
         // What to seal a save's secrets under: asked by whoever may make the save.
