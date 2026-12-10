@@ -21,7 +21,7 @@ lisp-poc = ["runtara-dsl/lisp-poc", "runtara-workflows/lisp-poc"]
 # pushes it in via `initAgentCatalog(json)` after a one-shot
 # `GET /api/runtime/agents` on app boot. That's why we don't depend on
 # `runtara-agents` anymore.
-runtara-dsl = { path = "../runtara-dsl", version = "0.0.0" }
+runtara-dsl = { path = "../runtara-dsl", version = "0.0.0", default-features = false }
 # The Runtara Lisp language: its tree, its evaluator and its formatter.
 runtara-lisp = { workspace = true }
 runtara-lisp-analysis = { workspace = true }
