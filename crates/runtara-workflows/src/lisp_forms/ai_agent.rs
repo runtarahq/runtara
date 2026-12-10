@@ -626,20 +626,6 @@ impl RuntaraForms<'_> {
                 "output_schema".to_string(),
                 lit(lisp_schema_to_json_schema(&agent.output_schema)),
             ));
-        } else {
-            // A step whose name does not begin with `_`, and that asks for no
-            // shape of answer, says its answer to the run's conversation as
-            // it is written.
-            let named = agent
-                .name
-                .as_deref()
-                .or(call.step.name.as_deref())
-                .filter(|name| !name.trim().is_empty())
-                .or(agent.id.as_deref())
-                .unwrap_or(&call.step.id);
-            if !named.trim_start().starts_with('_') {
-                base.push(("stream".to_string(), lit(serde_json::Value::Bool(true))));
-            }
         }
         let mut turn_options = vec![
             ("max-retries", agent.max_retries.unwrap_or(0).to_string()),

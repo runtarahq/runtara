@@ -22,7 +22,6 @@ runtara-agent-bigcommerce = { path = "../agents/runtara-agent-bigcommerce" }
 runtara-agent-braintree = { path = "../agents/runtara-agent-braintree" }
 runtara-agent-compression = { path = "../agents/runtara-agent-compression" }
 runtara-agent-control = { path = "../agents/runtara-agent-control" }
-runtara-agent-conversation = { path = "../agents/runtara-agent-conversation" }
 runtara-agent-crypto = { path = "../agents/runtara-agent-crypto" }
 runtara-agent-csv = { path = "../agents/runtara-agent-csv" }
 runtara-agent-dropbox = { path = "../agents/runtara-agent-dropbox" }
