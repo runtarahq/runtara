@@ -1140,6 +1140,7 @@ impl ServerHandler for SmoMcpServer {
             .into_iter()
             .chain([super::workspaces::list_workspaces_tool()])
             .filter(|tool| super::tool_permissions::scope_allows_tool(scope, tool.name.as_ref()))
+            .map(super::tool_permissions::annotated)
             .map(|tool| {
                 if per_call {
                     super::per_call::with_workspace_id(tool)
@@ -1406,6 +1407,15 @@ mod tests {
                     .unwrap_or_else(|| panic!("{name} listed"))
                     .clone()
             };
+            // What a directory requires of every tool.
+            for tool in tools {
+                assert!(tool["title"].is_string(), "{tool}");
+                assert!(tool["annotations"]["readOnlyHint"].is_boolean(), "{tool}");
+                assert!(
+                    tool["annotations"]["destructiveHint"].is_boolean(),
+                    "{tool}"
+                );
+            }
             let workflows = find("list_workflows");
             assert!(
                 workflows["inputSchema"]["required"]
