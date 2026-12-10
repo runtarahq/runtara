@@ -1813,7 +1813,7 @@ fn api_app(parts: ApiParts) -> Router {
     .layer(from_fn(crate::mcp::scope_session_tenant))
     .layer(from_fn_with_state(
         mcp_auth_state,
-        crate::middleware::auth::authenticate,
+        crate::middleware::auth::authenticate_mcp,
     ));
 
     let oauth_callback_routes = Router::new().nest(

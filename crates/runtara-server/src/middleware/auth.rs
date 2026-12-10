@@ -32,7 +32,17 @@ pub async fn authenticate(
     request: Request,
     next: Next,
 ) -> Response {
-    authenticate_with(auth_state, request, next, true).await
+    authenticate_with(auth_state, request, next, true, false).await
+}
+
+/// Authentication for the MCP transport: as [`authenticate`], and marks the
+/// request with the tenant it is bound to ([`crate::mcp::McpTenancy`]).
+pub async fn authenticate_mcp(
+    State(auth_state): State<AuthState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    authenticate_with(auth_state, request, next, true, true).await
 }
 
 /// Authenticate the caller without checking membership in the tenant the request
@@ -43,7 +53,7 @@ pub async fn authenticate_identity(
     request: Request,
     next: Next,
 ) -> Response {
-    authenticate_with(auth_state, request, next, false).await
+    authenticate_with(auth_state, request, next, false, false).await
 }
 
 async fn authenticate_with(
@@ -51,6 +61,7 @@ async fn authenticate_with(
     mut request: Request,
     next: Next,
     enforce_membership_here: bool,
+    mcp: bool,
 ) -> Response {
     if let Some(ctx) = request.extensions().get::<AuthContext>().cloned() {
         let span = auth_span(&ctx);
@@ -107,6 +118,11 @@ async fn authenticate_with(
     let asker = auth_context.user_id.clone();
     crate::middleware::http_metrics::note_tenant(request.extensions(), &tenant);
     request.extensions_mut().insert(auth_context);
+    if mcp {
+        request
+            .extensions_mut()
+            .insert(crate::mcp::McpTenancy::Fixed(tenant.clone()));
+    }
     // What the caller presented goes with the request, for what it asks of
     // an engine in another process, which verifies it again itself.
     request.extensions_mut().insert(presented.clone());
@@ -1002,6 +1018,50 @@ mod tests {
                 .get(axum::http::header::WWW_AUTHENTICATE)
                 .is_none()
         );
+    }
+
+    /// What `McpTenancy` an MCP request was marked with, as the handler saw it.
+    async fn tenancy_seen(app: axum::Router, uri: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn mcp_app(state: AuthState) -> axum::Router {
+        use axum::{Router, middleware::from_fn_with_state, routing::post};
+        Router::new().nest(
+            "/mcp",
+            Router::new()
+                .route(
+                    "/",
+                    post(
+                        |tenancy: Option<axum::Extension<crate::mcp::McpTenancy>>| async move {
+                            format!("{:?}", tenancy.map(|t| t.0))
+                        },
+                    ),
+                )
+                .layer(from_fn_with_state(state, authenticate_mcp)),
+        )
+    }
+
+    #[tokio::test]
+    async fn mcp_without_members_is_fixed_to_the_configured_tenant() {
+        let local = Arc::new(LocalProvider::new("acme".to_string())) as Arc<dyn AuthProvider>;
+        let st = state_for_door(crate::auth::presented::Door::Mcp, local);
+        let (status, seen) = tenancy_seen(mcp_app(st), "/mcp").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(seen, r#"Some(Fixed("acme"))"#);
     }
 
     #[tokio::test]
