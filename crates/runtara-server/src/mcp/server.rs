@@ -1286,9 +1286,19 @@ mod tests {
                 pool: pool.clone(),
                 valkey: None,
             };
+            // The API a tool calls answers with the tenant it ran for, and
+            // with what would cross to an engine in another process, which
+            // verifies the caller again from it (`engine/listener.rs`).
             let internal_router = Router::new().fallback(
                 |axum::Extension(auth): axum::Extension<AuthContext>| async move {
-                    axum::Json(json!({ "ranFor": auth.org_id, "workflows": [] }))
+                    let presented = crate::auth::presented::presented();
+                    axum::Json(json!({
+                        "ranFor": auth.org_id,
+                        "scope": runtara_store_postgres::tenant_scope::current(),
+                        "presentedFor": presented.as_ref().and_then(|p| p.requested_tenant.clone()),
+                        "presentedAsAMember": presented.as_ref().map(|p| p.as_a_member),
+                        "workflows": [],
+                    }))
                 },
             );
             create_mcp_router(
@@ -1459,6 +1469,13 @@ mod tests {
                 .expect("text");
             let ran: Value = serde_json::from_str(text).expect("the API's answer");
             assert_eq!(ran["ranFor"], "acme", "{answer}");
+            // Its database work is confined to the workspace named.
+            assert_eq!(ran["scope"], "acme", "{answer}");
+            // An engine in another process is asked for the workspace named,
+            // with the caller held to be a member of it, and verifies that
+            // itself: not the primary the transport's provider fell back to.
+            assert_eq!(ran["presentedFor"], "acme", "{answer}");
+            assert_eq!(ran["presentedAsAMember"], true, "{answer}");
             assert_eq!(answer["result"]["_meta"]["runtara/workspace_id"], "acme");
         }
 
