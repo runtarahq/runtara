@@ -2795,3 +2795,80 @@ async fn instance_waits_register_and_evaluate_through_the_host_trait() {
     assert_eq!(conflict.code, InstanceWaitErrorCode::ReplayConflict);
     cx.cleanup().await;
 }
+
+/// `list-workflows` answers the tenant's workflows a scope rule admits, with
+/// what a tool is offered by, over real server tables and the tenant's space
+/// tree; deny wins, a malformed rule is invalid, and it needs a run.
+#[tokio::test]
+async fn list_workflows_answers_the_workflows_a_scope_admits() {
+    use runtara_server::api::repositories::spaces::SpaceRepository;
+    use runtara_server::api::services::spaces::SpaceService;
+
+    let cx = Children::new().await;
+    let tenant = cx.fx.tenant.clone();
+    let named = |name: &str| {
+        json!({
+            "name": name, "description": format!("The {name} tool"),
+            "steps": {}, "executionPlan": [], "entryPoint": null, "variables": {},
+            "inputSchema": {"sku": {"type": "string", "required": true}},
+            "outputSchema": {}
+        })
+    };
+    let price = cx.workflow(named("price")).await;
+    let stock = cx.workflow(named("stock")).await;
+    let refund = cx.workflow(named("refund")).await;
+    let top = SpaceService::new(SpaceRepository::new(cx.server.clone()))
+        .load_tree(&tenant)
+        .await
+        .expect("the tenant's space tree")
+        .top
+        .id;
+    let caller = Some("agent-run");
+    let list = |scope: Value| {
+        let control = &cx.control;
+        let tenant = tenant.clone();
+        async move {
+            control
+                .list_workflows(&authority(&tenant, caller), json!({ "scope": scope }))
+                .await
+        }
+    };
+
+    // Everything in the top space, but the one denied.
+    let answer = list(json!({"allow": {"spaces": [top]}, "deny": {"ids": [refund]}}))
+        .await
+        .unwrap();
+    let names: Vec<&str> = answer["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|workflow| workflow["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["price", "stock"], "{answer}");
+    assert_eq!(answer["total"], 2);
+    assert_eq!(answer["truncated"], false);
+    let first = &answer["workflows"][0];
+    assert_eq!(first["workflowId"], price.as_str());
+    assert_eq!(first["description"], "The price tool");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["inputSchema"]["sku"]["type"], "string");
+
+    // Ids name exactly their workflows; an empty allow names none.
+    let answer = list(json!({"allow": {"ids": [stock]}})).await.unwrap();
+    assert_eq!(answer["total"], 1);
+    assert_eq!(answer["workflows"][0]["workflowId"], stock.as_str());
+    assert_eq!(list(json!({})).await.unwrap()["total"], 0);
+
+    // A rule of the wrong shape is invalid; outside a run it is refused.
+    let error = list(json!({"allow": {"folders": ["x"]}}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ControlErrorCode::Invalid);
+    let error = cx
+        .control
+        .list_workflows(&authority(&tenant, None), json!({"scope": {}}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ControlErrorCode::RequiresInstance);
+    cx.cleanup().await;
+}

@@ -351,6 +351,23 @@ The spike's workflow list comes from the caller. The engine needs to answer
 - **Schemas** come from each version's definition, as `control/start` already
   reads `input_schema` (`control_start.rs:270-277`). Workflows without an
   input schema are offered with an empty object schema.
+- **Done.** `control/list-workflows` (`{scope}` →
+  `{workflows, total, truncated}`, by name, at most 100) on every layer:
+  `ControlCall::ListWorkflows` and `POST /v1/workflows/list`, the SDK
+  mapping, the `json.rs` dispatch arm, `ControlHost::list_workflows`,
+  `NativeControl` (needs a calling run), and the control agent's
+  `list-workflows` capability, documented in the authoring schema. The rule
+  is `ExecutionEngine::workflow_tools`
+  (`workers/execution_engine/workflow_tools.rs`) over
+  `SpaceService::load_run_scope_data` and each workflow's current version.
+  - `spaces` admit a workflow placed or tagged in the space or below it;
+    `tags` admit only a tag; `ids` are workflow ids (not slugs).
+  - Tests: unit tests of the rule over a real `SpaceTree`; a dispatch test
+    in component-host; `control_service.rs`
+    `list_workflows_answers_the_workflows_a_scope_admits` against Postgres.
+  - The lisp-component part of the acceptance moved to Phase 3's template
+    test: the rule's logic is the server's, so a harness fake would only
+    test itself.
 - **Acceptance:**
   - a component-host test for the new call;
   - a lisp-component test in which the agent discovers two tagged

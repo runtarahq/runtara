@@ -128,6 +128,13 @@ pub(super) async fn post_runs_latest(
     call(state, request, ControlCall::RunsLatest).await
 }
 
+pub(super) async fn post_workflows_list(
+    State(state): State<WorkflowApiState>,
+    request: Request,
+) -> Result<Response, Failure> {
+    call(state, request, ControlCall::ListWorkflows).await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TrustedBody {

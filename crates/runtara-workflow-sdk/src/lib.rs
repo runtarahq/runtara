@@ -1041,6 +1041,7 @@ pub async fn control(
         ControlCall::Resume(id) => ("POST", format!("{}/resume", instance(id)), None),
         ControlCall::RunsQuery(body) => ("POST", "/v1/runs/query".to_string(), Some(body)),
         ControlCall::RunsLatest(body) => ("POST", "/v1/runs/latest".to_string(), Some(body)),
+        ControlCall::ListWorkflows(body) => ("POST", "/v1/workflows/list".to_string(), Some(body)),
     };
     let mut headers = vec![("content-type", "application/json")];
     if let Some(operation) = operation {

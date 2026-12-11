@@ -440,6 +440,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
             "pause": "Pause a direct child. A waiting child pauses at once, a running one at its next checkpoint.",
             "resume": "Resume an explicitly paused direct child (CONTROL_NOT_PAUSED otherwise). It never answers a WaitForSignal request.",
             "get-latest-run": "Read the latest run (and its state) of one run label in any workflow of this tenant, by workflow id or slug: {found, runId, status, version, createdAt, updatedAt, state}. Requires a calling run (runtime:requires-run).",
+            "list-workflows": "List the workflows of this tenant a scope rule admits ({allow: {spaces, tags, ids}, deny: {...}}; deny wins, an empty allow lists nothing), each with its name, description, current version and input and output schemas, at most 100: what an AI agent offers a model as tools. Requires a calling run (runtime:requires-run).",
             "query-workflow-runs": "Filter, group and aggregate the runs of any workflow of this tenant by run columns and paths into state (latestPerLabel for current records, or every run for history). Requires a calling run (runtime:requires-run)."
         },
         "authorization": [

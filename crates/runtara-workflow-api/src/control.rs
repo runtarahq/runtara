@@ -31,6 +31,9 @@ pub enum ControlCall {
     /// `POST /v1/runs/latest`: the latest run of one label of a workflow of
     /// the caller's tenant.
     RunsLatest(Value),
+    /// `POST /v1/workflows/list`: the workflows of the caller's tenant a
+    /// scope rule admits, with what a tool is offered by.
+    ListWorkflows(Value),
 }
 
 impl ControlCall {
@@ -48,6 +51,7 @@ impl ControlCall {
             Self::Resume(_) => "resume",
             Self::RunsQuery(_) => "query-workflow-runs",
             Self::RunsLatest(_) => "get-latest-run",
+            Self::ListWorkflows(_) => "list-workflows",
         }
     }
 

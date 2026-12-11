@@ -1255,7 +1255,8 @@ impl WorkflowApiBackend for Control {
             | crate::ControlCall::Query(body)
             | crate::ControlCall::PendingSignals(body)
             | crate::ControlCall::RunsQuery(body)
-            | crate::ControlCall::RunsLatest(body) => (None, body.clone()),
+            | crate::ControlCall::RunsLatest(body)
+            | crate::ControlCall::ListWorkflows(body) => (None, body.clone()),
         };
         Ok(serde_json::json!({
             "call": call.name(),
@@ -1328,6 +1329,7 @@ async fn control_calls_route_to_their_names_with_the_operation() {
     for (path, name) in [
         ("/v1/runs/query", "query-workflow-runs"),
         ("/v1/runs/latest", "get-latest-run"),
+        ("/v1/workflows/list", "list-workflows"),
     ] {
         let (status, _, body) = send(&app, write("POST", path, name, r#"{"limit":3}"#)).await;
         assert_eq!(status, StatusCode::OK, "{path}");
