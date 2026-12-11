@@ -615,6 +615,12 @@ can reach beyond curation.
 - **The agent template passes its scope** as the narrowing for the tools it
   starts, so "this agent can reach only these workflows" becomes true at any
   depth.
+- **Done as a design note:** `docs/run-permissions.md`. It covers what a run
+  may do today, the permission set a run would carry (`start` as a scope
+  rule, `signal`, `control`, `connections`, `reads`), intersection for
+  children, where the engine enforces each, storage on the child's admitted
+  request (as `executionTimeoutMs` already rides), how approvals interact,
+  open questions, and an order of work. No code.
 - **Its own design note before any code:** storage, how a trigger and an API
   call set the initial set, the default (the full tenant, as today), and how
   approvals interact. Today any `WorkflowExecute` caller who queues a version
