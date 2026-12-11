@@ -35,6 +35,9 @@ use crate::protocol::{
 };
 use crate::tls::{Client, Identity};
 
+/// How long a run placed before the server has said which tenants this
+/// runner serves waits to be told.
+const TOLD_WAIT: Duration = Duration::from_secs(5);
 /// How long past its lifetime a guest is left to end by itself.
 const LIFETIME_GRACE: Duration = Duration::from_secs(5);
 /// How long an ended run's state is kept for its server to ask.
@@ -476,6 +479,8 @@ pub struct Runs<L: Launcher> {
     /// The tenants the server last said this runner serves: none until it
     /// has answered once, so nothing is taken on a guess.
     served: Mutex<Option<Registered>>,
+    /// Woken once the server has said which tenants this runner serves.
+    told_now: tokio::sync::Notify,
     slots: Arc<tokio::sync::Semaphore>,
     identity: Arc<Identity>,
     launcher: Arc<L>,
@@ -486,6 +491,7 @@ impl<L: Launcher> Runs<L> {
         Arc::new(Self {
             runs: Mutex::default(),
             served: Mutex::default(),
+            told_now: tokio::sync::Notify::new(),
             slots: Arc::new(tokio::sync::Semaphore::new(max_runs)),
             identity,
             launcher: Arc::new(launcher),
@@ -524,6 +530,26 @@ impl<L: Launcher> Runs<L> {
             *served = Some(told.clone());
             drop(served);
             self.launcher.tenants_changed(told);
+        }
+        self.told_now.notify_waiters();
+    }
+
+    /// Waits, at most [`TOLD_WAIT`], for the server to say which tenants this
+    /// runner serves, if it has not yet. A server records a runner as soon as
+    /// it says it is here, and can place a run on it before the runner has
+    /// read the answer that tells it its tenants.
+    async fn until_told(&self) {
+        let deadline = tokio::time::Instant::now() + TOLD_WAIT;
+        loop {
+            let notified = self.told_now.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.told() {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
         }
     }
 
@@ -619,6 +645,9 @@ impl<L: Launcher> Runs<L> {
         } = place;
         let limits = limits.unwrap_or_default();
         let works_for = for_tenant.as_deref().unwrap_or(&tenant);
+        if !self.told() {
+            self.until_told().await;
+        }
         if !self.serves(works_for) {
             return Err(PlaceError::NotServed(works_for.to_owned()));
         }
@@ -864,4 +893,86 @@ async fn supervise<G: Guest>(
         upstream.post_failed(identity, &failure).await;
     }
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Nothing;
+
+    struct NoGuest;
+
+    #[async_trait::async_trait]
+    impl Guest for NoGuest {
+        async fn ended(&mut self) -> Ended {
+            unreachable!()
+        }
+        async fn kill(&mut self) {}
+    }
+
+    #[async_trait::async_trait]
+    impl Launcher for Nothing {
+        type Ready = ();
+        type Guest = NoGuest;
+        fn describe(&self) -> RunnerDescription {
+            unreachable!()
+        }
+        fn ready(&self, _work: &Work<'_>) -> Option<()> {
+            None
+        }
+        async fn prepare(&self, _work: &Work<'_>, _channel: &RunChannel) -> Result<(), String> {
+            Err("not here".into())
+        }
+        async fn start(&self, _: (), _: &RunSpec, _: &Relay) -> std::io::Result<NoGuest> {
+            Err(std::io::Error::other("not here"))
+        }
+    }
+
+    fn runs() -> Arc<Runs<Nothing>> {
+        let (_, executor) = crate::pki::issue().unwrap();
+        let identity = Identity::from_pem(
+            executor.ca_pem,
+            executor.certificate_pem.as_bytes(),
+            executor.key_pem.as_bytes(),
+        )
+        .unwrap();
+        Runs::new(Nothing, Arc::new(identity), 1)
+    }
+
+    fn told(tenants: Option<Vec<String>>) -> Registered {
+        serde_json::from_value(
+            serde_json::json!({"heartbeat_ms": 1000, "away_after_ms": 3000, "tenants": tenants}),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_runner_waits_to_be_told_its_tenants_before_refusing_a_run() {
+        let runs = runs();
+        // Not told yet: a run waits, and is let through once told.
+        let waiting = {
+            let runs = runs.clone();
+            tokio::spawn(async move {
+                runs.until_told().await;
+                runs.serves("tenant-a")
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished());
+        runs.serve(&told(None));
+        assert!(waiting.await.unwrap());
+        // Told, it does not wait.
+        tokio::time::timeout(Duration::from_millis(10), runs.until_told())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_runner_never_told_refuses_after_its_wait() {
+        let runs = runs();
+        runs.until_told().await;
+        assert!(!runs.told());
+        assert!(!runs.serves("tenant-a"));
+    }
 }

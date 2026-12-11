@@ -7,8 +7,8 @@
 //! the CA signed for anything else is refused.
 
 use std::net::SocketAddr;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
 use http_body_util::Full;
@@ -46,11 +46,76 @@ fn roots(ca_pem: &str) -> Result<RootCertStore, String> {
     Ok(roots)
 }
 
-/// One side's certificate and key, and the CA both sides trust.
+/// One side's certificate and key, and the CA both sides trust. Its
+/// certificate can be renewed while it is in use ([`Identity::renewed`]):
+/// every configuration made from it presents the current one on each new
+/// connection.
 pub struct Identity {
     pub ca_pem: String,
-    certificates: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
+    current: Current,
+    /// Where it was loaded from, where a renewed certificate is written.
+    directory: Option<PathBuf>,
+}
+
+/// The certificate and key presented now, shared by every configuration.
+#[derive(Clone, Debug)]
+struct Current(Arc<RwLock<Arc<rustls::sign::CertifiedKey>>>);
+
+impl Current {
+    fn get(&self) -> Arc<rustls::sign::CertifiedKey> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl rustls::server::ResolvesServerCert for Current {
+    fn resolve(
+        &self,
+        _hello: rustls::server::ClientHello<'_>,
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.get())
+    }
+}
+
+impl rustls::client::ResolvesClientCert for Current {
+    fn resolve(
+        &self,
+        _root_hint_subjects: &[&[u8]],
+        _sigschemes: &[SignatureScheme],
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(self.get())
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// `certificates` with `key`, checked to be for that key.
+fn certified(
+    certificates: Vec<CertificateDer<'static>>,
+    key: &PrivateKeyDer<'static>,
+) -> Result<rustls::sign::CertifiedKey, String> {
+    let certified =
+        rustls::sign::CertifiedKey::from_der(certificates, key.clone_key(), &provider())
+            .map_err(|error| format!("{CERTIFICATE_FILE} and {KEY_FILE}: {error}"))?;
+    certified
+        .keys_match()
+        .map_err(|_| format!("{CERTIFICATE_FILE} is not for the key in {KEY_FILE}"))?;
+    Ok(certified)
+}
+
+fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let certificates = CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| format!("{CERTIFICATE_FILE} is not a PEM certificate"))?;
+    if certificates.is_empty() {
+        return Err(format!("{CERTIFICATE_FILE} holds no certificate"));
+    }
+    Ok(certificates)
 }
 
 impl Identity {
@@ -63,25 +128,53 @@ impl Identity {
         };
         let ca_pem = String::from_utf8(read(CA_FILE)?)
             .map_err(|_| format!("{CA_FILE} is not a PEM file"))?;
-        Self::from_pem(ca_pem, &read(CERTIFICATE_FILE)?, &read(KEY_FILE)?)
+        let mut identity = Self::from_pem(ca_pem, &read(CERTIFICATE_FILE)?, &read(KEY_FILE)?)?;
+        identity.directory = Some(directory.to_owned());
+        Ok(identity)
     }
 
     /// From PEM in memory.
     pub fn from_pem(ca_pem: String, certificate: &[u8], key: &[u8]) -> Result<Self, String> {
         roots(&ca_pem)?;
-        let certificates = CertificateDer::pem_slice_iter(certificate)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| format!("{CERTIFICATE_FILE} is not a PEM certificate"))?;
-        if certificates.is_empty() {
-            return Err(format!("{CERTIFICATE_FILE} holds no certificate"));
-        }
         let key = PrivateKeyDer::from_pem_slice(key)
             .map_err(|_| format!("{KEY_FILE} is not a PEM private key"))?;
+        let current = certified(certificates(certificate)?, &key)?;
         Ok(Self {
             ca_pem,
-            certificates,
             key,
+            current: Current(Arc::new(RwLock::new(Arc::new(current)))),
+            directory: None,
         })
+    }
+
+    /// The certificate presented now (the end entity's), DER.
+    pub fn certificate(&self) -> CertificateDer<'static> {
+        self.current.get().cert[0].clone()
+    }
+
+    /// This side's key, for a request for a new certificate.
+    pub fn key(&self) -> &PrivateKeyDer<'static> {
+        &self.key
+    }
+
+    /// Presents `certificate_pem` from now on: it must be for this side's
+    /// key. Written over `tls.pem` first when the identity was loaded from
+    /// files, so a restart presents it too.
+    pub fn renewed(&self, certificate_pem: &[u8]) -> Result<(), String> {
+        let renewed = certified(certificates(certificate_pem)?, &self.key)?;
+        if let Some(directory) = &self.directory {
+            let path = directory.join(CERTIFICATE_FILE);
+            let staged = directory.join(format!(".{CERTIFICATE_FILE}.new"));
+            std::fs::write(&staged, certificate_pem)
+                .and_then(|()| std::fs::rename(&staged, &path))
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        *self
+            .current
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(renewed);
+        Ok(())
     }
 
     /// A listener's configuration: this side's certificate, and a client
@@ -97,8 +190,7 @@ impl Identity {
             .with_safe_default_protocol_versions()
             .map_err(|error| error.to_string())?
             .with_client_cert_verifier(verifier)
-            .with_single_cert(self.certificates.clone(), self.key.clone_key())
-            .map_err(|error| error.to_string())?;
+            .with_cert_resolver(Arc::new(self.current.clone()));
         config.alpn_protocols = vec![b"h2".to_vec()];
         Ok(config)
     }
@@ -111,8 +203,7 @@ impl Identity {
             .with_safe_default_protocol_versions()
             .map_err(|error| error.to_string())?
             .with_no_client_auth()
-            .with_single_cert(self.certificates.clone(), self.key.clone_key())
-            .map_err(|error| error.to_string())?;
+            .with_cert_resolver(Arc::new(self.current.clone()));
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Ok(config)
     }
@@ -137,13 +228,12 @@ impl Identity {
                 })
             }
         };
-        ClientConfig::builder_with_provider(provider())
+        Ok(ClientConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
             .map_err(|error| error.to_string())?
             .dangerous()
             .with_custom_certificate_verifier(verifier)
-            .with_client_auth_cert(self.certificates.clone(), self.key.clone_key())
-            .map_err(|error| error.to_string())
+            .with_client_cert_resolver(Arc::new(self.current.clone())))
     }
 }
 

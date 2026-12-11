@@ -22,6 +22,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 # The deployment's certificates (`init-pki`).
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem"] }
 time = "0.3"
+# When this runner's certificate ends, to renew it before (renew.rs).
+x509-parser = "0.18"
 http = "1"
 http-body-util = "0.1"
 bytes = "1"

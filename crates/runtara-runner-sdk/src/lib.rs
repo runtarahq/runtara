@@ -23,6 +23,7 @@ pub mod api;
 pub mod pki;
 pub mod protocol;
 pub mod registration;
+pub mod renew;
 pub mod runs;
 pub mod tls;
 pub mod tunnel;
@@ -99,6 +100,10 @@ impl NodeConfig {
 
 /// A bound runner, about to serve.
 pub struct Node<L: Launcher> {
+    /// Its certificate, renewed while it serves ([`renew`]).
+    identity: Arc<tls::Identity>,
+    /// Its servers, which renew it.
+    servers: Vec<String>,
     pull: bool,
     listener: tokio::net::TcpListener,
     tls: rustls::ServerConfig,
@@ -145,6 +150,8 @@ impl<L: Launcher> Node<L> {
             .pulling(config.pull.then_some(api)),
         );
         Ok(Self {
+            identity,
+            servers: registration::servers(&config.server_url)?,
             pull: config.pull,
             listener,
             tls,
@@ -174,6 +181,10 @@ impl<L: Launcher> Node<L> {
     /// runner is here, until dropped.
     pub async fn serve(self) {
         let _told = AbortOnDrop(tokio::spawn(self.registrar.clone().keep()));
+        let _renewed = AbortOnDrop(tokio::spawn(renew::keep_renewed(
+            self.identity.clone(),
+            self.servers.clone(),
+        )));
         if self.pull {
             // Its calls come through the registrar's pull loops.
             return std::future::pending().await;
