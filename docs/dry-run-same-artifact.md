@@ -111,16 +111,32 @@ The request names its own key, so answers no longer depend on call order.
 waitable set. Dropped: the "no `start` in a dry run" rule
 (`lisp_declarations.rs` :145-149, `direct_wasm/compile.rs` :223-224).
 
-### 4. Step events by run, not by build
+### 4. Step events, always
 
-Step events (`step_debug_start/end`) are on in a published artifact only
-when its version has `track_events` on (`compilation.rs` :617-633). For
-a dry run they must always be on: the trace's journal and the failing step
-come from them (`dry_run_placed.rs` :409-421; `dry_run/mod.rs` :523-549).
+Every run reports its steps (`step_debug_start`/`step_debug_end`), and there
+is no switch.
 
-The runtime reports steps when the module's `trackEvents` is set **or**
-`GET /v1/run` says `dry_run`. That makes it a run-time decision on the same
-artifact. Normal runs are unchanged.
+Today step events are on in a published artifact only when its version has
+`track_events` on (`compilation.rs` :617-633, toggled by
+`toggle_track_events`, `workflows.rs` :1155), and a dry-run build forces
+them on (`lisp_component.rs` :221-223). A dry run needs them: the trace's
+journal and the failing step come from them (`dry_run_placed.rs`
+:409-421, `dry_run/mod.rs` :523-549). A normal run's step summaries need
+them too.
+
+So the runtime module reports every step, always. What goes:
+- the module's `trackEvents` (`lisp_component.rs` :95-105) and the
+  compile input's `track_events`;
+- the version's `track_events` column;
+- `toggle_track_events` and its API;
+- `TestElsewhere.track_events`.
+
+The dry run then needs no flag for events at all.
+
+**Cost:** every step of every run makes two `POST /v1/events` calls, where
+today only versions with tracking on did. Batching them per step boundary,
+or per checkpoint, is a later optimisation if it shows; it doesn't change
+the design.
 
 ### 5. Clock real or virtual, randomness real
 
@@ -180,9 +196,9 @@ artifact. Normal runs are unchanged.
 - **The rest stays:** `dry_run_prepare`, the REST and MCP request and
   response shapes (minus `seed`), `DryRunRounds`, and `TestElsewhere`
   without a seed.
-- **`runtara-lisp-component`** gains the dry-run branch:
-  - in `runtara_effect.agent`, `agent!start` and the child-run call;
-  - in step reporting, the `dry_run` flag.
+- **`runtara-lisp-component`** gains the dry-run branch, in
+  `runtara_effect.agent`, `agent!start` and the child-run call, and
+  reports every step.
 
 ## Runners
 
@@ -198,7 +214,9 @@ Nothing in a runner is dry-run-specific any more:
    from the request, and falls back to the observed step while old
    artifacts are still dry-run.
 2. In `runtara-lisp-component`, add the dry-run branch for agent calls,
-   started calls and child-run calls, and step events by flag.
+   started calls and child-run calls. Report every step, and remove
+   `track_events` everywhere (the module, the compile input, the version's
+   column and its toggle API).
 3. In `dry_run_placed`, run the published artifact, or a normal compile of
    inline source, with `DryRunHost`. Drop the dry-run compile.
 4. Remove the dry-run build and the hosts' mocks import, `RunSpec.dry_run`
@@ -221,5 +239,5 @@ started together.
   they are refused at compile (`dry_run_placed.rs` :106-133). The server
   can refuse at the call instead (`{"error": ..}`). Whether to refuse
   before the run starts, from the plan, is a product choice.
-- **Cost in a normal run:** one boolean read at start. Agent calls make
-  no extra round trip.
+- **Cost in a normal run:** one boolean read at start, and agent calls
+  make no extra round trip. Step events are now always reported: see 4.
