@@ -57,7 +57,7 @@ async fn resolve(params: serde_json::Value) -> (Option<String>, HashMap<String, 
 #[tokio::test]
 async fn a_declared_connection_goes_to_the_vendor_host() {
     let _serial = SERIAL.lock().await;
-    runtara_agents::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
+    runtara_connections::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
 
     let (base_url, headers) =
         resolve(json!({"account": "acme", "username": "api", "password": "pw"})).await;
@@ -73,7 +73,7 @@ async fn a_declared_connection_goes_to_the_vendor_host() {
     .await;
     assert_eq!(base_url.as_deref(), Some("https://acme.vendor.example/api"));
 
-    runtara_agents::derived::register(vec![]).unwrap();
+    runtara_connections::derived::register(vec![]).unwrap();
 }
 
 /// A declared connection's secret is sealed as its base type's, for the URL
@@ -85,7 +85,7 @@ async fn a_declared_connections_secret_is_sealed_for_the_vendors_host() {
         Allowances, MemoryKeySource, SealedCredentials, SendError, is_sealed, policy,
     };
     let _serial = SERIAL.lock().await;
-    runtara_agents::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
+    runtara_connections::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
 
     let entered = json!({"account": "acme", "username": "api", "password": "pw-CANARY"});
     let policies = policy::policies("example_crm", &entered, &Allowances::default())
@@ -169,7 +169,7 @@ async fn a_declared_connections_secret_is_sealed_for_the_vendors_host() {
         None
     );
 
-    runtara_agents::derived::register(vec![]).unwrap();
+    runtara_connections::derived::register(vec![]).unwrap();
 }
 
 fn example_bank() -> DerivedConnectionType {
@@ -196,9 +196,9 @@ async fn a_declared_client_secret_goes_to_the_declared_token_endpoint() {
         Allowances, MemoryKeySource, SealedCredentials, is_sealed, policy,
     };
     let _serial = SERIAL.lock().await;
-    runtara_agents::derived::register(vec![("example-bank".into(), example_bank())]).unwrap();
+    runtara_connections::derived::register(vec![("example-bank".into(), example_bank())]).unwrap();
 
-    let meta = runtara_agents::registry::find_connection_type("example_bank").unwrap();
+    let meta = runtara_connections::registry::find_connection_type("example_bank").unwrap();
     let fields: Vec<&str> = meta.fields.iter().map(|field| field.name).collect();
     assert!(!fields.contains(&"token_url"), "{fields:?}");
     assert!(!fields.contains(&"base_url"), "{fields:?}");
@@ -252,13 +252,13 @@ async fn a_declared_client_secret_goes_to_the_declared_token_endpoint() {
         ["Authorization"]
     );
 
-    runtara_agents::derived::register(vec![]).unwrap();
+    runtara_connections::derived::register(vec![]).unwrap();
 }
 
 #[tokio::test]
 async fn invalid_parameters_fail_closed_with_no_credential_and_no_base_url() {
     let _serial = SERIAL.lock().await;
-    runtara_agents::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
+    runtara_connections::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
 
     for account in [json!("attacker.example#"), json!(""), json!(null)] {
         let (base_url, headers) = resolve(json!({
@@ -269,13 +269,13 @@ async fn invalid_parameters_fail_closed_with_no_credential_and_no_base_url() {
         assert!(!headers.contains_key("Authorization"), "{account}");
     }
 
-    runtara_agents::derived::register(vec![]).unwrap();
+    runtara_connections::derived::register(vec![]).unwrap();
 }
 
 #[tokio::test]
 async fn a_declared_type_is_offered_while_its_agent_is_installed() {
     let _serial = SERIAL.lock().await;
-    runtara_agents::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
+    runtara_connections::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
 
     assert!(connection_type_offered("example_crm"));
     assert!(connection_type_offered("http_basic"));
@@ -310,7 +310,7 @@ async fn a_declared_type_is_offered_while_its_agent_is_installed() {
     assert_eq!(found.0.connection_type.display_name, "Example CRM");
 
     // Its agent gone, so is the type.
-    runtara_agents::derived::register(vec![]).unwrap();
+    runtara_connections::derived::register(vec![]).unwrap();
     assert!(!connection_type_offered("example_crm"));
     let hidden = get_connection_type_handler(
         TenantId("any-1".into()),
@@ -325,10 +325,10 @@ async fn a_declared_type_is_offered_while_its_agent_is_installed() {
 #[tokio::test]
 async fn a_declared_type_inherits_its_bases_rate_limit_default() {
     let _serial = SERIAL.lock().await;
-    runtara_agents::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
+    runtara_connections::derived::register(vec![("example-crm".into(), example_crm())]).unwrap();
     assert_eq!(
         get_default_rate_limit_config("example_crm").map(|c| c.requests_per_second),
         get_default_rate_limit_config("http_basic").map(|c| c.requests_per_second),
     );
-    runtara_agents::derived::register(vec![]).unwrap();
+    runtara_connections::derived::register(vec![]).unwrap();
 }

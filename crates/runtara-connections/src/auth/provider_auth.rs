@@ -1,4 +1,4 @@
-use runtara_agents::extractors::connection_types::{
+use crate::extractors::connection_types::{
     GEMINI_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION,
     ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url,
     braintree_base_url, connection_environment, freshbooks_account_id, freshdesk_base_url,
@@ -6,7 +6,7 @@ use runtara_agents::extractors::connection_types::{
     sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url,
     zendesk_base_url,
 };
-use runtara_agents::registry::find_connection_type;
+use crate::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -127,7 +127,7 @@ pub(crate) fn describe_connection_auth(
     // declaration's template. Parameters that do not render (a missing or
     // invalid template value) leave no base URL and no credential, so the
     // request fails closed at the proxy's pin step.
-    if let Some(translated) = runtara_agents::derived::to_base(integration_id, params) {
+    if let Some(translated) = crate::derived::to_base(integration_id, params) {
         return match translated {
             Ok((base, base_params)) => {
                 describe_connection_auth(connection_id, base, &base_params, headers)

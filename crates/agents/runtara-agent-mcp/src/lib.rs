@@ -74,10 +74,6 @@ impl From<McpError> for AgentError {
 }
 
 // ============================================================================
-// RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
-// ============================================================================
-
-// ============================================================================
 // Connection params shape (subset we need — full model is in
 // runtara-agents/integrations/mcp.rs for the ConnectionParams macro).
 // ============================================================================

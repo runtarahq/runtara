@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use crate::oauth_apps::{self, OAuthApps};
+use crate::registry::find_connection_type;
 use crate::repository::connections::ConnectionRepository;
 use crate::repository::oauth::OAuthRepository;
 use crate::service::oauth_flow::{self, FlowBinding, FlowRecord, FlowStore};
@@ -13,7 +14,6 @@ use crate::types::ConnectionStatus;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rand::RngCore;
-use runtara_agents::registry::find_connection_type;
 use runtara_dsl::agent_meta::OAuthConfig;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1039,7 +1039,7 @@ fn check_callback_region(
         return Ok(());
     }
     Err(OAuthError::AccountUnresolved(
-        match runtara_agents::extractors::connection_types::zoho_data_center_of(server) {
+        match crate::extractors::connection_types::zoho_data_center_of(server) {
             Some(data_center) => format!(
                 "this Zoho account is in the `{data_center}` data centre; set the connection's \
                  data centre to `{data_center}` and connect again"
@@ -1221,7 +1221,7 @@ fn freshbooks_account_fields(
     me: &Value,
     configured: Option<&str>,
 ) -> Result<serde_json::Map<String, Value>, String> {
-    use runtara_agents::extractors::connection_types::is_freshbooks_account_id;
+    use crate::extractors::connection_types::is_freshbooks_account_id;
     let memberships = me["response"]["business_memberships"]
         .as_array()
         .ok_or("FreshBooks named no businesses for this login")?;
@@ -1305,7 +1305,7 @@ async fn add_zoho_organisation(
     granted: &mut serde_json::Map<String, Value>,
     params: &Value,
 ) -> Result<(), OAuthError> {
-    use runtara_agents::extractors::connection_types::zoho_hosts;
+    use crate::extractors::connection_types::zoho_hosts;
     let unresolved =
         |cause: String| OAuthError::AccountUnresolved(format!("Zoho CRM organisation: {cause}"));
     let mut production = params.clone();
@@ -1358,7 +1358,7 @@ fn zoho_account_fields(
         )?;
     let mut bound = params.clone();
     bound["environment"] = json!(environment);
-    if runtara_agents::extractors::connection_types::zoho_hosts(&bound)
+    if crate::extractors::connection_types::zoho_hosts(&bound)
         .is_none_or(|hosts| hosts.base_url.is_empty())
     {
         return Err(format!(

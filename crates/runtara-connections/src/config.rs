@@ -186,8 +186,8 @@ impl ConnectionHostHooks for NoOpConnectionHostHooks {
 /// Whether connection type `integration_id` is offered: a compiled type, or
 /// one an installed agent declared. Unknown types are not offered.
 pub fn connection_type_offered(integration_id: &str) -> bool {
-    runtara_agents::registry::find_compiled_connection_type(integration_id).is_some()
-        || runtara_agents::derived::find(integration_id).is_some()
+    crate::registry::find_compiled_connection_type(integration_id).is_some()
+        || crate::derived::find(integration_id).is_some()
 }
 
 /// The work a request leaves to the host, as a boxed future.

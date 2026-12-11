@@ -488,7 +488,6 @@ jobs:
         run: |
           cargo test --tests \
             -p runtara-agent-macro \
-            -p runtara-agents \
             -p runtara-agent-mcp \
             -p runtara-dsl
 

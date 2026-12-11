@@ -652,7 +652,7 @@ pub fn format_connection_display_name(raw: &str) -> String {
     if trimmed.is_empty() {
         return "Connection".to_string();
     }
-    if let Some(meta) = runtara_agents::registry::find_connection_type(trimmed) {
+    if let Some(meta) = runtara_connections::registry::find_connection_type(trimmed) {
         return meta.display_name.to_string();
     }
     trimmed

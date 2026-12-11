@@ -5,7 +5,7 @@
 //! *family* of connection types: any integration in `HTTP_INTEGRATION_IDS` on
 //! the server side counts as a valid `integration_id` for this agent. That
 //! means the `integration_ids` list is dynamic and lives server-side
-//! (`runtara_agents::extractors::get_http_extractor_ids()` — see
+//! (`runtara_connections::extractors::get_http_extractor_ids()` — see
 //! `crates/runtara-server/src/api/services/operators.rs::http_integration_ids`).
 //! The wasm component therefore ships an empty `integration_ids: vec![]`;
 //! the server augments it at request time.
@@ -34,25 +34,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 use strum::VariantNames;
-
-// ============================================================================
-// Local AgentError shim
-// ============================================================================
-//
-// The host crate's `runtara_agents::types::AgentError` pulls in `tracing` and
-// other host-only baggage. We only need the on-the-wire JSON shape that the
-// `#[capability]` macro expects (`Into<String>` returning
-// `{"code","message","category","severity",...}`), so we inline a minimal
-// version here. Mirrors the shim in `runtara-agent-mailgun`.
-
-// ============================================================================
-// RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
-// ============================================================================
-//
-// The host crate's `RawConnection` lives in `runtara-agents` and isn't a
-// wasm-compatible dependency. We mirror just the struct so the macro-derived
-// executor can deserialize what the wasm Guest::invoke wrapper injects into
-// the input JSON under the `_connection` key.
 
 // ============================================================================
 // Enums (with VariantNames + EnumVariants so the macro can record allowed values)
@@ -660,7 +641,7 @@ fn truncate(s: &str, max: usize) -> String {
 // `integration_ids` is intentionally empty here. The http agent is the
 // generic HTTP client: any integration in `HTTP_INTEGRATION_IDS` on the
 // server-side is a valid integration for it. The server augments this list
-// at runtime via `runtara_agents::extractors::get_http_extractor_ids()` —
+// at runtime via `runtara_connections::extractors::get_http_extractor_ids()` —
 // see `crates/runtara-server/src/api/services/operators.rs`.
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -32,16 +32,6 @@ use sha2::{Digest, Sha256};
 use strum::VariantNames;
 
 // ============================================================================
-// Local AgentError shim
-// ============================================================================
-//
-// The host crate's `runtara_agents::types::AgentError` pulls in `tracing`
-// and a lot of other host-only baggage. We only need the on-the-wire JSON
-// shape that the `#[capability]` macro expects (`Into<String>` returning
-// `{"code","message","category","severity",...}`), so we inline a minimal
-// version here.
-
-// ============================================================================
 // Default value functions (needed before struct definitions)
 // ============================================================================
 

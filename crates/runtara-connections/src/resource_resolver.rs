@@ -6,12 +6,12 @@
 
 use std::collections::HashMap;
 
+use crate::extractors::connection_types::{
+    AwsCredentialsParams, GEMINI_API_BASE_URL, GeminiApiKeyParams, OpenAiApiKeyParams,
+};
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use reqwest::header::ACCEPT;
-use runtara_agents::extractors::connection_types::{
-    AwsCredentialsParams, GEMINI_API_BASE_URL, GeminiApiKeyParams, OpenAiApiKeyParams,
-};
 use serde_json::{Map, Value, json};
 
 use crate::error::ConnectionsError;

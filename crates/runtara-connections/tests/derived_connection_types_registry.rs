@@ -1,11 +1,11 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Connection types declared by agents (`runtara_agents::derived`).
+//! Connection types declared by agents (`runtara_connections::derived`).
 //!
 //! A test binary of its own: the registry is process-wide, and the crate's
 //! unit tests enumerate every connection type.
 
-use runtara_agents::derived::{find, register, to_base};
+use runtara_connections::derived::{find, register, to_base};
 use runtara_dsl::agent_meta::ConnectionCategory;
 use runtara_dsl::derived_connection::DerivedConnectionType;
 use serde_json::json;
@@ -40,7 +40,8 @@ fn a_registered_type_is_listed_and_found_with_its_own_form() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(register(vec![("example-crm".into(), example_crm())]), Ok(1));
 
-    let meta = runtara_agents::registry::find_connection_type("example_crm").expect("registered");
+    let meta =
+        runtara_connections::registry::find_connection_type("example_crm").expect("registered");
     assert_eq!(meta.display_name, "Example CRM");
     assert_eq!(meta.category, Some(ConnectionCategory::Crm));
     let fields: Vec<(&str, Option<&str>, bool, bool)> = meta
@@ -58,7 +59,7 @@ fn a_registered_type_is_listed_and_found_with_its_own_form() {
         "params first, base fields relabelled, base_url hidden, secrecy kept"
     );
     assert!(
-        runtara_agents::registry::get_all_connection_types()
+        runtara_connections::registry::get_all_connection_types()
             .any(|m| m.integration_id == "example_crm")
     );
     // The form the UI renders comes from the same descriptor.
@@ -70,7 +71,7 @@ fn a_registered_type_is_listed_and_found_with_its_own_form() {
     );
 
     register(vec![]).unwrap();
-    assert!(runtara_agents::registry::find_connection_type("example_crm").is_none());
+    assert!(runtara_connections::registry::find_connection_type("example_crm").is_none());
 }
 
 #[test]
@@ -83,7 +84,7 @@ fn parameters_become_the_base_types_and_authenticate_as_it() {
     assert_eq!(base, "http_basic");
     assert_eq!(params["base_url"], "https://acme.vendor.example/api");
     assert!(
-        runtara_agents::extractors::get_http_extractor_ids().contains(&"example_crm"),
+        runtara_connections::extractors::get_http_extractor_ids().contains(&"example_crm"),
         "derived type inherits HTTP agent reachability from its base"
     );
 
@@ -112,7 +113,7 @@ fn a_fixed_value_format_wraps_the_key_the_user_enters() {
     .unwrap();
     register(vec![("example-billing".into(), declared.clone())]).unwrap();
 
-    let meta = runtara_agents::registry::find_connection_type("example_billing").unwrap();
+    let meta = runtara_connections::registry::find_connection_type("example_billing").unwrap();
     let fields: Vec<&str> = meta.fields.iter().map(|f| f.name).collect();
     assert_eq!(
         fields,

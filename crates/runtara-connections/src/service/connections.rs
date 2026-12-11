@@ -69,12 +69,12 @@ fn validate_connection_parameters(
     integration_id: &str,
     params: Option<&serde_json::Value>,
 ) -> Result<(), ServiceError> {
-    let Some(meta) = runtara_agents::registry::find_connection_type(integration_id) else {
+    let Some(meta) = crate::registry::find_connection_type(integration_id) else {
         return Ok(());
     };
     // A connection type an agent declared: every template value must match
     // its pattern, so the base URL it renders stays on the vendor's host.
-    if let Some(derived) = runtara_agents::derived::find(integration_id) {
+    if let Some(derived) = crate::derived::find(integration_id) {
         let empty = serde_json::Value::Object(Default::default());
         derived
             .declaration
@@ -91,7 +91,7 @@ fn validate_connection_parameters(
             .and_then(|p| p.get("subdomain"))
             .and_then(|v| v.as_str())
     {
-        runtara_agents::extractors::connection_types::freshdesk_base_url(subdomain)
+        crate::extractors::connection_types::freshdesk_base_url(subdomain)
             .map_err(ServiceError::ValidationError)?;
     }
     if integration_id == "prestashop_client_credentials"
@@ -99,7 +99,7 @@ fn validate_connection_parameters(
             .and_then(|p| p.get("store_url"))
             .and_then(|v| v.as_str())
     {
-        runtara_agents::extractors::connection_types::prestashop_base_url(store_url)
+        crate::extractors::connection_types::prestashop_base_url(store_url)
             .map_err(ServiceError::ValidationError)?;
     }
     for field in meta.fields {
@@ -216,7 +216,7 @@ fn validate_create_connection_parameters(
     integration_id: &str,
     params: Option<&serde_json::Value>,
 ) -> Result<(), ServiceError> {
-    let meta = runtara_agents::registry::find_connection_type(integration_id).ok_or_else(|| {
+    let meta = crate::registry::find_connection_type(integration_id).ok_or_else(|| {
         ServiceError::UnknownType(format!("Unknown connection type '{integration_id}'"))
     })?;
     let supplied = match params {
@@ -275,8 +275,7 @@ fn validate_create_connection_parameters(
 /// Client-credentials OAuth types declare no `oauth_config` — they mint their own
 /// token on demand and are usable immediately — so they are excluded.
 fn requires_interactive_oauth(integration_id: &str) -> bool {
-    runtara_agents::registry::find_connection_type(integration_id)
-        .is_some_and(|m| m.oauth_config.is_some())
+    crate::registry::find_connection_type(integration_id).is_some_and(|m| m.oauth_config.is_some())
 }
 
 /// Derive non-sensitive OAuth grant health from stored parameters. Reports
@@ -306,7 +305,7 @@ fn build_edit_projection(
     let mut secret_state = std::collections::HashMap::new();
     let params = params.and_then(serde_json::Value::as_object);
 
-    if let Some(meta) = runtara_agents::registry::find_connection_type(integration_id) {
+    if let Some(meta) = crate::registry::find_connection_type(integration_id) {
         for field in meta.fields {
             let current = params.and_then(|params| params.get(field.name));
             if field.is_secret {
@@ -346,7 +345,7 @@ fn apply_connection_parameter_patch(
     existing: &serde_json::Value,
     patch: &ConnectionParameterPatch,
 ) -> Result<serde_json::Value, ServiceError> {
-    let meta = runtara_agents::registry::find_connection_type(integration_id).ok_or_else(|| {
+    let meta = crate::registry::find_connection_type(integration_id).ok_or_else(|| {
         ServiceError::ValidationError(format!(
             "Unknown connection type '{integration_id}' cannot accept a parameter patch"
         ))
@@ -654,7 +653,7 @@ fn trim_supplied<'a>(
     integration_id: &str,
     supplied: impl IntoIterator<Item = (&'a String, &'a mut serde_json::Value)>,
 ) {
-    let Some(meta) = runtara_agents::registry::find_connection_type(integration_id) else {
+    let Some(meta) = crate::registry::find_connection_type(integration_id) else {
         return;
     };
     for (name, value) in supplied {
@@ -890,7 +889,7 @@ impl ConnectionService {
                 "the platform OAuth app '{app_id}' is not available"
             ))
         })?;
-        let default_scopes = runtara_agents::registry::find_connection_type(integration_id)
+        let default_scopes = crate::registry::find_connection_type(integration_id)
             .and_then(|meta| meta.oauth_config)
             .map(|oauth_config| oauth_config.default_scopes)
             .unwrap_or_default();
@@ -1543,7 +1542,7 @@ impl ConnectionService {
             .as_ref()
             .is_some_and(|merged| merged != &old_params)
             && crate::auth::provider_auth::is_client_credentials(
-                runtara_agents::registry::find_connection_type(&integration_id),
+                crate::registry::find_connection_type(&integration_id),
             )
         {
             crate::auth::provider_auth::evict_connection_token_caches(id);
@@ -1817,7 +1816,7 @@ impl ConnectionService {
         let authorization_change_requires_reconnect = effective_parameters
             .as_ref()
             .and_then(|merged_params| {
-                runtara_agents::registry::find_connection_type(&integration_id).map(|meta| {
+                crate::registry::find_connection_type(&integration_id).map(|meta| {
                     // A different client, platform app or own, cannot refresh
                     // the old one's tokens.
                     old_app != new_app
@@ -1924,7 +1923,7 @@ impl ConnectionService {
         let Some(integration_id) = conn.integration_id.as_deref() else {
             return;
         };
-        if runtara_agents::registry::find_connection_type(integration_id)
+        if crate::registry::find_connection_type(integration_id)
             .and_then(|meta| meta.oauth_config)
             .is_none()
         {
@@ -2178,7 +2177,7 @@ mod tests {
 
     #[test]
     fn removed_sftp_connections_cannot_be_created_or_patched() {
-        assert!(runtara_agents::registry::find_connection_type("sftp").is_none());
+        assert!(crate::registry::find_connection_type("sftp").is_none());
         let error = validate_create_connection_parameters("sftp", Some(&json!({})))
             .expect_err("removed connection type must reject creation");
         assert!(
@@ -2198,7 +2197,7 @@ mod tests {
 
     #[test]
     fn every_registered_connection_descriptor_produces_a_valid_form() {
-        for meta in runtara_agents::registry::get_all_connection_types() {
+        for meta in crate::registry::get_all_connection_types() {
             let definition = runtara_dsl::form::connection_form_definition(meta);
             let issues = runtara_dsl::form::validate_form_definition(&definition);
             assert!(issues.is_empty(), "{}: {issues:?}", meta.integration_id);
@@ -2207,7 +2206,7 @@ mod tests {
 
     #[test]
     fn connection_forms_preserve_declaration_order_and_authored_sections() {
-        let quickbooks = runtara_agents::registry::find_connection_type("quickbooks_online")
+        let quickbooks = crate::registry::find_connection_type("quickbooks_online")
             .expect("QuickBooks descriptor");
         let quickbooks_form = runtara_dsl::form::connection_form_definition(quickbooks);
         assert!(
@@ -2215,7 +2214,7 @@ mod tests {
                 < quickbooks_form.fields["client_secret"].schema.order
         );
 
-        let mcp = runtara_agents::registry::find_connection_type("mcp").expect("MCP descriptor");
+        let mcp = crate::registry::find_connection_type("mcp").expect("MCP descriptor");
         let mcp_form = runtara_dsl::form::connection_form_definition(mcp);
         let advanced = mcp_form
             .sections
@@ -2240,7 +2239,7 @@ mod tests {
             "http_oauth2_authorization_code",
             "http_oauth2_client_credentials",
         ] {
-            let meta = runtara_agents::registry::find_connection_type(integration)
+            let meta = crate::registry::find_connection_type(integration)
                 .unwrap_or_else(|| panic!("{integration} descriptor"));
             let form = runtara_dsl::form::connection_form_definition(meta);
             let token_auth = &form.fields["token_auth"];
@@ -2413,7 +2412,7 @@ mod tests {
 
     #[test]
     fn connection_field_behaviors_have_valid_domain_combinations() {
-        for meta in runtara_agents::registry::get_all_connection_types() {
+        for meta in crate::registry::get_all_connection_types() {
             for field in meta.fields {
                 if field.behavior.clearable {
                     assert!(field.is_secret, "{}.{}", meta.integration_id, field.name);

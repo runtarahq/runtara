@@ -48,7 +48,7 @@ pub const RATE_LIMIT_OPT_OUT: &[&str] = &[
 /// limits are unknown (see [`RATE_LIMIT_OPT_OUT`]).
 pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitConfigDto> {
     // A connection type an agent declared inherits its base's default.
-    if let Some(derived) = runtara_agents::derived::find(integration_id) {
+    if let Some(derived) = crate::derived::find(integration_id) {
         return get_default_rate_limit_config(derived.base.integration_id);
     }
     match integration_id {
@@ -643,7 +643,7 @@ mod tests {
     /// is treated as "no limit" by the limiter, so it would be a silent bypass.)
     #[test]
     fn test_all_defaults_are_enforceable() {
-        for id in runtara_agents::extractors::get_http_extractor_ids() {
+        for id in crate::extractors::get_http_extractor_ids() {
             if let Some(cfg) = get_default_rate_limit_config(id) {
                 assert!(
                     cfg.requests_per_second >= 1,
@@ -663,7 +663,7 @@ mod tests {
     /// guards against typos and stale entries drifting out of sync.
     #[test]
     fn test_opt_out_entries_are_registered_extractors() {
-        let registered = runtara_agents::extractors::get_http_extractor_ids();
+        let registered = crate::extractors::get_http_extractor_ids();
         for id in RATE_LIMIT_OPT_OUT {
             assert!(
                 registered.contains(id),
@@ -679,7 +679,7 @@ mod tests {
     /// can never silently land with unlimited egress.
     #[test]
     fn every_http_extractor_has_a_default_or_explicit_opt_out() {
-        for id in runtara_agents::extractors::get_http_extractor_ids() {
+        for id in crate::extractors::get_http_extractor_ids() {
             let has_default = get_default_rate_limit_config(id).is_some();
             let opted_out = RATE_LIMIT_OPT_OUT.contains(&id);
             assert!(

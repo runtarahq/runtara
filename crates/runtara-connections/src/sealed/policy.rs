@@ -9,10 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use runtara_agents::extractors::connection_types::{
+use crate::extractors::connection_types::{
     GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, twilio_basic_username,
 };
-use runtara_agents::registry::find_connection_type;
+use crate::registry::find_connection_type;
 use seal_format::Policy;
 use seal_format::policy::{
     Definition, Destination, HmacHash, Host, Inject, Method, Part, PgTls, ResponseFormat, Rule,
@@ -874,7 +874,7 @@ const SECRET_STAND_IN: &str = "(sealed)";
 /// The parameter holding a client-credentials connection's secret. A type
 /// an agent declared holds it where its base does.
 pub fn client_secret_field(integration_id: &str) -> Option<&'static str> {
-    let declared = runtara_agents::derived::find(integration_id);
+    let declared = crate::derived::find(integration_id);
     let integration_id = declared
         .as_ref()
         .map_or(integration_id, |declared| declared.base.integration_id);
@@ -1670,7 +1670,7 @@ fn secrets_for(
     // rendered from the declaration: its secrets are the base's, under the
     // same names, sealed for the rendered URL. Parameters that do not render
     // name no destination, and are not sealed.
-    if let Some(translated) = runtara_agents::derived::to_base(integration_id, params) {
+    if let Some(translated) = crate::derived::to_base(integration_id, params) {
         let (base, base_params) = translated.ok()?;
         return secrets_for(base, &base_params, None);
     }
@@ -2133,7 +2133,7 @@ pub fn unsealed_secrets(integration_id: &str, params: &Value) -> Vec<String> {
 /// value.
 pub fn why_unsealable(integration_id: &str, params: &Value, allowances: &Allowances) -> String {
     let translated;
-    let (integration_id, params) = match runtara_agents::derived::to_base(integration_id, params) {
+    let (integration_id, params) = match crate::derived::to_base(integration_id, params) {
         Some(Ok((base, base_params))) => {
             translated = base_params;
             (base, &translated)
@@ -2209,7 +2209,7 @@ fn url_problem(text: &str, allowances: &Allowances) -> Option<&'static str> {
 pub fn is_sealable_type(integration_id: &str) -> bool {
     SEALABLE_TYPES.contains(&integration_id)
         // A type an agent declared, by its base.
-        || runtara_agents::derived::find(integration_id)
+        || crate::derived::find(integration_id)
             .is_some_and(|derived| SEALABLE_TYPES.contains(&derived.base.integration_id))
 }
 

@@ -251,7 +251,7 @@ impl SealedCredentials {
             return Ok((stored.clone(), None));
         }
 
-        let config = runtara_agents::registry::find_connection_type(integration_id)
+        let config = crate::registry::find_connection_type(integration_id)
             .and_then(|meta| meta.oauth_config)
             .ok_or_else(unsupported)?;
         let effective =
@@ -411,7 +411,7 @@ impl SealedCredentials {
         }
         let tokens =
             policy::authorized_tokens(integration_id, parameters).ok_or_else(unsupported)?;
-        let config = runtara_agents::registry::find_connection_type(integration_id)
+        let config = crate::registry::find_connection_type(integration_id)
             .and_then(|meta| meta.oauth_config)
             .ok_or_else(unsupported)?;
         let effective =

@@ -5619,18 +5619,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runtara-agents"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "runtara-agent-macro",
- "runtara-dsl",
- "serde",
- "serde_json",
- "tracing",
-]
-
-[[package]]
 name = "runtara-ai"
 version = "0.0.0"
 dependencies = [
@@ -5769,7 +5757,7 @@ dependencies = [
  "rand 0.9.4",
  "redis",
  "reqwest 0.12.28",
- "runtara-agents",
+ "runtara-agent-macro",
  "runtara-connections",
  "runtara-dsl",
  "runtara-tenant-scope",
@@ -6177,7 +6165,6 @@ dependencies = [
  "rmcp",
  "rsa",
  "runtara-agent-suspension",
- "runtara-agents",
  "runtara-ai",
  "runtara-artifact-store",
  "runtara-component-host",
