@@ -1382,8 +1382,7 @@ mod tests {
                 "version": 1,
                 "inputs": {},
                 "trigger": {"type": "http_api", "correlation_id": null},
-                "requested_at": 1234567890000,
-                "track_events": false
+                "requested_at": 1234567890000
             }"#
             .to_string(),
         );
@@ -1416,7 +1415,6 @@ mod tests {
             "workflow-abc".to_string(),
             Some(1),
             serde_json::json!({}),
-            false,
             None,
             false,
         );
@@ -1438,7 +1436,6 @@ mod tests {
             "workflow-abc".to_string(),
             Some(1),
             serde_json::json!({}),
-            false,
             None,
             false,
         );
@@ -1453,7 +1450,8 @@ mod tests {
     #[test]
     fn test_parse_trigger_event_no_version() {
         let mut raw_data = HashMap::new();
-        // TriggerEvent with version = null (None)
+        // TriggerEvent with version = null (None), queued before step events
+        // were always tracked: the `track_events` it carries is ignored.
         raw_data.insert(
             "data".to_string(),
             r#"{
@@ -1484,7 +1482,6 @@ mod tests {
         assert_eq!(trigger.instance_id, "inst-456");
         assert_eq!(trigger.version, None); // No version specified
         assert_eq!(trigger.trigger_type(), "cron");
-        assert!(trigger.track_events);
     }
 
     #[test]

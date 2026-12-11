@@ -319,17 +319,16 @@ fn loop_iteration(payload: &Value) -> Option<u64> {
 
 impl DryRunHost {
     /// The runtime of one dry run: `initial_state` is the run's published
-    /// state, `track_events` keeps the step events for
-    /// [`Self::take_events`], `control` is the control a test call is given.
+    /// state, `control` is the control a test call is given. The events the
+    /// run reports are kept for [`Self::take_events`].
     pub fn new(
         setup: DryRunSetup,
         initial_state: Option<Map<String, Value>>,
-        track_events: bool,
         control: crate::api_launches::StandaloneControl,
     ) -> Self {
         let clock_ms = setup.clock_ms;
         Self {
-            call: CallWithNoRun::for_ephemeral(initial_state, track_events, control),
+            call: CallWithNoRun::for_ephemeral(initial_state, control),
             setup,
             state: Mutex::new(State {
                 clock_ms,
@@ -376,7 +375,7 @@ impl DryRunHost {
         self.lock().round += 1;
     }
 
-    /// The step events, when kept.
+    /// The events the run reported.
     pub fn take_events(&self) -> Vec<(String, Vec<u8>)> {
         self.call.take_events()
     }
@@ -1130,7 +1129,6 @@ mod tests {
                 child_workflows: BTreeMap::from([("embed".into(), "child-wf".into())]),
             },
             None,
-            false,
             crate::api_launches::StandaloneControl::Denied,
         )
     }

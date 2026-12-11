@@ -1057,7 +1057,6 @@ async fn place_test(
             test.artifact,
             test.input,
             test.initial_state,
-            test.track_events,
             test.timeout,
         )
         .await;
@@ -1066,7 +1065,6 @@ async fn place_test(
     let call_runtime = Arc::new(
         runtara_component_host::runtime_host::CallWithNoRun::for_ephemeral(
             test.initial_state,
-            test.track_events,
             control,
         ),
     );
@@ -1132,13 +1130,11 @@ async fn place_dry_run(
     artifact: runtara_artifact_store::Digest,
     input: Vec<u8>,
     initial_state: Option<serde_json::Map<String, Value>>,
-    track_events: bool,
     timeout: Duration,
 ) -> std::result::Result<TestedElsewhere, String> {
     let host = Arc::new(runtara_component_host::dry_run::DryRunHost::new(
         setup,
         initial_state,
-        track_events,
         control,
     ));
     let runtime: Arc<dyn RuntimeHost> = host.clone();

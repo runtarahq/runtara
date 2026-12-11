@@ -75,8 +75,6 @@ pub struct LispCompilationInput {
     pub version: u32,
     /// Root Lisp workflow source.
     pub lisp_source: String,
-    /// Whether step-event tracking is enabled.
-    pub track_events: bool,
     /// Preloaded embedded child Lisp workflows (at any depth).
     pub child_workflows: Vec<RequestLispChild>,
     /// Runtime agent catalog.
@@ -101,8 +99,6 @@ pub struct CompileRequest {
     /// with zero DSL 3.9 `ExecutionGraph` involvement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lisp_source: Option<String>,
-    /// Whether it records step events.
-    pub track_events: bool,
     /// The Lisp child workflows it embeds (when `lisp_source` is set).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lisp_child_workflows: Vec<RequestLispChild>,
@@ -287,7 +283,6 @@ pub fn request_lisp(
             workflow_id: input.workflow_id.clone(),
             version: input.version,
             lisp_source: Some(input.lisp_source.clone()),
-            track_events: input.track_events,
             lisp_child_workflows: input.child_workflows.clone(),
             agent_catalog: input.agent_catalog.as_deref().cloned(),
             agent_slug: input.agent_slug.clone(),
@@ -321,7 +316,6 @@ pub fn request_lisp_published_agent(
             workflow_id: input.workflow_id.clone(),
             version: input.version,
             lisp_source: Some(input.lisp_source.clone()),
-            track_events: input.track_events,
             lisp_child_workflows: input.child_workflows.clone(),
             agent_catalog: input.agent_catalog.as_deref().cloned(),
             agent_slug: input.agent_slug.clone(),
@@ -341,8 +335,8 @@ pub fn request_lisp_published_agent(
 /// the agents it calls into the artifact a run has.
 ///
 /// What cannot be compiled is refused ([`io::ErrorKind::Unsupported`],
-/// `docs/lisp-module.md`). Under `track_events` a run reports its steps as
-/// events. A dry run runs this artifact as it is.
+/// `docs/lisp-module.md`). Every run reports its steps as events. A dry run
+/// runs this artifact as it is.
 pub fn compile_lisp_workflow_direct(
     input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
@@ -420,9 +414,6 @@ fn compile_lisp_workflow_as_component_here(
         catalog,
         &Default::default(),
         &runtime_module,
-        crate::lisp_component::ComponentSettings {
-            track_events: input.track_events,
-        },
     )
     .map_err(|error| {
         let kind = match error.starts_with(NOT_YET) {
@@ -495,13 +486,11 @@ fn compile_lisp_workflow_as_component_here(
 /// so no component of the published workflow is composed into a caller, and
 /// none is made here that could be. What is published is the artifact a run
 /// of the workflow has: a caller's compile reads from it which versions of
-/// the trusted built-ins the published workflow was published against. It is
-/// compiled without step events, as a workflow published as an agent is.
+/// the trusted built-ins the published workflow was published against.
 pub fn compile_lisp_published_agent_as_component(
-    mut input: LispCompilationInput,
+    input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
 ) -> io::Result<PublishedAgent> {
-    input.track_events = false;
     let compiled = compile_lisp_workflow_as_component(input, options)?;
     let metadata = crate::compile_fs::read(
         compiled
@@ -600,17 +589,12 @@ fn compile_in_mode(
             Ok(bytes)
         }),
     );
-    // A workflow published as an agent is its own run's artifact
-    // ([`compile_lisp_published_agent_as_component`]), compiled without step
-    // events: a caller runs it as a child run.
-    let published = request.role == CompileRole::PublishedAgent;
     if let Some(lisp_source) = request.lisp_source {
         let input = LispCompilationInput {
             tenant_id: request.tenant_id,
             workflow_id: request.workflow_id,
             version: request.version,
             lisp_source,
-            track_events: request.track_events && !published,
             child_workflows: request.lisp_child_workflows,
             agent_catalog: request.agent_catalog.map(Arc::new),
             agent_slug: request.agent_slug,
@@ -1006,7 +990,6 @@ mod digest_tests {
             workflow_id: "parent".to_string(),
             version: 1,
             lisp_source: parent_src.to_string(),
-            track_events: false,
             child_workflows: vec![RequestLispChild {
                 step_id: "r".to_string(),
                 workflow_id: "doubler".to_string(),

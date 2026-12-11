@@ -25,7 +25,6 @@ use sqlx::{PgPool, Row};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub checksum: String,
-    pub track_events: bool,
 }
 
 /// What was approved of one version.
@@ -139,7 +138,7 @@ impl Approvals {
         version: i32,
     ) -> Result<Option<Source>, Failed> {
         let row = sqlx::query(
-            "SELECT definition, lisp_source, track_events FROM workflow_definitions \
+            "SELECT definition, lisp_source FROM workflow_definitions \
              WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL",
         )
         .bind(tenant_id)
@@ -156,7 +155,6 @@ impl Approvals {
                     &definition,
                     lisp_source.as_deref(),
                 ),
-                track_events: row.get("track_events"),
             }
         }))
     }
@@ -169,7 +167,7 @@ impl Approvals {
         version: i32,
     ) -> Result<Option<Approval>, Failed> {
         let row = sqlx::query(
-            "SELECT source_checksum, track_events, image_id FROM workflow_approvals \
+            "SELECT source_checksum, image_id FROM workflow_approvals \
              WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3",
         )
         .bind(tenant_id)
@@ -181,7 +179,6 @@ impl Approvals {
         Ok(row.map(|row| Approval {
             source: Source {
                 checksum: row.get("source_checksum"),
-                track_events: row.get("track_events"),
             },
             image_id: row.get("image_id"),
         }))
@@ -202,15 +199,13 @@ impl Approvals {
         };
         sqlx::query(
             "INSERT INTO workflow_approvals \
-                 (tenant_id, workflow_id, version, source_checksum, track_events, approved_by) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+                 (tenant_id, workflow_id, version, source_checksum, approved_by) \
+             VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (tenant_id, workflow_id, version) DO UPDATE SET \
                  image_id = CASE \
                      WHEN workflow_approvals.source_checksum = EXCLUDED.source_checksum \
-                      AND workflow_approvals.track_events = EXCLUDED.track_events \
                      THEN workflow_approvals.image_id END, \
                  source_checksum = EXCLUDED.source_checksum, \
-                 track_events = EXCLUDED.track_events, \
                  approved_by = EXCLUDED.approved_by, \
                  approved_at = now()",
         )
@@ -218,7 +213,6 @@ impl Approvals {
         .bind(workflow_id)
         .bind(version)
         .bind(&source.checksum)
-        .bind(source.track_events)
         .bind(by)
         .execute(&self.runtime)
         .await
@@ -238,15 +232,14 @@ impl Approvals {
         image_id: &str,
     ) -> Result<(), Failed> {
         sqlx::query(
-            "UPDATE workflow_approvals SET image_id = $6 \
+            "UPDATE workflow_approvals SET image_id = $5 \
              WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 \
-               AND source_checksum = $4 AND track_events = $5",
+               AND source_checksum = $4",
         )
         .bind(tenant_id)
         .bind(workflow_id)
         .bind(version)
         .bind(&source.checksum)
-        .bind(source.track_events)
         .bind(image_id)
         .execute(&self.runtime)
         .await
@@ -328,8 +321,7 @@ impl Approvals {
         }
 
         let compiled = sqlx::query(
-            "SELECT tenant_id, workflow_id, version, source_checksum, \
-                    COALESCE(track_events, false) AS track_events, registered_image_id \
+            "SELECT tenant_id, workflow_id, version, source_checksum, registered_image_id \
              FROM workflow_compilations \
              WHERE compilation_status = 'success' \
                AND source_checksum IS NOT NULL AND registered_image_id IS NOT NULL",
@@ -341,15 +333,13 @@ impl Approvals {
         for row in &compiled {
             approved += sqlx::query(
                 "INSERT INTO workflow_approvals \
-                     (tenant_id, workflow_id, version, source_checksum, track_events, image_id, \
-                      approved_by) \
-                 VALUES ($1, $2, $3, $4, $5, $6, 'carried over') ON CONFLICT DO NOTHING",
+                     (tenant_id, workflow_id, version, source_checksum, image_id, approved_by) \
+                 VALUES ($1, $2, $3, $4, $5, 'carried over') ON CONFLICT DO NOTHING",
             )
             .bind(row.get::<String, _>("tenant_id"))
             .bind(row.get::<String, _>("workflow_id"))
             .bind(row.get::<i32, _>("version"))
             .bind(row.get::<String, _>("source_checksum"))
-            .bind(row.get::<bool, _>("track_events"))
             .bind(row.get::<String, _>("registered_image_id"))
             .execute(&mut *runtime)
             .await
@@ -390,7 +380,6 @@ mod tests {
     fn source(checksum: &str) -> Source {
         Source {
             checksum: checksum.to_owned(),
-            track_events: false,
         }
     }
 
@@ -432,15 +421,6 @@ mod tests {
                 Verdict::Refuse
             );
         }
-        // The same definition, tracked differently, is another program.
-        let tracked = Source {
-            checksum: "a".to_owned(),
-            track_events: true,
-        };
-        assert_eq!(
-            verdict(&tracked, Some(&approval), Some("image-1")),
-            Verdict::Refuse
-        );
     }
 
     #[test]

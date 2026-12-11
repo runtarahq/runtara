@@ -88,8 +88,7 @@ CREATE_RESP=$(curl -sf "$API/api/runtime/workflows/create" \
     -H "Content-Type: application/json" \
     -d '{
         "name": "E2E Random Double Test",
-        "description": "One-step workflow that resolves a country code",
-        "trackEvents": true
+        "description": "One-step workflow that resolves a country code"
     }') || fail "Failed to create workflow: $(echo "$CREATE_RESP" 2>/dev/null)"
 
 WORKFLOW_ID=$(echo "$CREATE_RESP" | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['id'])" 2>/dev/null) \
@@ -114,7 +113,7 @@ SOURCE=$(cat <<'LISP'
     {:result countryStep}))
 LISP
 )
-UPDATE_BODY=$(python3 -c 'import json, sys; print(json.dumps({"lispSource": sys.argv[1], "trackEvents": True}))' "$SOURCE")
+UPDATE_BODY=$(python3 -c 'import json, sys; print(json.dumps({"lispSource": sys.argv[1]}))' "$SOURCE")
 UPDATE_RESP=$(curl -sf "$API/api/runtime/workflows/${WORKFLOW_ID}/update" \
     -H "Authorization: Bearer $API_KEY" \
     -H "Content-Type: application/json" \

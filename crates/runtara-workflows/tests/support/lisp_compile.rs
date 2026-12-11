@@ -43,8 +43,6 @@ pub struct LispCompileOptions {
     pub workflow_id: String,
     /// Workflow version number.
     pub version: u32,
-    /// Enable debug step-event tracking.
-    pub track_events: bool,
 }
 
 /// Discover all `<id>.wasm` + `<id>.meta.json` and `<ns>/<id>.wasm` + `<ns>/<id>.meta.json`
@@ -239,9 +237,6 @@ fn compile_as_component(
         &catalog,
         &component_ids,
         &runtime_module,
-        runtara_workflows::lisp_component::ComponentSettings {
-            track_events: options.track_events,
-        },
     )
     .map_err(|e| format!("compilation failed: {e}"))?;
     let build_dir = options.output_dir.join(format!(

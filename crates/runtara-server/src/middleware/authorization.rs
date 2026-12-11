@@ -297,7 +297,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("POST", "/api/runtime/workflows/{id}/update") => WorkflowUpdate,
         ("PUT", "/api/runtime/workflows/{id}/versions/{version}/graph") => WorkflowUpdate,
         ("PUT", "/api/runtime/workflows/{id}/source") => WorkflowUpdate,
-        ("PUT", "/api/runtime/workflows/{id}/versions/{version}/track-events") => WorkflowUpdate,
         ("POST", "/api/runtime/workflows/{id}/versions/{versionNumber}/set-current") => {
             WorkflowUpdate
         }

@@ -18,7 +18,7 @@
 //! call of it runs the published workflow as a child run, and the module
 //! carries which workflow each such effect starts. An agent that may suspend
 //! is called inside an operation of the run's: the module carries which
-//! effects those are ([`ComponentSettings`]). What this route cannot compile
+//! effects those are. What this route cannot compile
 //! (`docs/lisp-module.md`) is refused, and says which.
 //! The calls of parallel bodies overlap: an agent's effect is declared with a
 //! `start` import, which the runtime module answers beside `runtara.wait` and
@@ -69,55 +69,40 @@ fn agent_interface(component_id: &str) -> String {
 }
 
 /// What a compiled workflow carries to the runtime module, which is built
-/// once for every workflow: the settings fixed when this one is compiled, as
-/// a JSON object. The runtime module reads it when the run starts
-/// (`runtara-lisp-component`'s `CARRIED_TRACK_EVENTS`); nothing is carried
-/// where every setting is off, so such a module is what it was before any
-/// could be.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ComponentSettings {
-    /// Whether a run reports each step as events of the run
-    /// (`step_debug_start`, `step_debug_end`): what the way in use compiles
-    /// in under the same name, whatever a launch says.
-    pub track_events: bool,
-}
-
-impl ComponentSettings {
-    /// The text a module carries: the settings that are on, the effects of
-    /// the workflow whose agent may suspend (`suspending`, each
-    /// `<agent>/<capability>`), which the runtime module calls inside an
-    /// operation, those that do not suspend and are called inside one all the
-    /// same (`operationScoped`: the control agent's), and those that are a
-    /// workflow published as an agent (`childRuns`, each with the child run
-    /// it starts). `None` where there is nothing to say.
-    fn carried(
-        self,
-        suspending: &[String],
-        operation_scoped: &[String],
-        child_runs: &BTreeMap<String, String>,
-        header: &Header,
-    ) -> Option<String> {
-        let mut carried = serde_json::Map::new();
-        if !suspending.is_empty() {
-            carried.insert("suspending".into(), suspending.into());
-        }
-        if !operation_scoped.is_empty() {
-            carried.insert("operationScoped".into(), operation_scoped.into());
-        }
-        if !child_runs.is_empty() {
-            carried.insert("childRuns".into(), serde_json::json!(child_runs));
-        }
-        if !header.durable {
-            carried.insert("durable".into(), false.into());
-        }
-        if !header.deadlines.is_empty() {
-            carried.insert("deadlines".into(), header.deadlines.clone().into());
-        }
-        if !header.state.is_empty() {
-            carried.insert("state".into(), header.state.clone().into());
-        }
-        (!carried.is_empty()).then(|| serde_json::Value::Object(carried).to_string())
+/// once for every workflow, as a JSON object the runtime module reads when the
+/// run starts: the effects of the workflow whose agent may suspend
+/// (`suspending`, each `<agent>/<capability>`), which the runtime module calls
+/// inside an operation, those that do not suspend and are called inside one
+/// all the same (`operationScoped`: the control agent's), those that are a
+/// workflow published as an agent (`childRuns`, each with the child run it
+/// starts), and what it is told of the header. `None` where there is nothing
+/// to say, so such a module is what it was before any could be.
+fn carried(
+    suspending: &[String],
+    operation_scoped: &[String],
+    child_runs: &BTreeMap<String, String>,
+    header: &Header,
+) -> Option<String> {
+    let mut carried = serde_json::Map::new();
+    if !suspending.is_empty() {
+        carried.insert("suspending".into(), suspending.into());
     }
+    if !operation_scoped.is_empty() {
+        carried.insert("operationScoped".into(), operation_scoped.into());
+    }
+    if !child_runs.is_empty() {
+        carried.insert("childRuns".into(), serde_json::json!(child_runs));
+    }
+    if !header.durable {
+        carried.insert("durable".into(), false.into());
+    }
+    if !header.deadlines.is_empty() {
+        carried.insert("deadlines".into(), header.deadlines.clone().into());
+    }
+    if !header.state.is_empty() {
+        carried.insert("state".into(), header.state.clone().into());
+    }
+    (!carried.is_empty()).then(|| serde_json::Value::Object(carried).to_string())
 }
 
 /// What the runtime module is told of the workflow's header, and of the
@@ -204,7 +189,6 @@ pub fn compile_lisp_component_module(
     catalog: &AgentCatalog,
     component_ids: &HashMap<String, String>,
     runtime_module: &[u8],
-    settings: ComponentSettings,
 ) -> Result<CompiledLispComponent, String> {
     // An agent's `invoke` is imported lowered asynchronously: the runtime
     // module starts a call and waits on those it started together.
@@ -293,9 +277,7 @@ pub fn compile_lisp_component_module(
         &declarations,
         runtime_module,
         &kept,
-        settings
-            .carried(&suspending, &operation_scoped, &child_runs, &header)
-            .as_deref(),
+        carried(&suspending, &operation_scoped, &child_runs, &header).as_deref(),
     )
     .map_err(|e| e.to_string())?;
 

@@ -301,24 +301,12 @@ fn compile_in(
     build: &Path,
     agents_dirs: Vec<PathBuf>,
 ) -> Result<NativeCompilationResult, String> {
-    compile_tracking(source, build, agents_dirs, false)
-}
-
-/// [`compile_in`], saying whether the workflow reports its steps as events
-/// (`track_events`, which a server compiles with unless told otherwise).
-fn compile_tracking(
-    source: &str,
-    build: &Path,
-    agents_dirs: Vec<PathBuf>,
-    track_events: bool,
-) -> Result<NativeCompilationResult, String> {
     let options = LispCompileOptions {
         output_dir: build.to_path_buf(),
         runtime_components_dir: shared_components_dir(),
         agents_dirs,
         workflow_id: "lisp-component".to_string(),
         version: 1,
-        track_events,
     };
     compile_lisp_workflow(source, &HashMap::new(), options)
 }
@@ -330,17 +318,8 @@ struct Built {
 }
 
 fn build(source: &str) -> Built {
-    build_tracking(source, false)
-}
-
-/// A workflow compiled to report its steps as events.
-fn build_tracked(source: &str) -> Built {
-    build_tracking(source, true)
-}
-
-fn build_tracking(source: &str, track_events: bool) -> Built {
     let temp = tempfile::tempdir().expect("tempdir");
-    let compiled = compile_tracking(source, &temp.path().join("build"), Vec::new(), track_events)
+    let compiled = compile_in(source, &temp.path().join("build"), Vec::new())
         .unwrap_or_else(|error| panic!("{error}\n{source}"));
     Built {
         _temp: temp,
@@ -585,7 +564,7 @@ fn a_run_reports_its_steps() {
   (let [at (wf/now {} {:id "clock"})]
     {:at at}))"#;
     let executor = executor();
-    for built in [build(SOURCE), build_tracked(SOURCE)] {
+    for built in [build(SOURCE), build(SOURCE)] {
         // The run is not debugged.
         let host = Arc::new(CheckpointingRuntimeHost::new());
         let output = completed(launch(&executor, &built, host.clone(), json!({})));
@@ -844,20 +823,6 @@ impl Harness {
 
     /// [`Self::build`], with the source of each workflow `source` may run.
     fn build_with(&self, source: &str, children: &HashMap<String, String>) -> Built {
-        self.build_tracking(source, children, false)
-    }
-
-    /// [`Self::build_with`], compiled to report its steps as events.
-    fn build_tracked_with(&self, source: &str, children: &HashMap<String, String>) -> Built {
-        self.build_tracking(source, children, true)
-    }
-
-    fn build_tracking(
-        &self,
-        source: &str,
-        children: &HashMap<String, String>,
-        track_events: bool,
-    ) -> Built {
         let temp = tempfile::tempdir().expect("tempdir");
         let options = LispCompileOptions {
             output_dir: temp.path().join("build"),
@@ -865,7 +830,6 @@ impl Harness {
             agents_dirs: vec![self.agents.path().to_path_buf()],
             workflow_id: "lisp-component".to_string(),
             version: 1,
-            track_events,
         };
         let compiled = compile_lisp_workflow(source, children, options)
             .unwrap_or_else(|error| panic!("{error}\n{source}"));
@@ -1816,7 +1780,7 @@ const VIEWED: &str = r#"(ns demo.views (:require [runtara.core :as wf]))
 #[test]
 fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
     let executor = executor();
-    let built = build_tracked(VIEWED);
+    let built = build(VIEWED);
     let description = description_of(&built);
     let steps = &description.steps;
     let named: Vec<(&str, &str, Option<&str>)> = steps
@@ -1910,7 +1874,7 @@ fn a_run_reports_its_steps_as_its_artifact_and_the_canvas_name_them() {
 #[test]
 fn the_step_a_run_fails_at_is_reported_failed_under_its_own_id() {
     let executor = executor();
-    let built = build_tracked(VIEWED);
+    let built = build(VIEWED);
     let description = description_of(&built);
     let host = Arc::new(CheckpointingRuntimeHost::new());
     // The last step is given no bound to draw under: it fails, and the run
@@ -1952,7 +1916,7 @@ fn a_child_s_steps_and_a_retried_call_are_reported_under_the_ids_the_artifact_na
   (let [page (http/http-request {:url (str "https://service.test/price/" (:n data))})]
     (do (wf/log :info "priced") {:doubled (* 2 (:n data))})))"#;
     let children: HashMap<String, String> = [("pricing".to_string(), child.to_string())].into();
-    let built = harness.build_tracked_with(parent, &children);
+    let built = harness.build_with(parent, &children);
     let description = description_of(&built);
     let steps = &description.steps;
     let named: Vec<(&str, &str)> = steps
@@ -2019,7 +1983,7 @@ fn the_ai_agent_s_turns_and_tool_calls_are_steps_the_artifact_names() {
      :tools {:echo {:tool-type :agent :agent-id "testkit" :capability-id "return-input"
                     :description "Say a value back"}}}
     {:id "assistant"}))"#;
-    let built = harness.build_tracked_with(source, &HashMap::new());
+    let built = harness.build_with(source, &HashMap::new());
     let description = description_of(&built);
     let steps = &description.steps;
     let ids: Vec<&str> = steps.iter().map(|step| step.step_id.as_str()).collect();
@@ -2639,7 +2603,6 @@ fn request_input() -> runtara_workflows::compile_request::LispCompilationInput {
         echo (tk/return-input {:value (:rate (:variables ctx))})]
     {:doubled (:doubled priced) :asked (:asked priced) :rate echo}))"#
             .into(),
-        track_events: true,
         child_workflows: vec![RequestLispChild {
             step_id: "price".into(),
             workflow_id: "pricing".into(),
@@ -2760,8 +2723,7 @@ fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
         json!({"doubled": 8, "asked": "https://service.test/price/4", "rate": 7})
     );
     assert_eq!(harness.service.sent(), 1);
-    // The request asked for the steps to be reported (`track_events`), and
-    // the run, which is not debugged, reports them.
+    // The run, which is not debugged, reports its steps.
     let reported: Vec<String> = events_of(&host, "step_debug_start")
         .iter()
         .map(|event| event["step_id"].as_str().unwrap_or_default().to_string())
@@ -3116,7 +3078,6 @@ fn publish_compile(
             workflow_id: workflow_id.into(),
             version,
             lisp_source: source.into(),
-            track_events: false,
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(catalog)),
             agent_slug: Some(slug.into()),
@@ -3429,7 +3390,6 @@ fn dry_run(
     let host = Arc::new(DryRunHost::new(
         setup,
         None,
-        false,
         runtara_component_host::api_launches::StandaloneControl::Denied,
     ));
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -3521,7 +3481,6 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
             workflow_id: "dry".into(),
             version: 1,
             lisp_source: SOURCE.into(),
-            track_events: false,
             child_workflows: vec![RequestLispChild {
                 step_id: "first".into(),
                 workflow_id: "pricing".into(),
@@ -4221,7 +4180,7 @@ fn the_ai_agent_asks_a_model_once_and_a_relaunch_does_not_ask_it_again() {
 fn the_ai_agent_calls_the_tools_a_model_asks_for_until_it_answers() {
     let provider = Arc::new(Provider::default());
     let harness = Harness::over(provider.clone(), Arc::new(Service::default()));
-    let built = harness.build_tracked_with(
+    let built = harness.build_with(
         &ai_workflow(
             r#"{:connection "openai_api_key:test" :model "model-a" :system "Use the tools." :user (:prompt data)
                 :tools {:compute {:tool-type :agent :agent-id "testkit" :capability-id "calculate"
@@ -4491,7 +4450,6 @@ fn build_ai_memory_dry_run(
             tenant_id: "lisp-component".into(),
             version: 1,
             lisp_source: source.into(),
-            track_events: false,
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(AgentCatalog::from_agents(catalog_agents.clone()))),
             agent_slug: None,
@@ -4943,31 +4901,28 @@ fn effectful_if_truthiness_treats_only_false_and_nil_as_falsy() {
         final  (testkit/return-input-string {:value (str "wrapped:" chosen)} {:id "wrap"})]
     {:chosen chosen :final final}))"#;
 
-    for track_events in [false, true] {
-        let built = harness.build_tracking(src, &HashMap::new(), track_events);
-        assert!(built.compiled.build_dir.join("description.json").exists());
-        assert!(!built.compiled.build_dir.join("manifest.json").exists());
+    let built = harness.build(src);
+    assert!(built.compiled.build_dir.join("description.json").exists());
+    assert!(!built.compiled.build_dir.join("manifest.json").exists());
 
-        for (flag, msg, prefix) in [
-            (json!(true), "hi", "truthy"),
-            (json!(0), "zero", "truthy"),
-            (json!(""), "empty", "truthy"),
-            (json!([]), "vec", "truthy"),
-            (json!(false), "no", "falsy"),
-            (json!(null), "nil", "falsy"),
-        ] {
-            let host = Arc::new(CheckpointingRuntimeHost::new());
-            let output =
-                completed(harness.launch(&built, &host, json!({"flag": flag, "msg": msg})));
-            let expected_chosen = format!("{prefix}:{msg}");
-            assert_eq!(
-                output,
-                json!({
-                    "chosen": expected_chosen,
-                    "final": format!("wrapped:{prefix}:{msg}"),
-                }),
-                "track_events={track_events} flag={flag}"
-            );
-        }
+    for (flag, msg, prefix) in [
+        (json!(true), "hi", "truthy"),
+        (json!(0), "zero", "truthy"),
+        (json!(""), "empty", "truthy"),
+        (json!([]), "vec", "truthy"),
+        (json!(false), "no", "falsy"),
+        (json!(null), "nil", "falsy"),
+    ] {
+        let host = Arc::new(CheckpointingRuntimeHost::new());
+        let output = completed(harness.launch(&built, &host, json!({"flag": flag, "msg": msg})));
+        let expected_chosen = format!("{prefix}:{msg}");
+        assert_eq!(
+            output,
+            json!({
+                "chosen": expected_chosen,
+                "final": format!("wrapped:{prefix}:{msg}"),
+            }),
+            "flag={flag}"
+        );
     }
 }

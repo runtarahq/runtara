@@ -62,7 +62,6 @@ use runtime_client::RuntimeClient;
         api::handlers::workflow_source::search_workflow_source_handler,
         api::handlers::dry_run::dry_run_prepare_handler,
         api::handlers::dry_run::dry_run_handler,
-        api::handlers::workflows::toggle_track_events_handler,
         api::handlers::workflows::update_workflow_slug_handler,
         api::handlers::workflows::publish_workflow_agent_handler,
         api::handlers::workflows::unpublish_workflow_agent_handler,
@@ -252,7 +251,6 @@ use runtime_client::RuntimeClient;
             api::dto::workflows::CompileWorkflowResponse,
             api::handlers::workflows::CompilationProgressResponse,
             api::dto::workflows::ExecuteWorkflowRequest,
-            api::dto::workflows::UpdateTrackEventsRequest,
             api::dto::workflows::ExecuteWorkflowResponse,
             api::dto::workflows::ReplayInstanceResponse,
             api::dto::workflows::InstanceCommandEffect,
@@ -1028,10 +1026,6 @@ fn api_app(parts: ApiParts) -> Router {
             post(api::handlers::dry_run::dry_run_handler),
         )
         .route(
-            "/api/runtime/workflows/{id}/versions/{version}/track-events",
-            put(api::handlers::workflows::toggle_track_events_handler),
-        )
-        .route(
             "/api/runtime/workflows/{id}/slug",
             put(api::handlers::workflows::update_workflow_slug_handler),
         )
@@ -1124,7 +1118,7 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/workflows/graph/validate",
             post(api::handlers::workflows::validate_graph_handler),
         )
-        // Step Events endpoint (track-events mode - raw events)
+        // Step Events endpoint (raw events)
         .route(
             "/api/runtime/workflows/{workflowId}/instances/{instanceId}/step-events",
             get(api::handlers::step_events::get_step_events),

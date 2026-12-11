@@ -34,7 +34,7 @@ with open(workflow) as graph:
     execution_graph = json.load(graph)
 REQUEST = json.dumps({
     "tenant_id": "t", "workflow_id": "guest", "version": 1,
-    "execution_graph": execution_graph, "track_events": False,
+    "execution_graph": execution_graph,
     "child_workflows": [], "agent_catalog": None, "agent_slug": None,
     "source_checksum": None, "components": names, "extra_components": [],
 }).encode()

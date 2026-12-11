@@ -353,7 +353,6 @@ pub async fn capture_http_event(
             workflow_id.clone(),
             None, // use current version
             inputs,
-            false, // track_events - could be from trigger config
             trigger_id.clone(),
             action.clone(),
             method.to_string(),

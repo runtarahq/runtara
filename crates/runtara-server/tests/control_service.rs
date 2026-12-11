@@ -1504,8 +1504,8 @@ impl Children {
         .unwrap();
         let size = serde_json::to_vec(&definition).unwrap().len() as i32;
         sqlx::query(
-            "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events) \
-             VALUES ($1, $2, 1, $3, $4, false)",
+            "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size) \
+             VALUES ($1, $2, 1, $3, $4)",
         )
         .bind(&self.fx.tenant)
         .bind(&workflow)
@@ -1904,15 +1904,17 @@ async fn start_refuses_what_can_never_run_and_what_does_not_fit() {
     sqlx::query(
         "INSERT INTO workflow_compilations
             (tenant_id, workflow_id, version, compilation_status, translated_path,
-             error_message, source_checksum, track_events, template_major, lowering_mode,
+             error_message, source_checksum, template_major, lowering_mode,
              compiler_build)
-         VALUES ($1, $2, 1, 'failed', '', '[E004] Workflow has no steps defined', $3, false, $4, $5, $6)",
+         VALUES ($1, $2, 1, 'failed', '', '[E004] Workflow has no steps defined', $3, $4, $5, $6)",
     )
     .bind(&tenant)
     .bind(&broken)
-    .bind(runtara_server::api::repositories::workflows::workflow_definition_checksum(
-        &broken_definition,
-    ))
+    .bind(
+        runtara_server::api::repositories::workflows::workflow_definition_checksum(
+            &broken_definition,
+        ),
+    )
     .bind(runtara_workflows::TEMPLATE_MAJOR_VERSION)
     .bind(runtara_server::config::workflow_lowering_tag())
     .bind(runtara_server::api::repositories::workflows::compiler_build_id())

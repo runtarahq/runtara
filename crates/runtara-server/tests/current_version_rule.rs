@@ -61,8 +61,8 @@ async fn seed_with(
         let definition = json!({"name": format!("v{version}"), "steps": {}, "executionPlan": []});
         let file_size = serde_json::to_vec(&definition).unwrap().len() as i32;
         sqlx::query(
-            "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events, lisp_source)
-             VALUES ($1, $2, $3, $4, $5, false, $6)",
+            "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, lisp_source)
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(&tenant)
         .bind(&workflow_id)

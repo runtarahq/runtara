@@ -468,7 +468,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Get step-level events for a workflow execution. Shows inputs, outputs, and timings per step. Requires track-events mode enabled."
+        description = "Get step-level events for a workflow execution. Shows inputs, outputs, and timings per step."
     )]
     async fn get_step_events(
         &self,
