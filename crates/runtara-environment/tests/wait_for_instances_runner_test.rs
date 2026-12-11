@@ -1,14 +1,14 @@
-//! A compiled `WaitForInstances` step parks a real run runner-free and
-//! resumes it: DSL -> composed WASM -> EmbeddedWasmRunner ->
-//! `runtara:workflow/waits` -> durable instance waits on PostgreSQL.
+//! A run that waits for instances parks runner-free and resumes: the probe on
+//! a runner (the provider runner over a real `runtara-executor` and
+//! `runtara-run`, `runtara-test-runner`) -> the workflow API's instance waits
+//! -> durable instance waits on PostgreSQL.
 //!
 //! The instance wait service is a minimal stand-in for the server's
 //! `InstanceWaits` over the store's own waits (register, then read), so the
 //! park, the finish trigger, the deadline and the relaunch are the
-//! production ones. A parked parent also keeps its bound image across a
-//! recompile and cleanup, and a control call after the wake runs the control
-//! bytes composed into its own artifact. Requires staged components and an
-//! isolated TEST_ENVIRONMENT_DATABASE_URL.
+//! production ones. Requires the probe (`scripts/build-agent-components.sh`),
+//! `runtara-run` built beside the test binary (`cargo build -p runtara-run`)
+//! and an isolated TEST_ENVIRONMENT_DATABASE_URL.
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use runtara_component_host::control_host::{
@@ -25,10 +25,9 @@ use runtara_core::persistence::waits::{
     TargetState, WaitError, WaitMode, WaitResolution, WaitSpec, WaitView,
 };
 use runtara_core::persistence::{CompleteInstanceParams, ParentLink, Persistence};
-use runtara_environment::runner::{
-    EmbeddedWasmRunner, LaunchOptions, Runner, WorkflowRunnerConfig,
-};
+use runtara_environment::runner::{HostServices, LaunchOptions};
 use runtara_store_postgres::PostgresPersistence;
+use runtara_test_runner::{Settings, TestRunner};
 use serde_json::{Value, json};
 
 /// The store's waits behind `runtara:workflow/waits`: a wait is keyed by the
@@ -171,7 +170,6 @@ impl ControlHost for Reads {
 
 struct Harness {
     pool: sqlx::PgPool,
-    dir: tempfile::TempDir,
     persistence: Arc<PostgresPersistence>,
     tenant: String,
 }
@@ -185,7 +183,6 @@ impl Harness {
         let persistence = Arc::new(PostgresPersistence::new(pool.clone()));
         Self {
             pool,
-            dir: tempfile::tempdir().unwrap(),
             persistence,
             tenant: format!("wait-for-instances-{}", uuid::Uuid::new_v4()),
         }
@@ -193,49 +190,45 @@ impl Harness {
 
     /// A fresh runner, as after a restart. It serves `control:get` from
     /// [`Reads`].
-    fn runner(&self) -> EmbeddedWasmRunner {
-        EmbeddedWasmRunner::new(
-            WorkflowRunnerConfig {
-                data_dir: self.dir.path().join("data"),
-                default_timeout: Duration::from_secs(30),
-                skip_cert_verification: false,
+    async fn runner(&self) -> TestRunner {
+        TestRunner::start_with(
+            Settings::default(),
+            HostServices {
+                instance_waits: Some(Arc::new(StoreWaits {
+                    persistence: self.persistence.clone(),
+                })),
+                control_host: Some(Arc::new(Reads)),
+                ..Default::default()
             },
-            self.persistence.clone(),
-            artifacts().clone(),
+            Some(self.persistence.clone()),
         )
-        .unwrap()
-        .with_in_process_precompiler_for_tests()
-        .with_instance_wait_host(Arc::new(StoreWaits {
-            persistence: self.persistence.clone(),
-        }))
-        .unwrap()
-        .with_control_host(Arc::new(Reads))
-        .unwrap()
+        .await
     }
 
-    fn options(&self, wasm: &std::path::Path, id: &str, input: Option<Vec<u8>>) -> LaunchOptions {
+    async fn options(&self, runner: &TestRunner, id: &str) -> LaunchOptions {
         LaunchOptions {
             launch_id: format!("launch-{}", uuid::Uuid::new_v4()),
             instance_id: id.to_owned(),
             tenant_id: self.tenant.clone(),
-            workflow_digest: artifacts().add(wasm),
+            workflow_digest: runner.put(&probe()).await,
             preparation_attempt: None,
             preparation_deadline: None,
             input: json!({}),
             timeout: Duration::from_secs(30),
             checkpoint_id: None,
             env: HashMap::new(),
-            prepersisted_input: input,
+            prepersisted_input: None,
             launch_kind: runtara_environment::launch_queue::LaunchKind::Start,
             start_gate: None,
             memory_limit_bytes: None,
         }
     }
 
-    async fn run_to_exit(&self, runner: &EmbeddedWasmRunner, options: &LaunchOptions) {
+    async fn run_to_exit(&self, runner: &TestRunner, options: &LaunchOptions) {
+        let runner = runner.runner();
         let handle = runner.try_launch_detached(options).await.unwrap();
         tokio::time::timeout(
-            Duration::from_secs(30),
+            Duration::from_secs(60),
             runner.wait_for_exit(&handle, Duration::from_millis(10)),
         )
         .await
@@ -271,21 +264,7 @@ impl Harness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_workflow_api_run_parks_on_its_wait_and_resumes_when_children_finish() {
     let h = Harness::new().await;
-    let probe = std::env::var_os("RUNTARA_WORKFLOW_API_PROBE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target/wasm32-wasip2/release/runtara_workflow_api_probe.wasm")
-        });
-    assert!(
-        probe.exists(),
-        "missing {}: run scripts/build-agent-components.sh",
-        probe.display()
-    );
-    // The probe reads `data.mode`; the harness puts the children in `data`.
-    let wasm = h.dir.path().join("probe.wasm");
-    std::fs::copy(&probe, &wasm).unwrap();
-    let runner = h.runner();
+    let runner = h.runner().await;
     let parent = format!("{}-api", h.tenant);
     let children = [format!("{parent}-a"), format!("{parent}-b")];
     let input = serde_json::to_vec(
@@ -315,7 +294,7 @@ async fn a_workflow_api_run_parks_on_its_wait_and_resumes_when_children_finish()
             .await
             .unwrap();
     }
-    h.run_to_exit(&runner, &h.options(&wasm, &parent, Some(input)))
+    h.run_to_exit(&runner, &h.options(&runner, &parent).await)
         .await;
     let parked = h.persistence.get_instance(&parent).await.unwrap().unwrap();
     assert_eq!(
@@ -335,7 +314,8 @@ async fn a_workflow_api_run_parks_on_its_wait_and_resumes_when_children_finish()
     assert_eq!(woken.wake_reason, Some(WakeReason::InstancesTerminal));
 
     drop(runner);
-    h.run_to_exit(&h.runner(), &h.options(&wasm, &parent, None))
+    let runner = h.runner().await;
+    h.run_to_exit(&runner, &h.options(&runner, &parent).await)
         .await;
     let done = h.persistence.get_instance(&parent).await.unwrap().unwrap();
     assert_eq!(done.status, InstanceStatus::Completed, "{:?}", done.error);
@@ -349,10 +329,19 @@ async fn a_workflow_api_run_parks_on_its_wait_and_resumes_when_children_finish()
     );
 }
 
-/// Where this binary's launches find the components they wrote.
-fn artifacts() -> &'static std::sync::Arc<runtara_artifact_store::test_support::FileMapStore> {
-    static STORE: std::sync::OnceLock<
-        std::sync::Arc<runtara_artifact_store::test_support::FileMapStore>,
-    > = std::sync::OnceLock::new();
-    STORE.get_or_init(Default::default)
+/// The probe workflow on the workflow API ABI, built by
+/// `scripts/build-agent-components.sh`.
+fn probe() -> Vec<u8> {
+    let path = std::env::var_os("RUNTARA_WORKFLOW_API_PROBE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/wasm32-wasip2/release/runtara_workflow_api_probe.wasm")
+        });
+    std::fs::read(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing {}: run scripts/build-agent-components.sh",
+            path.display()
+        )
+    })
 }

@@ -25,12 +25,19 @@ required-features = ["db-integration-tests"]
 
 [[test]]
 name = "embedded_runner_test"
-# Its workflow API runs need the built workflow components.
+# The embedded runner's own tests; they go with it (docs/runner-only.md).
+required-features = ["composed-workflow-integration-tests"]
+
+[[test]]
+name = "runner_test"
+# Runs on a runner (runtara-test-runner): needs the workflow API probe and
+# `runtara-run` built.
 required-features = ["composed-workflow-integration-tests"]
 
 [[test]]
 name = "dry_run_test"
-# Compiles dry-run builds against the built components (the mock agent too).
+# Compiles dry-run builds against the built components (the mock agent too),
+# and runs them on a runner: needs `runtara-run` built.
 required-features = ["composed-workflow-integration-tests"]
 
 [dependencies]
@@ -107,6 +114,10 @@ testcontainers-modules = { version = "0.15", features = ["postgres"] }
 runtara-core = { path = "../runtara-core", features = ["test-support"] }
 # Tests launch components from where they wrote them.
 runtara-artifact-store = { path = "../runtara-artifact-store", features = ["test-support"] }
+# Runs on a runner: the provider runner over a real runtara-executor and
+# runtara-run, in the test's process. (It depends on this crate: a
+# dev-dependency cycle, which only the integration tests use.)
+runtara-test-runner = { path = "../runtara-test-runner" }
 
 [[test]]
 name = "container_registry_test"

@@ -448,8 +448,8 @@ Tested: `a_dry_run_of_the_real_artifact_is_answered_by_mocks` in
 `lisp_component::` (a run answered with the plan's own mocks leaves nothing
 unmocked; value, function and error mocks; a child's step, a mapping form's
 items started together, a published workflow, a delay, a wait, an agent
-called for real), `runtara-environment`'s `dry_run_test` (14 tests, on the
-embedded runner), and `runtara-dsl`'s `dry_run` tests of the plan. Not run:
+called for real), `runtara-environment`'s `dry_run_test` (14 tests, on a
+runner over a real executor), and `runtara-dsl`'s `dry_run` tests of the plan. Not run:
 a dry run through a server's API.
 
 ### An expression outside a run
