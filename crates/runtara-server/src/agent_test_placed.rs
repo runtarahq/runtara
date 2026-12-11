@@ -136,7 +136,6 @@ pub async fn test(
         workflow_id: "agent-test".to_owned(),
         version: 1,
         lisp_source,
-        track_events: false,
         child_workflows: Vec::new(),
         agent_catalog: Some(catalog),
         agent_slug: None,
@@ -186,7 +185,6 @@ pub async fn test(
             memory_bytes: MEMORY_BYTES,
             timeout: TIMEOUT,
             initial_state: None,
-            track_events: false,
             dry_run: None,
         })
         .await

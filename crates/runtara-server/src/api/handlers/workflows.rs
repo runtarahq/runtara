@@ -27,7 +27,7 @@ use crate::api::dto::workflows::{
     ExecuteWorkflowResponse, FoldersResponse, GetDependenciesResponse, GetDependentsResponse,
     InstanceCommandOutcomeDto, ListCheckpointsQuery, ListCheckpointsResponse, ListInstancesQuery,
     MoveWorkflowRequest, MoveWorkflowResponse, PageWorkflowDto, PageWorkflowInstanceHistoryDto,
-    RenameFolderRequest, RenameFolderResponse, ReplayInstanceResponse, UpdateTrackEventsRequest,
+    RenameFolderRequest, RenameFolderResponse, ReplayInstanceResponse,
     UpdateWorkflowPlacementRequest, VersionSchemasResponse, WorkflowDependency, WorkflowDependent,
     WorkflowDto, WorkflowInstanceDto, WorkflowValidationErrorResponse, WorkflowVersionInfoDto,
     validate_workflow_inputs,
@@ -63,10 +63,6 @@ pub struct CreateWorkflowRequest {
     #[serde(default)]
     #[serde(rename = "memoryTier")]
     pub memory_tier: Option<MemoryTier>,
-    /// Enable step-event tracking for this workflow version (default: true)
-    #[serde(default)]
-    #[serde(rename = "trackEvents")]
-    pub track_events: Option<bool>,
     /// Capability id override (lowercase kebab, ≤64 chars). Auto-derived from
     /// the name when absent; a supplied slug that is taken or reserved is a 409.
     #[serde(default)]
@@ -128,10 +124,6 @@ pub struct UpdateWorkflowRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "memoryTier")]
     pub memory_tier: Option<MemoryTier>,
-    /// Enable step-event tracking for this workflow version (optional, keeps existing if not provided)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[serde(rename = "trackEvents")]
-    pub track_events: Option<bool>,
     /// With `lispSource`: the version and checksum the caller last read. The
     /// write is refused with `409 source_conflict` (and the current source)
     /// when the version it would replace or follow no longer matches.
@@ -281,7 +273,6 @@ pub async fn create_workflow_handler(
             request.name,
             request.description,
             crate::types::requested_memory_mb(request.memory_mb, request.memory_tier),
-            request.track_events,
             &user_id,
             request.slug,
             request.path,
@@ -421,7 +412,6 @@ pub async fn update_workflow_handler(
         .await;
 
     let memory_mb = crate::types::requested_memory_mb(request.memory_mb, request.memory_tier);
-    let track_events = request.track_events;
     let lisp_source = match lisp_source_only(&request) {
         Ok(source) => source,
         Err(refusal) => return refusal,
@@ -433,7 +423,6 @@ pub async fn update_workflow_handler(
             lisp_source,
             request.layout_sidecar,
             memory_mb,
-            track_events,
             request.base,
         )
         .await;
@@ -632,87 +621,6 @@ pub async fn patch_version_graph_handler(
         "warnings": warnings,
     });
     (StatusCode::OK, Json(response))
-}
-
-/// Toggle step-event tracking for a specific workflow version
-#[utoipa::path(
-    put,
-    path = "/api/runtime/workflows/{id}/versions/{version}/track-events",
-    request_body = UpdateTrackEventsRequest,
-    params(
-        ("id" = String, Path, description = "Workflow identifier"),
-        ("version" = i32, Path, description = "Version number")
-    ),
-    responses(
-        (status = 200, description = "Track-events mode updated successfully", body = ApiResponse<WorkflowDto>),
-        (status = 400, description = "Validation error", body = Value),
-        (status = 404, description = "Workflow or version not found", body = Value),
-        (status = 500, description = "Internal server error", body = Value)
-    ),
-    tag = "workflow-controller"
-)]
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(pool, engine, request, agent_catalog, live_bus, user_id, role), fields(workflow_id = %workflow_id, version = %version))]
-pub async fn toggle_track_events_handler(
-    crate::middleware::tenant_auth::OrgId(tenant_id): crate::middleware::tenant_auth::OrgId,
-    crate::middleware::tenant_auth::Caller { user_id, role }: crate::middleware::tenant_auth::Caller,
-    State(pool): State<PgPool>,
-    State(engine): State<Arc<dyn Engine>>,
-    State(agent_catalog): State<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
-    State(live_bus): State<Arc<LiveEventBus>>,
-
-    Path((workflow_id, version)): Path<(String, i32)>,
-    Json(request): Json<UpdateTrackEventsRequest>,
-) -> (StatusCode, Json<Value>) {
-    // Create repository and service
-    let repository = Arc::new(WorkflowRepository::new(pool.clone()));
-
-    // Own-scoped authorization: a Member may edit only workflows they created.
-    let owner = repository
-        .owner(&tenant_id, &workflow_id)
-        .await
-        .ok()
-        .flatten();
-    if let Err(denial) = crate::middleware::authorization::require_ownership(
-        &tenant_id,
-        role,
-        crate::authz::Permission::WorkflowUpdate,
-        owner.as_deref(),
-        &user_id,
-    ) {
-        return (StatusCode::FORBIDDEN, Json(denial.json_body()));
-    }
-
-    let service = WorkflowService::new(repository, engine.clone(), agent_catalog.clone());
-
-    // Delegate to service
-    match service
-        .toggle_track_events(&tenant_id, &workflow_id, version, request.track_events)
-        .await
-    {
-        Ok(workflow_dto) => {
-            live_events::publish_workflow_changed(
-                &pool,
-                engine.as_ref(),
-                live_bus.as_ref(),
-                &tenant_id,
-                &workflow_id,
-                None,
-                &[],
-                &[],
-            )
-            .await;
-            let response = ApiResponse::success_with_message(
-                "Track-events mode updated successfully. Compilation invalidated, will recompile on next execution.",
-                workflow_dto,
-            );
-            (
-                StatusCode::OK,
-                Json(serde_json::to_value(response).unwrap()),
-            )
-        }
-        Err(e) => map_service_error_to_response(e),
-    }
 }
 
 /// Update a workflow's slug — the stable capability id a workflow-as-agent
@@ -1901,7 +1809,7 @@ pub async fn compilation_progress_handler(
     .await;
 
     // A raw `success` row can belong to a compile that started before a
-    // tracking-mode or definition change. The progress API must not stop the
+    // definition change. The progress API must not stop the
     // frontend's polling with a green result for an artifact execution would
     // reject.
     let fresh_image_id = match row.as_ref() {
@@ -1945,10 +1853,10 @@ pub async fn compilation_progress_handler(
                 Json(serde_json::to_value(response).unwrap()),
             )
         }
-        // The worker completed, but an overlapping definition or tracking-mode
-        // change made its artifact stale before this read. Treat that as a
-        // terminal retryable failure: returning `unknown` would make the
-        // frontend poll forever because it only stops on success or failure.
+        // The worker completed, but an overlapping definition change made its
+        // artifact stale before this read. Treat that as a terminal retryable
+        // failure: returning `unknown` would make the frontend poll forever
+        // because it only stops on success or failure.
         Ok(Some(row))
             if row.compilation_status == "success" && row.registered_image_id.is_some() =>
         {

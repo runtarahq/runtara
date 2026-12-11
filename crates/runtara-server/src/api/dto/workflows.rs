@@ -291,10 +291,6 @@ pub struct WorkflowDto {
     #[serde(default = "default_memory_mb")]
     #[serde(rename = "memoryMb")]
     pub memory_mb: u32,
-    /// Whether this version is compiled with step-event tracking instrumentation
-    #[serde(default)]
-    #[serde(rename = "trackEvents")]
-    pub track_events: bool,
     /// Visual notes/annotations for the workflow canvas
     #[serde(default)]
     pub notes: Vec<Note>,
@@ -330,9 +326,6 @@ pub struct WorkflowVersionInfoDto {
     pub created_at: String,
     #[serde(rename = "updatedAt")]
     pub updated_at: String,
-    /// Whether step-event tracking is enabled for this version
-    #[serde(rename = "trackEvents")]
-    pub track_events: bool,
     /// Whether this is the current/active version used for execution
     #[serde(rename = "isActive")]
     pub is_active: bool,
@@ -869,13 +862,6 @@ pub struct ExecuteWorkflowRequest {
     /// Use the resume endpoint to continue execution to the next breakpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug: Option<bool>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct UpdateTrackEventsRequest {
-    /// Enable or disable step-event tracking for this workflow version
-    #[serde(rename = "trackEvents")]
-    pub track_events: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

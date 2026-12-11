@@ -616,7 +616,6 @@ fn direct_wasm_execute_lisp_journal_values_replay_across_a_park() {
             agents_dirs: Vec::new(),
             workflow_id: "journal-replay".to_string(),
             version: 1,
-            track_events: false,
         },
     )
     .expect("journal workflow compiles");
@@ -713,7 +712,6 @@ fn direct_wasm_execute_lisp_loop_bodies_see_enclosing_bindings() {
             agents_dirs: Vec::new(),
             workflow_id: "captures".to_string(),
             version: 1,
-            track_events: false,
         },
     )
     .expect("capture workflow compiles");
@@ -764,7 +762,6 @@ fn direct_wasm_execute_lisp_wait_on_timeout_gives_its_value() {
             agents_dirs: Vec::new(),
             workflow_id: "on-timeout".to_string(),
             version: 1,
-            track_events: false,
         },
     )
     .expect("on-timeout workflow compiles");
@@ -815,7 +812,6 @@ fn direct_wasm_execute_lisp_math_round_to_places() {
             agents_dirs: Vec::new(),
             workflow_id: "round".to_string(),
             version: 1,
-            track_events: false,
         },
     )
     .expect("round workflow compiles");

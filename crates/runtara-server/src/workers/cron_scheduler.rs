@@ -318,7 +318,6 @@ async fn enqueue_cron_trigger(
         workflow_id.clone(),
         None, // use current version
         inputs,
-        false, // track_events
         trigger.id.clone(),
         cron_expr.to_string(),
         debug,

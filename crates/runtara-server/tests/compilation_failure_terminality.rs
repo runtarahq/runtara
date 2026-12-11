@@ -84,14 +84,8 @@ async fn seed_workflow_for(pool: &PgPool, tenant: &str, definition: &Value) -> S
         .len() as i32;
 
     sqlx::query(
-        // `track_events` is stated rather than defaulted. The column defaults to
-        // true, so a seed that omits it produces definitions whose tracking mode
-        // disagrees with the `track_events: false` these tests record on their
-        // artifacts — which the provenance checks then correctly read as a
-        // mismatched, retryable artifact, and every terminality assertion fails
-        // for a reason that has nothing to do with terminality.
-        "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, track_events)
-         VALUES ($1, $2, 1, $3, $4, false)",
+        "INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size)
+         VALUES ($1, $2, 1, $3, $4)",
     )
     .bind(&tenant)
     .bind(&workflow_id)
@@ -129,9 +123,9 @@ async fn record_failure_from_build(
     sqlx::query(
         "INSERT INTO workflow_compilations
             (tenant_id, workflow_id, version, compilation_status, translated_path,
-             error_message, source_checksum, track_events, template_major, lowering_mode,
+             error_message, source_checksum, template_major, lowering_mode,
              compiler_build)
-         VALUES ($1, $2, 1, 'failed', '', $3, $4, false, $5, $6, $7)",
+         VALUES ($1, $2, 1, 'failed', '', $3, $4, $5, $6, $7)",
     )
     .bind(tenant)
     .bind(workflow_id)
@@ -145,37 +139,18 @@ async fn record_failure_from_build(
     .expect("recording a compilation failure must succeed");
 }
 
-/// Record a ready compilation with the supplied artifact tracking mode.
-async fn record_ready(
-    pool: &PgPool,
-    tenant: &str,
-    workflow_id: &str,
-    definition: &Value,
-    definition_track_events: bool,
-    artifact_track_events: Option<bool>,
-) {
-    sqlx::query(
-        "UPDATE workflow_definitions SET track_events = $3
-         WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
-    )
-    .bind(tenant)
-    .bind(workflow_id)
-    .bind(definition_track_events)
-    .execute(pool)
-    .await
-    .expect("setting the ready artifact's tracking mode must succeed");
-
+/// Record a ready compilation of `definition`.
+async fn record_ready(pool: &PgPool, tenant: &str, workflow_id: &str, definition: &Value) {
     let checksum = workflow_definition_checksum(definition);
     sqlx::query(
         "INSERT INTO workflow_compilations
             (tenant_id, workflow_id, version, compilation_status, translated_path,
-             registered_image_id, source_checksum, track_events, template_major, lowering_mode)
-         VALUES ($1, $2, 1, 'success', '/tmp/ready-artifact', 'ready-image', $3, $4, $5, $6)",
+             registered_image_id, source_checksum, template_major, lowering_mode)
+         VALUES ($1, $2, 1, 'success', '/tmp/ready-artifact', 'ready-image', $3, $4, $5)",
     )
     .bind(tenant)
     .bind(workflow_id)
     .bind(checksum)
-    .bind(artifact_track_events)
     .bind(runtara_workflows::TEMPLATE_MAJOR_VERSION)
     .bind(runtara_server::config::workflow_lowering_tag())
     .execute(pool)
@@ -196,51 +171,13 @@ async fn compilation_row_count(pool: &PgPool, tenant: &str, workflow_id: &str) -
 }
 
 #[tokio::test]
-async fn ready_compilation_reports_its_artifact_tracking_mode() {
+async fn a_ready_compilation_is_ready() {
     skip_if_no_db!();
     let pool = get_test_pool().await;
     let definition = stepless_definition();
     let repo = WorkflowRepository::new(pool.clone());
-
-    for expected_track_events in [false, true] {
-        let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
-        record_ready(
-            &pool,
-            &tenant,
-            &workflow_id,
-            &definition,
-            expected_track_events,
-            Some(expected_track_events),
-        )
-        .await;
-
-        let status = repo
-            .ensure_compilation_ready(&tenant, &workflow_id, Some(1))
-            .await
-            .map(|(_, status)| status)
-            .expect("ready compilation lookup must succeed");
-
-        match status {
-            CompilationStatus::Ready { track_events, .. } => assert_eq!(
-                track_events, expected_track_events,
-                "the launch path must use the tracking mode of the ready artifact"
-            ),
-            other => panic!("expected Ready status, got {other:?}"),
-        }
-    }
-}
-
-#[tokio::test]
-async fn tracking_mode_mismatch_makes_a_ready_artifact_stale() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
-    let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
-    let repo = WorkflowRepository::new(pool.clone());
-
-    // This simulates a compile that began before a tracking-mode toggle and
-    // wrote its old artifact after the toggle invalidated the original row.
-    record_ready(&pool, &tenant, &workflow_id, &definition, true, Some(false)).await;
+    record_ready(&pool, &tenant, &workflow_id, &definition).await;
 
     let status = repo
         .ensure_compilation_ready(&tenant, &workflow_id, Some(1))
@@ -248,51 +185,15 @@ async fn tracking_mode_mismatch_makes_a_ready_artifact_stale() {
         .map(|(_, status)| status)
         .expect("ready compilation lookup must succeed");
     assert!(
-        matches!(status, CompilationStatus::NotReady),
-        "an artifact built with the opposite tracking mode must recompile"
+        matches!(status, CompilationStatus::Ready { .. }),
+        "expected Ready status, got {status:?}"
     );
     assert_eq!(
         repo.get_fresh_registered_image_id(&tenant, &workflow_id, 1)
             .await
-            .expect("fresh-image lookup must succeed"),
-        None,
-        "cache lookup must not resurrect an artifact with the wrong tracking mode"
-    );
-
-    let versions = repo
-        .list_versions(&tenant, &workflow_id)
-        .await
-        .expect("version list lookup must succeed");
-    assert_eq!(versions.len(), 1);
-    assert!(
-        !versions[0].compiled,
-        "status readers must not advertise an old-mode artifact as compiled"
-    );
-    assert_eq!(
-        versions[0].compilation_status.as_deref(),
-        Some("success"),
-        "the raw row status remains diagnostic context, distinct from readiness"
-    );
-}
-
-#[tokio::test]
-async fn legacy_ready_row_without_tracking_provenance_recompiles() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
-    let definition = stepless_definition();
-    let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
-    let repo = WorkflowRepository::new(pool.clone());
-
-    record_ready(&pool, &tenant, &workflow_id, &definition, false, None).await;
-
-    let status = repo
-        .ensure_compilation_ready(&tenant, &workflow_id, Some(1))
-        .await
-        .map(|(_, status)| status)
-        .expect("legacy ready-row lookup must succeed");
-    assert!(
-        matches!(status, CompilationStatus::NotReady),
-        "an artifact with unknown tracking mode must be rebuilt"
+            .expect("fresh-image lookup must succeed")
+            .as_deref(),
+        Some("ready-image")
     );
 }
 
@@ -304,15 +205,7 @@ async fn ready_artifact_with_stale_compiler_provenance_recompiles() {
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
 
-    record_ready(
-        &pool,
-        &tenant,
-        &workflow_id,
-        &definition,
-        false,
-        Some(false),
-    )
-    .await;
+    record_ready(&pool, &tenant, &workflow_id, &definition).await;
     sqlx::query(
         "UPDATE workflow_compilations
          SET template_major = 'previous-template-major'
@@ -405,15 +298,7 @@ async fn ready_artifact_from_another_component_release_recompiles() {
     let definition = stepless_definition();
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
-    record_ready(
-        &pool,
-        &tenant,
-        &workflow_id,
-        &definition,
-        false,
-        Some(false),
-    )
-    .await;
+    record_ready(&pool, &tenant, &workflow_id, &definition).await;
     sqlx::query(
         "UPDATE workflow_compilations SET compiler_mode = 'direct-wasm'
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
@@ -425,16 +310,10 @@ async fn ready_artifact_from_another_component_release_recompiles() {
     .expect("recording the compiler mode must succeed");
     // Unchanged release: the compiler's fast path reuses the artifact.
     assert_eq!(
-        repo.get_fresh_registered_image_id_for_compiler(
-            &tenant,
-            &workflow_id,
-            1,
-            "direct-wasm",
-            false
-        )
-        .await
-        .expect("fast-path lookup must succeed")
-        .as_deref(),
+        repo.get_fresh_registered_image_id_for_compiler(&tenant, &workflow_id, 1, "direct-wasm",)
+            .await
+            .expect("fast-path lookup must succeed")
+            .as_deref(),
         Some("ready-image")
     );
     assert!(matches!(
@@ -473,15 +352,9 @@ async fn ready_artifact_from_another_component_release_recompiles() {
         None
     );
     assert_eq!(
-        repo.get_fresh_registered_image_id_for_compiler(
-            &tenant,
-            &workflow_id,
-            1,
-            "direct-wasm",
-            false
-        )
-        .await
-        .expect("fast-path lookup must succeed"),
+        repo.get_fresh_registered_image_id_for_compiler(&tenant, &workflow_id, 1, "direct-wasm",)
+            .await
+            .expect("fast-path lookup must succeed"),
         None,
         "the compiler's fast path must not return the other release's image"
     );
@@ -621,15 +494,7 @@ async fn recording_a_rebuilt_artifact_clears_the_previous_image_until_registrati
     let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
     let repo = WorkflowRepository::new(pool.clone());
 
-    record_ready(
-        &pool,
-        &tenant,
-        &workflow_id,
-        &definition,
-        false,
-        Some(false),
-    )
-    .await;
+    record_ready(&pool, &tenant, &workflow_id, &definition).await;
 
     let source_checksum = workflow_definition_checksum(&definition);
     repo.record_compilation_success(CompilationSuccessRecord {
@@ -643,7 +508,6 @@ async fn recording_a_rebuilt_artifact_clears_the_previous_image_until_registrati
         definition: &definition,
         source_checksum: &source_checksum,
         compiler_mode: "direct-wasm",
-        track_events: false,
         memory_floor_bytes: None,
     })
     .await
@@ -682,7 +546,7 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
 
     sqlx::query(
         "UPDATE workflow_definitions
-         SET definition = $3, track_events = true, updated_at = NOW()
+         SET definition = $3, updated_at = NOW()
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
     )
     .bind(&tenant)
@@ -691,15 +555,7 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
     .execute(&pool)
     .await
     .expect("installing the newer definition must succeed");
-    record_ready(
-        &pool,
-        &tenant,
-        &workflow_id,
-        &current_definition,
-        true,
-        Some(true),
-    )
-    .await;
+    record_ready(&pool, &tenant, &workflow_id, &current_definition).await;
 
     let old_checksum = workflow_definition_checksum(&old_definition);
     let current_checksum = workflow_definition_checksum(&current_definition);
@@ -715,7 +571,6 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
             definition: &old_definition,
             source_checksum: &old_checksum,
             compiler_mode: "direct-wasm",
-            track_events: false,
             memory_floor_bytes: None,
         })
         .await
@@ -734,7 +589,6 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
             definition: &old_definition,
             source_checksum: &old_checksum,
             compiler_mode: Some("direct-wasm"),
-            track_events: false,
         })
         .await
         .expect("stale image attachment check must succeed");
@@ -750,7 +604,6 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
             1,
             &old_definition,
             &old_checksum,
-            false,
             "old compilation failed",
         )
         .await
@@ -760,8 +613,8 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
         "a stale failure must not replace the current ready artifact"
     );
 
-    let row: (String, Option<String>, Option<String>, Option<bool>) = sqlx::query_as(
-        "SELECT compilation_status, registered_image_id, source_checksum, track_events
+    let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT compilation_status, registered_image_id, source_checksum
          FROM workflow_compilations
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
     )
@@ -773,7 +626,6 @@ async fn superseded_completion_cannot_replace_a_newer_ready_artifact() {
     assert_eq!(row.0, "success");
     assert_eq!(row.1.as_deref(), Some("ready-image"));
     assert_eq!(row.2.as_deref(), Some(current_checksum.as_str()));
-    assert_eq!(row.3, Some(true));
 }
 
 #[tokio::test]
@@ -793,7 +645,7 @@ async fn stale_failure_cannot_replace_a_current_failure() {
 
     sqlx::query(
         "UPDATE workflow_definitions
-         SET definition = $3, track_events = true, updated_at = NOW()
+         SET definition = $3, updated_at = NOW()
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
     )
     .bind(&tenant)
@@ -811,7 +663,6 @@ async fn stale_failure_cannot_replace_a_current_failure() {
             1,
             &current_definition,
             &current_checksum,
-            true,
             "current compilation failed",
         )
         .await
@@ -827,7 +678,6 @@ async fn stale_failure_cannot_replace_a_current_failure() {
                 1,
                 &old_definition,
                 &old_checksum,
-                false,
                 "old compilation failed",
             )
             .await
@@ -835,8 +685,8 @@ async fn stale_failure_cannot_replace_a_current_failure() {
         "an old failure must not erase the current terminal failure"
     );
 
-    let row: (String, String, Option<String>, Option<bool>) = sqlx::query_as(
-        "SELECT compilation_status, error_message, source_checksum, track_events
+    let row: (String, String, Option<String>) = sqlx::query_as(
+        "SELECT compilation_status, error_message, source_checksum
          FROM workflow_compilations
          WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
     )
@@ -848,7 +698,6 @@ async fn stale_failure_cannot_replace_a_current_failure() {
     assert_eq!(row.0, "failed");
     assert_eq!(row.1, "current compilation failed");
     assert_eq!(row.2.as_deref(), Some(current_checksum.as_str()));
-    assert_eq!(row.3, Some(true));
 }
 
 #[tokio::test]
@@ -872,7 +721,6 @@ async fn failed_registration_replaces_an_unregistered_current_success() {
             definition: &definition,
             source_checksum: &checksum,
             compiler_mode: "direct-wasm",
-            track_events: false,
             memory_floor_bytes: None,
         })
         .await
@@ -886,7 +734,6 @@ async fn failed_registration_replaces_an_unregistered_current_success() {
             1,
             &definition,
             &checksum,
-            false,
             "Environment registration failed",
         )
         .await
@@ -913,82 +760,65 @@ async fn failure_replaces_registered_artifact_with_stale_provenance() {
     skip_if_no_db!();
     let pool = get_test_pool().await;
     let old_definition = stepless_definition();
-    let scenarios = vec![
-        (
-            "source checksum",
-            json!({
-                "name": "Retitled",
-                "description": null,
-                "steps": {},
-                "executionPlan": [],
-                "entryPoint": null
-            }),
-            false,
-        ),
-        ("event tracking mode", old_definition.clone(), true),
-    ];
+    let current_definition = json!({
+        "name": "Retitled",
+        "description": null,
+        "steps": {},
+        "executionPlan": [],
+        "entryPoint": null
+    });
 
-    for (scenario, current_definition, current_track_events) in scenarios {
-        let (tenant, workflow_id) = seed_workflow(&pool, &old_definition).await;
-        let repo = WorkflowRepository::new(pool.clone());
-        record_ready(
-            &pool,
+    let (tenant, workflow_id) = seed_workflow(&pool, &old_definition).await;
+    let repo = WorkflowRepository::new(pool.clone());
+    record_ready(&pool, &tenant, &workflow_id, &old_definition).await;
+
+    // Recreate a legacy/interrupted graph update which left the old
+    // registered artifact behind. `update_version_graph` now makes this
+    // state unobservable, but failure persistence still needs this
+    // provenance guard as a defense against stale rows.
+    sqlx::query(
+        "UPDATE workflow_definitions
+         SET definition = $3, updated_at = NOW()
+         WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
+    )
+    .bind(&tenant)
+    .bind(&workflow_id)
+    .bind(&current_definition)
+    .execute(&pool)
+    .await
+    .expect("installing current provenance must succeed");
+
+    let current_checksum = workflow_definition_checksum(&current_definition);
+    assert!(
+        repo.record_compilation_failure(
             &tenant,
             &workflow_id,
-            &old_definition,
-            false,
-            Some(false),
+            1,
+            &current_definition,
+            &current_checksum,
+            "current compilation failed",
         )
-        .await;
-
-        // Recreate a legacy/interrupted graph update which left the old
-        // registered artifact behind. `update_version_graph` now makes this
-        // state unobservable, but failure persistence still needs this
-        // provenance guard as a defense against stale rows.
-        sqlx::query(
-            "UPDATE workflow_definitions
-             SET definition = $3, track_events = $4, updated_at = NOW()
-             WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
-        )
-        .bind(&tenant)
-        .bind(&workflow_id)
-        .bind(&current_definition)
-        .bind(current_track_events)
-        .execute(&pool)
         .await
-        .expect("installing current provenance must succeed");
+        .expect("current failure must replace a stale registered artifact"),
+        "a source checksum mismatch must not preserve the stale success"
+    );
 
-        let current_checksum = workflow_definition_checksum(&current_definition);
-        assert!(
-            repo.record_compilation_failure(
-                &tenant,
-                &workflow_id,
-                1,
-                &current_definition,
-                &current_checksum,
-                current_track_events,
-                "current compilation failed",
-            )
-            .await
-            .expect("current failure must replace a stale registered artifact"),
-            "{scenario} mismatch must not preserve the stale success"
-        );
-
-        let row: (String, Option<String>, Option<String>, Option<bool>) = sqlx::query_as(
-            "SELECT compilation_status, registered_image_id, source_checksum, track_events
-             FROM workflow_compilations
-             WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
-        )
-        .bind(&tenant)
-        .bind(&workflow_id)
-        .fetch_one(&pool)
-        .await
-        .expect("current failure row must exist");
-        assert_eq!(row.0, "failed", "{scenario} mismatch must be terminal");
-        assert_eq!(row.1, None, "failed rows must not retain image IDs");
-        assert_eq!(row.2.as_deref(), Some(current_checksum.as_str()));
-        assert_eq!(row.3, Some(current_track_events));
-    }
+    let row: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT compilation_status, registered_image_id, source_checksum
+         FROM workflow_compilations
+         WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
+    )
+    .bind(&tenant)
+    .bind(&workflow_id)
+    .fetch_one(&pool)
+    .await
+    .expect("current failure row must exist");
+    assert_eq!(
+        row.0, "failed",
+        "a source checksum mismatch must be terminal"
+    );
+    assert_eq!(row.1, None, "failed rows must not retain image IDs");
+    assert_eq!(row.2.as_deref(), Some(current_checksum.as_str()));
 }
 
 #[tokio::test]
@@ -1059,51 +889,6 @@ async fn failure_stays_terminal_across_repeated_checks() {
             "attempt {attempt} should still report a terminal failure, got {status:?}"
         );
     }
-}
-
-#[tokio::test]
-async fn failure_from_an_other_tracking_mode_is_retryable_and_cleared() {
-    skip_if_no_db!();
-    let pool = get_test_pool().await;
-    let definition = stepless_definition();
-    let (tenant, workflow_id) = seed_workflow(&pool, &definition).await;
-    let checksum = workflow_definition_checksum(&definition);
-    record_failure(&pool, &tenant, &workflow_id, Some(&checksum)).await;
-
-    // The recorded failure belongs to a non-instrumented compile. Simulate a
-    // tracking-mode change without deleting the row (an in-flight old attempt
-    // can write this state after the toggle commits).
-    sqlx::query(
-        "UPDATE workflow_definitions SET track_events = true
-         WHERE tenant_id = $1 AND workflow_id = $2 AND version = 1",
-    )
-    .bind(&tenant)
-    .bind(&workflow_id)
-    .execute(&pool)
-    .await
-    .expect("changing tracking mode must succeed");
-
-    let repo = WorkflowRepository::new(pool.clone());
-    let status = repo
-        .ensure_compilation_ready(&tenant, &workflow_id, Some(1))
-        .await
-        .map(|(_, status)| status)
-        .expect("failure lookup must succeed");
-    assert!(
-        matches!(
-            status,
-            CompilationStatus::Failed {
-                terminal: false,
-                ..
-            }
-        ),
-        "a failure from another instrumentation mode must be retried, got {status:?}"
-    );
-    assert_eq!(
-        compilation_row_count(&pool, &tenant, &workflow_id).await,
-        0,
-        "a stale failure must not block compilation of the newly tracked artifact"
-    );
 }
 
 #[tokio::test]

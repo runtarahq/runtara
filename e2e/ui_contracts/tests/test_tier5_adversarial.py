@@ -294,7 +294,6 @@ def test_t5_06_concurrent_sse_burst_and_reconnect_zero_drops(ctx: TestContext) -
             ctx.client,
             name=f"wf-burst-{idx}-{uid()}",
             space_id=setup.primary_space_id,
-            track_events=False,
             register_cleanup=False,
         )
         return str(wf["id"])

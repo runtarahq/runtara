@@ -750,7 +750,6 @@ mod tests {
             "wf".into(),
             Some(1),
             serde_json::json!({}),
-            false,
             None,
             false,
         );

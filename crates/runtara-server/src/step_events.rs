@@ -22,10 +22,10 @@ pub struct StepEvent {
     pub duration_ms: Option<u64>,
     /// Step status: "running", "completed", "failed"
     pub status: String,
-    /// Step inputs (JSON string, captured only in track-events mode)
+    /// Step inputs (JSON string)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs: Option<String>,
-    /// Step outputs (JSON string, captured only in track-events mode)
+    /// Step outputs (JSON string)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outputs: Option<String>,
     /// Error message (if status is "failed")

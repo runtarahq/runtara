@@ -449,7 +449,6 @@ mod tests {
 #[derive(Default)]
 pub struct CallWithNoRun {
     checkpoints: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
-    capture_events: bool,
     events: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
     run_state: Option<Arc<crate::run_state_host::EphemeralRunStateHost>>,
     control: Option<crate::api_launches::StandaloneControl>,
@@ -457,12 +456,12 @@ pub struct CallWithNoRun {
 
 impl CallWithNoRun {
     /// Ephemeral host for an isolated REPL eval or agent capability test with
-    /// optional in-memory state (`wf/get-state` / `wf/set-state`), optional
-    /// debug event capture (`debug_start` / `debug_end`), and explicit control
-    /// policy (`Denied` or `Tenant`).
+    /// optional in-memory state (`wf/get-state` / `wf/set-state`), the events
+    /// it reports kept for [`Self::take_events`] (a run reports each step:
+    /// `step_debug_start` / `step_debug_end`), and explicit control policy
+    /// (`Denied` or `Tenant`).
     pub fn for_ephemeral(
         initial_state: Option<serde_json::Map<String, serde_json::Value>>,
-        capture_events: bool,
         control: crate::api_launches::StandaloneControl,
     ) -> Self {
         let run_state = Some(Arc::new(crate::run_state_host::EphemeralRunStateHost::new(
@@ -470,14 +469,13 @@ impl CallWithNoRun {
         )));
         Self {
             checkpoints: std::sync::Mutex::default(),
-            capture_events,
             events: std::sync::Mutex::default(),
             run_state,
             control: Some(control),
         }
     }
 
-    /// Take all custom events emitted by the guest when `capture_events` is true.
+    /// Take all custom events the guest emitted.
     pub fn take_events(&self) -> Vec<(String, Vec<u8>)> {
         std::mem::take(&mut *self.events.lock().expect("a call's events poisoned"))
     }
@@ -503,16 +501,15 @@ impl RuntimeHost for CallWithNoRun {
         self.control
     }
     async fn custom_event(&self, kind: String, payload: Vec<u8>) -> Result<(), String> {
-        if self.capture_events {
-            self.events
-                .lock()
-                .expect("a call's events poisoned")
-                .push((kind, payload));
-        }
+        self.events
+            .lock()
+            .expect("a call's events poisoned")
+            .push((kind, payload));
         Ok(())
     }
+    /// No breakpoint stops a call with no run.
     fn debug_mode_enabled(&self) -> Result<bool, String> {
-        Ok(self.capture_events)
+        Ok(false)
     }
     async fn breakpoint_pause(&self) -> Result<(), String> {
         Ok(())

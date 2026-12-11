@@ -204,7 +204,7 @@ pub async fn run(
 
                     // Capture the source once, then hand that exact snapshot
                     // to the compiler. If the attempt fails, the failure row
-                    // must carry the same tracking mode instead of rereading a
+                    // must carry the same source checksum instead of rereading a
                     // definition that may have changed while compilation ran.
                     let (compile_result, failure_provenance) = match compilation_service
                         .load_compilation_source(
@@ -332,7 +332,6 @@ pub async fn run(
                                         request.version,
                                         &source.definition,
                                         &source.source_checksum,
-                                        source.track_events,
                                         &e.to_string(),
                                     )
                                     .await

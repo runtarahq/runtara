@@ -1456,8 +1456,8 @@ impl RuntimeClient {
 
     /// List events for an instance with optional filtering
     ///
-    /// Returns events for the specified instance, including debug step events when
-    /// the workflow was compiled with track_events enabled.
+    /// Returns events for the specified instance, including the debug step
+    /// events every run reports.
     ///
     /// # Arguments
     /// * `instance_id` - The instance to list events for

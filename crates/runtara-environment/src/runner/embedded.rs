@@ -1937,7 +1937,6 @@ impl Runner for EmbeddedWasmRunner {
             let host = Arc::new(runtara_component_host::dry_run::DryRunHost::new(
                 setup,
                 test.initial_state,
-                test.track_events,
                 control,
             ));
             let mut rounds = crate::runner::DryRunRounds::new(Arc::clone(&host));
@@ -2012,11 +2011,7 @@ impl Runner for EmbeddedWasmRunner {
                 )));
             }
         };
-        let call_runtime = Arc::new(CallWithNoRun::for_ephemeral(
-            test.initial_state,
-            test.track_events,
-            control,
-        ));
+        let call_runtime = Arc::new(CallWithNoRun::for_ephemeral(test.initial_state, control));
         let runtime_dyn: Arc<dyn RuntimeHost> = call_runtime.clone();
 
         let spec = WorkflowRunSpec {

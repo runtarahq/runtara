@@ -280,7 +280,6 @@ mod tests {
                 workflow_id: "wf".into(),
                 version: 1,
                 lisp_source: lisp_source.into(),
-                track_events: false,
                 child_workflows: vec![],
                 agent_catalog: None,
                 agent_slug: None,

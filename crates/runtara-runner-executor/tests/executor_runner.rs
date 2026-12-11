@@ -660,7 +660,6 @@ async fn a_lisp_repl_workflow_runs_on_the_executor() {
             workflow_id: "__repl__".into(),
             version: 1,
             lisp_source: wrapped.lisp_source.clone(),
-            track_events: true,
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(catalog)),
             agent_slug: None,
@@ -691,7 +690,6 @@ async fn a_lisp_repl_workflow_runs_on_the_executor() {
             memory_bytes: 128 * 1024 * 1024,
             timeout: Duration::from_secs(60),
             initial_state: None,
-            track_events: true,
             dry_run: None,
         })
         .await
@@ -759,7 +757,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
         id (wf/random-uuid)]
     {:hash (:hash digest) :t t :later later :id id}))"#
                 .into(),
-            track_events: false,
             child_workflows: Vec::new(),
             agent_catalog: Some(Arc::new(catalog)),
             agent_slug: None,
@@ -790,7 +787,6 @@ async fn a_dry_run_is_answered_from_its_mocks_on_the_executor() {
                 memory_bytes: 256 * 1024 * 1024,
                 timeout: Duration::from_secs(60),
                 initial_state: None,
-                track_events: false,
                 dry_run: Some(DryRunSetup {
                     mocks: json!({"digest": {"hash": "mocked", "algorithm": "sha256"}})
                         .as_object()

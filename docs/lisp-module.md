@@ -210,7 +210,7 @@ Each effect reaches the run's services through `runtara:api`.
 | The clock and random values | `runtara:api/time` and `wasi:random`, recorded |
 | The run's state | `runtara:api/state`, written once, each value checked against the field the header declares and kept in canonical form. See "State, and a workflow that is not durable" |
 | Checkpoints | `runtara:api/checkpoints`: a relaunch over the same checkpoints replays what was recorded. What was recorded inside a step goes when the step's outcome is recorded. See "What a run keeps of a step that is done" |
-| Step events | `step_debug_start` and `step_debug_end`, on every run of a workflow compiled under `track_events`, and on none of one compiled without it: see "Step events" below |
+| Step events | `step_debug_start` and `step_debug_end`, on every run: see "Step events" below |
 | An agent call | The agent's component, composed into the artifact. Its result is recorded, so a relaunch does not call it again. Its error is the step's, with `agentId`, `capabilityId` and `stepId`, and `try` catches it |
 | `:connection` | The agent is given the connection's id, and under `_connection` what `runtara:api/connections` says of it, with no parameter of it. A connection the run does not have fails the call with `CONNECTION_NOT_RESOLVED` |
 | `:timeout-ms` | A call past its limit is asked to stop and fails with `STEP_TIMEOUT`, which another attempt may fix: what the agent was waiting for is given up. An agent that does not give way while it works is found late once it has answered, and fails the same way |
@@ -232,18 +232,13 @@ is `{data, variables}`, and anything else is the data itself.
 
 ### Step events
 
-The way in use compiles a step's events into the workflow under
-`track_events` (the server compiles with it unless a workflow's version says
-otherwise, and keeps an image for each setting), and a launch changes
-nothing: a debugged launch is one where breakpoints stop the run. This route
-does the same. The runtime module is built once, so the setting cannot be
-built into it: the compiler has the module carry it
-(`lisp_component::ComponentSettings`, the compiler's
-`compile_kernel_carrying`), as a text written with the module's tables,
-which the plug reads once when the first step is entered. A workflow
-compiled without it asks nothing of the host for a step's events: no event,
-and no reading of the clock. `LispCompileOptions::track_events` and a
-compile request's `track_events` both reach it.
+Every run reports each step as events of the run, `step_debug_start` and
+`step_debug_end`, a dry run's and an ephemeral call's included: there is no
+setting that turns them off, in the compile or in the launch. A debugged
+launch is one where breakpoints stop the run; it reports the same events.
+The runtime module reports them from the plug around each step
+(`crates/runtara-lisp-component`), so a workflow's module carries nothing
+for them.
 
 ### Calls that overlap, and a call cut short
 
@@ -294,8 +289,9 @@ is found late).
 A capability may answer that it is to be called again later, with a state
 to be given back (`suspended`, in `runtara:agent/types`). The runtime module
 is built once and knows no agent, so the module carries which of the
-workflow's effects those are (`suspending`, beside `trackEvents`, in what
-`lisp_component::ComponentSettings` has it carry). For such a call:
+workflow's effects those are (`suspending`, in what the compiler has the
+module carry, a text written with the module's tables by
+`compile_kernel_carrying`). For such a call:
 
 | When | What is done |
 |---|---|
@@ -347,8 +343,8 @@ up: the child is a run, and is cancelled as one.
 **The call.** The catalog says which workflow and version a capability runs
 (`workflowRun`). Such an effect is declared to call
 `runtara_effect.child-run` (`lisp_declarations::component_effect_declarations`),
-and the module carries what each starts (`childRuns`, beside `trackEvents`
-and `suspending`: `workflow:<workflow id>@<version>`). The runtime module
+and the module carries what each starts (`childRuns`, beside `suspending`:
+`workflow:<workflow id>@<version>`). The runtime module
 (`crates/runtara-lisp-component`, "A workflow published as an agent"):
 
 | When | What is done |

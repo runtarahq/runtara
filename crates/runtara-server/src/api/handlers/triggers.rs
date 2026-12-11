@@ -1173,7 +1173,6 @@ pub async fn create_workflow_from_trigger(
             wf_name,
             String::new(),
             None,
-            None,
             &user_id,
             None,
             None,
