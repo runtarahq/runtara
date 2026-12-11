@@ -486,7 +486,6 @@ RUNTARA_SERVER_DATABASE_URL=${server_db_url}
 RUNTARA_DATABASE_URL=${db_url}
 
 # A tenant's object model database is not configured here: enter it once with
-#   runtara-server object-model set --tenant-id ${tenant_id}
 # (the URL is read from standard input and stored sealed).
 
 VALKEY_HOST=${valkey_host}

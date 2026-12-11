@@ -142,9 +142,9 @@ RUNTARA_PROXY_ALLOWED_HOSTS="${POSTGRES_HOST}" \
 RUNTARA_PROXY_ALLOW_HTTP_HOSTS="${POSTGRES_HOST}" \
 RUNTARA_DATABASE_URL="postgresql://${RUNTIME_ROLE}:${RUNTIME_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${TEST_DB_RUNTIME}" \
 RUNTARA_RUNTIME_MAX_CONNECTIONS="${RUNTIME_MAX}" \
-OBJECT_MODEL_POOL_CACHE_MAX="${POOL_CACHE_MAX}" \
-OBJECT_MODEL_POOL_MAX_CONNECTIONS="${POOL_MAX}" \
-OBJECT_MODEL_POOL_MIN_CONNECTIONS=0 \
+DATABASE_POOL_CACHE_MAX="${POOL_CACHE_MAX}" \
+DATABASE_POOL_MAX_CONNECTIONS="${POOL_MAX}" \
+DATABASE_POOL_MIN_CONNECTIONS=0 \
 TENANT_ID="${TENANT}" \
 SERVER_HOST=127.0.0.1 \
 SERVER_PORT="${TEST_PORT_PUBLIC}" \
@@ -256,7 +256,7 @@ tenant_load() {
         echo "run ${instance} $(( $(date +%s) - run_started ))" >> "${out}.durations"
         t=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' -H "Authorization: Bearer ${key}" "${API}/workflows")
         echo "list ${t}" >> "${out}"
-        t=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' -H "Authorization: Bearer ${key}" "${API}/object-model/schemas?connectionId=${conn}")
+        t=$(curl -sS -o /dev/null -w '%{http_code} %{time_total}' -X POST -H "Authorization: Bearer ${key}" -H "Content-Type: application/json" -d "{\"input\":{\"sql\":\"SELECT 1\"},\"connectionId\":\"${conn}\"}" "${API}/agents/postgres/capabilities/query/test")
         echo "database ${t}" >> "${out}"
     done
 }

@@ -194,15 +194,9 @@ jobs:
           # bundled .wasm + .meta.json pairs.
           export RUNTARA_AGENT_COMPONENTS_DIR="${RUNTARA_BUNDLE_DIR}/agents"
           # seal in the server refuses to start without the key that wraps
-          # its keys. A throwaway one per run, as the e2e scripts do;
-          # exported here so `object-model set` and the server share it.
+          # its keys. A throwaway one per run, as the e2e scripts do.
           RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
           export RUNTARA_SEAL_WRAPPING_KEY
-
-          # The tenant's object model database, entered as an operator
-          # enters one: once, on standard input, stored sealed.
-          printf '%s' "${RUNTARA_SERVER_DATABASE_URL}?sslmode=disable" \
-              | "$RUNTARA_SERVER_BIN" object-model set --tenant-id "$TENANT_ID" --if-unset
 
           "$RUNTARA_SERVER_BIN" > "$DATA_DIR/runtara-server.log" 2>&1 &
           echo "$!" > "$DATA_DIR/runtara-server.pid"
