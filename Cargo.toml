@@ -26,6 +26,7 @@ members = [
     "crates/runtara-object-store",
     "crates/runtara-object-model-core",
     "crates/runtara-database-contract",
+    "crates/runtara-database",
     # Every runtara WIT contract, and the per-agent package generator
     "crates/runtara-wit",
     # Typed agent suspension: caps, layout and guest types
