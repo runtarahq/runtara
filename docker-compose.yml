@@ -56,7 +56,9 @@ services:
       - source: pg-init
         target: /docker-entrypoint-initdb.d/10-runtara-init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U runtara -d runtara"]
+      # Require TCP (-h 127.0.0.1) so the probe cannot pass against the
+      # temporary Unix-socket-only server running initdb scripts on first boot.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U runtara -d runtara"]
       interval: 2s
       timeout: 5s
       retries: 15
@@ -279,6 +281,15 @@ services:
     # to move too, or SIGKILL lands mid-drain — the abrupt restart this is here
     # to avoid.
     stop_grace_period: 40s
+    # Mirrors the Dockerfile HEALTHCHECK explicitly: OCI-format images drop
+    # Dockerfile HEALTHCHECK under Podman, which otherwise refuses `proxy`'s
+    # `condition: service_healthy` dependency.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${SERVER_PORT}/health\" || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 5
     # `exec` keeps runtara-server as PID 1, so it still gets SIGTERM directly.
     entrypoint:
       - sh

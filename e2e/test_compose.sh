@@ -2,25 +2,53 @@
 # Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Self-hosted runtara as its compose files bring it up, from an image built
-# from this checkout: the default stack, and again with warm compilers and
-# prewarm on. Each must come up healthy, take this checkout's examples
-# (examples/seed.py), and run the conditional example to its output, placed
-# on the stack's executor.
+# Self-hosted runtara as its compose files bring it up, using published GHCR
+# images (ghcr.io/runtarahq/runtara, runtara-frontend, and seal): the default
+# stack, again with warm compilers and prewarm on, and the split-roles stack
+# with seal. Each must come up healthy, serve the console, take this checkout's
+# examples (examples/seed.py), and run the conditional example to its output,
+# placed on the stack's executor.
 #
-#   RUNTARA_IMAGE_TAG=local e2e/test_compose.sh
+#   RUNTARA_IMAGE_TAG=dev e2e/test_compose.sh
+#   RUNTARA_IMAGE_TAG=0.5.0 e2e/test_compose.sh
 #
-# The image ghcr.io/runtarahq/runtara:$RUNTARA_IMAGE_TAG must be present
-# locally (scripts/build-bundle.sh, then docker/Dockerfile over the
-# extracted bundle, as the release does). The other images are pulled.
+# All Runtara images are pulled from GHCR (no local build). Defaults:
+#   RUNTARA_IMAGE_TAG   = latest
+#   RUNTARA_CONSOLE_TAG = dev when RUNTARA_IMAGE_TAG is dev or a 12-char commit,
+#                         else RUNTARA_IMAGE_TAG
+#   RUNTARA_SEAL_TAG    = main
+#
 # Needs docker with compose, curl and python3. Each stack is removed,
 # volumes and all, when its check ends.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-tag=${RUNTARA_IMAGE_TAG:?the tag of a locally built ghcr.io/runtarahq/runtara image}
-docker image inspect "ghcr.io/runtarahq/runtara:${tag}" >/dev/null \
-    || { echo "ghcr.io/runtarahq/runtara:${tag} is not here: build it first" >&2; exit 2; }
+tag=${RUNTARA_IMAGE_TAG:-latest}
+if [ -n "${RUNTARA_CONSOLE_TAG:-}" ]; then
+    console_tag="${RUNTARA_CONSOLE_TAG}"
+elif [ "${tag}" = "dev" ] || [[ "${tag}" =~ ^[0-9a-f]{12}$ ]]; then
+    console_tag="dev"
+else
+    console_tag="${tag}"
+fi
+seal_tag=${RUNTARA_SEAL_TAG:-main}
+
+export RUNTARA_IMAGE_TAG="${tag}"
+export RUNTARA_CONSOLE_TAG="${console_tag}"
+export RUNTARA_SEAL_TAG="${seal_tag}"
+
+pull_ghcr() {
+    local image=$1
+    echo "==> pulling ${image}"
+    docker pull "${image}" >/dev/null
+    local digest
+    digest=$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "${image}")
+    echo "    ${digest:-${image}}"
+}
+
+pull_ghcr "ghcr.io/runtarahq/runtara:${tag}"
+pull_ghcr "ghcr.io/runtarahq/runtara-frontend:${console_tag}"
+pull_ghcr "ghcr.io/runtarahq/seal:${seal_tag}"
 
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
@@ -40,22 +68,32 @@ trap cleanup EXIT
 
 check() {
     stack=$1; shift
-    files=(--project-directory "${root}" "$@")
+    files=(--env-file /dev/null --project-directory "${root}" "$@")
     export COMPOSE_PROJECT_NAME="runtara-compose-e2e-${stack}"
-    export RUNTARA_IMAGE_TAG="${tag}"
     export RUNTARA_PORT RUNTARA_API_PORT
     RUNTARA_PORT=$(free_port)
     RUNTARA_API_PORT=$(free_port)
     mkdir -p "${root}/target"
     echo "==> ${stack}: up"
-    docker compose "${files[@]}" pull --ignore-pull-failures --quiet >/dev/null 2>&1 || true
     # Every service but the stack's own seeder, a one-shot `--wait` would
     # count as failed once it exits: this check seeds this checkout's
     # examples itself.
     local services
     services=$(docker compose "${files[@]}" config --services | grep -vx seeder)
     # shellcheck disable=SC2086
+    docker compose "${files[@]}" pull --quiet ${services}
+    # shellcheck disable=SC2086
     docker compose "${files[@]}" up -d --pull never --wait --wait-timeout 300 ${services}
+
+    local console_ok=0
+    for _ in $(seq 1 15); do
+        if curl -fsS "http://127.0.0.1:${RUNTARA_PORT}/healthz" >/dev/null; then
+            console_ok=1
+            break
+        fi
+        sleep 1
+    done
+    [ "${console_ok}" = 1 ] || { echo "${stack}: console did not answer /healthz" >&2; exit 1; }
 
     local api="http://127.0.0.1:${RUNTARA_API_PORT}/api/runtime"
     echo "==> ${stack}: seeding this checkout's examples"
@@ -94,4 +132,7 @@ check default -f "${root}/docker-compose.yml"
 # run, which must leave the same workflow running to the same output.
 RUNTARA_EXECUTOR_WARM_COMPILERS=true RUNTARA_EXECUTOR_PREWARM=true \
     check warm -f "${root}/docker-compose.yml"
+# Split roles (api, engine, intake) with dedicated seal processes and executors.
+check roles-split -f "${root}/docker-compose.yml" -f "${root}/docker-compose.seal.yml" \
+    -f "${root}/docker-compose.roles.yml"
 echo "==> self-hosted compose: every stack runs workflows"

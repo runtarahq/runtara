@@ -68,6 +68,9 @@ services:
     environment:
       RUNTARA_SEAL_MODE: unix
       RUNTARA_SEAL_SOCKET: /run/seal/seal.sock
+      # seal holds the wrapping key; clear the base compose file's pass-through
+      # so a host .env key (e.g. kept for seal-export) is not handed to the server.
+      RUNTARA_SEAL_WRAPPING_KEY: ""
     # seal's group, for its socket.
     group_add:
       - "65532"
