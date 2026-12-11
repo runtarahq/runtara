@@ -7,6 +7,7 @@
 //!
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
 //! include the runtime module such a workflow is linked with.
+use super::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use super::*;
 use runtara_component_host::InstanceWaitHost;
 use runtara_component_host::instance_wait_host::{
@@ -20,7 +21,6 @@ use runtara_component_host::outbound_http::{
 };
 use runtara_component_host::{InvokeExit, InvokeRunResult, WorkflowExecutor, WorkflowRunSpec};
 use runtara_workflows::compile::NativeCompilationResult;
-use runtara_workflows::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use serde_json::json;
 
 /// A model provider (and optional MCP server), where the host sends an
@@ -317,7 +317,6 @@ fn compile_tracking(
         runtime_components_dir: shared_components_dir(),
         agents_dirs,
         workflow_id: "lisp-component".to_string(),
-        tenant_id: "lisp-component".to_string(),
         version: 1,
         track_events,
     };
@@ -875,7 +874,6 @@ impl Harness {
             runtime_components_dir: shared_components_dir(),
             agents_dirs: vec![self.agents.path().to_path_buf()],
             workflow_id: "lisp-component".to_string(),
-            tenant_id: "lisp-component".to_string(),
             version: 1,
             track_events,
         };

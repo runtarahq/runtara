@@ -3,7 +3,6 @@
 use sqlx::PgPool;
 
 /// A row from the oauth_state table.
-#[allow(dead_code)]
 pub struct OAuthStateRow {
     pub state: String,
     pub tenant_id: String,

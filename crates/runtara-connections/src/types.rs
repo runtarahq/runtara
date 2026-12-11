@@ -793,25 +793,6 @@ impl ConnectionCategory {
             Self::Api => "Generic REST, GraphQL, or webhook endpoints",
         }
     }
-
-    /// Parse from a string, accepting common legacy variants
-    #[allow(dead_code)]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.to_lowercase().replace('-', "_").as_str() {
-            "ecommerce" | "e_commerce" => Some(Self::Ecommerce),
-            "file_storage" | "storage" => Some(Self::FileStorage),
-            "llm" | "ai" | "ai_llm" => Some(Self::Llm),
-            "crm" => Some(Self::Crm),
-            "erp" => Some(Self::Erp),
-            "database" | "db" => Some(Self::Database),
-            "email" | "smtp" => Some(Self::Email),
-            "messaging" | "chat" => Some(Self::Messaging),
-            "payment" => Some(Self::Payment),
-            "cloud" => Some(Self::Cloud),
-            "api" | "rest" | "graphql" | "webhook" => Some(Self::Api),
-            _ => None,
-        }
-    }
 }
 
 impl std::fmt::Display for ConnectionCategory {
@@ -935,23 +916,6 @@ impl ConnectionAuthType {
             Self::AccessKey => "IAM-style key pair (key ID + secret key)",
             Self::ConnectionString => "Database DSN or connection URI",
             Self::Custom => "Integration-specific authentication",
-        }
-    }
-
-    /// Parse from a string, accepting legacy SCREAMING_SNAKE_CASE variants
-    /// from common forms.
-    #[allow(dead_code)]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.to_lowercase().replace('-', "_").as_str() {
-            "api_key" => Some(Self::ApiKey),
-            "oauth2_authorization_code" | "oauth2" => Some(Self::Oauth2AuthorizationCode),
-            "oauth2_client_credentials" => Some(Self::Oauth2ClientCredentials),
-            "username_password" => Some(Self::UsernamePassword),
-            "ssh_key" => Some(Self::SshKey),
-            "access_key" => Some(Self::AccessKey),
-            "connection_string" | "dsn" => Some(Self::ConnectionString),
-            "custom" => Some(Self::Custom),
-            _ => None,
         }
     }
 }

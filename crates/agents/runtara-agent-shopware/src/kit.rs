@@ -5,9 +5,7 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents (e.g. `runtara-agent-stripe`) carry. Meant to move into a crate shared
-//! by every generated agent.
+//! secret.
 //!
 //! Shopware habits the spec does not state:
 //!
@@ -22,21 +20,14 @@
 //!   which [`shopware_error_message`] puts together; an update of a record that
 //!   does not exist is refused as a create would be, with a 400 that
 //!   [`decode`] reports as not found.
-//!
-//! A request that is not a read is never reported as worth retrying when its
-//! outcome is unknown: Shopware has no idempotency key, and sending a create
-//! again after a timeout or a 5xx makes a second record, or fails on the first
-//! one's number. An update is no safer: a line item or an address it carries
-//! without an `id` is added again. Only a read is sent again, and a request
-//! Shopware never carried out: one refused with a 429, or one the host could
-//! get no access token for (see `proxy_error`). A write whose answer
-//! cannot be read counts as unknown too, because it may have been carried
-//! out. See [`outcome_unknown`].
 
 pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection,
     default_retry_after_ms as retry_after_ms, encode_path, header, is_json, nullable,
     require_connection,
+};
+use runtara_agent_kit::{
+    Empty2xx, ProxyErrorHints, decode_proxy_error, default_decode_error, format_http_message,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -45,11 +36,24 @@ use serde_json::Value;
 const API: &str = "/api/";
 /// What [`Request::new`] asks a write to a record to answer with: the record.
 pub const RESPONSE_PARAMETER: (&str, &str) = ("_response", "detail");
+/// Shopware's answer to an update of a record that does not exist: it would
+/// be a create (`Expected command for "product" to be "UpdateCommand"`).
+const UPDATE_OF_NO_RECORD: &str = "FRAMEWORK__WRITE_TYPE_INTEND_ERROR";
+
+const PROXY_HINTS: ProxyErrorHints = ProxyErrorHints {
+    ignore_if_keys: &["errors"],
+    auth_permanent: "The store refused the connection's access key ID and secret access key: check them in Settings > System > Integrations",
+    auth_transient: "No access token could be had, so nothing was sent to the store",
+};
 
 pub struct Shopware;
 pub type Request = runtara_agent_kit::Request<Shopware>;
 
 impl Protocol for Shopware {
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOrArray;
+    const RESPONSE_TOO_LARGE_HINT: Option<&'static str> =
+        Some("Ask for less: a lower `limit`, or `includes`");
+
     fn outcome_unknown_hint() -> &'static str {
         "It may have been carried out (a record created, updated, or deleted, an order state changed); check before sending it again"
     }
@@ -72,14 +76,60 @@ impl Protocol for Shopware {
         is_read(method, path)
     }
 
-    fn decode<T: DeserializeOwned>(
+    fn format_error_body(_status: u16, body: &[u8]) -> String {
+        shopware_error_message(body)
+            .unwrap_or_else(|| String::from_utf8_lossy(body).into_owned())
+            .chars()
+            .take(ERROR_BODY_LIMIT)
+            .collect()
+    }
+
+    fn write_record_id(body: &[u8]) -> Option<(&'static str, String)> {
+        let parsed: Value = serde_json::from_slice(body).ok()?;
+        Some(("id", parsed.pointer("/data/id")?.as_str()?.to_string()))
+    }
+
+    fn decode_error(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
-        _resendable: bool,
-    ) -> Result<T, AgentError> {
-        decode(response, method, path, prefix)
+        resendable: bool,
+    ) -> AgentError {
+        if let Some(err) =
+            decode_proxy_error::<Self>(response, path, prefix, resendable, &PROXY_HINTS)
+        {
+            return err;
+        }
+        let status = response.status;
+        let is_missing_patch = status == 400
+            && method.eq_ignore_ascii_case("PATCH")
+            && error_codes(&response.body)
+                .iter()
+                .any(|code| code == UPDATE_OF_NO_RECORD);
+        if matches!(status, 401 | 403 | 404) || is_missing_patch {
+            let body = Self::format_error_body(status, &response.body);
+            let message = format_http_message(prefix, status, path, &body);
+            let err = match status {
+                401 | 403 => AgentError::permanent(
+                    format!("{prefix}_UNAUTHORIZED"),
+                    format!(
+                        "{message}. Check the connection's access key ID and secret access key, and \
+                         that the integration may do this: Settings > System > Integrations, \
+                         Administrator or a role with this permission"
+                    ),
+                ),
+                404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message),
+                _ => AgentError::permanent(
+                    format!("{prefix}_NOT_FOUND"),
+                    format!("{message}. There is no record with that ID to update"),
+                ),
+            };
+            return err
+                .with_attr("status_code", status.to_string())
+                .with_attr("path", path);
+        }
+        default_decode_error::<Self>(response, method, path, prefix, resendable)
     }
 }
 
@@ -110,26 +160,17 @@ pub fn is_read(method: &str, path: &str) -> bool {
 /// A request that got no response (a network error or the timeout). Only a
 /// read is worth retrying; anything else may have been carried out.
 pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if is_read(method, path) {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
+    runtara_agent_kit::network_error::<Shopware>(method, path, prefix, cause, is_read(method, path))
 }
 
-/// A request that is not a read and got no answer, or a 5xx: Shopware may or
-/// may not have carried it out. Permanent, so the step is not sent again; the
-/// workflow decides (look the record up: a create given an `id` of its own can
-/// be found by it) before retrying.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. It may have been carried out (a product or a customer created, \
-             an order's state changed); check before sending it again"
-        ),
-    )
+/// Turns a response into the capability's output.
+pub fn decode<T: DeserializeOwned>(
+    response: &runtara_http::HttpResponse,
+    method: &str,
+    path: &str,
+    prefix: &str,
+) -> Result<T, AgentError> {
+    Shopware::decode(response, method, path, prefix, is_read(method, path))
 }
 
 /// What a Shopware error says: each error's `code` and `detail` (its `title`
@@ -174,167 +215,4 @@ fn error_codes(body: &[u8]) -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
-}
-
-/// Shopware's answer to an update of a record that does not exist: it would
-/// be a create (`Expected command for "product" to be "UpdateCommand"`).
-const UPDATE_OF_NO_RECORD: &str = "FRAMEWORK__WRITE_TYPE_INTEND_ERROR";
-
-/// An error the host's proxy answered itself, not Shopware: its body has a
-/// `code` and an `error` of its own (and no `errors`). `None` for anything else.
-fn proxy_error(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> Option<AgentError> {
-    let body: Value = serde_json::from_slice(&response.body).ok()?;
-    if body.get("errors").is_some() || !body.get("error").is_some_and(Value::is_string) {
-        return None;
-    }
-    let status = response.status;
-    let said = body["error"].as_str().unwrap_or_default();
-    let message = format!("{prefix} HTTP {status} at {path}: {said}");
-    let err = match body.get("code")?.as_str()? {
-        // No token, so nothing was sent to Shopware: the store refused the
-        // integration's key (permanent), or could not be asked (worth trying
-        // again, a write too).
-        "CREDENTIAL_RESOLUTION_FAILED" => {
-            if body
-                .get("permanent")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-            {
-                AgentError::permanent(
-                    format!("{prefix}_UNAUTHORIZED"),
-                    format!(
-                        "{message}. The store refused the connection's access key ID and secret \
-                         access key: check them in Settings > System > Integrations"
-                    ),
-                )
-            } else {
-                AgentError::transient(
-                    format!("{prefix}_AUTH_UNAVAILABLE"),
-                    format!(
-                        "{message}. No access token could be had, so nothing was sent to the store"
-                    ),
-                )
-            }
-        }
-        "CONNECTION_NOT_FOUND" => AgentError::permanent(
-            format!("{prefix}_MISSING_CONNECTION"),
-            format!("{message}. The step's connection does not exist"),
-        ),
-        // Shopware answered, so a write was carried out.
-        "RESPONSE_TOO_LARGE" if !is_read(method, path) => outcome_unknown(prefix, message),
-        "RESPONSE_TOO_LARGE" => AgentError::permanent(
-            format!("{prefix}_RESPONSE_TOO_LARGE"),
-            format!("{message}. Ask for less: a lower `limit`, or `includes`"),
-        ),
-        _ => return None,
-    };
-    Some(
-        err.with_attr("status_code", status.to_string())
-            .with_attr("path", path),
-    )
-}
-
-/// Turns a response into the capability's output.
-///
-/// - An error the host's proxy answered itself (`proxy_error`) is told apart
-///   from Shopware's first: a failed token request sent nothing to Shopware.
-/// - A non-2xx status is an error, its message Shopware's
-///   ([`shopware_error_message`]) when the body is one: 404 is
-///   `<PREFIX>_NOT_FOUND` (no record with that id), and so is an update of a
-///   record that does not exist; 429 is transient (something in front of the
-///   store refused the request); a 5xx is transient for a read and
-///   [`outcome_unknown`] otherwise; 401 and 403 are `<PREFIX>_UNAUTHORIZED`;
-///   the rest are `<PREFIX>_REQUEST_FAILED`.
-/// - An empty 2xx body decodes as JSON `null`, so an operation without a
-///   response body (a delete) returns `Value::Null`.
-/// - A 2xx body that is not JSON (text, binary) decodes as a JSON string of its
-///   text, which suits operations whose output is `Value`.
-pub fn decode<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        if let Some(err) = proxy_error(response, method, path, prefix) {
-            return Err(err);
-        }
-        let body: String = shopware_error_message(&response.body)
-            .unwrap_or_else(|| String::from_utf8_lossy(&response.body).into_owned())
-            .chars()
-            .take(ERROR_BODY_LIMIT)
-            .collect();
-        let message = format!("{prefix} HTTP {status} at {path}: {body}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if is_read(method, path) => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(
-                format!("{prefix}_UNAUTHORIZED"),
-                format!(
-                    "{message}. Check the connection's access key ID and secret access key, and \
-                     that the integration may do this: Settings > System > Integrations, \
-                     Administrator or a role with this permission"
-                ),
-            ),
-            404 => AgentError::permanent(format!("{prefix}_NOT_FOUND"), message),
-            400 if method.eq_ignore_ascii_case("PATCH")
-                && error_codes(&response.body)
-                    .iter()
-                    .any(|code| code == UPDATE_OF_NO_RECORD) =>
-            {
-                AgentError::permanent(
-                    format!("{prefix}_NOT_FOUND"),
-                    format!("{message}. There is no record with that ID to update"),
-                )
-            }
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        return Err(err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path));
-    }
-
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if is_read(method, path) {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
-        }
-        // Shopware carried the write out; the record's id is what lets a
-        // workflow find it.
-        let id = serde_json::from_slice::<Value>(&response.body)
-            .ok()
-            .and_then(|body| record_id(&body));
-        match id {
-            Some(id) => outcome_unknown(prefix, message).with_attr("id", id),
-            None => outcome_unknown(prefix, message),
-        }
-    };
-    let text = String::from_utf8_lossy(&response.body);
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null)
-            .or_else(|_| serde_json::from_value(Value::Array(Vec::new())))
-            .map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
-}
-
-/// The `id` of the record a write answered with (`{"data": {"id": …}}`).
-fn record_id(body: &Value) -> Option<String> {
-    Some(body.pointer("/data/id")?.as_str()?.to_string())
 }

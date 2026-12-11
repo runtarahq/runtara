@@ -1988,7 +1988,6 @@ fn host_hook_error(error: crate::config::ConnectionHostError) -> ServiceError {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum ServiceError {
     ValidationError(String),
     InvalidTitle(String),

@@ -18,7 +18,6 @@ pub struct RateLimitService {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub enum ServiceError {
     NotFound(String),
     DatabaseError(String),

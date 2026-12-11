@@ -1159,7 +1159,6 @@ impl ConnectionRepository {
 /// Internal struct for connection data including parameters
 /// SECURITY: Only used for internal runtime connection resolution
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct ConnectionWithParameters {
     pub id: String,
     pub tenant_id: Option<String>,
@@ -1171,12 +1170,4 @@ pub struct ConnectionWithParameters {
     /// then a marker (see [`crate::sealed`]), not a value, and a request that
     /// uses them goes through seal.
     pub sealed: bool,
-}
-
-impl ConnectionWithParameters {
-    /// Alias for connection_parameters (used by OAuth service)
-    #[allow(dead_code)]
-    pub fn parameters(&self) -> Option<&serde_json::Value> {
-        self.connection_parameters.as_ref()
-    }
 }

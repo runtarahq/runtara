@@ -18,7 +18,6 @@ use super::traits::*;
 /// Mock instance state.
 #[derive(Debug, Clone)]
 struct MockInstance {
-    #[allow(dead_code)]
     handle: RunnerHandle,
     running: Arc<AtomicBool>,
     /// Set by an explicit stop or test-side terminal result. A launch held at

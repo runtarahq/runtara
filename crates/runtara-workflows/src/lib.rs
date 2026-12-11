@@ -131,13 +131,6 @@ pub mod lisp_forms;
 ))]
 pub mod lisp_component;
 
-/// Standalone Lisp workflow compilation against hierarchical agent directories.
-#[cfg(all(
-    feature = "compiler",
-    not(all(target_family = "wasm", not(target_os = "wasi")))
-))]
-pub mod lisp_compile;
-
 /// Workflow validation for security and correctness.
 pub mod validation;
 

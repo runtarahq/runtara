@@ -18,9 +18,10 @@ pub use connection::{RawConnection, require_connection};
 pub use error::AgentError;
 #[cfg(feature = "http")]
 pub use http::{
-    DEFAULT_TIMEOUT_MS, ERROR_BODY_LIMIT, Graphql, Protocol, QueryObjectStyle, Request,
-    default_decode_error, default_decode_success, default_retry_after_ms, header, is_default_read,
-    is_json, network_error, outcome_unknown, retry_after_ms_float, testing, truncate_body,
+    DEFAULT_TIMEOUT_MS, ERROR_BODY_LIMIT, Empty2xx, Graphql, Protocol, ProxyErrorHints,
+    QueryObjectStyle, Request, decode_proxy_error, default_decode_error, default_decode_success,
+    default_retry_after_ms, format_http_message, header, is_default_read, is_json, network_error,
+    outcome_unknown, retry_after_ms_float, testing, truncate_body,
 };
 pub use params::{
     ParamValue, check_path, check_path_with_suffix, encode_path, nullable, percent_encode,
@@ -665,6 +666,195 @@ mod tests {
                 post_err
                     .message
                     .contains("Check the portal before retrying")
+            );
+        }
+
+        struct RichProtocol;
+        impl Protocol for RichProtocol {
+            const EMPTY_2XX: Empty2xx = Empty2xx::NullOrObjectOrArray;
+            const RESPONSE_TOO_LARGE_HINT: Option<&'static str> = Some("Reduce `limit`");
+
+            fn outcome_unknown_hint() -> &'static str {
+                "Check the store before retrying"
+            }
+
+            fn write_record_id(body: &[u8]) -> Option<(&'static str, String)> {
+                let parsed: Value = serde_json::from_slice(body).ok()?;
+                Some(("object_id", parsed.get("object_id")?.as_str()?.to_string()))
+            }
+        }
+
+        struct ArrayOnlyEmpty;
+        impl Protocol for ArrayOnlyEmpty {
+            const EMPTY_2XX: Empty2xx = Empty2xx::NullOrArray;
+            fn outcome_unknown_hint() -> &'static str {
+                "Check before retrying"
+            }
+        }
+
+        #[test]
+        fn empty_2xx_and_write_record_id_and_double_period_trim() {
+            #[derive(Deserialize, Debug, PartialEq)]
+            struct EmptyObj {
+                #[serde(default)]
+                id: Option<u32>,
+                #[serde(flatten)]
+                extra: serde_json::Map<String, Value>,
+            }
+            #[derive(Deserialize, Debug)]
+            struct Strict {
+                #[allow(dead_code)]
+                count: u32,
+            }
+
+            let empty = testing::response(204, "", &[]);
+            assert_eq!(
+                RichProtocol::decode::<EmptyObj>(&empty, "GET", "/x", "RICH", true).unwrap(),
+                EmptyObj {
+                    id: None,
+                    extra: serde_json::Map::new()
+                }
+            );
+            assert!(
+                RichProtocol::decode::<Vec<EmptyObj>>(&empty, "GET", "/x", "RICH", true)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                ArrayOnlyEmpty::decode::<Vec<EmptyObj>>(&empty, "GET", "/x", "ARR", true)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                ArrayOnlyEmpty::decode::<EmptyObj>(&empty, "GET", "/x", "ARR", true)
+                    .unwrap_err()
+                    .code,
+                "ARR_INVALID_RESPONSE"
+            );
+
+            let bad_write = testing::response(
+                201,
+                r#"{"object_id":"obj_9","count":"wrong"}"#,
+                &[("content-type", "application/json")],
+            );
+            let err = RichProtocol::decode::<Strict>(&bad_write, "POST", "/x", "RICH", false)
+                .unwrap_err();
+            assert_eq!(err.code, "RICH_OUTCOME_UNKNOWN");
+            assert_eq!(err.attributes.get("object_id"), Some(&json!("obj_9")));
+
+            let trimmed = outcome_unknown::<RichProtocol>("RICH", "timed out.".into());
+            assert!(
+                trimmed.message.contains("timed out. Check the store"),
+                "{}",
+                trimmed.message
+            );
+            assert!(!trimmed.message.contains(".."), "{}", trimmed.message);
+
+            let empty_err = Demo::decode::<Value>(
+                &testing::response(401, "   ", &[]),
+                "GET",
+                "/x",
+                "DEMO",
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(empty_err.message, "DEMO HTTP 401 at /x");
+        }
+
+        #[test]
+        fn http_too_large_and_proxy_error_decoding() {
+            let read_large = network_error::<RichProtocol>(
+                "GET",
+                "/items",
+                "RICH",
+                "HTTP_TOO_LARGE: 12MB",
+                true,
+            );
+            assert_eq!(read_large.code, "RICH_RESPONSE_TOO_LARGE");
+            assert_eq!(read_large.category, "permanent");
+            assert!(read_large.message.contains("Reduce `limit`"));
+
+            let write_large = network_error::<RichProtocol>(
+                "POST",
+                "/items",
+                "RICH",
+                "HTTP_TOO_LARGE: 12MB",
+                false,
+            );
+            assert_eq!(write_large.code, "RICH_OUTCOME_UNKNOWN");
+
+            const HINTS: ProxyErrorHints = ProxyErrorHints {
+                ignore_if_keys: &["errors"],
+                auth_permanent: "Check API credentials",
+                auth_transient: "Token server unavailable",
+            };
+
+            let upstream_with_errors = testing::response(
+                400,
+                r#"{"code":"CONNECTION_NOT_FOUND","error":"upstream","errors":[{"detail":"x"}]}"#,
+                &[],
+            );
+            assert!(
+                decode_proxy_error::<RichProtocol>(
+                    &upstream_with_errors,
+                    "/x",
+                    "RICH",
+                    true,
+                    &HINTS
+                )
+                .is_none()
+            );
+
+            let perm_auth = testing::response(
+                502,
+                r#"{"code":"CREDENTIAL_RESOLUTION_FAILED","error":"bad key","permanent":true}"#,
+                &[],
+            );
+            let e =
+                decode_proxy_error::<RichProtocol>(&perm_auth, "/x", "RICH", true, &HINTS).unwrap();
+            assert_eq!(e.code, "RICH_UNAUTHORIZED");
+            assert_eq!(e.category, "permanent");
+            assert!(e.message.contains("Check API credentials"));
+
+            let trans_auth = testing::response(
+                502,
+                r#"{"code":"CREDENTIAL_RESOLUTION_FAILED","error":"timeout","permanent":false}"#,
+                &[],
+            );
+            let e = decode_proxy_error::<RichProtocol>(&trans_auth, "/x", "RICH", true, &HINTS)
+                .unwrap();
+            assert_eq!(e.code, "RICH_AUTH_UNAVAILABLE");
+            assert_eq!(e.category, "transient");
+            assert!(e.message.contains("Token server unavailable"));
+
+            let missing = testing::response(
+                404,
+                r#"{"code":"CONNECTION_NOT_FOUND","error":"missing"}"#,
+                &[],
+            );
+            assert_eq!(
+                decode_proxy_error::<RichProtocol>(&missing, "/x", "RICH", true, &HINTS)
+                    .unwrap()
+                    .code,
+                "RICH_MISSING_CONNECTION"
+            );
+
+            let too_large = testing::response(
+                502,
+                r#"{"code":"RESPONSE_TOO_LARGE","error":"body exceeds limit"}"#,
+                &[],
+            );
+            assert_eq!(
+                decode_proxy_error::<RichProtocol>(&too_large, "/x", "RICH", true, &HINTS)
+                    .unwrap()
+                    .code,
+                "RICH_RESPONSE_TOO_LARGE"
+            );
+            assert_eq!(
+                decode_proxy_error::<RichProtocol>(&too_large, "/x", "RICH", false, &HINTS)
+                    .unwrap()
+                    .code,
+                "RICH_OUTCOME_UNKNOWN"
             );
         }
     }

@@ -5,9 +5,7 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents carry. Adapted from `runtara-agent-shopify`'s GraphQL copy to
-//! Braintree's answers:
+//! secret.
 //!
 //! - Every request names the API version the generated types describe
 //!   ([`BRAINTREE_VERSION`]), which Braintree requires.
@@ -80,7 +78,7 @@ impl Protocol for Braintree {
         &[("Braintree-Version", BRAINTREE_VERSION)];
 
     fn outcome_unknown_hint() -> &'static str {
-        "It may have been carried out (a charge, a refund, a vault write); check before sending it again"
+        "It may have been carried out (a payment made or refunded, a record created or changed); look it up before retrying. A charge, authorization, capture, refund or reversal sent again with the same idempotency key answers the first request's result instead of running again"
     }
 
     fn can_resend(
@@ -99,16 +97,6 @@ impl Protocol for Braintree {
         retry_after_ms(headers)
     }
 
-    fn decode<T: DeserializeOwned>(
-        response: &runtara_http::HttpResponse,
-        _method: &str,
-        path: &str,
-        prefix: &str,
-        resendable: bool,
-    ) -> Result<T, AgentError> {
-        decode(response, resendable, path, prefix)
-    }
-
     fn decode_graphql<T: DeserializeOwned>(
         response: &runtara_http::HttpResponse,
         graphql: Graphql,
@@ -119,117 +107,23 @@ impl Protocol for Braintree {
     }
 }
 
-/// A request that got no response (a network error or the timeout). Retried
-/// only if `repeatable`; anything else may have been carried out.
-pub fn network_error(
-    repeatable: bool,
-    method: &str,
-    path: &str,
-    prefix: &str,
-    cause: &str,
-) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if repeatable {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
-}
-
 /// A write that got no answer, a 5xx, or an answer that cannot be read:
 /// Braintree may or may not have carried it out. Permanent, so the step is
 /// not sent again; the workflow decides (look it up first) before retrying.
 /// Only the payment operations take an idempotency key, which makes sending
 /// them again safe.
 pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{}. It may have been carried out (a payment made or refunded, a record \
-             created or changed); look it up before retrying. A charge, authorization, \
-             capture, refund or reversal sent again with the same idempotency key answers \
-             the first request's result instead of running again",
-            message.trim_end_matches('.')
-        ),
-    )
-}
-
-/// Turns a response into JSON, or the error its status means.
-///
-/// - A non-2xx status is an error: 429 is transient (Braintree refused the
-///   request), a 5xx is transient if the request is `repeatable` and
-///   [`outcome_unknown`] otherwise, and the rest are permanent.
-/// - An empty 2xx body decodes as JSON `null`.
-pub fn decode<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    repeatable: bool,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        let body: String = String::from_utf8_lossy(&response.body)
-            .chars()
-            .take(ERROR_BODY_LIMIT)
-            .collect();
-        let message = format!("{prefix} HTTP {status} at {path}: {body}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if repeatable => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        return Err(err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path));
-    }
-
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {path}: {e}");
-        if repeatable {
-            AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message)
-        } else {
-            outcome_unknown(prefix, message)
-        }
-    };
-    if response.body.iter().all(u8::is_ascii_whitespace) {
-        return serde_json::from_value(Value::Null).map_err(invalid);
-    }
-    serde_json::from_slice(&response.body).map_err(invalid)
+    runtara_agent_kit::outcome_unknown::<Braintree>(prefix, message)
 }
 
 /// Reads a GraphQL answer: the value of `data.<field>`.
-///
-/// - A payment mutation (one of [`PAYMENT_MUTATIONS`]) whose transaction,
-///   refund, reversal or card verification has a declined status
-///   (`PROCESSOR_DECLINED`, `GATEWAY_REJECTED`, `FAILED`,
-///   `SETTLEMENT_DECLINED`) is `<PREFIX>_PAYMENT_DECLINED`: Braintree made
-///   the transaction or ran the verification, and it was refused. Its ID,
-///   status and the processor's response are attributes. This holds whether
-///   or not the answer has `errors` as well: a declined payment is a known
-///   outcome (a vault whose verification failed stores nothing).
-/// - Otherwise `errors` fail the step. With a mutation that answered its
-///   field as well, it ran, so the outcome is unknown ([`outcome_unknown`]),
-///   unless every error is a `VALIDATION` error at a field the answer holds
-///   as `null`: Braintree refused what that field would have been, and made
-///   nothing. Otherwise Braintree did not run it, and the error is what its
-///   `errorClass` says ([`graphql_error`]).
-/// - A `null` field is `<PREFIX>_NOT_FOUND` for a query (`node(id:)` of an
-///   unknown id), and [`outcome_unknown`] for a mutation. So is an empty
-///   object for a query: `node(id:)` of an object of another type than the
-///   operation asks for (a customer's ID given for a transaction) answers
-///   none of its fields.
 pub fn decode_graphql<T: DeserializeOwned>(
     response: &runtara_http::HttpResponse,
     graphql: Graphql,
     path: &str,
     prefix: &str,
 ) -> Result<T, AgentError> {
-    let envelope: Value = decode(response, graphql.read, path, prefix)?;
+    let envelope: Value = Braintree::decode(response, "POST", path, prefix, graphql.read)?;
     let unreadable = |message: String| {
         if graphql.read {
             AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message)
@@ -418,23 +312,7 @@ fn graphql_messages(errors: &Value) -> String {
 }
 
 /// The error a GraphQL `errors` list means, by the `extensions.errorClass`
-/// Braintree gives each error:
-///
-/// - `RESOURCE_LIMIT`: transient `<PREFIX>_RATE_LIMITED`. Braintree did not
-///   run the request (it does not even count an idempotency key so refused).
-/// - `AUTHENTICATION`, `AUTHORIZATION` (or a bare `UNAUTHORIZED` code):
-///   `<PREFIX>_UNAUTHORIZED`.
-/// - `INTERNAL`, `SERVICE_AVAILABILITY`: transient `<PREFIX>_UPSTREAM_ERROR`
-///   for a query, [`outcome_unknown`] for a mutation.
-/// - `NOT_FOUND`: `<PREFIX>_NOT_FOUND`.
-/// - `VALIDATION` with the code of an idempotency key whose first request is
-///   still in flight ([`API_REQUEST_KEY_IN_FLIGHT`]): transient
-///   `<PREFIX>_REQUEST_IN_FLIGHT`, sent again after a wait. The same key with
-///   other input is a validation error like any other.
-/// - `VALIDATION`: `<PREFIX>_VALIDATION_ERROR`, Braintree refused the input
-///   and changed nothing; each error's `inputPath` and `legacyCode` are kept.
-/// - Anything else (`UNSUPPORTED_CLIENT`, `NOT_IMPLEMENTED`):
-///   `<PREFIX>_GRAPHQL_ERROR`.
+/// Braintree gives each error.
 fn graphql_error(errors: &Value, graphql: Graphql, prefix: &str) -> AgentError {
     let list = errors.as_array().map(Vec::as_slice).unwrap_or_default();
     let classes: Vec<&str> = list
