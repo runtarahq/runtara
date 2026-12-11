@@ -254,6 +254,99 @@ pub struct GeminiApiKeyParams {
 }
 
 // ============================================================================
+// Mistral Connection Type
+// ============================================================================
+
+/// Mistral's API (La Plateforme). It speaks OpenAI's chat-completions
+/// protocol: paths are `/v1/...` under this base.
+pub const MISTRAL_API_BASE_URL: &str = "https://api.mistral.ai";
+
+/// Parameters for Mistral API key authentication
+#[derive(Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "mistral_api_key",
+    display_name = "Mistral AI",
+    description = "Connect to Mistral models with a La Plateforme API key",
+    category = "llm",
+    auth_type = "api_key"
+)]
+pub struct MistralApiKeyParams {
+    /// Mistral API key
+    #[field(
+        display_name = "API Key",
+        description = "API key from the Mistral console (console.mistral.ai)",
+        secret,
+        trim
+    )]
+    pub api_key: String,
+}
+
+// ============================================================================
+// OpenAI-compatible Connection Type
+// ============================================================================
+
+/// Parameters for any API that speaks OpenAI's chat-completions protocol
+/// (vLLM, Ollama, OpenRouter, LiteLLM, a company gateway)
+#[derive(Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "openai_compatible",
+    display_name = "OpenAI-compatible API",
+    description = "Connect to any LLM API that speaks OpenAI's chat-completions protocol (vLLM, Ollama, OpenRouter, a gateway)",
+    category = "llm",
+    auth_type = "api_key"
+)]
+pub struct OpenAiCompatibleParams {
+    /// The API's base URL
+    #[field(
+        display_name = "Base URL",
+        description = "The API's base URL, with or without its /v1 (e.g. https://openrouter.ai/api/v1)",
+        placeholder = "https://llm.example.com/v1",
+        trim
+    )]
+    pub base_url: String,
+
+    /// API key
+    #[field(
+        display_name = "API Key",
+        description = "Sent as a bearer token. For a server that takes none, any value.",
+        secret,
+        trim
+    )]
+    pub api_key: String,
+}
+
+// ============================================================================
+// Anthropic Connection Type
+// ============================================================================
+
+/// The Anthropic API. Paths are relative to this base (`/v1/messages`).
+pub const ANTHROPIC_API_BASE_URL: &str = "https://api.anthropic.com";
+
+/// The Messages API version every request names (`anthropic-version`).
+pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+
+/// Parameters for Anthropic API key authentication
+#[derive(Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "anthropic_api_key",
+    display_name = "Anthropic",
+    description = "Connect to Claude models with an Anthropic API key",
+    category = "llm",
+    auth_type = "api_key"
+)]
+pub struct AnthropicApiKeyParams {
+    /// Anthropic API key
+    #[field(
+        display_name = "API Key",
+        description = "API key from the Anthropic Console (console.anthropic.com), starts with sk-ant-",
+        placeholder = "sk-ant-xxxxxxxxxxxxx",
+        secret,
+        trim
+    )]
+    pub api_key: String,
+}
+
+// ============================================================================
 // AWS Bedrock Connection Type
 // ============================================================================
 

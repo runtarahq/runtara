@@ -209,7 +209,7 @@ impl Gathered {
             let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
             while self.tool_calls.len() <= index {
                 self.tool_calls.push(ApiToolCall {
-                    id: String::new(),
+                    id: None,
                     function: ApiFunction {
                         name: String::new(),
                         arguments: String::new(),
@@ -218,7 +218,7 @@ impl Gathered {
             }
             let gathered = &mut self.tool_calls[index];
             if let Some(id) = call.get("id").and_then(Value::as_str) {
-                gathered.id = id.to_owned();
+                gathered.id = Some(id.to_owned());
             }
             if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
                 gathered.function.name.push_str(name);
@@ -297,7 +297,7 @@ impl OpenAICompletionModel {
         }
     }
 
-    fn finish_http_response(
+    pub(crate) fn finish_http_response(
         &self,
         response: runtara_http::HttpResponse,
     ) -> Result<CompletionResponse, CompletionError> {
@@ -331,7 +331,10 @@ impl OpenAICompletionModel {
     }
 
     /// Build the JSON body for the OpenAI `/chat/completions` endpoint.
-    fn build_request_body(&self, request: CompletionRequest) -> Result<Value, CompletionError> {
+    pub(crate) fn build_request_body(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<Value, CompletionError> {
         // Assemble the `messages` array.
         let mut messages: Vec<Value> = Vec::new();
 
@@ -408,6 +411,12 @@ impl OpenAICompletionModel {
         Ok(body)
     }
 
+    /// Parse a raw `/chat/completions` answer.
+    #[cfg(test)]
+    pub(crate) fn parse_json(&self, resp: Value) -> Result<CompletionResponse, CompletionError> {
+        self.parse_response(serde_json::from_value(resp)?)
+    }
+
     /// Parse the OpenAI response into our `CompletionResponse`.
     fn parse_response(
         &self,
@@ -426,16 +435,24 @@ impl OpenAICompletionModel {
             contents.push(AssistantContent::text(text));
         }
 
-        // Tool calls
+        // Tool calls. Some OpenAI-compatible APIs send none or an empty id:
+        // each call then gets one of its own, unique within the answer, so
+        // its result can be matched to it.
         if let Some(ref tool_calls) = choice.message.tool_calls {
-            for tc in tool_calls {
+            for (index, tc) in tool_calls.iter().enumerate() {
+                let id = tc
+                    .id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("call_{index}"));
                 let arguments: serde_json::Value = serde_json::from_str(&tc.function.arguments)
                     .unwrap_or_else(|_| {
                         // If arguments isn't valid JSON, wrap as string
                         Value::String(tc.function.arguments.clone())
                     });
                 contents.push(AssistantContent::tool_call(
-                    &tc.id,
+                    &id,
                     &tc.function.name,
                     arguments,
                 ));
@@ -479,7 +496,8 @@ struct ApiMessage {
 
 #[derive(Debug, Deserialize)]
 struct ApiToolCall {
-    id: String,
+    #[serde(default)]
+    id: Option<String>,
     function: ApiFunction,
 }
 

@@ -58,6 +58,7 @@ members = [
     "crates/runtara-runner-sdk",
     # The server's side of it: the runner that places runs there.
     "crates/runtara-runner-executor",
+    "crates/runtara-test-runner",
     # Every workflow agent component; scripts/build-agent-components.sh builds
     # each crate it finds here.
     "crates/agents/*",

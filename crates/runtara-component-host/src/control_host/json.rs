@@ -124,6 +124,7 @@ pub fn start_request(body: &Value) -> Result<StartRequest, Invalid> {
         ),
         run_label: opt_string(map, "runLabel")?,
         parent_close_policy: policy,
+        execution_timeout_ms: opt_u64(map, "executionTimeoutMs")?,
     })
 }
 
@@ -395,6 +396,7 @@ pub async fn dispatch(
             ControlCall::Resume(id) => command_result(&host.resume(authority, id).await?),
             ControlCall::RunsQuery(body) => host.runs_query(authority, body).await?,
             ControlCall::RunsLatest(body) => host.runs_latest(authority, body).await?,
+            ControlCall::ListWorkflows(body) => host.list_workflows(authority, body).await?,
         })
     })
     .await;
@@ -511,6 +513,36 @@ mod tests {
         assert_eq!(rendered["instance"]["status"], "completed");
         assert_eq!(rendered["terminal"]["output"], json!({"ok": true}));
         assert_eq!(rendered["terminal"]["error"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn list_workflows_reaches_the_host_with_its_body() {
+        struct Lists;
+        #[async_trait::async_trait]
+        impl ControlHost for Lists {
+            async fn list_workflows(
+                &self,
+                authority: &ControlAuthority,
+                request: Value,
+            ) -> Result<Value, ControlError> {
+                assert_eq!(authority.tenant, "tenant-1");
+                Ok(json!({"asked": request}))
+            }
+        }
+        struct Bare;
+        impl ControlHost for Bare {}
+
+        let authority = ControlAuthority {
+            tenant: "tenant-1".into(),
+            caller: Some("run-1".into()),
+            operation: None,
+        };
+        let call = ControlCall::ListWorkflows(json!({"scope": {"allow": {"tags": ["ai-tool"]}}}));
+        assert!(!call.is_mutation(), "a read needs no operation");
+        let answer = dispatch(&Lists, &authority, call.clone()).await.unwrap();
+        assert_eq!(answer["asked"]["scope"]["allow"]["tags"][0], "ai-tool");
+        let error = dispatch(&Bare, &authority, call).await.unwrap_err();
+        assert!(matches!(error.code, ControlErrorCode::Unsupported));
     }
 
     #[test]

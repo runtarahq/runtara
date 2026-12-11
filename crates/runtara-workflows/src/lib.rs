@@ -116,7 +116,7 @@ mod lisp_step_rules;
 pub mod lisp_declarations;
 
 /// Runtara's forms for the Runtara Lisp compiler: retries, a wait's handlers,
-/// a child workflow run in place, the AI agent.
+/// a child workflow run in place.
 #[cfg(all(
     feature = "compiler",
     not(all(target_family = "wasm", not(target_os = "wasi")))

@@ -10,16 +10,7 @@ use runtara_agent_dropbox::kit::{
     decode, decode_error, encode_dropbox_api_arg, is_read, network_error,
 };
 
-fn response(status: u16, body: &[u8], headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.to_vec(),
-        headers: headers
-            .iter()
-            .map(|(k, v)| (k.to_lowercase(), (*v).to_string()))
-            .collect(),
-    }
-}
+use runtara_agent_kit::testing::response_bytes as response;
 
 #[test]
 fn dropbox_api_arg_escapes_all_non_ascii_and_surrogate_pairs() {

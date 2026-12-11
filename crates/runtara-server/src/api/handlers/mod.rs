@@ -3,14 +3,12 @@
 // NOTE: Connection, OAuth, and rate limit handlers are now in runtara-connections crate.
 
 pub mod agent_testing;
-pub mod analytics;
 pub mod api_keys;
 pub mod common;
 pub mod dry_run;
 pub mod events;
 pub mod executions;
 pub mod live;
-pub mod metrics;
 pub mod oidc_discovery;
 pub mod onboarding;
 pub mod operators;

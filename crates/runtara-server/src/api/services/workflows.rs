@@ -822,7 +822,7 @@ impl WorkflowService {
         if !crate::api::utils::connection_validation::extract_lisp_connection_ids(&wf).is_empty()
             || runtara_dsl::lisp_steps::summary::collect_static_connections(&wf)
                 .iter()
-                .any(|u| !u.has_dynamic_connection && !u.is_ai_agent)
+                .any(|u| !u.has_dynamic_connection)
         {
             let tenant_refs = self
                 .engine()?

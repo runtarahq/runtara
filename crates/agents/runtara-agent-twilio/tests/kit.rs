@@ -5,23 +5,10 @@
 //! path-segment guards, host-proxy error separation, Twilio error envelope
 //! parsing, `Retry-After` handling, and `OUTCOME_UNKNOWN` on non-GET writes.
 
-use std::collections::HashMap;
-
 use runtara_agent_twilio::kit::{self};
-use runtara_http::HttpResponse;
 use serde_json::{Value, json};
 
-fn response(status: u16, body: impl Into<Vec<u8>>, headers: &[(&str, &str)]) -> HttpResponse {
-    let mut map = HashMap::new();
-    for (k, v) in headers {
-        map.insert((*k).to_string(), (*v).to_string());
-    }
-    HttpResponse {
-        status,
-        headers: map,
-        body: body.into(),
-    }
-}
+use runtara_agent_kit::testing::response_bytes as response;
 
 #[test]
 fn check_path_rejects_empty_and_dot_segments() {

@@ -196,7 +196,7 @@ mod tests {
         }
     }
 
-    /// The schema an AiAgent step with this DSL config actually sends:
+    /// The schema a structured-output request with this DSL config sends:
     /// `sentiment` (required enum string), `confidence` (required number),
     /// `reasoning` (optional string).
     fn sentiment_schema() -> Value {

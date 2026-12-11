@@ -16,7 +16,6 @@ use runtara_component_host::{
     ComponentDispatcherService, ResolvedConnection, TestCapabilityRequest,
 };
 
-use crate::api::dto::agent_testing::TestEngine;
 use crate::observability::metrics;
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -161,14 +160,9 @@ impl AgentTestingService {
         self.enabled
     }
 
-    /// Resolve which engine to use. Only `Components` is supported now;
-    /// callers requesting any `TestEngine` variant land here and either get
-    /// `Components` or an `AgentNotFound` when no component is loaded.
-    fn pick_engine(
-        &self,
-        _requested: TestEngine,
-        agent_name: &str,
-    ) -> Result<ActiveEngine, ServiceError> {
+    /// Resolve which execution backend handles the test call (`Executor` when
+    /// placed on an executor runner, otherwise `Components`).
+    fn pick_engine(&self, agent_name: &str) -> Result<ActiveEngine, ServiceError> {
         // With executors a test is not run in this process, whatever it has
         // loaded: it is placed, and an agent that is not there fails when
         // its call is compiled.
@@ -197,7 +191,6 @@ impl AgentTestingService {
     /// * `capability_id` - The capability ID (e.g., "http-request", "hash")
     /// * `input` - The agent-specific input as JSON
     /// * `connection_id` - Optional connection ID for agents requiring credentials
-    /// * `engine` - Preferred execution backend (Auto, Components, or Legacy)
     pub async fn test_agent(
         &self,
         tenant_id: &str,
@@ -205,7 +198,6 @@ impl AgentTestingService {
         capability_id: &str,
         input: Value,
         connection_id: Option<String>,
-        engine: TestEngine,
     ) -> Result<TestResult, ServiceError> {
         if !self.enabled {
             return Err(ServiceError::NotEnabled);
@@ -218,7 +210,7 @@ impl AgentTestingService {
             return Err(ServiceError::RateLimitExceeded(wait_time));
         }
 
-        let active = self.pick_engine(engine, agent_name)?;
+        let active = self.pick_engine(agent_name)?;
         info!(
             tenant_id = %tenant_id,
             agent = %agent_name,

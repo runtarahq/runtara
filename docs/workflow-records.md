@@ -78,8 +78,10 @@ equals a number 12, and a missing field matches nothing but `IS_DEFINED false` a
 | AI tools | MCP `query_runs` and `describe_run_state` |
 | Workflows | the `control` agent: `get-latest-run` (`{workflow, label}` → `found` and the run, with its state), `query-workflow-runs` (the whole query; rows as objects) |
 
-Each needs `InvocationHistoryRead`, as listing executions does. A workflow reads any
-workflow of its own tenant, read-only. The two `control` capabilities run only as a step
+People and AI tools need `InvocationHistoryRead`, as listing executions does. A
+workflow needs none: a run carries no user whose permissions could be checked (a run
+holds its tenant's authority, `docs/run-permissions.md`), and it reads any workflow of
+its own tenant, read-only. The two `control` capabilities run only as a step
 of a workflow run (`runtime:requires-run`): called any other way, such as from
 `test_capability`, they answer `CONTROL_REQUIRES_INSTANCE`, so permission to run
 workflows is not a way around `InvocationHistoryRead`. A step's cross-workflow read is

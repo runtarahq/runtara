@@ -28,13 +28,12 @@ use thiserror::Error;
 use tracing::{debug, info, instrument, warn};
 
 use crate::runtime_types::{
-    CheckpointSummary, EventSummary, GetTenantMetricsOptions, ImageSummary, InstanceInfo,
-    InstanceStatus, InstanceSummary, ListCheckpointsOptions, ListCheckpointsResult,
-    ListEventsOptions, ListEventsResult, ListImagesOptions, ListImagesResult, ListInstancesOptions,
-    ListInstancesResult, ListStepSummariesOptions, ListStepSummariesResult, MetricsBucket,
-    MetricsGranularity, RegisterImageResult, RegisterImageStreamOptions, ScopeInfo, SignalType,
-    StartInstanceResult, StepStatus, StepSummary, StopInstanceOptions, TenantMetricsResult,
-    TerminationReason,
+    CheckpointSummary, EventSummary, ImageSummary, InstanceInfo, InstanceStatus, InstanceSummary,
+    ListCheckpointsOptions, ListCheckpointsResult, ListEventsOptions, ListEventsResult,
+    ListImagesOptions, ListImagesResult, ListInstancesOptions, ListInstancesResult,
+    ListStepSummariesOptions, ListStepSummariesResult, RegisterImageResult,
+    RegisterImageStreamOptions, ScopeInfo, SignalType, StartInstanceResult, StepStatus,
+    StepSummary, StopInstanceOptions, TerminationReason,
 };
 
 /// Errors from a call into the embedded environment.
@@ -1360,64 +1359,6 @@ impl EnvironmentClient {
                 })
                 .collect(),
         )
-    }
-
-    /// Read a tenant's execution metrics, bucketed.
-    #[instrument(skip(self, options), level = "debug")]
-    pub async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult> {
-        debug!("Getting tenant metrics");
-
-        if options.tenant_id.is_empty() {
-            return Err(EnvironmentError::InvalidInput(
-                "tenant_id is required".to_string(),
-            ));
-        }
-
-        // Same defaults the HTTP layer applied: a day ending now.
-        let now = Utc::now();
-        let end_time = options.end_time.unwrap_or(now);
-        let start_time = options
-            .start_time
-            .unwrap_or(end_time - chrono::Duration::hours(24));
-        let granularity = options.granularity.unwrap_or(MetricsGranularity::Hourly);
-
-        let buckets = handlers::handle_get_tenant_metrics(
-            &self.state,
-            &handlers::TenantMetricsOptions {
-                tenant_id: options.tenant_id.clone(),
-                start_time,
-                end_time,
-                bucket_seconds: granularity.seconds(),
-            },
-        )
-        .await?;
-
-        Ok(TenantMetricsResult {
-            tenant_id: options.tenant_id,
-            start_time,
-            end_time,
-            granularity,
-            buckets: buckets
-                .into_iter()
-                .map(|b| MetricsBucket {
-                    bucket_time: b.bucket_time,
-                    invocation_count: b.invocation_count,
-                    success_count: b.success_count,
-                    failure_count: b.failure_count,
-                    cancelled_count: b.cancelled_count,
-                    // Convert milliseconds to seconds for the server-side API
-                    avg_duration_seconds: b.avg_duration_ms.map(|ms| ms / 1000.0),
-                    min_duration_seconds: b.min_duration_ms.map(|ms| ms / 1000.0),
-                    max_duration_seconds: b.max_duration_ms.map(|ms| ms / 1000.0),
-                    avg_memory_bytes: b.avg_memory_bytes,
-                    max_memory_bytes: b.max_memory_bytes,
-                    success_rate_percent: b.success_rate_percent,
-                })
-                .collect(),
-        })
     }
 }
 

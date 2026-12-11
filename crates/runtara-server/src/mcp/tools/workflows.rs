@@ -440,6 +440,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
             "pause": "Pause a direct child. A waiting child pauses at once, a running one at its next checkpoint.",
             "resume": "Resume an explicitly paused direct child (CONTROL_NOT_PAUSED otherwise). It never answers a WaitForSignal request.",
             "get-latest-run": "Read the latest run (and its state) of one run label in any workflow of this tenant, by workflow id or slug: {found, runId, status, version, createdAt, updatedAt, state}. Requires a calling run (runtime:requires-run).",
+            "list-workflows": "List the workflows of this tenant a scope rule admits ({allow: {spaces, tags, ids}, deny: {...}}; deny wins, an empty allow lists nothing), each with its name, description, current version and input and output schemas, at most 100: what an AI agent offers a model as tools. Requires a calling run (runtime:requires-run).",
             "query-workflow-runs": "Filter, group and aggregate the runs of any workflow of this tenant by run columns and paths into state (latestPerLabel for current records, or every run for history). Requires a calling run (runtime:requires-run)."
         },
         "authorization": [
@@ -449,7 +450,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
             "No mutation may target the calling run (CONTROL_INVALID). Tenant, caller and operation come from the host, never from step inputs."
         ],
         "start": {
-            "inputs": "workflowId (an id, not a slug), optional version (default: the current version, fixed at admission), inputs ({data, variables}, validated against the child's input schema), optional runLabel, and a required parentClosePolicy (cancel, which the editor preselects, or leave_running).",
+            "inputs": "workflowId (an id, not a slug), optional version (default: the current version, fixed at admission), inputs ({data, variables}, validated against the child's input schema), optional runLabel, a required parentClosePolicy (cancel, which the editor preselects, or leave_running), and an optional executionTimeoutMs: the child's own limit on its active time (parked time does not count), applied when lower than its workflow's.",
             "runLabel": format!("At most {} bytes of printable ASCII. It names one child per parent for the parent's whole lifetime: reusing it from another step or iteration is CONTROL_LABEL_CONFLICT, and a retry of a failed child needs a new label. Other parents, and runs without a parent, may reuse it.", c::MAX_RUN_LABEL_BYTES),
             "depth": format!("Lineage is capped at depth {} (a top-level run is depth 1): a run at depth {} cannot start a child (CONTROL_INVALID).", c::MAX_LINEAGE_DEPTH, c::MAX_LINEAGE_DEPTH),
             "fastFailure": "A missing workflow or version is CONTROL_NOT_FOUND and a permanently failed compilation CONTROL_NOT_RUNNABLE. A workflow not compiled yet is admitted and launches once it compiles, until the admission deadline (then the child fails with launch_deadline_not_compiled).",
@@ -480,7 +481,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
                 "The run parks without holding a runner or a concurrency slot and survives restarts; the wake is recorded in the same commit as the child that satisfies it.",
                 "The wait registers once per step and loop position: a replayed any keeps its choice, and the first deadline stands."
             ],
-            "stepRequirements": "The workflow must be durable (E028), and the step may not sit in onError, a WaitForSignal onWait or an AiAgent tool or memory target (E131)."
+            "stepRequirements": "The workflow must be durable (E028), and the step may not sit in onError or a WaitForSignal onWait (E131)."
         },
         "limits": {
             "inputBytes": format!("{} MiB per control call", mib(c::MAX_INPUT_BYTES)),
@@ -507,15 +508,15 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
         "validation": {
             "E028": "A suspending step (WaitForInstances, or an agent capability that suspends) is not durable.",
             "E029": "A suspending step has no timeout, or timeout 0.",
-            "E131": "A suspending step sits in an onError region, a WaitForSignal onWait, or an AiAgent tool or memory target.",
-            "E132": "A control step sits in a WaitForSignal onWait, or an AiAgent tool or memory target.",
+            "E131": "A suspending step sits in an onError region or a WaitForSignal onWait.",
+            "E132": "A control step sits in a WaitForSignal onWait.",
             "W073": "A Split's parallelism is ignored: its body holds an operation-scoped step (or another shape that forces sequential execution).",
             "W074": "A control start in a Split or While uses a literal runLabel; the second iteration fails with CONTROL_LABEL_CONFLICT.",
             "W075": "A control or suspending step in a parallel Split or an unconditioned branch group; that region runs serialized.",
             "W076": "A control or suspending step under a retrying Split or EmbedWorkflow; a region retry replays the operation's first outcome.",
             "W077": "A control start whose workflowId is not a literal; the target is only checked when the step runs.",
             "W078": format!("A suspending step's timeout is at most {} ms, so it times out instead of parking.", runtara_dsl::step_context_rules::SUSPEND_DEADLINE_MARGIN_MS),
-            "publishing": "A workflow with control or suspending steps (or embedding one) cannot be published as a workflow-agent."
+            "publishing": "A published workflow-agent always runs as a child run of its caller, so it may hold control and suspending steps; a caller waits on it without holding a runner or a slot."
         },
         "lifecycle": [
             format!("parentClosePolicy cancel cancels a still-running child whenever its parent ends (completed, failed, cancelled, or gone), with a {} s grace, even when the parent crashed or was stopped from outside; leave_running leaves it alone. A suspended parent has not ended.", c::PARENT_CLOSE_GRACE_MS / 1000),

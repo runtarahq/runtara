@@ -1,10 +1,11 @@
 use crate::extractors::connection_types::{
-    ASANA_API_BASE_URL, GEMINI_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL,
-    SHIPPO_API_VERSION, ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE,
-    bigcommerce_base_url, braintree_base_url, connection_environment, freshbooks_account_id,
-    freshdesk_base_url, jira_base_url, magento_base_url, paypal_base_url, prestashop_base_url,
-    sendgrid_base_url, sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url,
-    woocommerce_base_url, zendesk_base_url,
+    ANTHROPIC_API_BASE_URL, ANTHROPIC_API_VERSION, ASANA_API_BASE_URL, GEMINI_API_BASE_URL,
+    MISTRAL_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION,
+    ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url,
+    braintree_base_url, connection_environment, freshbooks_account_id, freshdesk_base_url,
+    jira_base_url, magento_base_url, paypal_base_url, prestashop_base_url, sendgrid_base_url,
+    sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url,
+    zendesk_base_url,
 };
 use crate::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -155,6 +156,20 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        "mistral_api_key" => ConnectionAuthDescriptor {
+            base_url: Some(MISTRAL_API_BASE_URL.into()),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: None,
+        },
+        // Any OpenAI-compatible API: its base URL is the connection's, and
+        // there is no default. Without one the request fails closed.
+        "openai_compatible" => ConnectionAuthDescriptor {
+            base_url: openai_compatible_base_url(params),
+            aws_signing: None,
+            azure_signing: None,
+            deferred_auth: None,
+        },
         "shopify_access_token" => ConnectionAuthDescriptor {
             base_url: params["shop_domain"]
                 .as_str()
@@ -245,6 +260,17 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        // Anthropic: one host, and every request names the Messages API
+        // version. The key is seal's to attach.
+        "anthropic_api_key" => {
+            headers.insert("anthropic-version".into(), ANTHROPIC_API_VERSION.into());
+            ConnectionAuthDescriptor {
+                base_url: Some(ANTHROPIC_API_BASE_URL.into()),
+                aws_signing: None,
+                azure_signing: None,
+                deferred_auth: None,
+            }
+        }
         "pipedrive_api_token" => ConnectionAuthDescriptor {
             base_url: Some("https://api.pipedrive.com".into()),
             aws_signing: None,
@@ -1296,6 +1322,15 @@ fn collect_shopify_scopes(params: &Value) -> String {
 /// already start with `/v1/` (`/v1/chat/completions`). One trailing `/v1`
 /// segment is dropped so the two compose without doubling it. Connections
 /// saved without a base URL keep the official API.
+/// The base an OpenAI-compatible connection's requests go under: its Base
+/// URL without a trailing `/v1` (the implementation asks for `/v1/...`), or
+/// none when it gives none.
+pub fn openai_compatible_base_url(params: &Value) -> Option<String> {
+    let base_url = first_string_param(params, &["base_url"])?;
+    let base_url = base_url.trim_end_matches('/');
+    Some(base_url.strip_suffix("/v1").unwrap_or(base_url).to_string())
+}
+
 pub fn openai_proxy_base_url(params: &Value) -> String {
     let Some(base_url) = first_string_param(params, &["base_url"]) else {
         return "https://api.openai.com".to_string();
@@ -1430,6 +1465,69 @@ mod tests {
             // The credential is seal's to attach.
             assert!(!headers.contains_key("Authorization"));
         }
+    }
+
+    #[test]
+    fn mistral_pins_the_api_host() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "mistral_api_key",
+            &json!({ "api_key": "key-value" }),
+            &mut headers,
+        );
+        assert!(!headers.contains_key("Authorization"));
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://api.mistral.ai")
+        );
+    }
+
+    #[test]
+    fn an_openai_compatible_api_is_reached_at_its_own_base_without_v1() {
+        let mut headers = HashMap::new();
+        let base = |params| {
+            describe_connection_auth("conn-1", "openai_compatible", &params, &mut HashMap::new())
+                .base_url
+        };
+        assert_eq!(
+            base(json!({"base_url": "https://openrouter.ai/api/v1/", "api_key": "k"})).as_deref(),
+            Some("https://openrouter.ai/api")
+        );
+        assert_eq!(
+            base(json!({"base_url": "http://vllm.internal:8000", "api_key": "k"})).as_deref(),
+            Some("http://vllm.internal:8000")
+        );
+        // No default: without a base URL nothing is reached.
+        assert_eq!(base(json!({"api_key": "k"})), None);
+        let _ = describe_connection_auth(
+            "conn-1",
+            "openai_compatible",
+            &json!({"base_url": "https://x.test", "api_key": "k"}),
+            &mut headers,
+        );
+        assert!(!headers.contains_key("Authorization"));
+    }
+
+    #[test]
+    fn anthropic_pins_the_api_host_and_version() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "anthropic_api_key",
+            &json!({ "api_key": "key-value" }),
+            &mut headers,
+        );
+        // The credential is seal's to attach.
+        assert!(!headers.contains_key("x-api-key"));
+        assert_eq!(
+            headers.get("anthropic-version").map(String::as_str),
+            Some(ANTHROPIC_API_VERSION)
+        );
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://api.anthropic.com")
+        );
     }
 
     #[test]

@@ -1,0 +1,193 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What each AI connection can do.
+//!
+//! One table answers, for every AI integration and feature, whether a call
+//! may be made. A capability asks it before calling a provider, and fails
+//! with the same error for any provider and feature it rules out: nothing is
+//! emulated. Agent metadata is built from it too, so a catalog says which
+//! connections each capability takes.
+//!
+//! A generic OpenAI-compatible API is not ruled out of anything: what it
+//! offers only its operator knows, and it answers for itself.
+
+/// A thing a provider may or may not do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// Text and chat completion, with tools and structured output.
+    Chat,
+    /// Describe an image (`vision-to-text`).
+    VisionToText,
+    /// Text embeddings (`embed-text`).
+    Embeddings,
+    /// Generate an image from text (`image-generation`).
+    ImageGeneration,
+    /// Edit or vary an image (`vision-to-image`).
+    ImageEditing,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 5] = [
+        Feature::Chat,
+        Feature::VisionToText,
+        Feature::Embeddings,
+        Feature::ImageGeneration,
+        Feature::ImageEditing,
+    ];
+
+    /// The name a caller sees in an error.
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Chat => "chat",
+            Feature::VisionToText => "vision-to-text",
+            Feature::Embeddings => "embed-text",
+            Feature::ImageGeneration => "image-generation",
+            Feature::ImageEditing => "vision-to-image",
+        }
+    }
+}
+
+/// Every AI integration, in the order catalogs list them.
+pub const AI_INTEGRATIONS: &[&str] = &[
+    "openai_api_key",
+    "mistral_api_key",
+    "openai_compatible",
+    "aws_credentials",
+    "gemini_api_key",
+    "anthropic_api_key",
+];
+
+/// Whether a connection of `integration_id` may be asked for `feature`, with
+/// `model` (`None`: the connection's default model for it).
+pub fn supports(integration_id: &str, feature: Feature, model: Option<&str>) -> bool {
+    use Feature::*;
+    match (integration_id, feature) {
+        ("openai_api_key", _) | ("openai_compatible", _) | ("gemini_api_key", _) => true,
+        ("mistral_api_key", Chat | VisionToText | Embeddings) => true,
+        ("mistral_api_key", ImageGeneration | ImageEditing) => false,
+        ("anthropic_api_key", Chat | VisionToText) => true,
+        ("anthropic_api_key", Embeddings | ImageGeneration | ImageEditing) => false,
+        // Bedrock: vision is Claude's alone, and Claude has no embeddings.
+        // Inference profiles (`us.anthropic.claude-...`) name the same models.
+        ("aws_credentials", VisionToText) => model.is_none_or(is_bedrock_claude),
+        ("aws_credentials", Embeddings) => model.is_none_or(|model| !model.contains("anthropic.")),
+        ("aws_credentials", Chat | ImageGeneration | ImageEditing) => true,
+        _ => false,
+    }
+}
+
+/// Whether any model of the connection may be asked for `feature`: what a
+/// catalog says of a capability.
+pub fn supported_by_connection(integration_id: &str, feature: Feature) -> bool {
+    match (integration_id, feature) {
+        // Bedrock rules features out per model, not per connection.
+        ("aws_credentials", _) => true,
+        _ => supports(integration_id, feature, None),
+    }
+}
+
+/// The integrations whose connections a capability for `feature` takes.
+pub fn integrations_supporting(feature: Feature) -> Vec<&'static str> {
+    AI_INTEGRATIONS
+        .iter()
+        .copied()
+        .filter(|integration| supported_by_connection(integration, feature))
+        .collect()
+}
+
+fn is_bedrock_claude(model: &str) -> bool {
+    model.contains("anthropic.claude")
+}
+
+/// The embedding model a call on a connection of `integration_id` uses when
+/// it names none. `None` when there is no default (or no embeddings).
+pub fn default_embedding_model(integration_id: &str) -> Option<&'static str> {
+    match integration_id {
+        "openai_api_key" => Some("text-embedding-3-small"),
+        "mistral_api_key" => Some("mistral-embed"),
+        "aws_credentials" => Some("amazon.titan-embed-text-v2:0"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_ai_integration_chats() {
+        for integration in AI_INTEGRATIONS {
+            assert!(supports(integration, Feature::Chat, None), "{integration}");
+        }
+    }
+
+    #[test]
+    fn what_a_provider_cannot_do_is_ruled_out() {
+        for (integration, feature) in [
+            ("anthropic_api_key", Feature::Embeddings),
+            ("anthropic_api_key", Feature::ImageGeneration),
+            ("anthropic_api_key", Feature::ImageEditing),
+            ("mistral_api_key", Feature::ImageGeneration),
+            ("mistral_api_key", Feature::ImageEditing),
+            ("sqs_credentials", Feature::Chat),
+        ] {
+            assert!(
+                !supports(integration, feature, None),
+                "{integration} {feature:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bedrock_rules_features_out_per_model() {
+        assert!(supports("aws_credentials", Feature::VisionToText, None));
+        assert!(supports(
+            "aws_credentials",
+            Feature::VisionToText,
+            Some("us.anthropic.claude-sonnet-4-6")
+        ));
+        assert!(!supports(
+            "aws_credentials",
+            Feature::VisionToText,
+            Some("amazon.nova-pro-v1:0")
+        ));
+        assert!(!supports(
+            "aws_credentials",
+            Feature::Embeddings,
+            Some("anthropic.claude-sonnet-4-6")
+        ));
+        assert!(supports(
+            "aws_credentials",
+            Feature::Embeddings,
+            Some("cohere.embed-english-v3")
+        ));
+        assert!(supported_by_connection(
+            "aws_credentials",
+            Feature::VisionToText
+        ));
+    }
+
+    #[test]
+    fn a_catalog_lists_the_connections_a_feature_takes() {
+        assert_eq!(
+            integrations_supporting(Feature::ImageGeneration),
+            [
+                "openai_api_key",
+                "openai_compatible",
+                "aws_credentials",
+                "gemini_api_key"
+            ]
+        );
+        assert_eq!(integrations_supporting(Feature::Chat), AI_INTEGRATIONS);
+    }
+
+    #[test]
+    fn every_ai_integration_is_one_a_provider_serves() {
+        for integration in AI_INTEGRATIONS {
+            assert!(
+                crate::provider::provider_for_integration(integration).is_some(),
+                "{integration}"
+            );
+        }
+    }
+}

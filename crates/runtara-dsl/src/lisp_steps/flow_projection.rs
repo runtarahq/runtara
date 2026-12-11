@@ -78,7 +78,7 @@ impl Default for FlowProjectionOptions {
     }
 }
 
-/// All 21 node kinds projected onto the structured DSL 4.0 Studio canvas.
+/// All 20 node kinds projected onto the structured DSL 4.0 Studio canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
@@ -88,7 +88,6 @@ pub enum FlowNodeKind {
     Finish,
     Binding,
     Agent,
-    AiAgent,
     EmbedWorkflow,
     Delay,
     WaitForSignal,
@@ -149,43 +148,6 @@ pub enum InsertAnchor {
         container_node_id: String,
         slot: String,
     },
-}
-
-/// Summary of a tool declared on an `AiAgent` node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiToolSummary {
-    pub name: String,
-    pub tool_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub target: String,
-}
-
-/// Summary of memory configuration on an `AiAgent` node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiMemorySummary {
-    pub agent_id: String,
-    pub conversation_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_messages: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strategy: Option<String>,
-}
-
-/// Summary of an MCP server binding on an `AiAgent` node.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiMcpSummary {
-    pub name: String,
-    pub connection: String,
 }
 
 /// Summary of one `cond` arm.
@@ -275,40 +237,6 @@ pub enum FlowNodeDetail {
         retry_delay_ms: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_ms: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        durable: Option<bool>,
-        breakpoint: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    AiAgent {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        connection: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        temperature: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_tokens: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_iterations: Option<u32>,
-        system: String,
-        user: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn_timeout_ms: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        timeout_ms: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_retries: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        retry_delay_ms: Option<u64>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        output_schema: BTreeMap<String, Value>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        tools: Vec<AiToolSummary>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        memory: Option<AiMemorySummary>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        mcp: Vec<AiMcpSummary>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         durable: Option<bool>,
         breakpoint: bool,
@@ -2179,97 +2107,6 @@ fn step_meta(
                 breakpoint: a.breakpoint.unwrap_or(false),
             };
             (FlowNodeKind::Agent, Some(sub), false, detail)
-        }
-        StepNode::Effect(Effect::AiAgent(a)) => {
-            let tools: Vec<AiToolSummary> = a
-                .tools
-                .iter()
-                .map(|(name, t)| match t {
-                    LispAiTool::Agent {
-                        description,
-                        agent_id,
-                        capability_id,
-                        ..
-                    } => AiToolSummary {
-                        name: name.clone(),
-                        tool_type: "Agent".to_string(),
-                        description: description.clone(),
-                        target: format!("{agent_id}/{capability_id}"),
-                    },
-                    LispAiTool::EmbedWorkflow {
-                        description,
-                        child_workflow_id,
-                        ..
-                    } => AiToolSummary {
-                        name: name.clone(),
-                        tool_type: "EmbedWorkflow".to_string(),
-                        description: description.clone(),
-                        target: child_workflow_id.clone(),
-                    },
-                    LispAiTool::WaitForSignal { description, .. } => AiToolSummary {
-                        name: name.clone(),
-                        tool_type: "WaitForSignal".to_string(),
-                        description: description.clone(),
-                        target: "signal".to_string(),
-                    },
-                })
-                .collect();
-            let memory = a.memory.as_ref().map(|m| AiMemorySummary {
-                agent_id: m.agent_id.clone(),
-                conversation_id: format_expr_in_workflow(wf, &m.conversation_id.node),
-                max_messages: m
-                    .compaction
-                    .as_ref()
-                    .and_then(|c| c.max_messages.map(|n| n.get())),
-                strategy: m
-                    .compaction
-                    .as_ref()
-                    .and_then(|c| c.strategy.map(|s| s.as_keyword().to_string())),
-            });
-            let mcp = a
-                .mcp
-                .iter()
-                .map(|(name, m)| AiMcpSummary {
-                    name: name.clone(),
-                    connection: format_expr_in_workflow(wf, &m.connection.node),
-                })
-                .collect();
-            let model_str = a
-                .model
-                .as_deref()
-                .map(|e| format_expr_in_workflow(wf, &e.node));
-            let detail = FlowNodeDetail::AiAgent {
-                connection: a
-                    .connection
-                    .as_deref()
-                    .map(|e| format_expr_in_workflow(wf, &e.node)),
-                model: model_str.clone(),
-                temperature: a
-                    .temperature
-                    .as_deref()
-                    .map(|e| format_expr_in_workflow(wf, &e.node)),
-                max_tokens: a
-                    .max_tokens
-                    .as_deref()
-                    .map(|e| format_expr_in_workflow(wf, &e.node)),
-                max_iterations: a.max_iterations.map(|n| n.get()),
-                system: format_expr_in_workflow(wf, &a.system.node),
-                user: format_expr_in_workflow(wf, &a.user.node),
-                turn_timeout_ms: a.turn_timeout_ms,
-                timeout_ms: a
-                    .timeout_ms
-                    .as_deref()
-                    .map(|e| format_expr_in_workflow(wf, &e.node)),
-                max_retries: a.max_retries,
-                retry_delay_ms: a.retry_delay_ms,
-                output_schema: format_schema_map_values(&a.output_schema),
-                tools,
-                memory,
-                mcp,
-                durable: a.durable,
-                breakpoint: a.breakpoint.unwrap_or(false),
-            };
-            (FlowNodeKind::AiAgent, model_str, false, detail)
         }
         StepNode::Effect(Effect::EmbedWorkflow(e)) => {
             let ver = match e.child_version {

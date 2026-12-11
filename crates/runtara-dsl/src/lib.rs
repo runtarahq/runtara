@@ -19,7 +19,7 @@ use std::collections::HashMap;
 /// Default per-step outbound-HTTP timeout, in milliseconds.
 ///
 /// Single source of truth for the timeout applied to AI/agent capability
-/// calls when a step (or `AiAgentConfig.turnTimeout`) does not specify one.
+/// calls when a step does not specify one.
 /// Enforced at the outbound-HTTP layer (the server proxy honors the
 /// `timeout_ms` the guest sends), not by preempting a running invoke — so it
 /// bounds the HTTP call, not in-guest compute. Semantics are per-attempt:

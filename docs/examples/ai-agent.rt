@@ -1,0 +1,232 @@
+;; The AI agent, as an ordinary workflow: copy it into a workflow of your
+;; own, publish it as a workflow agent, and call it as any agent
+;; (docs/ai-agent-workflow.md). A test compiles and runs this very file.
+;;
+;; A model is asked in turns; between turns it is answered the tools it asked
+;; for. Its tools are of two kinds:
+;; - MCP toolsets, searched and invoked by name; what a toolset may call is
+;;   its connection's tool_scope.
+;; - Tenant workflows its scope admits (control/list-workflows), each started
+;;   as a child run and waited on without holding a runner or a slot.
+(ns workflow.ai-agent
+  (:require [runtara.core :as wf]
+            [runtara.string :as str]
+            [ai-tools :as ai]
+            [mcp :as mcp]
+            [control :as control]
+            [postgres :as pg]))
+
+(def config
+  {:name "AI agent"
+   :description "Ask a model in turns; call the MCP tools and the workflows it asks for, until it answers."
+   :durable true
+   ;; Parked time counts here and not in :execution-timeout-ms: a run that
+   ;; waits days for an approval needs a long lifetime.
+   :max-lifetime "30d"
+   :inputs {:system {:type :string :required true}
+            :user {:type :string :required true}
+            ;; An AI connection: OpenAI, Mistral, any OpenAI-compatible API,
+            ;; Anthropic, Bedrock or Gemini. With :model, all it takes to
+            ;; change the provider.
+            :llm {:type :connection :required true}
+            :model {:type :string}
+            ;; Which workflows are tools: {:allow {:spaces :tags :ids}
+            ;; :deny {...}}; deny wins. None: no workflow tools.
+            :scope {:type :object}
+            ;; [{:toolset "crm" :connection <an MCP connection>}]
+            :mcp {:type :array}
+            ;; {:connection <a postgres connection> :conversationId "..."
+            ;;  :maxMessages 50}: the conversation, kept between runs.
+            :memory {:type :object}
+            ;; A JSON schema the answer must follow.
+            :outputSchema {:type :object}
+            :maxIterations {:type :integer}
+            ;; A tool's limit on its active time: time it spends parked does
+            ;; not count. Default 1 hour.
+            :toolActiveTimeoutMs {:type :integer}
+            ;; Optional: answer by then whatever the tools are doing.
+            :toolDeadlineMs {:type :integer}
+            :turnTimeoutMs {:type :integer}}
+   :outputs {:iterations {:type :integer}
+             :toolCalls {:type :array}
+             :memorySaved {:type :boolean}}})
+
+;; A tool's name, as a model accepts one.
+(defn- tool-name [workflow]
+  (str "wf_" (str/replace (str/replace (str/lower-case (:name workflow)) " " "_") "-" "_")))
+
+;; What the model is offered for one workflow.
+(defn- workflow-def [workflow]
+  {:name (tool-name workflow)
+   :description (str (:name workflow) ": " (or (:description workflow) ""))
+   :parameters {:type "object"
+                :properties (reduce-kv (fn [props field spec]
+                                         (assoc props field {:type (name (or (:type spec) "string"))
+                                                             :description (or (:description spec) "")}))
+                                       {}
+                                       (or (:inputSchema workflow) {}))}})
+
+;; The two tools one MCP toolset is offered as.
+(defn- mcp-defs [{:keys [toolset]}]
+  [{:name (str toolset "_search")
+    :description (str "Search the `" toolset "` MCP toolset for tools matching a free-text query. Use before `" toolset "_invoke`.")
+    :parameters {:type "object"
+                 :properties {:query {:type "string"} :limit {:type "integer"}}
+                 :required ["query"]}}
+   {:name (str toolset "_invoke")
+    :description (str "Invoke a tool of the `" toolset "` MCP toolset by its exact name from `" toolset "_search`.")
+    :parameters {:type "object"
+                 :properties {:tool_name {:type "string"} :args {:type "object"}}
+                 :required ["tool_name" "args"]}}])
+
+(defn- mcp-target [servers called]
+  (some (fn [server]
+          (cond
+            (= called (str (:toolset server) "_search")) {:server server :op "search"}
+            (= called (str (:toolset server) "_invoke")) {:server server :op "invoke"}
+            :else nil))
+        servers))
+
+(defn- workflow-target [workflows called]
+  (some (fn [workflow] (when (= (tool-name workflow) called) workflow)) workflows))
+
+;; What a finished tool run answers the model.
+(defn- tool-answer [done]
+  (cond
+    (nil? done) {:error "The tool did not finish in time"}
+    (:outputOmitted done) {:error "The tool's answer was too large to pass on"}
+    (= (:status done) "completed") (:output done)
+    :else {:error (or (:error done) (:status done))}))
+
+;; The last `n` messages.
+(defn- kept [messages n]
+  (if (> (count messages) n) (vec (drop (- (count messages) n) messages)) (vec messages)))
+
+(defn run [data]
+  (let [servers (or (:mcp data) [])
+        memory (:memory data)
+        max-messages (or (:maxMessages memory) 50)
+        tool-active (or (:toolActiveTimeoutMs data) 3600000)
+        tool-deadline (or (:toolDeadlineMs data) 2592000000)
+        turn-timeout (or (:turnTimeoutMs data) 300000)
+        max-iterations (or (:maxIterations data) 10)
+
+        ;; The workflows the scope admits.
+        found (if (:scope data)
+                (control/list-workflows {:scope (:scope data)} {:id "tools"})
+                {:workflows []})
+        workflows (:workflows found)
+        tools (vec (concat (mapv workflow-def workflows) (mapcat mcp-defs servers)))
+
+        ;; The conversation so far.
+        loaded (if memory
+                 (pg/query {:sql "SELECT messages, version FROM ai_agent_memory WHERE conversation_id = $1"
+                            :params [(:conversationId memory)]}
+                           {:id "memory-load" :connection (:connection memory)})
+                 {:rows []})
+        history (or (:messages (first (:rows loaded))) [])
+
+        final
+        ^{:id "turns"}
+        (loop [state {:chat_history history :iterations 0 :tool_call_log [] :pending []}
+               turns 0]
+          (let [turn (ai/chat-turn
+                      {:system_prompt (:system data)
+                       :user_prompt (if (= turns 0) (:user data) "")
+                       :model (:model data)
+                       :tools tools
+                       :output_schema (:outputSchema data)
+                       :timeout_ms turn-timeout
+                       :chat_history (:chat_history state)
+                       :iterations (:iterations state)
+                       :tool_call_log (:tool_call_log state)
+                       :pending_tool_results (:pending state)}
+                      {:id "turn" :connection (:llm data) :max-retries 0
+                       :timeout-ms (+ turn-timeout 5000)})]
+            (if (= (:action turn) "complete")
+              turn
+              (let [asked (or (:tool_calls turn) [])
+                    ;; MCP tools answer at once; a workflow is started here
+                    ;; and answered after the one wait below.
+                    dispatched
+                    ^{:id "dispatch"}
+                    (mapv (fn [call]
+                            (let [called (:name call)
+                                  args (if (map? (:arguments call)) (:arguments call) {})
+                                  m (mcp-target servers called)
+                                  w (workflow-target workflows called)]
+                              (cond
+                                (and m (= (:op m) "search"))
+                                {:id (:tool_call_id call)
+                                 :content (try (fn [] (mcp/mcp-tool-search {:query (:query args) :limit (:limit args)}
+                                                                           {:id "mcp-search" :connection (:connection (:server m))}))
+                                               (fn [failure] failure))}
+                                m
+                                {:id (:tool_call_id call)
+                                 :content (try (fn [] (mcp/mcp-tool-invoke {:tool_name (:tool_name args) :args (:args args)}
+                                                                           {:id "mcp-invoke" :connection (:connection (:server m))}))
+                                               (fn [failure] failure))}
+                                ;; Only a workflow the scope admitted is started:
+                                ;; a model may name one it was not offered.
+                                w
+                                {:id (:tool_call_id call)
+                                 :started (try (fn [] (control/start {:workflowId (:workflowId w)
+                                                                      :inputs {:data args :variables {}}
+                                                                      :runLabel (str "turn-" turns "-" (:tool_call_id call))
+                                                                      :parentClosePolicy "cancel"
+                                                                      :executionTimeoutMs tool-active}
+                                                                     {:id "tool-start" :max-retries 5}))
+                                               (fn [failure] {:failed failure}))}
+                                :else
+                                {:id (:tool_call_id call)
+                                 :content {:error (str "No tool named " called)}})))
+                          asked)
+                    started (filter (fn [r] (some? (:instanceId (:started r)))) dispatched)
+                    waited (wf/wait-for-instances (mapv (fn [r] (:instanceId (:started r))) started)
+                                                  {:id "tools-wait" :deadline-ms tool-deadline})
+                    ;; A deadline leaves tools running: they are stopped.
+                    _ ^{:id "stragglers"}
+                    (mapv (fn [id]
+                            (try (fn [] (control/cancel {:instanceId id :graceMs 0} {:id "tool-cancel"}))
+                                 (fn [failure] failure)))
+                          (or (:remaining waited) []))
+                    by-instance (zipmap (mapv :instanceId (:finished waited)) (:finished waited))
+                    results (mapv (fn [r]
+                                    (cond
+                                      (contains? r :content) {:tool_call_id (:id r) :content (:content r)}
+                                      (:failed (:started r)) {:tool_call_id (:id r) :content (:failed (:started r))}
+                                      :else {:tool_call_id (:id r)
+                                             :content (tool-answer (get by-instance (:instanceId (:started r))))}))
+                                  dispatched)
+                    answered (assoc turn :pending results)]
+                (if (< (+ turns 1) max-iterations)
+                  (recur answered (+ turns 1))
+                  answered)))))
+
+        ;; The conversation is saved over the version it was loaded at. A run
+        ;; that parked for hours may find another run saved meanwhile: it
+        ;; then adds its own messages to that one's, once.
+        said (kept (:chat_history final) max-messages)
+        saved (if memory
+                (pg/execute {:sql "INSERT INTO ai_agent_memory (conversation_id, messages, version) VALUES ($1, $2, 1) ON CONFLICT (conversation_id) DO UPDATE SET messages = EXCLUDED.messages, version = ai_agent_memory.version + 1 WHERE ai_agent_memory.version = $3"
+                             :params [(:conversationId memory)
+                                      {:type "json" :value said}
+                                      (or (:version (first (:rows loaded))) 0)]}
+                            {:id "memory-save" :connection (:connection memory)})
+                {:rows_affected 0})
+        resaved (if (and memory (= (:rows_affected saved) 0))
+                  (let [again (pg/query {:sql "SELECT messages, version FROM ai_agent_memory WHERE conversation_id = $1"
+                                         :params [(:conversationId memory)]}
+                                        {:id "memory-reload" :connection (:connection memory)})
+                        theirs (or (:messages (first (:rows again))) [])
+                        ours (drop (count history) (:chat_history final))]
+                    (pg/execute {:sql "UPDATE ai_agent_memory SET messages = $2, version = version + 1 WHERE conversation_id = $1 AND version = $3"
+                                 :params [(:conversationId memory)
+                                          {:type "json" :value (kept (vec (concat theirs ours)) max-messages)}
+                                          (or (:version (first (:rows again))) 0)]}
+                                {:id "memory-save-again" :connection (:connection memory)}))
+                  saved)]
+    {:response (:response final)
+     :iterations (:iterations final)
+     :toolCalls (:tool_call_log final)
+     :memorySaved (and (some? memory) (> (:rows_affected resaved) 0))}))

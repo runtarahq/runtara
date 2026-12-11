@@ -101,7 +101,7 @@ pub struct DryRunSetup {
 pub struct DryRunTraceEntry {
     /// The effect key.
     pub key: String,
-    /// `agent`, `ai-agent`, `signal`, `action`, `delay` or `journal`.
+    /// `agent`, `signal`, `action`, `delay` or `journal`.
     pub kind: String,
     /// The innermost loop index the effect ran at, inside a Split or While.
     pub iteration: Option<u64>,
@@ -133,7 +133,6 @@ struct Current {
     step_id: String,
     key: String,
     iteration: Option<u64>,
-    step_type: String,
 }
 
 /// An embedded child the run is inside: its embedding step and the scope id
@@ -461,7 +460,6 @@ impl DryRunHost {
                 step_id: step_id.to_owned(),
                 key: key.clone(),
                 iteration,
-                step_type: step_type.clone(),
             });
             match step_type.as_str() {
                 "EmbedWorkflow" => {
@@ -533,24 +531,13 @@ impl DryRunHost {
     /// that names none, the step that started last.
     fn answer(&self, request: AnswerRequest) -> Result<Answer, String> {
         let mut state = self.lock();
-        let ai = |step_type: &str| {
-            if step_type == "AiAgent" {
-                "ai-agent"
-            } else {
-                "agent"
-            }
-        };
         let (key, iteration, kind) = match (&request.step, &state.current) {
             (Some(step), _) => (
                 self.key_in_scope(&state, &step.step_id, step.scope_id.as_deref()),
                 step.loop_indices.last().map(|index| u64::from(*index)),
-                ai(&step.step_type),
+                "agent",
             ),
-            (None, Some(current)) => (
-                current.key.clone(),
-                current.iteration,
-                ai(&current.step_type),
-            ),
+            (None, Some(current)) => (current.key.clone(), current.iteration, "agent"),
             (None, None) => (String::new(), None, "agent"),
         };
         let capability_key = format!("{}/{}", request.agent_id, request.capability_id);

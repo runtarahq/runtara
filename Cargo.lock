@@ -3323,15 +3323,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ntapi"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
-dependencies = [
- "winapi",
-]
-
-[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4883,7 +4874,6 @@ version = "0.0.0"
 dependencies = [
  "runtara-agent-kit",
  "runtara-agent-macro",
- "runtara-ai",
  "runtara-dsl",
  "runtara-http",
  "serde",
@@ -5219,7 +5209,6 @@ version = "0.0.0"
 dependencies = [
  "runtara-agent-kit",
  "runtara-agent-macro",
- "runtara-ai",
  "runtara-dsl",
  "runtara-http",
  "serde",
@@ -6189,7 +6178,6 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "sqlx",
- "sysinfo",
  "tempfile",
  "testcontainers",
  "thiserror 1.0.69",
@@ -6234,6 +6222,21 @@ dependencies = [
 name = "runtara-tenant-scope"
 version = "0.0.0"
 dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "runtara-test-runner"
+version = "0.0.0"
+dependencies = [
+ "runtara-artifact-store",
+ "runtara-component-host",
+ "runtara-core",
+ "runtara-environment",
+ "runtara-executor",
+ "runtara-runner-executor",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -6308,6 +6311,7 @@ dependencies = [
  "runtara-compiler",
  "runtara-component-host",
  "runtara-core",
+ "runtara-database-contract",
  "runtara-dsl",
  "runtara-durable-keys",
  "runtara-lisp",
@@ -7467,20 +7471,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
-]
-
-[[package]]
-name = "sysinfo"
-version = "0.32.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c33cd241af0f2e9e3b5c32163b873b29956890b5342e6745b917ce9d490f4af"
-dependencies = [
- "core-foundation-sys",
- "libc",
- "memchr",
- "ntapi",
- "rayon",
- "windows",
 ]
 
 [[package]]
@@ -9125,16 +9115,6 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
-
-[[package]]
-name = "windows"
-version = "0.57.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12342cb4d8e3b046f3d80effd474a7a02447231330ef77d71daa6fbc40681143"
-dependencies = [
- "windows-core 0.57.0",
- "windows-targets 0.52.6",
-]
 
 [[package]]
 name = "windows-core"

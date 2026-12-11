@@ -9,7 +9,7 @@ pub struct LlmModelsQuery {
     pub provider: Option<String>,
 }
 
-/// Get static LLM model metadata for AI Agent configuration.
+/// Get static LLM model metadata, for choosing the model a workflow calls.
 pub async fn get_llm_models_handler(
     Query(query): Query<LlmModelsQuery>,
 ) -> (StatusCode, Json<Value>) {
@@ -26,6 +26,24 @@ pub async fn get_llm_models_handler(
             let catalog = runtara_ai::providers::gemini_models::catalog_json();
             (StatusCode::OK, Json(catalog))
         }
+        "anthropic" | "anthropic_api_key" => {
+            let catalog = runtara_ai::providers::anthropic_models::catalog_json();
+            (StatusCode::OK, Json(catalog))
+        }
+        "mistral" | "mistral_api_key" => {
+            let catalog = runtara_ai::providers::mistral_models::catalog_json();
+            (StatusCode::OK, Json(catalog))
+        }
+        // A generic OpenAI-compatible API's models are its operator's: none
+        // are listed, and a call names its model.
+        "openai_compatible" => (
+            StatusCode::OK,
+            Json(json!({
+                "generatedAt": null,
+                "source": "an OpenAI-compatible API lists no models here",
+                "models": []
+            })),
+        ),
         other => (
             StatusCode::BAD_REQUEST,
             Json(json!({

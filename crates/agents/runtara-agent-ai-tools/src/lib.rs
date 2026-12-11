@@ -37,6 +37,8 @@ use std::time::Duration;
 const PROVIDER_OPENAI: &str = runtara_ai::provider::PROVIDER_OPENAI;
 const PROVIDER_BEDROCK: &str = runtara_ai::provider::PROVIDER_BEDROCK;
 const PROVIDER_GEMINI: &str = runtara_ai::provider::PROVIDER_GEMINI;
+const PROVIDER_ANTHROPIC: &str = runtara_ai::provider::PROVIDER_ANTHROPIC;
+use runtara_ai::features::Feature;
 const DEFAULT_OPENAI_MODEL: &str = runtara_ai::defaults::DEFAULT_OPENAI_MODEL;
 const DEFAULT_OPENAI_MINI_MODEL: &str = runtara_ai::defaults::DEFAULT_OPENAI_MINI_MODEL;
 const DEFAULT_BEDROCK_MODEL: &str = runtara_ai::defaults::DEFAULT_BEDROCK_MODEL;
@@ -49,6 +51,12 @@ const INTEGRATION_OPENAI_API_KEY: &str = "openai_api_key";
 const INTEGRATION_AWS_CREDENTIALS: &str = "aws_credentials";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_GEMINI_API_KEY: &str = "gemini_api_key";
+#[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_ANTHROPIC_API_KEY: &str = "anthropic_api_key";
+#[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_MISTRAL_API_KEY: &str = "mistral_api_key";
+#[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_OPENAI_COMPATIBLE: &str = "openai_compatible";
 
 fn require_connection(connection: Option<&RawConnection>) -> Result<&RawConnection, AgentError> {
     connection.ok_or_else(|| {
@@ -83,6 +91,92 @@ fn require_provider_for_connection(connection: &RawConnection) -> Result<&str, A
             .with_attr("integration_id", &connection.integration_id)
         })?;
     require_provider(provider)
+}
+
+/// The model a call through the OpenAI implementation uses: the one it
+/// names, else the connection's default (`fallback` for OpenAI itself). A
+/// generic OpenAI-compatible API has no default, and a call must name one.
+fn openai_family_model(
+    model: Option<&String>,
+    connection: &RawConnection,
+    fallback: &str,
+) -> Result<String, AgentError> {
+    if let Some(model) = model {
+        return Ok(model.clone());
+    }
+    match connection.integration_id.as_str() {
+        "openai_api_key" => Ok(fallback.to_string()),
+        other => runtara_ai::provider::default_model_for_integration(other)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                AgentError::permanent(
+                    "AI_TOOLS_MISSING_MODEL",
+                    format!("a '{other}' connection has no default model: name one in `model`"),
+                )
+            }),
+    }
+}
+
+/// The embedding model a call uses: the one it names, else the connection's
+/// default embedding model.
+fn embedding_model(
+    model: Option<&String>,
+    connection: &RawConnection,
+) -> Result<String, AgentError> {
+    if let Some(model) = model {
+        return Ok(model.clone());
+    }
+    runtara_ai::features::default_embedding_model(&connection.integration_id)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AgentError::permanent(
+                "AI_TOOLS_MISSING_MODEL",
+                format!(
+                    "a '{}' connection has no default embedding model: name one in `model`",
+                    connection.integration_id
+                ),
+            )
+        })
+}
+
+/// What a connection cannot do: the same error whichever provider and
+/// feature. Nothing is emulated.
+fn unsupported_feature(integration_id: &str, feature: Feature, model: Option<&str>) -> AgentError {
+    let provider =
+        runtara_ai::provider::provider_for_integration(integration_id).unwrap_or(integration_id);
+    let what = match model {
+        Some(model) => format!("model '{model}' of a '{integration_id}' connection"),
+        None => format!("a '{integration_id}' connection"),
+    };
+    let mut error = AgentError::permanent(
+        "AI_TOOLS_UNSUPPORTED_FEATURE",
+        format!("{} is not supported by {what}", feature.name()),
+    )
+    .with_attr("provider", provider)
+    .with_attr("integration_id", integration_id)
+    .with_attr("feature", feature.name());
+    if let Some(model) = model {
+        error = error.with_attr("model", model);
+    }
+    error
+}
+
+/// Refuse a call the connection (and model) cannot make, before any provider
+/// is asked: see `runtara_ai::features`.
+fn require_feature(
+    connection: &RawConnection,
+    feature: Feature,
+    model: Option<&str>,
+) -> Result<(), AgentError> {
+    if runtara_ai::features::supports(&connection.integration_id, feature, model) {
+        Ok(())
+    } else {
+        Err(unsupported_feature(
+            &connection.integration_id,
+            feature,
+            model,
+        ))
+    }
 }
 
 fn unsupported_provider(provider: &str) -> AgentError {
@@ -368,10 +462,12 @@ pub async fn text_completion(
     input: TextCompletionInput,
 ) -> Result<TextCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => text_completion_openai(&input, connection).await,
         PROVIDER_BEDROCK => text_completion_bedrock(&input, connection).await,
         PROVIDER_GEMINI => text_completion_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => text_completion_anthropic(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
 }
@@ -391,10 +487,7 @@ async fn text_completion_openai(
     }
     messages.push(json!({"role": "user", "content": input.prompt}));
 
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+    let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
     let is_o_series = is_openai_o_series(&model);
 
     let mut body = json!({
@@ -454,8 +547,9 @@ async fn text_completion_openai_structured(
     }
     messages.push(json!({"role": "user", "content": input.prompt}));
 
+    let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MINI_MODEL)?;
     let mut body = json!({
-        "model": input.model.clone().unwrap_or_else(|| DEFAULT_OPENAI_MINI_MODEL.to_string()),
+        "model": model,
         "messages": messages,
         "response_format": {
             "type": "json_schema",
@@ -707,7 +801,10 @@ pub async fn chat_completion(
     input: ChatCompletionInput,
 ) -> Result<ChatCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
-    let provider = require_provider_for_connection(connection)?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
+    // The connection must be one an AI provider serves; the completion
+    // takes the connection's own integration, which says how to speak to it.
+    require_provider_for_connection(connection)?;
 
     let chat_history = serde_json::from_value::<Vec<runtara_ai::Message>>(Value::Array(
         input.chat_history.clone(),
@@ -721,7 +818,7 @@ pub async fn chat_completion(
     .map_err(|e| AgentError::permanent("AI_CHAT_BAD_TOOLS", format!("invalid tools: {e}")))?;
 
     let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: provider.to_string(),
+        integration_id: connection.integration_id.clone(),
         conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
         model_id: input.model.clone(),
@@ -909,7 +1006,10 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     use runtara_ai::message::{AssistantContent, Message, ToolResultContent, UserContent};
 
     let connection = require_connection(input._connection.as_ref())?;
-    let provider = require_provider_for_connection(connection)?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
+    // The connection must be one an AI provider serves; the completion
+    // takes the connection's own integration, which says how to speak to it.
+    require_provider_for_connection(connection)?;
 
     let mut history =
         serde_json::from_value::<Vec<Message>>(Value::Array(input.chat_history.clone())).map_err(
@@ -949,7 +1049,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     let is_first = iterations == 1;
 
     let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: provider.to_string(),
+        integration_id: connection.integration_id.clone(),
         conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
         model_id: input.model.clone(),
@@ -1059,12 +1159,12 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
 // Capability: Summarize Memory (compaction primitive)
 // ============================================================================
 //
-// Summarize-strategy compaction for AiAgent conversation memory. Given the loop
-// state (`chat_history` + bookkeeping) and a `max_messages` threshold, it
-// summarizes the oldest excess messages via one LLM call and replaces them with
-// a single `[Previous conversation summary]: …` user message — mirroring the
-// generated path. The conditional ("only when over the threshold") lives here in
-// Rust so the direct-WASM loop just invokes it unconditionally before saving.
+// Summarize-strategy compaction for an agent loop's conversation memory. Given
+// the loop state (`chat_history` + bookkeeping) and a `max_messages` threshold,
+// it summarizes the oldest excess messages via one LLM call and replaces them
+// with a single `[Previous conversation summary]: …` user message. The
+// conditional ("only when over the threshold") lives here in Rust so a loop
+// just invokes it unconditionally before saving.
 
 #[derive(Debug, Default, Serialize, Deserialize, CapabilityInput)]
 #[capability_input(display_name = "Summarize Memory Input")]
@@ -1084,7 +1184,7 @@ pub struct SummarizeMemoryInput {
     pub max_messages: u32,
     #[field(
         display_name = "State",
-        description = "AiAgent loop state ({chat_history, iterations, tool_call_log})"
+        description = "Agent loop state ({chat_history, iterations, tool_call_log})"
     )]
     #[serde(default)]
     pub state: Value,
@@ -1103,7 +1203,7 @@ pub struct SummarizeMemoryOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Summarize Memory",
-    description = "Summarize-strategy memory compaction: replace the oldest messages beyond max_messages with a single LLM-generated summary. Used by the direct emitter's AiAgent memory path.",
+    description = "Summarize-strategy memory compaction: replace the oldest messages beyond max_messages with a single LLM-generated summary.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -1115,7 +1215,10 @@ pub async fn summarize_memory(
     use runtara_ai::message::Message;
 
     let connection = require_connection(input._connection.as_ref())?;
-    let provider = require_provider_for_connection(connection)?;
+    require_feature(connection, Feature::Chat, input.model.as_deref())?;
+    // The connection must be one an AI provider serves; the completion
+    // takes the connection's own integration, which says how to speak to it.
+    require_provider_for_connection(connection)?;
 
     let mut state = input.state.clone();
     let history = state
@@ -1134,7 +1237,7 @@ pub async fn summarize_memory(
     let summary_prompt = memory_summary_prompt(&history[..excess]);
 
     let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: provider.to_string(),
+        integration_id: connection.integration_id.clone(),
         conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
         model_id: input.model.clone(),
@@ -1318,6 +1421,7 @@ pub async fn image_generation(
     input: ImageGenerationInput,
 ) -> Result<ImageGenerationOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::ImageGeneration, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
         PROVIDER_BEDROCK => image_generation_bedrock(&input, connection).await,
@@ -1554,10 +1658,12 @@ pub struct VisionToTextOutput {
 )]
 pub async fn vision_to_text(input: VisionToTextInput) -> Result<VisionToTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::VisionToText, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => vision_to_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_text_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_text_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => vision_to_text_anthropic(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
 }
@@ -1583,10 +1689,7 @@ async fn vision_to_text_openai(
         }));
     }
 
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+    let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
     let is_o_series = is_openai_o_series(&model);
 
     let mut body = json!({
@@ -1649,12 +1752,7 @@ async fn vision_to_text_bedrock(
         .unwrap_or_else(|| DEFAULT_BEDROCK_MODEL.to_string());
 
     // Only Anthropic Claude models support vision in Bedrock.
-    if !bedrock_vision_model_supported(&model) {
-        return Err(AgentError::permanent(
-            "AI_TOOLS_UNSUPPORTED_MODEL",
-            "Bedrock vision capabilities require an Anthropic Claude model",
-        ));
-    }
+    require_feature(connection, Feature::VisionToText, Some(&model))?;
 
     let mut content_blocks = Vec::new();
     if let Some(ref data) = input.image_data {
@@ -1815,6 +1913,7 @@ pub struct VisionToImageOutput {
 )]
 pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::ImageEditing, input.model.as_deref())?;
     match require_provider(&input.provider)? {
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_image_bedrock(&input, connection).await,
@@ -2003,6 +2102,7 @@ pub struct EmbedTextOutput {
 )]
 pub async fn embed_text(input: EmbedTextInput) -> Result<EmbedTextOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
+    require_feature(connection, Feature::Embeddings, input.model.as_deref())?;
     let provider = require_provider(&input.provider)?;
 
     // Validation (mirrors legacy ai_embed_text)
@@ -2051,10 +2151,7 @@ async fn embed_text_openai(
     input: &EmbedTextInput,
     connection: &RawConnection,
 ) -> Result<EmbedTextOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "text-embedding-3-small".to_string());
+    let model = embedding_model(input.model.as_ref(), connection)?;
 
     let mut body = json!({
         "model": model,
@@ -2109,18 +2206,10 @@ async fn embed_text_bedrock(
     input: &EmbedTextInput,
     connection: &RawConnection,
 ) -> Result<EmbedTextOutput, AgentError> {
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| "amazon.titan-embed-text-v2:0".to_string());
+    let model = embedding_model(input.model.as_ref(), connection)?;
 
     // Anthropic models do not support embeddings in Bedrock.
-    if model.starts_with("anthropic") {
-        return Err(AgentError::permanent(
-            "AI_TOOLS_UNSUPPORTED_MODEL",
-            format!("Bedrock model '{}' does not support embeddings", model),
-        ));
-    }
+    require_feature(connection, Feature::Embeddings, Some(&model))?;
 
     // Titan has no batch endpoint — issue one call per input and accumulate.
     let mut embeddings: Vec<Vec<f32>> = Vec::with_capacity(input.texts.len());
@@ -2312,14 +2401,6 @@ fn is_openai_o_series(model: &str) -> bool {
     model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
 }
 
-/// Whether `model` is an Anthropic Claude id — the only family Bedrock vision
-/// supports. Broad on purpose: the shipped catalog's Claude 4.x entries aren't
-/// tagged with an IMAGE `inputModality`, so gating on modality would reject
-/// them too.
-fn bedrock_vision_model_supported(model: &str) -> bool {
-    model.starts_with("anthropic.claude")
-}
-
 /// Try to parse text as JSON when output_schema was provided. Returns None if
 /// no schema was provided or if parsing fails.
 /// Serialize a declared output schema for `runtara_ai::CompletionInvokeRequest`.
@@ -2374,8 +2455,13 @@ fn structured_response(text: &str, schema: &Value) -> Result<Value, AgentError> 
 
 /// A failed LLM call as an agent error. A provider throttle becomes
 /// `AI_RATE_LIMITED`, which the workflow runtime retries within the
-/// workflow's rate-limit budget; any other failure keeps `code`.
+/// workflow's rate-limit budget; a request the provider refused (bad
+/// credentials, an unknown model) is permanent; any other failure is
+/// transient. Both keep `code`.
 fn completion_error(code: &str, failure: runtara_ai::CompletionFailure) -> AgentError {
+    if failure.permanent {
+        return AgentError::permanent(code, failure.message);
+    }
     let Some(status) = failure.rate_limited_status else {
         return AgentError::transient(code, failure.message);
     };
@@ -2951,12 +3037,14 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
     let capabilities = caps
         .iter()
         .map(|cap| {
-            capability_to_api_with_types(
+            let mut info = capability_to_api_with_types(
                 cap,
                 input_types.get(cap.input_type).copied(),
                 output_types.get(cap.output_type).copied(),
                 &output_types,
-            )
+            );
+            with_connections(&mut info);
+            info
         })
         .collect();
 
@@ -2972,9 +3060,47 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             INTEGRATION_OPENAI_API_KEY.to_string(),
             INTEGRATION_AWS_CREDENTIALS.to_string(),
             INTEGRATION_GEMINI_API_KEY.to_string(),
+            INTEGRATION_ANTHROPIC_API_KEY.to_string(),
+            INTEGRATION_MISTRAL_API_KEY.to_string(),
+            INTEGRATION_OPENAI_COMPATIBLE.to_string(),
         ],
         capabilities,
     }
+}
+
+/// The feature a capability asks of its connection.
+#[cfg(not(target_arch = "wasm32"))]
+fn capability_feature(capability_id: &str) -> Feature {
+    match capability_id {
+        "image-generation" => Feature::ImageGeneration,
+        "vision-to-text" => Feature::VisionToText,
+        "vision-to-image" => Feature::ImageEditing,
+        "embed-text" => Feature::Embeddings,
+        _ => Feature::Chat,
+    }
+}
+
+/// A capability's catalog entry says which connections it takes (a
+/// `connection:<integration>` tag each, from `runtara_ai::features`), and
+/// that it refuses what its connection cannot do.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_connections(info: &mut runtara_dsl::agent_meta::CapabilityInfo) {
+    let feature = capability_feature(&info.id);
+    for integration in runtara_ai::features::integrations_supporting(feature) {
+        info.tags.push(format!("connection:{integration}"));
+    }
+    info.known_errors
+        .push(runtara_dsl::agent_meta::KnownErrorInfo {
+            code: "AI_TOOLS_UNSUPPORTED_FEATURE".into(),
+            description: "The connection (or its model) cannot do what this capability asks".into(),
+            kind: "permanent".into(),
+            attributes: vec![
+                "provider".into(),
+                "integration_id".into(),
+                "feature".into(),
+                "model".into(),
+            ],
+        });
 }
 
 // ============================================================================
@@ -2995,9 +3121,340 @@ runtara_agent_macro::agent_component!(
     ],
 );
 
+// ============================================================================
+// Anthropic (Messages API)
+// ============================================================================
+
+/// The tool a structured Anthropic answer is forced through.
+const ANTHROPIC_STRUCTURED_TOOL: &str = "structured_response";
+/// Anthropic requires `max_tokens`; sent when a call gives none.
+const ANTHROPIC_DEFAULT_MAX_TOKENS: i32 = 4096;
+
+/// POST a Messages request through the connection's proxy.
+async fn anthropic_post(
+    connection: &RawConnection,
+    body: Value,
+    timeout_ms: u64,
+) -> Result<Value, AgentError> {
+    let body_bytes = serde_json::to_vec(&body)
+        .map_err(|e| AgentError::permanent("SERIALIZATION_ERROR", e.to_string()))?;
+    let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(timeout_ms));
+    let response = client
+        .request("POST", "/v1/messages")
+        .header("Content-Type", "application/json")
+        .connection_id(&connection.connection_id)
+        .ai_provider(PROVIDER_ANTHROPIC)
+        .body_bytes(&body_bytes)
+        .call_agent_async()
+        .await
+        .map_err(|e| {
+            AgentError::transient(
+                "NETWORK_ERROR",
+                format!("Anthropic request to /v1/messages failed: {e}"),
+            )
+        })?;
+
+    let status = response.status;
+    if !(200..300).contains(&status) {
+        let body_text = String::from_utf8_lossy(&response.body).to_string();
+        let (category, code) = classify_http_status(status);
+        let message = format!("Anthropic HTTP {status}: {}", truncate(&body_text, 512));
+        let mut err = if category == "transient" {
+            AgentError::transient(code, message)
+        } else {
+            AgentError::permanent(code, message)
+        };
+        err = err
+            .with_attr("status_code", status.to_string())
+            .with_attr("path", "/v1/messages")
+            .with_attr("body", truncate(&body_text, 512));
+        if let Some(ms) = parse_retry_after(&response.headers) {
+            err = err.with_retry_after_ms(ms);
+        }
+        return Err(err);
+    }
+
+    serde_json::from_slice(&response.body).map_err(|e| {
+        AgentError::permanent(
+            "RESPONSE_PARSE_ERROR",
+            format!("Anthropic response parse error: {e}"),
+        )
+    })
+}
+
+/// A Messages body for one user turn of `content` blocks.
+fn anthropic_body(
+    model: &str,
+    content: Value,
+    system_prompt: Option<&str>,
+    max_tokens: Option<i32>,
+    output_schema: Option<&Value>,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens.unwrap_or(ANTHROPIC_DEFAULT_MAX_TOKENS),
+        "messages": [{"role": "user", "content": content}],
+    });
+    if let Some(system) = system_prompt.filter(|system| !system.trim().is_empty()) {
+        body["system"] = json!(system);
+    }
+    if let Some(schema) = output_schema {
+        body["tools"] = json!([{
+            "name": ANTHROPIC_STRUCTURED_TOOL,
+            "description": "Give the final answer in this shape.",
+            "input_schema": schema
+        }]);
+        body["tool_choice"] = json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL});
+    }
+    body
+}
+
+/// The answer's text: its text blocks joined, or a forced structured
+/// answer's input as JSON text.
+fn anthropic_text(resp: &Value) -> Result<String, AgentError> {
+    let blocks = resp["content"].as_array().ok_or_else(|| {
+        AgentError::permanent(
+            "ANTHROPIC_INVALID_RESPONSE",
+            "Anthropic response contained no content",
+        )
+    })?;
+    if let Some(structured) = blocks
+        .iter()
+        .find(|block| block["type"] == "tool_use" && block["name"] == ANTHROPIC_STRUCTURED_TOOL)
+    {
+        return Ok(structured["input"].to_string());
+    }
+    let text: String = blocks
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if text.is_empty() {
+        return Err(AgentError::permanent(
+            "ANTHROPIC_INVALID_RESPONSE",
+            format!(
+                "Anthropic response contained no text (stop_reason: {})",
+                resp["stop_reason"]
+            ),
+        ));
+    }
+    Ok(text)
+}
+
+fn anthropic_usage(resp: &Value) -> LlmUsage {
+    let count = |key: &str| resp["usage"][key].as_i64().unwrap_or(0) as i32;
+    let prompt_tokens = count("input_tokens")
+        + count("cache_creation_input_tokens")
+        + count("cache_read_input_tokens");
+    let completion_tokens = count("output_tokens");
+    LlmUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens + completion_tokens,
+    }
+}
+
+/// Anthropic's stop reason in the words the other providers' answers use.
+fn anthropic_finish_reason(resp: &Value) -> String {
+    match resp["stop_reason"].as_str() {
+        Some("max_tokens") => "length".to_string(),
+        Some("tool_use") | Some("end_turn") | Some("stop_sequence") | None => "stop".to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// A base64 image as a Messages image block, or a URL as one.
+fn anthropic_image_block(input: &VisionToTextInput) -> Result<Value, AgentError> {
+    match (input.image_data.as_deref(), input.image_url.as_deref()) {
+        (Some(data), _) => Ok(json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": gemini_image_mime(data), "data": data}
+        })),
+        (None, Some(url)) => Ok(json!({
+            "type": "image",
+            "source": {"type": "url", "url": url}
+        })),
+        (None, None) => Err(AgentError::permanent(
+            "AI_TOOLS_INVALID_INPUT",
+            "vision-to-text needs image_data or image_url",
+        )),
+    }
+}
+
+async fn text_completion_anthropic(
+    input: &TextCompletionInput,
+    connection: &RawConnection,
+) -> Result<TextCompletionOutput, AgentError> {
+    let model = input
+        .model
+        .clone()
+        .unwrap_or_else(|| runtara_ai::defaults::DEFAULT_ANTHROPIC_MODEL.to_string());
+    let mut body = anthropic_body(
+        &model,
+        json!([{"type": "text", "text": input.prompt}]),
+        input.system_prompt.as_deref(),
+        input.max_tokens,
+        input.output_schema.as_ref(),
+    );
+    if let Some(temperature) = input.temperature {
+        body["temperature"] = json!(temperature);
+    }
+    if let Some(top_p) = input.top_p {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(stop) = &input.stop_sequences {
+        body["stop_sequences"] = json!(stop);
+    }
+
+    let resp = anthropic_post(connection, body, 120_000).await?;
+    let text = anthropic_text(&resp)?;
+    let structured_output = input
+        .output_schema
+        .as_ref()
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
+    Ok(TextCompletionOutput {
+        text,
+        model: resp["model"].as_str().unwrap_or(&model).to_string(),
+        usage: anthropic_usage(&resp),
+        finish_reason: anthropic_finish_reason(&resp),
+        structured_output,
+    })
+}
+
+async fn vision_to_text_anthropic(
+    input: &VisionToTextInput,
+    connection: &RawConnection,
+) -> Result<VisionToTextOutput, AgentError> {
+    let model = input
+        .model
+        .clone()
+        .unwrap_or_else(|| runtara_ai::defaults::DEFAULT_ANTHROPIC_MODEL.to_string());
+    let body = anthropic_body(
+        &model,
+        json!([anthropic_image_block(input)?, {"type": "text", "text": input.prompt}]),
+        None,
+        input.max_tokens,
+        input.output_schema.as_ref(),
+    );
+    let resp = anthropic_post(connection, body, 120_000).await?;
+    let text = anthropic_text(&resp)?;
+    let structured_output = input
+        .output_schema
+        .as_ref()
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
+    Ok(VisionToTextOutput {
+        text,
+        model: resp["model"].as_str().unwrap_or(&model).to_string(),
+        usage: anthropic_usage(&resp),
+        structured_output,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_bodies_ask_for_structured_output_through_one_forced_tool() {
+        let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+        let body = anthropic_body(
+            "claude-sonnet-4-6",
+            json!([{"type": "text", "text": "hi"}]),
+            Some("Be brief."),
+            None,
+            Some(&schema),
+        );
+        assert_eq!(body["max_tokens"], ANTHROPIC_DEFAULT_MAX_TOKENS);
+        assert_eq!(body["system"], "Be brief.");
+        assert_eq!(body["tools"][0]["input_schema"], schema);
+        assert_eq!(
+            body["tool_choice"],
+            json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL})
+        );
+        let answered = json!({"content": [{"type": "tool_use", "id": "t", "name": ANTHROPIC_STRUCTURED_TOOL, "input": {"ok": true}}],
+                              "stop_reason": "tool_use", "usage": {"input_tokens": 2, "output_tokens": 1}});
+        assert_eq!(anthropic_text(&answered).unwrap(), r#"{"ok":true}"#);
+        assert_eq!(anthropic_finish_reason(&answered), "stop");
+        assert_eq!(anthropic_usage(&answered).total_tokens, 3);
+    }
+
+    #[test]
+    fn an_openai_family_connection_names_its_own_default_model() {
+        let openai = fake_connection("openai_api_key");
+        let mistral = fake_connection("mistral_api_key");
+        let generic = fake_connection("openai_compatible");
+        assert_eq!(
+            openai_family_model(None, &openai, DEFAULT_OPENAI_MODEL).unwrap(),
+            DEFAULT_OPENAI_MODEL
+        );
+        assert_eq!(
+            openai_family_model(None, &mistral, DEFAULT_OPENAI_MODEL).unwrap(),
+            runtara_ai::defaults::DEFAULT_MISTRAL_MODEL
+        );
+        assert_eq!(
+            openai_family_model(None, &generic, DEFAULT_OPENAI_MODEL)
+                .unwrap_err()
+                .code,
+            "AI_TOOLS_MISSING_MODEL"
+        );
+        let named = "llama-3.3-70b".to_string();
+        assert_eq!(
+            openai_family_model(Some(&named), &generic, DEFAULT_OPENAI_MODEL).unwrap(),
+            named
+        );
+        assert_eq!(
+            require_provider_for_connection(&mistral).unwrap(),
+            PROVIDER_OPENAI
+        );
+        assert_eq!(
+            require_provider_for_connection(&generic).unwrap(),
+            PROVIDER_OPENAI
+        );
+    }
+
+    #[test]
+    fn what_anthropic_cannot_do_fails_the_same_way_as_any_provider() {
+        let connection = fake_connection("anthropic_api_key");
+        let error = require_feature(&connection, Feature::Embeddings, None).unwrap_err();
+        assert_eq!(error.code, "AI_TOOLS_UNSUPPORTED_FEATURE");
+        assert_eq!(error.category, "permanent");
+        assert_eq!(error.attributes["provider"], "anthropic");
+        assert_eq!(error.attributes["integration_id"], "anthropic_api_key");
+        assert_eq!(error.attributes["feature"], "embed-text");
+        assert!(require_feature(&connection, Feature::Chat, None).is_ok());
+        let mistral = fake_connection("mistral_api_key");
+        assert_eq!(
+            require_feature(&mistral, Feature::ImageGeneration, None)
+                .unwrap_err()
+                .attributes["provider"],
+            "openai"
+        );
+    }
+
+    #[test]
+    fn the_catalog_says_which_connections_each_capability_takes() {
+        let info = agent_info();
+        let tags = |id: &str| {
+            info.capabilities
+                .iter()
+                .find(|capability| capability.id == id)
+                .unwrap_or_else(|| panic!("{id}"))
+                .tags
+                .clone()
+        };
+        assert!(tags("chat-turn").contains(&"connection:anthropic_api_key".to_string()));
+        assert!(!tags("embed-text").contains(&"connection:anthropic_api_key".to_string()));
+        assert!(!tags("image-generation").contains(&"connection:mistral_api_key".to_string()));
+        assert!(tags("embed-text").contains(&"connection:mistral_api_key".to_string()));
+        assert!(info.capabilities.iter().all(|capability| {
+            capability
+                .known_errors
+                .iter()
+                .any(|error| error.code == "AI_TOOLS_UNSUPPORTED_FEATURE")
+        }));
+    }
 
     #[test]
     fn provider_throttles_become_rate_limited_agent_errors() {
@@ -3007,6 +3464,7 @@ mod tests {
                 message: "LLM call failed: RateLimited: slow down".into(),
                 rate_limited_status: Some(429),
                 retry_after_ms: Some(1500),
+                permanent: false,
             },
         );
         assert_eq!(throttled.code, "AI_RATE_LIMITED");
@@ -3019,7 +3477,18 @@ mod tests {
             runtara_ai::CompletionFailure::from("LLM call failed: boom".to_string()),
         );
         assert_eq!(failed.code, "AI_TURN_COMPLETION_FAILED");
+        assert_eq!(failed.category, "transient");
         assert_eq!(failed.retry_after_ms, None);
+
+        let refused = completion_error(
+            "AI_TURN_COMPLETION_FAILED",
+            runtara_ai::CompletionFailure::from(runtara_ai::CompletionError::Rejected {
+                message: "OpenAI API returned 401: bad key".into(),
+                status: 401,
+            }),
+        );
+        assert_eq!(refused.code, "AI_TURN_COMPLETION_FAILED");
+        assert_eq!(refused.category, "permanent");
     }
 
     fn fake_connection(integration_id: &str) -> RawConnection {
@@ -3298,7 +3767,7 @@ mod tests {
         assert_eq!(error.code, "AI_TOOLS_INVALID_INPUT");
     }
 
-    /// The JSON Schema an AiAgent step actually sends, as produced by
+    /// The JSON Schema a structured-output request sends, as produced by
     /// `dsl_schema_to_json_schema` from the DSL flat-map `output_schema`.
     fn sentiment_schema() -> Value {
         json!({
@@ -3525,46 +3994,35 @@ mod tests {
         let err = vision_to_text(vision_input(Some("qwen.qwen3-32b-v1:0".into())))
             .await
             .unwrap_err();
-        assert_eq!(err.code, "AI_TOOLS_UNSUPPORTED_MODEL");
+        assert_eq!(err.code, "AI_TOOLS_UNSUPPORTED_FEATURE");
+        assert_eq!(err.attributes["model"], "qwen.qwen3-32b-v1:0");
+    }
+
+    fn bedrock_vision(model: &str) -> bool {
+        runtara_ai::features::supports("aws_credentials", Feature::VisionToText, Some(model))
     }
 
     #[test]
     fn bedrock_vision_model_supported_accepts_catalog_claude_4_ids() {
         // Every Anthropic id actually shipped in bedrock_models.generated.json.
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-sonnet-4-6"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-opus-4-6-v1"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-opus-4-5-20251101-v1:0"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-sonnet-4-5-20250929-v1:0"
-        ));
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-haiku-4-5-20251001-v1:0"
-        ));
+        assert!(bedrock_vision("anthropic.claude-sonnet-4-6"));
+        assert!(bedrock_vision("anthropic.claude-opus-4-6-v1"));
+        assert!(bedrock_vision("anthropic.claude-opus-4-5-20251101-v1:0"));
+        assert!(bedrock_vision("anthropic.claude-sonnet-4-5-20250929-v1:0"));
+        assert!(bedrock_vision("anthropic.claude-haiku-4-5-20251001-v1:0"));
         // Old Claude 3.x ids remain supported too.
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-3-5-sonnet-20240620-v1:0"
-        ));
+        assert!(bedrock_vision("anthropic.claude-3-5-sonnet-20240620-v1:0"));
     }
 
     #[test]
     fn bedrock_vision_model_supported_rejects_non_anthropic_ids() {
-        assert!(!bedrock_vision_model_supported("qwen.qwen3-32b-v1:0"));
-        assert!(!bedrock_vision_model_supported(
-            "amazon.titan-embed-text-v2:0"
-        ));
+        assert!(!bedrock_vision("qwen.qwen3-32b-v1:0"));
+        assert!(!bedrock_vision("amazon.titan-embed-text-v2:0"));
     }
 
     #[test]
     fn vision_to_text_bedrock_default_model_clears_gate() {
         // The fallback default itself must be a catalog-present, gate-passing id.
-        assert!(bedrock_vision_model_supported(
-            "anthropic.claude-sonnet-4-6"
-        ));
+        assert!(bedrock_vision("anthropic.claude-sonnet-4-6"));
     }
 }

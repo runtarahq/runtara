@@ -2,13 +2,11 @@
 // NOTE: Connection and rate limit DTOs are now in the runtara-connections crate.
 
 pub mod agent_testing;
-pub mod analytics;
 pub mod common;
 
 pub mod dry_run;
 pub mod executions;
 pub mod live;
-pub mod metrics;
 pub mod onboarding;
 pub mod operators;
 pub mod people;
@@ -23,8 +21,6 @@ pub mod workspace;
 #[allow(ambiguous_glob_reexports)]
 pub use common::*;
 
-#[allow(unused_imports)]
-pub use metrics::*;
 #[allow(unused_imports)]
 #[allow(ambiguous_glob_reexports)]
 pub use trigger_event::*;

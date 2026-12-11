@@ -73,6 +73,17 @@ pub trait ControlHost: Send + Sync {
         Err(ControlError::unsupported())
     }
 
+    /// The workflows of the caller's tenant a scope rule admits, with what a
+    /// tool is offered by: the body is `{scope}`, the answer `{workflows,
+    /// total, truncated}`. Reads.
+    async fn list_workflows(
+        &self,
+        _authority: &ControlAuthority,
+        _request: serde_json::Value,
+    ) -> Result<serde_json::Value, ControlError> {
+        Err(ControlError::unsupported())
+    }
+
     /// Durably admit a child of the caller.
     async fn start(
         &self,

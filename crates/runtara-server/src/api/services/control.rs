@@ -1722,6 +1722,49 @@ impl ControlHost for NativeControl {
         })
     }
 
+    async fn list_workflows(
+        &self,
+        authority: &ControlAuthority,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, ControlError> {
+        use crate::workers::execution_engine::workflow_tools::WorkflowToolsError;
+        let tenant = self.tenant(authority)?.to_owned();
+        let caller = authority
+            .caller
+            .as_deref()
+            .ok_or_else(|| {
+                ControlError::new(
+                    ControlErrorCode::RequiresInstance,
+                    "list-workflows runs only inside a workflow run",
+                )
+            })?
+            .to_owned();
+        let scope = request
+            .get("scope")
+            .cloned()
+            .ok_or_else(|| invalid("list-workflows is asked with a scope rule"))?;
+        let engine = self.engine().await?;
+        runtara_store_postgres::tenant_scope::scoped(tenant.clone(), async move {
+            tracing::info!(
+                tenant = %tenant,
+                caller = %caller,
+                capability = "list-workflows",
+                "control read of workflows in scope"
+            );
+            engine
+                .workflow_tools(&tenant, scope)
+                .await
+                .map_err(|error| match error {
+                    WorkflowToolsError::Invalid(message) => invalid(message),
+                    WorkflowToolsError::Unavailable(message) => {
+                        tracing::warn!(%message, "listing workflows in scope failed");
+                        unavailable("workflows are not available now")
+                    }
+                })
+        })
+        .await
+    }
+
     async fn runs_latest(
         &self,
         authority: &ControlAuthority,
@@ -1791,6 +1834,7 @@ impl ControlHost for NativeControl {
             request.run_label.as_deref(),
             wit_policy(request.parent_close_policy),
         )
+        .and_then(|start| start.with_execution_timeout(request.execution_timeout_ms))
         .map_err(start_error)?;
         let result = match self.engine().await {
             Ok(engine) => engine
@@ -2584,6 +2628,7 @@ mod tests {
                 run_label,
                 parent_close_policy:
                     runtara_component_host::control_host::ParentClosePolicy::Cancel,
+                execution_timeout_ms: None,
             };
         let inputs = br#"{"data":{},"variables":{}}"#;
         let too_big = vec![b' '; contract::MAX_INPUT_BYTES + 1];

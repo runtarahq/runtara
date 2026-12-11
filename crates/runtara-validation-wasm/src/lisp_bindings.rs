@@ -878,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn wasm_upsert_helper_ai_agent_rename_and_sidecar_without_position() {
+    fn wasm_upsert_helper_rename_in_a_wait_and_sidecar_without_position() {
         let _guard = crate::tests::CATALOG_TEST_LOCK.lock().unwrap();
         let _ = init_agent_catalog(LISP_TEST_CATALOG);
 
@@ -889,13 +889,13 @@ mod tests {
   (str "Hello " x))
 
 (defn run [data]
-  (let [ai (wf/ai-agent
-             {:system "sys"
-              :user (mk-prompt (:name data))}
-             {:id "ai-1"})]
-    ai))"#;
+  (let [ask (wf/wait-for-signal
+              {:message (mk-prompt (:name data))
+               :timeout-ms 60000}
+              {:id "ask-1"})]
+    ask))"#;
 
-        let sidecar_no_pos = r#"{"schemaVersion":1,"nodes":{"ai-1":{"collapsed":true}}}"#;
+        let sidecar_no_pos = r#"{"schemaVersion":1,"nodes":{"ask-1":{"collapsed":true}}}"#;
 
         let proj: Value = serde_json::from_str(&project_lisp_flow_graph_json(
             src,
@@ -909,7 +909,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|n| n["id"] == "ai-1" && n["collapsed"] == true)
+                .any(|n| n["id"] == "ask-1" && n["collapsed"] == true)
         );
 
         let edit_json = json!({
@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(edited["diagnostics"].as_array().unwrap().len(), 0);
         let pruned_sc: Value =
             serde_json::from_str(edited["sidecarJson"].as_str().unwrap()).unwrap();
-        assert_eq!(pruned_sc["nodes"]["ai-1"]["collapsed"], true);
+        assert_eq!(pruned_sc["nodes"]["ask-1"]["collapsed"], true);
     }
 
     #[test]

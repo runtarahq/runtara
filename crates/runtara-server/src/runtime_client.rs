@@ -19,8 +19,7 @@ use serde_json::Value;
 
 // Re-export types from the SDK for use by other modules
 pub use crate::runtime_types::{
-    GetTenantMetricsOptions, InstanceInfo, InstanceStatus, InstanceSummary, ListInstancesResult,
-    MAX_METRIC_BUCKETS, MetricsBucket, MetricsGranularity, TenantMetricsResult, TerminationReason,
+    InstanceInfo, InstanceStatus, InstanceSummary, ListInstancesResult, TerminationReason,
 };
 
 use thiserror::Error;
@@ -1534,24 +1533,6 @@ impl RuntimeClient {
         let sdk = &self.client;
 
         sdk.get_scope_ancestors(instance_id, scope_id)
-            .await
-            .map_err(|e| RuntimeError::SdkError(e.to_string()))
-    }
-
-    /// Get aggregated execution metrics for a tenant
-    ///
-    /// Returns time-bucketed metrics including invocation counts, success rates,
-    /// duration statistics, and memory usage across all instances for the tenant.
-    ///
-    /// # Arguments
-    /// * `options` - Options including tenant_id, time range, and granularity
-    pub async fn get_tenant_metrics(
-        &self,
-        options: GetTenantMetricsOptions,
-    ) -> Result<TenantMetricsResult, RuntimeError> {
-        let sdk = &self.client;
-
-        sdk.get_tenant_metrics(options)
             .await
             .map_err(|e| RuntimeError::SdkError(e.to_string()))
     }

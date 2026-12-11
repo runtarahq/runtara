@@ -175,6 +175,10 @@ pub struct StartRequest {
     /// printable ASCII.
     pub run_label: Option<String>,
     pub parent_close_policy: ParentClosePolicy,
+    /// The child's own execution limit, in milliseconds of active time: the
+    /// lower of it and the workflow's own limit applies. Time the child
+    /// spends parked does not count.
+    pub execution_timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -275,7 +275,7 @@ impl BedrockCompletionModel {
         req
     }
 
-    fn finish_http_response(
+    pub(crate) fn finish_http_response(
         &self,
         response: runtara_http::HttpResponse,
     ) -> Result<CompletionResponse, CompletionError> {
@@ -306,7 +306,10 @@ impl BedrockCompletionModel {
         self.parse_response(response_json)
     }
 
-    fn build_request_body(&self, request: CompletionRequest) -> Result<Value, CompletionError> {
+    pub(crate) fn build_request_body(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<Value, CompletionError> {
         let mut messages: Vec<Value> = Vec::new();
 
         for msg in &request.chat_history {
@@ -380,7 +383,10 @@ impl BedrockCompletionModel {
         Ok(body)
     }
 
-    fn parse_response(&self, resp: Value) -> Result<CompletionResponse, CompletionError> {
+    pub(crate) fn parse_response(
+        &self,
+        resp: Value,
+    ) -> Result<CompletionResponse, CompletionError> {
         let content = resp
             .get("output")
             .and_then(|o| o.get("message"))

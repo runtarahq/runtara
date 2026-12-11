@@ -2,8 +2,8 @@ name: Self-hosted compose
 
 # Self-hosted runtara as its compose files bring it up, using only published
 # GHCR images (ghcr.io/runtarahq/runtara, runtara-frontend, and seal):
-# docker-compose.yml alone, with docker-compose.executor.yml (cold and warm),
-# and the split-roles stack with seal and executors (e2e/test_compose.sh).
+# docker-compose.yml (cold and with warm compilers/prewarm), and the
+# split-roles stack with seal (e2e/test_compose.sh).
 #
 # Runs after "Publish Dev Snapshot" succeeds on main, separately so it never
 # blocks the rolling dev release, testing the exact :<commit12> image just

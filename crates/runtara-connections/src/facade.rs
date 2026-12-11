@@ -187,9 +187,7 @@ impl ConnectionsFacade {
     /// Build a rate-limit analytics service using the facade's configured
     /// PostgreSQL pool and shared Redis connection manager.
     pub fn rate_limit_service(&self) -> RateLimitService {
-        let repo = Arc::new(self.repo());
         RateLimitService::with_redis_manager_and_db_pool(
-            repo,
             self.state.redis_manager.clone(),
             self.state.db_pool.clone(),
         )

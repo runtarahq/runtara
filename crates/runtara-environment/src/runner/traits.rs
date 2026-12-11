@@ -486,6 +486,26 @@ pub struct TestElsewhere {
     pub dry_run: Option<DryRunSetup>,
 }
 
+/// One guest placed by [`Runner::run_hosted`].
+pub struct HostedRun {
+    /// The tenant it runs for.
+    pub tenant_id: String,
+    /// The instance its runtime answers for.
+    pub instance_id: String,
+    /// The workflow, in the runner's artifact store.
+    pub artifact: runtara_artifact_store::Digest,
+    /// What `GET /v1/run/input` answers.
+    pub input: Vec<u8>,
+    /// What answers the guest's workflow API calls.
+    pub runtime: std::sync::Arc<dyn runtara_component_host::runtime_host::RuntimeHost>,
+    /// How the launch started (`start`, `wake`, `resume`).
+    pub launch_kind: String,
+    /// The guest's linear memory.
+    pub memory_bytes: u64,
+    /// How long it may run.
+    pub timeout: Duration,
+}
+
 /// One capability's schemas and side-effect flag, for a dry run.
 pub use runtara_component_host::dry_run::DryRunCapability;
 /// One dry run: its mocks, clock and what it knows of capabilities.
@@ -807,6 +827,15 @@ pub struct PreparationOccupancy {
 pub trait Runner: Send + Sync {
     /// Runner type identifier (e.g., "wasm-embedded", "mock")
     fn runner_type(&self) -> &'static str;
+
+    /// Runs one guest of a workflow where this runner runs workflows, its
+    /// workflow API answered by a runtime the caller supplies, and reports
+    /// how it ended, as a run's launch ends. What drives a workflow under a
+    /// runtime of its own (a test of the runtime module, of checkpoints and
+    /// suspension) uses it. `None` from a runner that cannot.
+    async fn run_hosted(&self, _run: HostedRun) -> Option<runtara_component_host::InvokeRunResult> {
+        None
+    }
 
     /// Runs one call of an agent's capability where this runner runs
     /// workflows, with no run behind it: a test of the capability. `None`

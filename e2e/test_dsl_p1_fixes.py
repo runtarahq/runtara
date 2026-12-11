@@ -4,16 +4,15 @@ workflows written as Lisp source (DSL 4.0).
 
 Covers B5/N3 (parent variables in bodies), N2 (rate-limited retry default),
 A12 (the error context in a `try` handler), D-typos (an unknown schema
-option is refused), A9 (input defaults and nullable), A11 (AI-agent
-tool-loop retries), N4 (provider 429s are rate-limited) and B1 (one
+option is refused), A9 (input defaults and nullable) and B1 (one
 condition semantics; `:required-when` enforced on an answer), as recorded in
 docs/dsl-audit-2026-10-14.md.
 
 RUNTARA_API_URL defaults to http://127.0.0.1:7041/api/runtime. The server must
 be a test instance started with RUNTARA_PROXY_ALLOWED_HOSTS=127.0.0.1 and
 RUNTARA_PROXY_ALLOW_HTTP_HOSTS=127.0.0.1, so connections can reach the
-in-process stubs this script starts. Creates uniquely named workflows and two
-connections with made-up test credentials, deleted at the end; never reads
+in-process stub this script starts. Creates uniquely named workflows and a
+connection with made-up test credentials, deleted at the end; never reads
 credentials.
 """
 import json
@@ -25,7 +24,6 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sealed_connection  # noqa: E402
@@ -155,50 +153,6 @@ def bump(key):
     with COUNT_LOCK:
         COUNTS[key] = COUNTS.get(key, 0) + 1
         return COUNTS[key]
-
-
-class ConverseStub(BaseHTTPRequestHandler):
-    """Bedrock Converse. Model `flakyN-x`: 500 for the first N calls, then an
-    answer; `throttleN-x`: 429 (retry-after-ms 1) for the first N calls, then
-    an answer; `fail-x`: always 500."""
-
-    def log_message(self, *args):
-        pass
-
-    def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        parts = self.path.strip("/").split("/")
-        if len(parts) < 3 or parts[0] != "model" or parts[-1] != "converse":
-            return self.reply(404, {"message": "unknown"})
-        model = parts[1]
-        mode = model.partition("-")[0]
-        n = bump("converse/" + model)
-        if mode.startswith("throttle"):
-            if n <= int(mode[len("throttle"):] or 0):
-                return self.reply(429, {"message": "Too many requests", "n": n}, {"retry-after-ms": "1"})
-        else:
-            failures = 10**9 if mode == "fail" else int(mode[len("flaky"):] or 0)
-            if n <= failures:
-                return self.reply(500, {"message": "stub provider outage", "n": n})
-        return self.reply(200, {
-            "output": {"message": {"role": "assistant", "content": [{"text": f"recovered after {n - 1}"}]}},
-            "stopReason": "end_turn", "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}})
-
-    def reply(self, status, body, headers=None):
-        raw = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        for key, value in (headers or {}).items():
-            self.send_header(key, value)
-        self.end_headers()
-        self.wfile.write(raw)
-
-
-def start_converse_stub():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), ConverseStub)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server.server_address[1]
 
 
 def start_refusing_endpoint():
@@ -378,50 +332,7 @@ def check_rate_limited_default(refusing_port):
         call("DELETE", f"/connections/{connection}")
 
 
-def check_tool_loop_retries(converse_port):
-    status, body = create_connection({
-        "title": f"p1-a11-converse-{RUN}", "integrationId": "aws_credentials",
-        "connectionParameters": {"aws_access_key_id": "AKIATESTONLY", "aws_secret_access_key": "test-not-real",
-                                 "aws_region": "us-east-1", "endpoint": f"http://127.0.0.1:{converse_port}"}})
-    assert status == 201, (status, body)
-    connection = body["connectionId"]
-
-    def tool_loop(model, retries, durable):
-        retry = f" :max-retries {retries} :retry-delay-ms 10" if retries is not None else ""
-        return workflow_source("p1-a11-tool-loop", f"""(try
-    (fn []
-      (let [ai (wf/ai-agent {{:connection "{connection}"
-                             :system "You call tools"
-                             :user "Use the echo tool if needed"
-                             :model "{model}"{retry}
-                             :tools {{:echo {{:tool-type :agent :agent-id "testkit"
-                                             :capability-id "return-input"
-                                             :fixed-inputs {{:value "echo"}}}}}}}})]
-        {{:answer (:response ai)}}))
-    (fn [err] {{:handled true :code (:code err)}}))""", f":durable {'true' if durable else 'false'}")
-
-    try:
-        for label, model, retries, durable, recovers, calls in [
-            ("durable, :max-retries 2, one failure: recovers", "flaky1-a", 2, True, True, 2),
-            ("non-durable, :max-retries 2, one failure: recovers", "flaky1-b", 2, False, True, 2),
-            (":max-retries unset, one failure: the handler runs", "flaky1-c", None, False, False, 1),
-            (":max-retries 1, always failing: the handler runs", "fail-d", 1, False, False, 2),
-            # N4: a provider 429 is rate-limited, so it retries within the
-            # rate-limit budget past :max-retries.
-            ("N4 :max-retries 1, two provider 429s: recovers", "throttle2-e", 1, False, True, 3),
-        ]:
-            model = f"{model}{RUN}"
-            out = run("p1-a11-tool-loop", tool_loop(model, retries, durable)).get("outputs") or {}
-            made = COUNTS.get("converse/" + model, 0)
-            ok = made == calls and (bool(out.get("answer")) if recovers else out.get("handled") is True)
-            check(label if label.startswith("N4") else "A11 " + label, ok,
-                  {"provider_calls": made, "outputs": out})
-    finally:
-        call("DELETE", f"/connections/{connection}")
-
-
 def main():
-    converse_port = start_converse_stub()
     refusing_port = start_refusing_endpoint()
     check_parent_variables()
     check_error_context()
@@ -429,7 +340,6 @@ def main():
     check_input_defaults()
     check_conditions()
     check_rate_limited_default(refusing_port)
-    check_tool_loop_retries(converse_port)
     print(f"SUMMARY {sum(RESULTS)}/{len(RESULTS)}")
     return 0 if all(RESULTS) else 1
 

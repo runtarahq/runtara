@@ -16,7 +16,6 @@ pub struct PendingInputResponse {
     pub tool_name: Option<String>,
     pub message: String,
     pub response_schema: Option<Value>,
-    pub ai_agent_step_id: Option<String>,
     pub iteration: Option<u64>,
     pub call_number: Option<u64>,
     pub requested_at: DateTime<Utc>,
@@ -77,10 +76,6 @@ fn pending_input(request: runtara_core::persistence::inputs::InputRequest) -> Pe
             .or_else(|| runtara_core::persistence::inputs::action_title(metadata))
             .unwrap_or_else(|| "External input requested".to_owned()),
         response_schema: request.spec.response_schema,
-        ai_agent_step_id: metadata
-            .get("ai_agent_step_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
         iteration: metadata.get("iteration").and_then(Value::as_u64),
         call_number: metadata.get("call_number").and_then(Value::as_u64),
         requested_at: request.created_at,

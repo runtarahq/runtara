@@ -6,8 +6,7 @@
 # server use it (RUNTARA_SEAL_MODE=unix) instead of running seal in its own
 # process. seal alone then holds the keys that open connection secrets: the
 # server can ask it to use a secret, toward the destination sealed into it,
-# and cannot read one. See docs/seal.md. It combines with
-# docker-compose.executor.yml.
+# and cannot read one. See docs/seal.md.
 #
 # The two containers share a volume with seal's socket and nothing else. seal
 # knows the server by the uid on the other end of the socket.

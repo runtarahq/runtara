@@ -17,7 +17,7 @@ pub fn core_namespace_doc() -> String {
         "    :message (any expression, e.g. (str \"Number is \" n)) is what whoever answers is shown; :action {:key \"queue\" :correlation {...} :context {...}} files it in a queue with data for the answerer",
         "  (wf/wait-for-instances ids {...})",
         "  (wf/get-state) / (wf/set-state {...}) — needs a :state schema in (def config ...)",
-        "  (wf/log :info msg) / (wf/ai-agent {:system ... :user ...})",
+        "  (wf/log :info msg)",
         "  errors are the language's: (try (fn [] body) (fn [err] handler)) / (fail {:category :permanent :code \"...\" :message \"...\"})",
         "  see also `:doc time` (runtara.time) and `:doc math` (runtara.math)",
     ]
