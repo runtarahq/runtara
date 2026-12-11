@@ -3763,7 +3763,6 @@ fn flow_steps(src: &str) -> Option<Vec<WorkflowStepSummary>> {
             name: flow_step_name(node),
             kind_label: match node.kind {
                 K::Binding => "Value".to_string(),
-                K::AiAgent => "AI Agent".to_string(),
                 K::EmbedWorkflow => "Workflow".to_string(),
                 K::WaitForSignal => "Decision".to_string(),
                 other => format!("{other:?}"),
@@ -3803,7 +3802,6 @@ fn flow_step_name(node: &runtara_dsl::lisp_steps::flow_projection::FlowNode) -> 
             (K::WaitForSignal, _) => "Ask a person".to_string(),
             (K::WaitForInstances, _) => "Wait for other runs".to_string(),
             (K::EmbedWorkflow, _) => "Run another workflow".to_string(),
-            (K::AiAgent, _) => "Ask the AI agent".to_string(),
             (K::Split, _) => "For each item".to_string(),
             (K::Loop, _) => "Repeat".to_string(),
             (K::Parallel, _) => "Do these at once".to_string(),
@@ -3873,19 +3871,6 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                     for v in a.input.values() {
                         walk_expr(&v.node, out);
                     }
-                }
-                StepNode::Effect(Effect::AiAgent(ai)) => {
-                    out.step_count += 1;
-                    let idx = out.steps.len() + 1;
-                    out.steps.push(WorkflowStepSummary {
-                        number: idx,
-                        name: ai
-                            .name
-                            .clone()
-                            .or_else(|| ai.id.clone())
-                            .unwrap_or_else(|| "AI Agent".to_string()),
-                        kind_label: "AI Agent".to_string(),
-                    });
                 }
                 StepNode::Effect(Effect::EmbedWorkflow(ew)) => {
                     out.step_count += 1;

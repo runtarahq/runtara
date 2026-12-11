@@ -4,7 +4,7 @@
 //!
 //! The language has one kind of call. What Runtara makes of each is one of
 //! these: an agent call with its retries and its connection, a delay, a wait
-//! with its schema and its handlers, the AI agent with its tools. They are
+//! with its schema and its handlers, a child workflow. They are
 //! what the lowering, the canvas and the visual edits work on.
 //!
 //! [`super::read`] builds one from a call. Each is generic over the
@@ -61,74 +61,6 @@ pub enum LispChildVersion {
     Specific(NonZeroU32),
 }
 
-/// Conversation compaction strategy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LispCompactionStrategy {
-    Summarize,
-    SlidingWindow,
-}
-
-impl LispCompactionStrategy {
-    pub const fn as_keyword(self) -> &'static str {
-        match self {
-            Self::Summarize => "summarize",
-            Self::SlidingWindow => "sliding-window",
-        }
-    }
-}
-
-/// Compaction config for `ai-agent` `:memory`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LispCompactionConfig {
-    pub max_messages: Option<NonZeroU32>,
-    pub strategy: Option<LispCompactionStrategy>,
-}
-
-/// Inline memory provider configuration on `ai-agent`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LispAiMemory<E = Expr> {
-    pub agent_id: String,
-    pub connection: Option<Box<Spanned<E>>>,
-    pub conversation_id: Box<Spanned<E>>,
-    pub compaction: Option<LispCompactionConfig>,
-}
-
-/// Inline MCP server configuration on `ai-agent`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LispAiMcpServer<E = Expr> {
-    pub connection: Box<Spanned<E>>,
-}
-
-/// Inline tool declaration on `ai-agent`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LispAiTool<E = Expr> {
-    Agent {
-        description: Option<String>,
-        agent_id: String,
-        capability_id: String,
-        connection: Option<Box<Spanned<E>>>,
-        fixed_inputs: BTreeMap<String, Spanned<E>>,
-        max_retries: Option<u32>,
-        retry_delay_ms: Option<u64>,
-        timeout_ms: Option<Box<Spanned<E>>>,
-    },
-    EmbedWorkflow {
-        description: Option<String>,
-        child_workflow_id: String,
-        child_version: LispChildVersion,
-        fixed_inputs: BTreeMap<String, Spanned<E>>,
-        max_retries: Option<u32>,
-        retry_delay_ms: Option<u64>,
-        timeout_ms: Option<Box<Spanned<E>>>,
-    },
-    WaitForSignal {
-        description: Option<String>,
-        timeout_ms: Option<Box<Spanned<E>>>,
-        response_schema: BTreeMap<String, LispSchemaField>,
-        action: Option<LispWaitForSignalAction<E>>,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentExpr<E = Expr> {
     pub id: Option<String>,
@@ -143,29 +75,6 @@ pub struct AgentExpr<E = Expr> {
     pub max_retries: Option<u32>,
     pub retry_delay_ms: Option<u64>,
     pub timeout_ms: Option<Box<Spanned<E>>>,
-    pub durable: Option<bool>,
-    pub breakpoint: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct AiAgentExpr<E = Expr> {
-    pub id: Option<String>,
-    pub name: Option<String>,
-    pub connection: Option<Box<Spanned<E>>>,
-    pub system: Box<Spanned<E>>,
-    pub user: Box<Spanned<E>>,
-    pub model: Option<Box<Spanned<E>>>,
-    pub temperature: Option<Box<Spanned<E>>>,
-    pub max_tokens: Option<Box<Spanned<E>>>,
-    pub max_iterations: Option<NonZeroU32>,
-    pub max_retries: Option<u32>,
-    pub retry_delay_ms: Option<u64>,
-    pub timeout_ms: Option<Box<Spanned<E>>>,
-    pub turn_timeout_ms: Option<u64>,
-    pub output_schema: BTreeMap<String, LispSchemaField>,
-    pub tools: BTreeMap<String, LispAiTool<E>>,
-    pub memory: Option<LispAiMemory<E>>,
-    pub mcp: BTreeMap<String, LispAiMcpServer<E>>,
     pub durable: Option<bool>,
     pub breakpoint: Option<bool>,
 }
@@ -377,7 +286,6 @@ pub struct WhileExpr<E = Expr> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect<E = Expr> {
     Agent(AgentExpr<E>),
-    AiAgent(AiAgentExpr<E>),
     EmbedWorkflow(EmbedWorkflowExpr<E>),
     SetState(SetStateExpr<E>),
     GetState(GetStateExpr),

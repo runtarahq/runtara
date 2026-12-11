@@ -26,7 +26,7 @@ pub struct Effect {
     /// `<child-id>/<id>`, or, for a run compiled to a module,
     /// `<id of the call that runs the child>/<id>`.
     pub key: String,
-    /// `agent`, `ai-agent`, `journal`, `signal`, `action`, `delay`, `embed`,
+    /// `agent`, `journal`, `signal`, `action`, `delay`, `embed`,
     /// `wait-instances` or `state`.
     pub kind: String,
     pub line: usize,
@@ -73,7 +73,7 @@ pub struct DryRunPlan {
 /// reports it (`docs/lisp-module.md`): by the Runtara Lisp compiler's id of
 /// the step (`runtara_lisp::node_ids::step_ids`). A child's step is under the
 /// id of the call that runs the child (`first/page`), once for each such
-/// call, and the AI agent is answered a turn at a time, under `<id>.turn`.
+/// call.
 pub fn dry_run_prepare(
     source: &str,
     wf: &LispWorkflow,
@@ -271,24 +271,6 @@ impl Walker<'_> {
                     }
                     for value in agent.input.values() {
                         self.walk(value, None);
-                    }
-                }
-                StepNode::Effect(model::Effect::AiAgent(ai)) => {
-                    let at = self.push(expr, binding, "ai-agent");
-                    let mut arguments = Map::new();
-                    arguments.insert("system".into(), Value::String(self.text(&ai.system)));
-                    arguments.insert("user".into(), Value::String(self.text(&ai.user)));
-                    let connection = ai.connection.as_ref().map(|c| self.text(c));
-                    let effect = &mut self.out[at];
-                    // The agent is a loop of calls, and the one a dry run
-                    // answers is a turn of its model.
-                    effect.key = super::inner_step_id(&effect.key, "turn");
-                    effect.capability = Some("ai-agent".to_string());
-                    effect.arguments = arguments;
-                    effect.connection = connection;
-                    effect.has_side_effects = Some(!ai.tools.is_empty() || !ai.mcp.is_empty());
-                    if !ai.output_schema.is_empty() {
-                        effect.output_schema = Some(schema_json(&ai.output_schema));
                     }
                 }
                 StepNode::Effect(model::Effect::EmbedWorkflow(embed)) => {
@@ -526,19 +508,7 @@ fn example_for(effect: &Effect) -> Option<Value> {
                 .map(|info| example_from_type(&info.expanded(), 0))
                 .unwrap_or_else(|| json!({})),
         ),
-        // A turn of the model, for a run compiled to a module: the answer
-        // that ends the agent's loop.
-        "ai-agent" if effect.key.ends_with("-turn") => Some(json!({
-            "action": "complete",
-            "response": effect
-                .output_schema
-                .as_ref()
-                .map(example_from_schema_map)
-                .unwrap_or_else(|| json!("")),
-            "iterations": 1,
-            "tool_call_log": [],
-        })),
-        "ai-agent" | "signal" | "action" => Some(
+        "signal" | "action" => Some(
             effect
                 .output_schema
                 .as_ref()

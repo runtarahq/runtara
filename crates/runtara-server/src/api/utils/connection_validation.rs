@@ -67,10 +67,7 @@ pub fn validate_lisp_connections_with_candidates(
                     .with_field("connection_id"),
                 );
             }
-        } else if !u.has_dynamic_connection
-            && !u.is_ai_agent
-            && agent_requires_connection(catalog, &u.agent_id)
-        {
+        } else if !u.has_dynamic_connection && agent_requires_connection(catalog, &u.agent_id) {
             issues.push(
                 ValidationIssue::error(
                     IssueCategory::MissingConnection,

@@ -1060,7 +1060,7 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/workflows/{workflowId}/instances/{instanceId}/scopes/{scopeId}/ancestors",
             get(api::handlers::step_events::get_scope_ancestors),
         )
-        // Pending human input endpoint (for AI Agent human-in-the-loop)
+        // Pending human input endpoint (the open requests of waits for a signal)
         .route(
             "/api/runtime/workflows/{workflowId}/instances/{instanceId}/pending-input",
             get(api::handlers::step_events::get_pending_input),
@@ -1078,7 +1078,7 @@ fn api_app(parts: ApiParts) -> Router {
             "/api/runtime/workflows/{workflowId}/instances/{instanceId}/actions/{actionId}/submit",
             post(api::handlers::step_events::submit_workflow_action),
         )
-        // Signal delivery endpoint (submit human input to waiting AI Agent)
+        // Signal delivery endpoint (submit human input to a waiting run)
         .route(
             "/api/runtime/signals/{instanceId}",
             post(api::handlers::step_events::submit_signal),

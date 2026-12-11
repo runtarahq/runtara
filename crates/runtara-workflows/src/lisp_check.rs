@@ -234,6 +234,27 @@ mod settings_tests {
         );
     }
 
+    /// There is no AI agent step: an AI agent is a workflow of its own
+    /// (`docs/ai-agent-workflow.md`), and `wf/ai-agent` is a member of
+    /// `runtara.core` like any other there is none of.
+    #[test]
+    fn the_ai_agent_is_no_step_of_the_engine_s() {
+        let source = "(ns demo (:require [runtara.core :as wf]))\n(def config {:name \"x\"})\n\
+                      (defn run [data]\n  (wf/ai-agent {:system \"s\" :user (:q data)}))";
+        let workflow = runtara_dsl::lisp_steps::parse_workflow(source).unwrap();
+        let errors: Vec<_> = check_lisp_workflow(&workflow, &AgentCatalog::new())
+            .into_iter()
+            .filter(|found| found.severity == DiagnosticSeverity::Error)
+            .collect();
+        assert!(
+            errors.iter().any(|found| found.code == "L015"
+                && found
+                    .message
+                    .contains("`wf/ai-agent` is not something a workflow can do")),
+            "{errors:?}"
+        );
+    }
+
     #[test]
     fn a_delay_needs_a_durable_workflow() {
         assert!(codes(r#"{:name "x"}"#, "(wf/delay 1000)").is_empty());

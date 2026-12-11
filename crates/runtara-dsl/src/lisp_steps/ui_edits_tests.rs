@@ -388,7 +388,7 @@ fn ui_edits_insert_into_all_container_slots_and_merge_anchor() {
 }
 
 #[test]
-fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_return() {
+fn ui_edits_inspector_updates_for_steps_agent_embed_control_binding_and_return() {
     let src = r#"(ns demo.inspector
   (:require [runtara.core :as wf]
             [http :as http]
@@ -405,7 +405,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
 (defn run [data]
   (let [x 10
         ag (http/http-request {:url (:url data)} {:timeout-ms 1000})
-        ai (wf/ai-agent {:system "sys" :user "usr"} {:id "ai-1"})
         emb (child-a/run {:v 1} {:id "emb-1"})
         dl (wf/delay 100 {:id "dl-1"})
         lg (wf/log :info "hi" {:id "lg-1"})
@@ -455,83 +454,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
     assert!(wf_ag.requires.iter().any(|r| r.namespace == "crm.client"));
     assert!(s.contains(":name \"Call CRM\""));
     assert!(!s.contains(":timeout-ms 1000"));
-
-    // UpdateAiAgentStep with tools, memory, mcp, output_schema
-    let s = apply_ui_edit(
-        &s,
-        UiEdit::UpdateAiAgentStep {
-            node_id: "ai-1".into(),
-            id: None,
-            name: Some(Some("Planner".into())),
-            connection: Some(Some("\"openai\"".into())),
-            system: Some("\"You plan\"".into()),
-            user: Some("(:prompt data)".into()),
-            model: Some(Some("\"gpt-4o\"".into())),
-            temperature: Some(Some("0.2".into())),
-            max_tokens: Some(Some("512".into())),
-            max_iterations: Some(Some(5)),
-            max_retries: Some(Some(1)),
-            retry_delay_ms: Some(Some(100)),
-            timeout_ms: Some(Some("30000".into())),
-            turn_timeout_ms: Some(Some(5000)),
-            output_schema: Some(BTreeMap::from([(
-                "answer".into(),
-                SchemaFieldInput {
-                    field_type: DataType::String,
-                    description: None,
-                    required: true,
-                    nullable: None,
-                    default: None,
-                    example: None,
-                    items: None,
-                    enum_values: None,
-                    integration: None,
-                    properties: None,
-                    label: None,
-                    placeholder: None,
-                    order: None,
-                    format: None,
-                    min: None,
-                    max: None,
-                    pattern: None,
-                    visible_when: None,
-                    required_when: None,
-                },
-            )])),
-            tools: Some(BTreeMap::from([(
-                "lookup".into(),
-                AiToolInput::Agent {
-                    description: Some("Lookup".into()),
-                    agent_id: "http".into(),
-                    capability_id: "http-request".into(),
-                    connection: None,
-                    fixed_inputs: BTreeMap::new(),
-                    max_retries: None,
-                    retry_delay_ms: None,
-                    timeout_ms: None,
-                },
-            )])),
-            memory: Some(Some(AiMemoryInput {
-                agent_id: "memory".into(),
-                connection: None,
-                conversation_id: "\"conv-1\"".into(),
-                max_messages: Some(20),
-                strategy: Some("sliding-window".into()),
-            })),
-            mcp: Some(BTreeMap::from([(
-                "docs".into(),
-                AiMcpInput {
-                    connection: "\"docs-mcp\"".into(),
-                },
-            )])),
-            durable: Some(Some(true)),
-            breakpoint: Some(false),
-        },
-    )
-    .unwrap();
-    assert_round_trip_idempotent(&s);
-    assert!(s.contains(":model \"gpt-4o\""));
-    assert!(s.contains(":strategy :sliding-window"));
 
     // UpdateEmbedStep with new child_workflow_id
     let s = apply_ui_edit(
@@ -931,12 +853,6 @@ fn ui_edits_inspector_updates_for_steps_agent_ai_embed_control_binding_and_retur
     for part in [
         "ag (client/fetch {:id (:id data)} {:name \"Call CRM\" :connection \"crm-conn\" \
          :max-retries 2 :retry-delay-ms 500 :durable true :breakpoint true})",
-        "ai (wf/ai-agent {:system \"You plan\" :user (:prompt data) :connection \"openai\"",
-        ":tools {:lookup {:tool-type :agent :description \"Lookup\" :agent-id \"http\" \
-         :capability-id \"http-request\"}}",
-        ":memory {:agent-id \"memory\" :conversation-id \"conv-1\" \
-         :compaction {:max-messages 20 :strategy :sliding-window}}",
-        ":mcp {:docs {:connection \"docs-mcp\"}} :durable true} {:id \"ai-1\" :name \"Planner\"})",
         "emb (child-b/run {:x 1} {:id \"emb-1\" :name \"Subflow\" :version 3 :max-retries 1 \
          :retry-delay-ms 200 :timeout-ms 5000 :durable true})",
         "dl (wf/delay 250 {:id \"dl-1\" :breakpoint true})",
@@ -1336,7 +1252,7 @@ fn ui_edits_workflow_config_schemas_variables_and_helpers() {
 }
 
 #[test]
-fn ui_edits_upsert_helper_renames_calls_across_ai_agent_step_options_and_defaults() {
+fn ui_edits_upsert_helper_renames_calls_across_step_options_and_defaults() {
     let src = r#"(ns demo.helper-rename
   (:require [runtara.core :as wf]
             [hubspot :as hubspot]
@@ -1360,36 +1276,6 @@ fn ui_edits_upsert_helper_renames_calls_across_ai_agent_step_options_and_default
 
 (defn run [{:keys [mode] :or {mode (mk-str "init")}}]
   (let [{:keys [tag] :or {tag (mk-str mode)}} {:tag nil}
-        ai (wf/ai-agent
-             {:id "ai-1"
-              :connection (mk-str "openai")
-              :system (mk-str "sys")
-              :user (mk-str tag)
-              :model (mk-str "gpt-4o")
-              :temperature (/ (mk-num 0) 2000.0)
-              :max-tokens (mk-num 500)
-              :timeout-ms (mk-num 5000)
-              :output-schema {:answer {:type :string}}
-              :memory {:agent-id "memory"
-                       :connection (mk-str "mem-conn")
-                       :conversation-id (mk-str tag)}
-              :mcp {:crm {:connection (mk-str "mcp-conn")}}
-              :tools {:lookup {:tool-type :agent
-                               :agent-id "hubspot"
-                               :capability-id "get-order"
-                               :connection (mk-str "hs-tool")
-                               :fixed-inputs {:id (mk-str "fixed")}
-                               :timeout-ms (mk-num 2000)}
-                      :sub {:tool-type :embed-workflow
-                            :child-workflow-id "child-flow"
-                            :fixed-inputs {:q (mk-str "q")}
-                            :timeout-ms (mk-num 3000)}
-                      :sig {:tool-type :wait-for-signal
-                            :timeout-ms (mk-num 4000)
-                            :response-schema {:ok {:type :boolean}}
-                            :action {:key "approve"
-                                     :correlation {:k (mk-str "corr")}
-                                     :context {:c (mk-str "ctx")}}}}})
         ag (hubspot/get-order
              {:id (mk-str "ord")}
              {:connection (mk-str "hs-conn") :timeout-ms (mk-num 1500)})
@@ -1408,7 +1294,7 @@ fn ui_edits_upsert_helper_renames_calls_across_ai_agent_step_options_and_default
         wi (wf/wait-for-instances
              [(mk-str "inst-1")]
              {:id "wi" :deadline-ms (mk-num 6500)})]
-    [ai ag em sp wh ws wi]))"#;
+    [ag em sp wh ws wi]))"#;
 
     let edited_str = apply_ui_edit(
         src,
@@ -1425,8 +1311,7 @@ fn ui_edits_upsert_helper_renames_calls_across_ai_agent_step_options_and_default
         !edited_str.contains("(mk-str") && !edited_str.contains("defn- mk-str"),
         "stale mk-str reference remained:\n{edited_str}"
     );
-    assert!(edited_str.contains("(build-str tag)"));
-    assert!(edited_str.contains("(build-str \"openai\")"));
+    assert!(edited_str.contains("(build-str mode)"));
     assert!(edited_str.contains("(build-str \"hs-conn\")"));
     assert!(edited_str.contains("(build-str \"wcorr\")"));
     assert!(edited_str.contains("(build-str \"init\")"));
@@ -1447,7 +1332,6 @@ fn ui_edits_upsert_helper_renames_calls_across_ai_agent_step_options_and_default
         !edited_num.contains("(mk-num") && !edited_num.contains("defn- mk-num"),
         "stale mk-num reference remained:\n{edited_num}"
     );
-    assert!(edited_num.contains("(calc-num 5000)"));
     assert!(edited_num.contains("(calc-num 1500)"));
     assert!(edited_num.contains("(calc-num 2500)"));
     assert!(edited_num.contains("(calc-num 3500)"));
@@ -3083,25 +2967,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
         "UpdateAgentStep id:null in colliding IfThen",
     );
 
-    // 4. UpdateAiAgentStep: id: null in Try.body
-    let ai_try_src = r#"(ns t.aitry (:require [runtara.core :as wf]))
-(def config {:name "AiTry" :durable true})
-(defn run [data]
-  (try
-    (fn [] (wf/ai-agent {:system "sys" :user "usr"} {:id "ai1"}))
-    (fn [err] nil)))"#;
-    let clear_ai1: UiEdit = serde_json::from_value(json!({
-        "op": "updateAiAgentStep",
-        "nodeId": "ai1",
-        "id": null
-    }))
-    .unwrap();
-    assert_valid(
-        &apply_ui_edit(ai_try_src, clear_ai1).unwrap(),
-        "UpdateAiAgentStep id:null in Try.body",
-    );
-
-    // 5. UpdateEmbedStep: id: null in Try.body
+    // 4. UpdateEmbedStep: id: null in Try.body
     let emb_try_src = r#"(ns t.embtry (:require [runtara.core :as wf] [workflow.child-a :as child-a]))
 (def config {:name "EmbTry" :durable true})
 (defn run [data]
@@ -3119,7 +2985,7 @@ fn ui_edits_clearing_step_id_or_toggling_breakpoint_with_null_id_preserves_valid
         "UpdateEmbedStep id:null in Try.body",
     );
 
-    // 6. UpdateControlExpr: Split and While id: null in Try.body and colliding IfThen
+    // 5. UpdateControlExpr: Split and While id: null in Try.body and colliding IfThen
     let split_try_src = r#"(ns t.sptry (:require [runtara.core :as wf]))
 (def config {:name "SpTry" :durable true})
 (defn run [data]
@@ -3455,33 +3321,17 @@ fn a_form_written_with_one_map_keeps_what_the_edit_left_where_it_stood() {
             [http :as http]))
 
 (defn run [data]
-  (let [ai (wf/ai-agent {:id "planner" :user (:q data) :system "You plan."})
-        ok (wf/wait-for-signal {:id "approval" :timeout-ms 1000})]
-    {:ai ai :ok ok}))"#;
+  (let [ok (wf/wait-for-signal {:id "approval" :timeout-ms 1000})]
+    {:ok ok}))"#;
     assert_eq!(
         edit(
             src,
-            json!({"op": "updateAiAgentStep", "nodeId": "planner", "name": "P"})
+            json!({"op": "updateStepConfig", "nodeId": "approval", "name": "P"})
         )
         .unwrap_err()
         .code,
         "L041"
     );
-
-    let named = edited(
-        src,
-        json!({"op": "updateAiAgentStep", "nodeId": "ai", "name": "Planner",
-               "model": "\"large\"", "maxIterations": 3}),
-    );
-    assert!(
-        flat(&named).contains(
-            "ai (wf/ai-agent {:id \"planner\" :user (:q data) :system \"You plan.\" \
-             :model \"large\" :max-iterations 3} {:name \"Planner\"})"
-        ),
-        "{named}"
-    );
-    // The wait is untouched, to the letter.
-    assert!(named.contains("ok (wf/wait-for-signal {:id \"approval\" :timeout-ms 1000})]"));
 
     let renamed = edited(
         src,
@@ -3662,8 +3512,6 @@ mod notes {
         x 10
         ;; ag note
         ag (http/http-request {:url (:url data)} {:timeout-ms 1000})
-        ;; ai note
-        ai (wf/ai-agent {:system "sys" :user "usr"} {:id "ai-1"})
         ;; emb note
         emb (child-a/run {:v 1} {:id "emb-1"})
         ;; dl note
@@ -3861,12 +3709,6 @@ mod notes {
             case(
                 json!({"op": "updateAgentStep", "nodeId": "ag", "timeoutMs": "2000"}),
                 binding("ag"),
-                &[],
-                &[],
-            ),
-            case(
-                json!({"op": "updateAiAgentStep", "nodeId": "ai-1", "system": "\"new\""}),
-                binding("ai"),
                 &[],
                 &[],
             ),

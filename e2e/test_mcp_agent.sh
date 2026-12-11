@@ -1,22 +1,13 @@
 #!/bin/bash
-# E2E Test: MCP agent registration + AI Agent integration
+# E2E Test: MCP agent registration
 #
 # Verifies the MCP agent (runtara-agent-mcp) is correctly registered with the
-# runtime catalog, that the McpConnection type is discoverable, and that a
-# workflow whose AI Agent names an MCP toolset (`:mcp {:<toolset> ...}`)
-# validates.
+# runtime catalog, and that the McpConnection type is discoverable.
 #
 # This is an API-level smoke test — it does NOT execute a workflow end-to-end
-# against a real MCP server (that requires a stub server + OpenAI connection).
-# What it covers:
+# against a real MCP server. What it covers:
 #   1. /api/runtime/agents/mcp returns the agent with two capabilities.
 #   2. /api/runtime/connections/types/mcp returns the new connection type.
-#   3. A Lisp source whose AI Agent has an `:mcp {:linear ...}` toolset
-#      validates (no E12x errors).
-#
-# The JSON graph's mcp.<toolset> edge could point at a step that was not the
-# mcp agent (E121), or name one toolset twice (E123). A Lisp `:mcp` toolset is
-# a connection only, always served by the mcp agent, so neither can be written.
 #
 # Prerequisites:
 #   - runtara-server running on :7001 with the WASM agents directory configured
@@ -68,37 +59,6 @@ missing = expected - field_names
 assert not missing, f\"missing fields: {missing}\"
 "
 ok "McpConnection type registered with url + auth_mode + ..."
-
-# ── 3. Valid :mcp toolset ─────────────────────────────────────────────────────
-echo "3. validate: an AI Agent with an :mcp {:linear ...} toolset"
-SOURCE=$(cat <<'LISP'
-(ns workflow.valid-mcp
-  (:require [runtara.core :as wf]))
-
-(def config
-  {:name "Valid MCP"})
-
-(defn run [data]
-  (let [ai_agent (wf/ai-agent {:connection "conn-openai"
-                               :system "x"
-                               :user "y"
-                               :model "gpt-4o-mini"
-                               :max-iterations 3
-                               :temperature 0.7
-                               :mcp {:linear {:connection "conn-mcp"}}})]
-    {:result ai_agent}))
-LISP
-)
-RESP=$(curl -fsS -X POST -H "Content-Type: application/json" -H "X-Org-Id: ${TENANT_ID}" \
-  -d "$(jq -nc --arg src "${SOURCE}" '{lispSource: $src}')" \
-  "${API_BASE}/api/runtime/workflows/graph/validate")
-echo "${RESP}" | python3 -c "
-import sys, json
-d = json.load(sys.stdin)
-mcp_errors = [e for e in d['errors'] if 'E12' in e]
-assert not mcp_errors, f\"unexpected MCP errors: {mcp_errors}\"
-"
-ok "A valid :mcp toolset passes validation"
 
 echo
 echo "All MCP agent e2e checks passed."

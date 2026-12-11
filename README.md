@@ -37,7 +37,8 @@ deployment.
 - **Workflows**: JSON execution graphs of agent steps, conditionals, splits,
   loops, waits, child workflows, and error paths, validated and compiled to
   WebAssembly components. Workflows are versioned and can be called as tools
-  by AI agents.
+  by AI agents, which are workflows themselves
+  ([docs/ai-agent-workflow.md](docs/ai-agent-workflow.md)).
 - **Triggers**: start workflows from HTTP calls, cron schedules, incoming
   email, and events from connected applications.
 - **Integrations**: 39 agent components, from HTTP, CSV, XML, XLSX, crypto,

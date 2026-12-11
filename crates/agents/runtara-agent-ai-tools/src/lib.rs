@@ -1159,12 +1159,12 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
 // Capability: Summarize Memory (compaction primitive)
 // ============================================================================
 //
-// Summarize-strategy compaction for AiAgent conversation memory. Given the loop
-// state (`chat_history` + bookkeeping) and a `max_messages` threshold, it
-// summarizes the oldest excess messages via one LLM call and replaces them with
-// a single `[Previous conversation summary]: …` user message — mirroring the
-// generated path. The conditional ("only when over the threshold") lives here in
-// Rust so the direct-WASM loop just invokes it unconditionally before saving.
+// Summarize-strategy compaction for an agent loop's conversation memory. Given
+// the loop state (`chat_history` + bookkeeping) and a `max_messages` threshold,
+// it summarizes the oldest excess messages via one LLM call and replaces them
+// with a single `[Previous conversation summary]: …` user message. The
+// conditional ("only when over the threshold") lives here in Rust so a loop
+// just invokes it unconditionally before saving.
 
 #[derive(Debug, Default, Serialize, Deserialize, CapabilityInput)]
 #[capability_input(display_name = "Summarize Memory Input")]
@@ -1184,7 +1184,7 @@ pub struct SummarizeMemoryInput {
     pub max_messages: u32,
     #[field(
         display_name = "State",
-        description = "AiAgent loop state ({chat_history, iterations, tool_call_log})"
+        description = "Agent loop state ({chat_history, iterations, tool_call_log})"
     )]
     #[serde(default)]
     pub state: Value,
@@ -1203,7 +1203,7 @@ pub struct SummarizeMemoryOutput {
 #[capability(
     module = "ai_tools",
     display_name = "Summarize Memory",
-    description = "Summarize-strategy memory compaction: replace the oldest messages beyond max_messages with a single LLM-generated summary. Used by the direct emitter's AiAgent memory path.",
+    description = "Summarize-strategy memory compaction: replace the oldest messages beyond max_messages with a single LLM-generated summary.",
     side_effects = true,
     idempotent = false,
     rate_limited = true,
@@ -3767,7 +3767,7 @@ mod tests {
         assert_eq!(error.code, "AI_TOOLS_INVALID_INPUT");
     }
 
-    /// The JSON Schema an AiAgent step actually sends, as produced by
+    /// The JSON Schema a structured-output request sends, as produced by
     /// `dsl_schema_to_json_schema` from the DSL flat-map `output_schema`.
     fn sentiment_schema() -> Value {
         json!({

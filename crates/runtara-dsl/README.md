@@ -13,8 +13,9 @@ Runtara Lisp workflows.
   dry-run plans (`runtara-lisp` / `runtara-lisp-analysis` live in
   `runtarahq/runtara-compiler`).
 - **Shared workflow schemas (`schema_types`, `state`, `input_validation`, `form`)**:
-  Input/output/state schemas, HITL `WaitForSignalActionConfig`, AI agent memory
-  and compaction configs, run labels, and dynamic connection form evaluation.
+  Input/output/state schemas, HITL `WaitForSignalActionConfig`, run labels,
+  and dynamic connection form evaluation. An AI agent is a workflow of its
+  own, not a step kind (`docs/ai-agent-workflow.md`).
 
 Enable the `utoipa` feature for OpenAPI `ToSchema` derives, `json-schema` for
 `schemars`, and `fs` for host-side `AgentCatalog::from_meta_dir`.

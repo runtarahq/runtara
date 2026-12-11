@@ -38,10 +38,9 @@ use crate::{ErrorCategory, ErrorSeverity, LabelConcurrency, WaitForInstancesMode
 
 use super::flow_projection::{InsertAnchor, resolve_merge_owner};
 use super::model::{
-    AgentExpr, AiAgentExpr, Await, DelayExpr, Effect, EmbedWorkflowExpr, ErrorExpr, GetStateExpr,
-    JournalExpr, LispAiMcpServer, LispAiMemory, LispAiTool, LispChildVersion, LispCompactionConfig,
-    LispCompactionStrategy, LispLogLevel, LispWaitForSignalAction, LogExpr, OnWaitClause,
-    SetStateExpr, StepNode, WaitForInstancesExpr, WaitForSignalExpr,
+    AgentExpr, Await, DelayExpr, Effect, EmbedWorkflowExpr, ErrorExpr, GetStateExpr, JournalExpr,
+    LispChildVersion, LispLogLevel, LispWaitForSignalAction, LogExpr, OnWaitClause, SetStateExpr,
+    StepNode, WaitForInstancesExpr, WaitForSignalExpr,
 };
 use super::read::{read_fail, read_step};
 use super::settings::{DEFAULT_RATE_LIMIT_BUDGET_MS, read_settings};
@@ -142,85 +141,6 @@ pub struct VariableInput {
     pub value: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiMemoryInput {
-    pub agent_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<String>,
-    pub conversation_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_messages: Option<u32>,
-    /// `"summarize"` | `"sliding-window"`
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strategy: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct AiMcpInput {
-    pub connection: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
-#[serde(tag = "toolType", rename_all = "camelCase")]
-pub enum AiToolInput {
-    #[serde(rename_all = "camelCase")]
-    Agent {
-        #[serde(default)]
-        description: Option<String>,
-        agent_id: String,
-        capability_id: String,
-        #[serde(default)]
-        connection: Option<String>,
-        #[serde(default)]
-        fixed_inputs: BTreeMap<String, String>,
-        #[serde(default)]
-        max_retries: Option<u32>,
-        #[serde(default)]
-        retry_delay_ms: Option<u64>,
-        #[serde(default)]
-        timeout_ms: Option<String>,
-    },
-    #[serde(rename_all = "camelCase")]
-    EmbedWorkflow {
-        #[serde(default)]
-        description: Option<String>,
-        child_workflow_id: String,
-        #[serde(default)]
-        child_version: Option<String>,
-        #[serde(default)]
-        fixed_inputs: BTreeMap<String, String>,
-        #[serde(default)]
-        max_retries: Option<u32>,
-        #[serde(default)]
-        retry_delay_ms: Option<u64>,
-        #[serde(default)]
-        timeout_ms: Option<String>,
-    },
-    #[serde(rename_all = "camelCase")]
-    WaitForSignal {
-        #[serde(default)]
-        description: Option<String>,
-        #[serde(default)]
-        timeout_ms: Option<String>,
-        #[serde(default)]
-        response_schema: BTreeMap<String, SchemaFieldInput>,
-        #[serde(default)]
-        action_key: Option<String>,
-        #[serde(default)]
-        action_correlation: BTreeMap<String, String>,
-        #[serde(default)]
-        action_context: BTreeMap<String, String>,
-    },
 }
 
 /// Structured UI edit operations applied against the Lisp AST without frontend string parsing.
@@ -331,48 +251,6 @@ pub enum UiEdit {
         retry_delay_ms: Option<Option<u64>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         timeout_ms: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        durable: Option<Option<bool>>,
-        #[serde(default)]
-        breakpoint: Option<bool>,
-    },
-    #[serde(rename_all = "camelCase")]
-    UpdateAiAgentStep {
-        node_id: String,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        id: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        name: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        connection: Option<Option<String>>,
-        #[serde(default)]
-        system: Option<String>,
-        #[serde(default)]
-        user: Option<String>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        model: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        temperature: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        max_tokens: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        max_iterations: Option<Option<u32>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        max_retries: Option<Option<u32>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        retry_delay_ms: Option<Option<u64>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        timeout_ms: Option<Option<String>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        turn_timeout_ms: Option<Option<u64>>,
-        #[serde(default)]
-        output_schema: Option<BTreeMap<String, SchemaFieldInput>>,
-        #[serde(default)]
-        tools: Option<BTreeMap<String, AiToolInput>>,
-        #[serde(default, deserialize_with = "deserialize_patch")]
-        memory: Option<Option<AiMemoryInput>>,
-        #[serde(default)]
-        mcp: Option<BTreeMap<String, AiMcpInput>>,
         #[serde(default, deserialize_with = "deserialize_patch")]
         durable: Option<Option<bool>>,
         #[serde(default)]
@@ -1088,52 +966,6 @@ fn apply_edit_to_workflow(wf: &mut LispWorkflow, edit: UiEdit) -> Result<(), Dia
             durable,
             breakpoint,
         ),
-        UiEdit::UpdateAiAgentStep {
-            node_id,
-            id,
-            name,
-            connection,
-            system,
-            user,
-            model,
-            temperature,
-            max_tokens,
-            max_iterations,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-            turn_timeout_ms,
-            output_schema,
-            tools,
-            memory,
-            mcp,
-            durable,
-            breakpoint,
-        } => handle_update_ai_agent_step(
-            wf,
-            &node_id,
-            AiAgentPatch {
-                id,
-                name,
-                connection,
-                system,
-                user,
-                model,
-                temperature,
-                max_tokens,
-                max_iterations,
-                max_retries,
-                retry_delay_ms,
-                timeout_ms,
-                turn_timeout_ms,
-                output_schema,
-                tools,
-                memory,
-                mcp,
-                durable,
-                breakpoint,
-            },
-        ),
         UiEdit::UpdateEmbedStep {
             node_id,
             id,
@@ -1707,13 +1539,10 @@ fn is_step(expr: &Expr) -> bool {
 
 type MapEntries = Vec<(Spanned<MapKey>, Spanned<Expr>)>;
 
-/// The one map a form is written with (`wf/ai-agent`, `wf/wait-for-signal`): its `:id` may be
-/// among that map's keys.
+/// The one map a form is written with (`wf/wait-for-signal`): its `:id` may be among that
+/// map's keys.
 fn one_map(call: &EffectCallExpr) -> Option<&MapEntries> {
-    if !matches!(
-        step_of(call).kind,
-        StepKind::AiAgent | StepKind::WaitForSignal
-    ) {
+    if !matches!(step_of(call).kind, StepKind::WaitForSignal) {
         return None;
     }
     match call.args.as_slice() {
@@ -1908,7 +1737,6 @@ fn default_step_id_prefix(expr: &Expr) -> &'static str {
     match expr {
         Expr::Call(call) => match step_of(call).kind {
             StepKind::Agent { .. } => "agent",
-            StepKind::AiAgent => "ai-agent",
             StepKind::EmbedWorkflow { .. } => "embed",
             StepKind::Delay => "delay",
             StepKind::Recorded(Recorded::Now) => "now",
@@ -3467,7 +3295,6 @@ fn read_target(target: &Spanned<Expr>) -> Result<Option<StepNode>, Diagnostic> {
 /// the loop the language has as it is.
 enum StepMut<'a> {
     Agent(&'a mut AgentExpr),
-    AiAgent(&'a mut AiAgentExpr),
     EmbedWorkflow(&'a mut EmbedWorkflowExpr),
     Delay(&'a mut DelayExpr),
     Journal(&'a mut JournalExpr),
@@ -3486,7 +3313,6 @@ enum StepMut<'a> {
 fn step_mut<'a>(step: &'a mut Option<StepNode>, node: &'a mut Expr) -> StepMut<'a> {
     match step {
         Some(StepNode::Effect(Effect::Agent(s))) => StepMut::Agent(s),
-        Some(StepNode::Effect(Effect::AiAgent(s))) => StepMut::AiAgent(s),
         Some(StepNode::Effect(Effect::EmbedWorkflow(s))) => StepMut::EmbedWorkflow(s),
         Some(StepNode::Effect(Effect::SetState(s))) => StepMut::SetState(s),
         Some(StepNode::Effect(Effect::GetState(s))) => StepMut::GetState(s),
@@ -3524,7 +3350,6 @@ impl<'a> StepMut<'a> {
         }
         Some(match self {
             Self::Agent(s) => meta!(s),
-            Self::AiAgent(s) => meta!(s),
             Self::EmbedWorkflow(s) => meta!(s),
             Self::Delay(s) => meta!(s),
             Self::Journal(s) => meta!(s),
@@ -3683,7 +3508,6 @@ fn handle_update_step_config(
         if let Some(dur_opt) = patch.durable {
             match step_mut(&mut step, &mut target.node) {
                 M::Agent(s) => s.durable = dur_opt,
-                M::AiAgent(s) => s.durable = dur_opt,
                 M::EmbedWorkflow(s) => s.durable = dur_opt,
                 form @ (M::Split(_) | M::Loop(_)) => {
                     if dur_opt.is_some() {
@@ -3699,7 +3523,6 @@ fn handle_update_step_config(
         if let Some(t_opt) = timeout_patch {
             match step_mut(&mut step, &mut target.node) {
                 M::Agent(s) => s.timeout_ms = t_opt,
-                M::AiAgent(s) => s.timeout_ms = t_opt,
                 M::EmbedWorkflow(s) => s.timeout_ms = t_opt,
                 M::Split(s) => s.timeout_ms = t_opt,
                 M::Loop(s) => s.timeout_ms = t_opt,
@@ -3710,7 +3533,6 @@ fn handle_update_step_config(
         if let Some(mr_opt) = patch.max_retries {
             match step_mut(&mut step, &mut target.node) {
                 M::Agent(s) => s.max_retries = mr_opt,
-                M::AiAgent(s) => s.max_retries = mr_opt,
                 M::EmbedWorkflow(s) => s.max_retries = mr_opt,
                 M::Split(_) => {
                     if mr_opt.is_some() {
@@ -3723,7 +3545,6 @@ fn handle_update_step_config(
         if let Some(rd_opt) = patch.retry_delay_ms {
             match step_mut(&mut step, &mut target.node) {
                 M::Agent(s) => s.retry_delay_ms = rd_opt,
-                M::AiAgent(s) => s.retry_delay_ms = rd_opt,
                 M::EmbedWorkflow(s) => s.retry_delay_ms = rd_opt,
                 M::Split(_) => {
                     if rd_opt.is_some() {
@@ -3997,310 +3818,6 @@ fn handle_update_agent_step(
     let body_clone = wf.body.node.clone();
     ensure_requires_for_expr(&mut wf.requires, &body_clone);
     Ok(())
-}
-
-struct AiAgentPatch {
-    id: Option<Option<String>>,
-    name: Option<Option<String>>,
-    connection: Option<Option<String>>,
-    system: Option<String>,
-    user: Option<String>,
-    model: Option<Option<String>>,
-    temperature: Option<Option<String>>,
-    max_tokens: Option<Option<String>>,
-    max_iterations: Option<Option<u32>>,
-    max_retries: Option<Option<u32>>,
-    retry_delay_ms: Option<Option<u64>>,
-    timeout_ms: Option<Option<String>>,
-    turn_timeout_ms: Option<Option<u64>>,
-    output_schema: Option<BTreeMap<String, SchemaFieldInput>>,
-    tools: Option<BTreeMap<String, AiToolInput>>,
-    memory: Option<Option<AiMemoryInput>>,
-    mcp: Option<BTreeMap<String, AiMcpInput>>,
-    durable: Option<Option<bool>>,
-    breakpoint: Option<bool>,
-}
-
-fn handle_update_ai_agent_step(
-    wf: &mut LispWorkflow,
-    node_id: &str,
-    patch: AiAgentPatch,
-) -> Result<(), Diagnostic> {
-    let path = resolve_target_path(wf, node_id)?;
-    let conn_patch = parse_optional_expr_patch(wf, patch.connection)?;
-    let system_parsed = patch
-        .system
-        .as_deref()
-        .map(|s| parse_expr_in_wf(wf, s))
-        .transpose()?;
-    let user_parsed = patch
-        .user
-        .as_deref()
-        .map(|s| parse_expr_in_wf(wf, s))
-        .transpose()?;
-    let model_patch = parse_optional_expr_patch(wf, patch.model)?;
-    let temp_patch = parse_optional_expr_patch(wf, patch.temperature)?;
-    let max_tok_patch = parse_optional_expr_patch(wf, patch.max_tokens)?;
-    let timeout_patch = parse_optional_expr_patch(wf, patch.timeout_ms)?;
-    let max_iter_patch = match patch.max_iterations {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(n)) => Some(Some(NonZeroU32::new(n).ok_or_else(|| {
-            Diagnostic::error(
-                "L023",
-                "`:max-iterations` must be positive",
-                Span::default(),
-            )
-        })?)),
-    };
-    let output_schema_parsed = patch
-        .output_schema
-        .map(|m| convert_step_schema_input(wf, m))
-        .transpose()?;
-    let tools_parsed = patch
-        .tools
-        .map(|tm| {
-            let mut out = BTreeMap::new();
-            for (k, t) in tm {
-                out.insert(k, convert_ai_tool_input(wf, t)?);
-            }
-            Ok::<_, Diagnostic>(out)
-        })
-        .transpose()?;
-    let memory_patch = match patch.memory {
-        None => None,
-        Some(None) => Some(None),
-        Some(Some(m)) => {
-            let conn = m
-                .connection
-                .as_deref()
-                .map(|s| parse_expr_in_wf(wf, s).map(Box::new))
-                .transpose()?;
-            let conv_id = Box::new(parse_expr_in_wf(wf, &m.conversation_id)?);
-            let strategy = match m.strategy.as_deref() {
-                None => None,
-                Some("summarize") => Some(LispCompactionStrategy::Summarize),
-                Some("sliding-window") => Some(LispCompactionStrategy::SlidingWindow),
-                Some(other) => {
-                    return Err(Diagnostic::error(
-                        "L023",
-                        format!("invalid `:strategy` `{other}`"),
-                        Span::default(),
-                    ));
-                }
-            };
-            let max_messages = match m.max_messages {
-                None => None,
-                Some(n) => Some(NonZeroU32::new(n).ok_or_else(|| {
-                    Diagnostic::error("L023", "`:max-messages` must be positive", Span::default())
-                })?),
-            };
-            let compaction = if max_messages.is_some() || strategy.is_some() {
-                Some(LispCompactionConfig {
-                    max_messages,
-                    strategy,
-                })
-            } else {
-                None
-            };
-            Some(Some(LispAiMemory {
-                agent_id: m.agent_id,
-                connection: conn,
-                conversation_id: conv_id,
-                compaction,
-            }))
-        }
-    };
-    let mcp_parsed = patch
-        .mcp
-        .map(|mm| {
-            let mut out = BTreeMap::new();
-            for (k, srv) in mm {
-                let conn = Box::new(parse_expr_in_wf(wf, &srv.connection)?);
-                out.insert(k, LispAiMcpServer { connection: conn });
-            }
-            Ok::<_, Diagnostic>(out)
-        })
-        .transpose()?;
-
-    let target = expr_at_path_mut(&mut wf.body, &path).ok_or_else(|| {
-        Diagnostic::error(
-            "L041",
-            format!("node `{node_id}` not found"),
-            Span::default(),
-        )
-    })?;
-    let is_ai_agent = matches!(
-        &target.node,
-        Expr::Call(call) if matches!(step_of(call).kind, StepKind::AiAgent)
-    );
-    let mut step = if is_ai_agent {
-        read_target(target)?
-    } else {
-        None
-    };
-    let Some(StepNode::Effect(Effect::AiAgent(a))) = &mut step else {
-        return Err(Diagnostic::error(
-            "L040",
-            format!("node `{node_id}` is not an AiAgent step"),
-            Span::default(),
-        ));
-    };
-
-    let id_cleared = matches!(patch.id, Some(None));
-    let breakpoint_enabled = patch.breakpoint == Some(true);
-    if let Some(id_opt) = patch.id {
-        a.id = id_opt;
-    }
-    if let Some(name_opt) = patch.name {
-        a.name = name_opt;
-    }
-    if let Some(conn_opt) = conn_patch {
-        a.connection = conn_opt;
-    }
-    if let Some(sys) = system_parsed {
-        *a.system = sys;
-    }
-    if let Some(usr) = user_parsed {
-        *a.user = usr;
-    }
-    if let Some(m_opt) = model_patch {
-        a.model = m_opt;
-    }
-    if let Some(t_opt) = temp_patch {
-        a.temperature = t_opt;
-    }
-    if let Some(mt_opt) = max_tok_patch {
-        a.max_tokens = mt_opt;
-    }
-    if let Some(mi_opt) = max_iter_patch {
-        a.max_iterations = mi_opt;
-    }
-    if let Some(mr_opt) = patch.max_retries {
-        a.max_retries = mr_opt;
-    }
-    if let Some(rd_opt) = patch.retry_delay_ms {
-        a.retry_delay_ms = rd_opt;
-    }
-    if let Some(t_opt) = timeout_patch {
-        a.timeout_ms = t_opt;
-    }
-    if let Some(tt_opt) = patch.turn_timeout_ms {
-        a.turn_timeout_ms = tt_opt;
-    }
-    if let Some(os) = output_schema_parsed {
-        a.output_schema = os;
-    }
-    if let Some(ts) = tools_parsed {
-        a.tools = ts;
-    }
-    if let Some(mem_opt) = memory_patch {
-        a.memory = mem_opt;
-    }
-    if let Some(ms) = mcp_parsed {
-        a.mcp = ms;
-    }
-    if let Some(dur_opt) = patch.durable {
-        a.durable = dur_opt;
-    }
-    if let Some(bp) = patch.breakpoint {
-        a.breakpoint = if bp { Some(true) } else { None };
-    }
-    if let Some(step) = &step {
-        target.node = write_node(step, &target.node);
-    }
-    if id_cleared || breakpoint_enabled {
-        ensure_updated_step_checkpoint_id(wf, &path);
-    }
-    let body_clone = wf.body.node.clone();
-    ensure_requires_for_expr(&mut wf.requires, &body_clone);
-    Ok(())
-}
-
-fn convert_ai_tool_input(wf: &LispWorkflow, input: AiToolInput) -> Result<LispAiTool, Diagnostic> {
-    match input {
-        AiToolInput::Agent {
-            description,
-            agent_id,
-            capability_id,
-            connection,
-            fixed_inputs,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-        } => Ok(LispAiTool::Agent {
-            description,
-            agent_id,
-            capability_id,
-            connection: connection
-                .as_deref()
-                .map(|s| parse_expr_in_wf(wf, s).map(Box::new))
-                .transpose()?,
-            fixed_inputs: parse_expr_map_from_strings(wf, fixed_inputs)?,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms: timeout_ms
-                .as_deref()
-                .map(|s| parse_expr_in_wf(wf, s).map(Box::new))
-                .transpose()?,
-        }),
-        AiToolInput::EmbedWorkflow {
-            description,
-            child_workflow_id,
-            child_version,
-            fixed_inputs,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-        } => {
-            let cv = match child_version.as_deref() {
-                None | Some("latest") | Some(":latest") => LispChildVersion::Latest,
-                Some(v) => parse_child_version_str(v)?,
-            };
-            Ok(LispAiTool::EmbedWorkflow {
-                description,
-                child_workflow_id,
-                child_version: cv,
-                fixed_inputs: parse_expr_map_from_strings(wf, fixed_inputs)?,
-                max_retries,
-                retry_delay_ms,
-                timeout_ms: timeout_ms
-                    .as_deref()
-                    .map(|s| parse_expr_in_wf(wf, s).map(Box::new))
-                    .transpose()?,
-            })
-        }
-        AiToolInput::WaitForSignal {
-            description,
-            timeout_ms,
-            response_schema,
-            action_key,
-            action_correlation,
-            action_context,
-        } => {
-            let action = if action_key.is_some()
-                || !action_correlation.is_empty()
-                || !action_context.is_empty()
-            {
-                Some(LispWaitForSignalAction {
-                    key: action_key,
-                    correlation: parse_expr_map_from_strings(wf, action_correlation)?,
-                    context: parse_expr_map_from_strings(wf, action_context)?,
-                })
-            } else {
-                None
-            };
-            Ok(LispAiTool::WaitForSignal {
-                description,
-                timeout_ms: timeout_ms
-                    .as_deref()
-                    .map(|s| parse_expr_in_wf(wf, s).map(Box::new))
-                    .transpose()?,
-                response_schema: convert_step_schema_input(wf, response_schema)?,
-                action,
-            })
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6560,7 +6077,7 @@ fn rename_helper_calls_in_expr(expr: &mut Expr, old_name: &str, new_name: &str) 
             rename_helper_calls_in_expr(&mut l.body.node, old_name, new_name);
         }
         // A call's arguments and options are expressions as written: an agent's inputs, a
-        // wait's handlers, the AI agent's prompts and its tools' fixed inputs.
+        // wait's handlers.
         Expr::Call(call) => {
             for child in call_children_mut(call) {
                 rename_helper_calls_in_expr(&mut child.node, old_name, new_name);

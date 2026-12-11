@@ -481,7 +481,7 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
                 "The run parks without holding a runner or a concurrency slot and survives restarts; the wake is recorded in the same commit as the child that satisfies it.",
                 "The wait registers once per step and loop position: a replayed any keeps its choice, and the first deadline stands."
             ],
-            "stepRequirements": "The workflow must be durable (E028), and the step may not sit in onError, a WaitForSignal onWait or an AiAgent tool or memory target (E131)."
+            "stepRequirements": "The workflow must be durable (E028), and the step may not sit in onError or a WaitForSignal onWait (E131)."
         },
         "limits": {
             "inputBytes": format!("{} MiB per control call", mib(c::MAX_INPUT_BYTES)),
@@ -508,8 +508,8 @@ pub(crate) fn control_agent_reference() -> serde_json::Value {
         "validation": {
             "E028": "A suspending step (WaitForInstances, or an agent capability that suspends) is not durable.",
             "E029": "A suspending step has no timeout, or timeout 0.",
-            "E131": "A suspending step sits in an onError region, a WaitForSignal onWait, or an AiAgent tool or memory target.",
-            "E132": "A control step sits in a WaitForSignal onWait, or an AiAgent tool or memory target.",
+            "E131": "A suspending step sits in an onError region or a WaitForSignal onWait.",
+            "E132": "A control step sits in a WaitForSignal onWait.",
             "W073": "A Split's parallelism is ignored: its body holds an operation-scoped step (or another shape that forces sequential execution).",
             "W074": "A control start in a Split or While uses a literal runLabel; the second iteration fails with CONTROL_LABEL_CONFLICT.",
             "W075": "A control or suspending step in a parallel Split or an unconditioned branch group; that region runs serialized.",

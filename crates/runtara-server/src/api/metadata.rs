@@ -9,7 +9,7 @@ pub struct LlmModelsQuery {
     pub provider: Option<String>,
 }
 
-/// Get static LLM model metadata for AI Agent configuration.
+/// Get static LLM model metadata, for choosing the model a workflow calls.
 pub async fn get_llm_models_handler(
     Query(query): Query<LlmModelsQuery>,
 ) -> (StatusCode, Json<Value>) {

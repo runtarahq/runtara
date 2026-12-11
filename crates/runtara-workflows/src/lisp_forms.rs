@@ -23,14 +23,9 @@
 //!   request is answered; `:on-timeout (fn [] ..)` gives the wait's value
 //!   when nobody answered in time.
 //!
-//! - **The AI agent is a loop.** `(wf/ai-agent {..})` asks a model in turns,
-//!   and calls the tools it asks for, until it answers (`ai_agent`).
-//!
 //! Every attempt is a pass of a loop, so it has its own place in the run's
 //! record: a relaunch does not repeat an attempt that failed, and waits out
 //! only what is left of a delay.
-
-mod ai_agent;
 
 use std::collections::HashMap;
 
@@ -421,9 +416,6 @@ impl Forms for RuntaraForms<'_> {
                     .is_some_and(|map| has_key(map, "on-timeout")))
         {
             return Some(self.wait(call));
-        }
-        if call.effect.namespace() == CORE_NAMESPACE && call.effect.member() == "ai-agent" {
-            return Some(self.ai_agent(call));
         }
         if let Some(id) = call
             .effect

@@ -14,7 +14,7 @@ use runtara_lisp::ast::{Expr, LetPattern, LispSchemaField, LispWorkflow, PureOp}
 use serde_json::{Map, Value, json};
 
 use super::kernel::{Await, Control, Effect, KExpr, Lit, expand};
-use super::model::{LispAiTool, LispChildVersion};
+use super::model::LispChildVersion;
 use super::read::read_fail;
 use super::settings::{parse_lifetime_secs, read_settings};
 use crate::agent_meta::canonical_agent_id;
@@ -28,15 +28,13 @@ pub struct LispEmbedRef {
     pub version_requested: String,
 }
 
-/// One use of a connection: by an agent call, the AI agent, or one of its
-/// tools or its memory.
+/// One use of a connection: by an agent call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LispConnectionUse {
     pub step_id: String,
     pub agent_id: String,
     pub connection_id: Option<String>,
     pub has_dynamic_connection: bool,
-    pub is_ai_agent: bool,
 }
 
 /// Call `f` on every node of `e` with where it stands, outermost first, with the name the node's
@@ -99,7 +97,7 @@ pub fn each_spanned_node<'a>(
             Effect::SetState(s) => all(&mut s.values.values(), f),
             Effect::Log(l) => all(&mut l.context.values(), f),
             Effect::Fail(err) => all(&mut err.context.values(), f),
-            Effect::AiAgent(_) | Effect::GetState(_) | Effect::Journal(_) => {}
+            Effect::GetState(_) | Effect::Journal(_) => {}
         },
         KExpr::Await(Await::WaitForSignal(w)) => {
             if let Some(message) = &w.message {
@@ -162,71 +160,35 @@ fn connection_of(connection: Option<&Spanned<KExpr>>) -> (Option<String>, bool) 
     }
 }
 
-/// The canonical id of every agent the workflow calls: its agent calls, and
-/// the agents the AI agent has as tools or as its memory. The AI agent's own
-/// model calls are not an agent's.
+/// The canonical id of every agent the workflow calls.
 pub fn collect_agent_ids(workflow: &LispWorkflow) -> BTreeSet<String> {
     let mut agents = BTreeSet::new();
-    each_node(&expand(&workflow.body), None, &mut |node, _| match node {
-        KExpr::Effect(Effect::Agent(a)) => {
+    each_node(&expand(&workflow.body), None, &mut |node, _| {
+        if let KExpr::Effect(Effect::Agent(a)) = node {
             agents.insert(canonical_agent_id(&a.agent_id));
         }
-        KExpr::Effect(Effect::AiAgent(ai)) => {
-            for tool in ai.tools.values() {
-                if let LispAiTool::Agent { agent_id, .. } = tool {
-                    agents.insert(canonical_agent_id(agent_id));
-                }
-            }
-            if let Some(memory) = &ai.memory {
-                agents.insert(canonical_agent_id(&memory.agent_id));
-            }
-        }
-        _ => {}
     });
     agents
 }
 
-/// Every child workflow the workflow runs, as a step or as a tool of the AI
-/// agent, in the order they stand.
+/// Every child workflow the workflow runs, in the order they stand.
 pub fn collect_embed_steps(workflow: &LispWorkflow) -> Vec<LispEmbedRef> {
     let mut found = Vec::new();
     let mut counter = 0_usize;
-    each_node(
-        &expand(&workflow.body),
-        None,
-        &mut |node, bound_as| match node {
-            KExpr::Effect(Effect::EmbedWorkflow(embed)) => {
-                counter += 1;
-                found.push(LispEmbedRef {
-                    step_id: embed
-                        .id
-                        .clone()
-                        .or_else(|| bound_as.map(str::to_string))
-                        .unwrap_or_else(|| format!("embed_{counter}")),
-                    child_workflow_id: embed.child_workflow_id.clone(),
-                    version_requested: version_text(embed.child_version),
-                });
-            }
-            KExpr::Effect(Effect::AiAgent(ai)) => {
-                let base = ai.id.as_deref().or(bound_as).unwrap_or("ai_agent");
-                for (tool_name, tool) in &ai.tools {
-                    if let LispAiTool::EmbedWorkflow {
-                        child_workflow_id,
-                        child_version,
-                        ..
-                    } = tool
-                    {
-                        found.push(LispEmbedRef {
-                            step_id: format!("{base}__tool_{tool_name}"),
-                            child_workflow_id: child_workflow_id.clone(),
-                            version_requested: version_text(*child_version),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        },
-    );
+    each_node(&expand(&workflow.body), None, &mut |node, bound_as| {
+        if let KExpr::Effect(Effect::EmbedWorkflow(embed)) = node {
+            counter += 1;
+            found.push(LispEmbedRef {
+                step_id: embed
+                    .id
+                    .clone()
+                    .or_else(|| bound_as.map(str::to_string))
+                    .unwrap_or_else(|| format!("embed_{counter}")),
+                child_workflow_id: embed.child_workflow_id.clone(),
+                version_requested: version_text(embed.child_version),
+            });
+        }
+    });
     found
 }
 
@@ -234,86 +196,22 @@ pub fn collect_embed_steps(workflow: &LispWorkflow) -> Vec<LispEmbedRef> {
 pub fn collect_static_connections(workflow: &LispWorkflow) -> Vec<LispConnectionUse> {
     let mut found = Vec::new();
     let mut counter = 0_usize;
-    each_node(
-        &expand(&workflow.body),
-        None,
-        &mut |node, bound_as| match node {
-            KExpr::Effect(Effect::Agent(a)) => {
-                counter += 1;
-                let (connection_id, has_dynamic_connection) =
-                    connection_of(a.connection.as_deref());
-                found.push(LispConnectionUse {
-                    step_id: a
-                        .id
-                        .clone()
-                        .or_else(|| bound_as.map(str::to_string))
-                        .unwrap_or_else(|| format!("agent_{counter}")),
-                    agent_id: canonical_agent_id(&a.agent_id),
-                    connection_id,
-                    has_dynamic_connection,
-                    is_ai_agent: false,
-                });
-            }
-            KExpr::Effect(Effect::AiAgent(ai)) => {
-                counter += 1;
-                let step_id = ai
+    each_node(&expand(&workflow.body), None, &mut |node, bound_as| {
+        if let KExpr::Effect(Effect::Agent(a)) = node {
+            counter += 1;
+            let (connection_id, has_dynamic_connection) = connection_of(a.connection.as_deref());
+            found.push(LispConnectionUse {
+                step_id: a
                     .id
                     .clone()
                     .or_else(|| bound_as.map(str::to_string))
-                    .unwrap_or_else(|| format!("ai_agent_{counter}"));
-                let (connection_id, has_dynamic_connection) =
-                    connection_of(ai.connection.as_deref());
-                found.push(LispConnectionUse {
-                    step_id: step_id.clone(),
-                    agent_id: "ai-agent".to_string(),
-                    connection_id,
-                    has_dynamic_connection,
-                    is_ai_agent: true,
-                });
-                for (tool_name, tool) in &ai.tools {
-                    if let LispAiTool::Agent {
-                        agent_id,
-                        connection,
-                        ..
-                    } = tool
-                    {
-                        let (connection_id, has_dynamic_connection) =
-                            connection_of(connection.as_deref());
-                        found.push(LispConnectionUse {
-                            step_id: format!("{step_id}__tool_{tool_name}"),
-                            agent_id: canonical_agent_id(agent_id),
-                            connection_id,
-                            has_dynamic_connection,
-                            is_ai_agent: false,
-                        });
-                    }
-                }
-                if let Some(memory) = &ai.memory {
-                    let (connection_id, has_dynamic_connection) =
-                        connection_of(memory.connection.as_deref());
-                    found.push(LispConnectionUse {
-                        step_id: format!("{step_id}__memory"),
-                        agent_id: canonical_agent_id(&memory.agent_id),
-                        connection_id,
-                        has_dynamic_connection,
-                        is_ai_agent: false,
-                    });
-                }
-                for (server_name, server) in &ai.mcp {
-                    let (connection_id, has_dynamic_connection) =
-                        connection_of(Some(&server.connection));
-                    found.push(LispConnectionUse {
-                        step_id: format!("{step_id}__mcp_{server_name}"),
-                        agent_id: "mcp-client".to_string(),
-                        connection_id,
-                        has_dynamic_connection,
-                        is_ai_agent: false,
-                    });
-                }
-            }
-            _ => {}
-        },
-    );
+                    .unwrap_or_else(|| format!("agent_{counter}")),
+                agent_id: canonical_agent_id(&a.agent_id),
+                connection_id,
+                has_dynamic_connection,
+            });
+        }
+    });
     found
 }
 
@@ -570,15 +468,13 @@ mod tests {
             r#"(let [page (http/http-request {:url "u"} {:connection "c-1"})
                     each (mapv (fn [x] (crm/find {:id x} {:connection (:conn data)})) (:ids data))
                     price (pricing/run {:n 1} {:version 3})
-                    answer (wf/ai-agent {:system "s" :user "u" :connection "llm"
-                                         :tools {:lookup {:tool-type :agent :agent-id "crm" :capability-id "find" :connection "c-2"}
-                                                 :cost {:tool-type :embed-workflow :child-workflow-id "pricing"}}
-                                         :memory {:agent-id "memory_store" :conversation-id "t"}})]
+                    lookup (crm/find {:id 1} {:connection "c-2"})
+                    cost (pricing/run {:n 2})]
                  page)"#,
         );
         assert_eq!(
             collect_agent_ids(&wf).into_iter().collect::<Vec<_>>(),
-            ["crm", "http", "memory-store"]
+            ["crm", "http"]
         );
         assert_eq!(
             collect_embed_steps(&wf),
@@ -589,7 +485,7 @@ mod tests {
                     version_requested: "3".into()
                 },
                 LispEmbedRef {
-                    step_id: "answer__tool_cost".into(),
+                    step_id: "cost".into(),
                     child_workflow_id: "pricing".into(),
                     version_requested: "latest".into()
                 },
@@ -609,14 +505,7 @@ mod tests {
         assert_eq!(by_step[0], ("page", Some("c-1"), false));
         // A connection that is computed is known to be one, and no more.
         assert_eq!((by_step[1].1, by_step[1].2), (None, true));
-        assert!(by_step.contains(&("answer", Some("llm"), false)));
-        assert!(by_step.contains(&("answer__tool_lookup", Some("c-2"), false)));
-        assert!(by_step.contains(&("answer__memory", None, false)));
-        assert!(
-            connections
-                .iter()
-                .any(|c| c.is_ai_agent && c.agent_id == "ai-agent")
-        );
+        assert!(by_step.contains(&("lookup", Some("c-2"), false)));
     }
 
     #[test]

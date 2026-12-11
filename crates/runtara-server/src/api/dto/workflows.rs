@@ -466,7 +466,7 @@ pub struct WorkflowInstanceDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "processingOverheadSeconds")]
     pub processing_overhead_seconds: Option<f64>,
-    /// Whether this execution has pending human input requests (AI Agent waiting for signal)
+    /// Whether this execution has pending human input requests (a step waiting for a signal)
     #[serde(default, rename = "hasPendingInput")]
     pub has_pending_input: bool,
     /// The run's published state, as its SetState steps wrote it (declared by

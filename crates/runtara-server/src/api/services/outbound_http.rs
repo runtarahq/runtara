@@ -1468,8 +1468,8 @@ mod tests {
         let base = runtara_connections::auth::provider_auth::openai_proxy_base_url(
             &json!({"api_key": "sk-x", "base_url": "https://llm.example/v1"}),
         );
-        // Native AiAgent (relative) and agent components (absolute) both land
-        // on the saved host, never on api.openai.com.
+        // A relative URL and an agent component's absolute one both land on
+        // the saved host, never on api.openai.com.
         for agent_url in [
             "/v1/chat/completions",
             "https://api.openai.com/v1/chat/completions",

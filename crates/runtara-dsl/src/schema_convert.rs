@@ -4,7 +4,7 @@
 //!
 //! This is used by:
 //! - `smo-runtime` for input validation at execution time
-//! - `runtara-workflows` codegen for AI Agent structured output (`response_format`)
+//! - a model's structured output (`response_format`)
 
 use std::collections::HashMap;
 

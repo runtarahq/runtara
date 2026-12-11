@@ -479,6 +479,19 @@ for compatibility.
   `get_workflow_authoring_schema`.
 - **The console (runtara-frontend) drops its AI-agent step editor.** A call
   of the published agent workflow is an ordinary agent step there.
+- **Done.** The form and its handling are removed from `runtara-dsl`,
+  `runtara-workflows`, the server, `runtara-validation-wasm` and
+  `component-host` (about 4,500 lines). Calling `(wf/ai-agent …)` is now
+  refused like any unknown `runtara.core` member (`L015`, test
+  `the_ai_agent_is_no_step_of_the_engine_s`). Removed from the API:
+  `updateAiAgentStep`, the `AiAgent` canvas node and its detail, and
+  `aiAgentStepId` on pending inputs (CHANGELOG, Unreleased).
+  - Fourteen lisp-component tests, and three in `read.rs` and
+    `lisp_step_rules.rs`, exercised only the form and are removed. The
+    template's tests cover what an agent does now.
+  - The e2e checks of the form are removed too: `e2e/test_ai_tools.sh`, the
+    `:mcp` step of `test_mcp_agent.sh`, and two checks in the `test_dsl_*`
+    scripts. They need a server and were syntax-checked only.
 - **Acceptance:**
   - `cargo test -p runtara-dsl -p runtara-workflows`;
   - the lisp-component suite (`direct-wasm-integration-tests`);
@@ -707,3 +720,21 @@ From the research and the spike (December 2026), for reference.
   tool.
 - **The spike** (`spikes/ai-agent-workflow/`, with `FINDINGS.md`) passes on
   the lisp-component harness, as described in Phase 2.
+
+## Follow-ups outside this repository
+
+- **runtara-frontend.** Its AI-agent step editor and the `AiAgent` canvas
+  node, `updateAiAgentStep` and `aiAgentStepId` are gone from the API (2.5).
+  A call of a published agent workflow is an ordinary agent step. The console
+  could also:
+  - show the new `connection:<integration>` tags of `ai-tools` capabilities;
+  - list the Anthropic, Mistral and OpenAI-compatible connection forms
+    (served by the API, so they appear without changes);
+  - stop reading `usableAsAiTool`, which publishing no longer answers.
+- **Runtara Cloud's dry-run node.** It rejects every artifact that calls an
+  agent ("the node rejected the workflow artifact"), while pure workflows
+  run. Compare its component set and versions with the server's; since #521,
+  a dry run runs the artifact a real run runs.
+- **runtara-compiler.** No change needed: the map-literal rule (L023) is
+  Runtara's own (`runtara-dsl`).
+
