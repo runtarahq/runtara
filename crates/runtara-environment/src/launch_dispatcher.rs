@@ -27,8 +27,9 @@ use crate::handlers::{DrainController, spawn_container_monitor};
 use crate::image_registry::{Image, ImageRegistry};
 use crate::instance_repository::InstanceRepository;
 use crate::launch_queue::{
-    LAUNCH_QUEUE_TIMEOUT, Launch, LaunchKind, LaunchRepository, PREPARATION_CAPACITY_UNAVAILABLE,
-    PREPARATION_TIMEOUT, RUNNER_CAPACITY_UNAVAILABLE, WORKFLOW_ARTIFACT_MISSING,
+    LAUNCH_QUEUE_TIMEOUT, Launch, LaunchKind, LaunchRepository, NO_RUNNER_HERE,
+    PREPARATION_CAPACITY_UNAVAILABLE, PREPARATION_TIMEOUT, RUNNER_CAPACITY_UNAVAILABLE,
+    WORKFLOW_ARTIFACT_MISSING,
 };
 use crate::runner::{LaunchOptions, Runner, RunnerError, StartGate, StartGateConfirmation};
 
@@ -156,6 +157,10 @@ pub struct LaunchDispatcherConfig {
     pub preparation_retry_delay: Duration,
     /// Delay before retrying a launch when the runner is currently full.
     pub capacity_retry_delay: Duration,
+    /// How long a launch waits before it is tried again when no runner was
+    /// here for its tenant: longer than a full runner's, since an executor
+    /// arrives in seconds, not as soon as a run ends.
+    pub no_runner_retry_delay: Duration,
 }
 
 /// Why a detached preparation worker stopped waiting for its runner future.
@@ -189,6 +194,7 @@ impl Default for LaunchDispatcherConfig {
             preparation_worker_limit: 32,
             preparation_retry_delay: Duration::from_millis(250),
             capacity_retry_delay: Duration::from_millis(250),
+            no_runner_retry_delay: Duration::from_secs(2),
         }
     }
 }
@@ -510,6 +516,11 @@ impl LaunchDispatcher {
                     .saturating_sub(preparing)
             })
             .unwrap_or(usize::MAX);
+        // With nothing here to run anything on, claim nothing: launches stay
+        // queued, untouched, until an executor says it is here.
+        if self.runner.nowhere_to_run() {
+            return Ok(0);
+        }
         let claim_limit = self.config.batch_size.min(local_capacity).min(run_capacity);
         let launches = repository
             .claim_ready_for_preparation_of(
@@ -852,6 +863,15 @@ impl LaunchDispatcher {
                     &launch,
                     self.config.capacity_retry_delay,
                     Some(RUNNER_CAPACITY_UNAVAILABLE),
+                )
+                .await?;
+            }
+            Err(RunnerError::NowhereToRun) => {
+                self.requeue_owned_bounded(
+                    &repository,
+                    &launch,
+                    self.config.no_runner_retry_delay,
+                    Some(NO_RUNNER_HERE),
                 )
                 .await?;
             }

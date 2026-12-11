@@ -32,6 +32,13 @@ pub enum RunnerError {
     #[error("Runner capacity unavailable")]
     CapacityUnavailable,
 
+    /// Nothing is here, for now, to run this launch's tenant with: no
+    /// executor has said it is here, or none of those here serves the
+    /// tenant. Like [`Self::CapacityUnavailable`] the launch goes back to its
+    /// queue; it is not a failed attempt.
+    #[error("No runner is here for this tenant")]
+    NowhereToRun,
+
     /// Other error.
     #[error("Other: {0}")]
     Other(String),
@@ -814,6 +821,14 @@ pub trait Runner: Send + Sync {
     /// unobserved.
     fn occupancy(&self) -> Option<RunnerOccupancy> {
         None
+    }
+
+    /// Whether nothing is here, for now, to run any launch with: a runner
+    /// that places work on executors has none until the first one says it is
+    /// here. A dispatcher then claims nothing and its launches stay queued
+    /// (until their queue deadline) instead of failing one by one.
+    fn nowhere_to_run(&self) -> bool {
+        false
     }
 
     /// Signalled each time a run gives back its slot in [`Self::occupancy`],
