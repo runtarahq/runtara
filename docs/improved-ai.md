@@ -268,6 +268,19 @@ connection users would pick, plus the edge cases.
 - **Nothing is migrated.** No workflow calls the removed capabilities today,
   so they are removed outright. Still update this repository's e2e scripts,
   docs and examples that mention them.
+- **Done.** `openai` keeps `openai-moderate-content`; `bedrock` keeps
+  `bedrock-invoke-model` and `bedrock-list-models`. Everything else they
+  offered is `ai-tools`' for every provider. Neither depends on `runtara-ai`
+  any longer.
+  - `bedrock-invoke-model` now sends the 429 retry hint the removed helper
+    used to send.
+  - The component-host tests that drove the removed capabilities now drive
+    the kept ones (`real_ai.rs`, `outbound_http.rs`).
+  - **Deviation: commits red on one check.** `runtara-agent-bundle-emit`'s
+    `expanded_schemas_are_what_they_were` pins each agent's catalog. I ran it
+    only at this step, so the three commits before (1.2, 1.3, 1.4) each fail
+    it on their own. Commit "Record ai-tools' catalog digest…" fixes it. The
+    history was not rewritten (AGENTS.md: no history rewrites unless asked).
 - **Acceptance:** `runtara-agent-bundle-emit` still registers every crate,
   the server boots, and the e2e suites that call AI agents pass.
 
