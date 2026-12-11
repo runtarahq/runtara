@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use runtara_dsl::lisp_steps::WORKFLOW_NAMESPACE_PREFIX;
 use runtara_dsl::lisp_steps::kernel::{Await, Control, Effect, KExpr, expand};
-use runtara_dsl::lisp_steps::model::{LispAiTool, LispChildVersion};
+use runtara_dsl::lisp_steps::model::LispChildVersion;
 use runtara_lisp::ast::LispWorkflow;
 use serde_json::{Map, Value};
 
@@ -117,18 +117,6 @@ fn collect_embed_refs_in_expr(expr: &KExpr, out: &mut Vec<(String, LispChildVers
             out.push((e.child_workflow_id.clone(), e.child_version));
             for v in e.input.values() {
                 collect_embed_refs_in_expr(&v.node, out);
-            }
-        }
-        KExpr::Effect(Effect::AiAgent(a)) => {
-            for tool in a.tools.values() {
-                if let LispAiTool::EmbedWorkflow {
-                    child_workflow_id,
-                    child_version,
-                    ..
-                } = tool
-                {
-                    out.push((child_workflow_id.clone(), *child_version));
-                }
             }
         }
         KExpr::Let { bindings, body } => {

@@ -20,7 +20,8 @@ fn connection(provider: &str) -> Value {
 
 fn input(provider: &str, capability: &str) -> Value {
     let mut input = json!({"_connection":connection(provider),"provider":provider,
-        "prompt":"before","user_prompt":"before","timeout_ms":300_000});
+        "prompt":"before","user_prompt":"before","timeout_ms":300_000,
+        "input":"before","model_id":"anthropic.claude-sonnet-4-6","body":{"prompt":"before"}});
     match capability {
         "embed-text" => {
             input["texts"] = json!(["before", "must not start after cancellation"]);
@@ -225,9 +226,13 @@ async fn cancellation(
 
 #[tokio::test]
 async fn provider_agents_cancel_headers_and_body_and_reuse() -> anyhow::Result<()> {
-    for provider in ["openai", "bedrock"] {
+    // What each provider agent alone offers; completion is ai-tools'.
+    for (provider, capability) in [
+        ("openai", "openai-moderate-content"),
+        ("bedrock", "bedrock-invoke-model"),
+    ] {
         for partial in [false, true] {
-            cancellation(provider, provider, "text-completion", partial).await?;
+            cancellation(provider, provider, capability, partial).await?;
         }
     }
     Ok(())
@@ -277,19 +282,30 @@ async fn embedding_cancellation_stops_the_remaining_batch() -> anyhow::Result<()
 
 #[tokio::test]
 async fn ai_async_dispatch_keeps_validation_and_connection_errors() -> anyhow::Result<()> {
-    for (agent, missing_connection) in [
-        ("openai", "OPENAI_MISSING_CONNECTION"),
-        ("bedrock", "BEDROCK_MISSING_CONNECTION"),
-        ("ai-tools", "AI_TOOLS_MISSING_CONNECTION"),
+    for (agent, valid_capability, valid_input, missing_connection) in [
+        (
+            "openai",
+            "openai-moderate-content",
+            r#"{"input":"fixture"}"#,
+            "OPENAI_MISSING_CONNECTION",
+        ),
+        (
+            "bedrock",
+            "bedrock-invoke-model",
+            r#"{"model_id":"m","body":{}}"#,
+            "BEDROCK_MISSING_CONNECTION",
+        ),
+        (
+            "ai-tools",
+            "text-completion",
+            r#"{"prompt":"fixture"}"#,
+            "AI_TOOLS_MISSING_CONNECTION",
+        ),
     ] {
         for (capability, input, code) in [
             ("missing", "{}", "UNKNOWN_CAPABILITY"),
-            ("text-completion", "{", "INPUT_DESERIALIZATION_ERROR"),
-            (
-                "text-completion",
-                r#"{"prompt":"fixture"}"#,
-                missing_connection,
-            ),
+            (valid_capability, "{", "INPUT_DESERIALIZATION_ERROR"),
+            (valid_capability, valid_input, missing_connection),
         ] {
             let error = invoke_named_agent(
                 agent,
@@ -356,11 +372,11 @@ async fn exchange(
 
 #[tokio::test]
 async fn async_provider_helpers_preserve_http_error_contracts() -> anyhow::Result<()> {
-    for (agent, provider) in [
-        ("openai", "openai"),
-        ("bedrock", "bedrock"),
-        ("ai-tools", "openai"),
-        ("ai-tools", "bedrock"),
+    for (agent, provider, capability) in [
+        ("openai", "openai", "openai-moderate-content"),
+        ("bedrock", "bedrock", "bedrock-invoke-model"),
+        ("ai-tools", "openai", "text-completion"),
+        ("ai-tools", "bedrock", "text-completion"),
     ] {
         for (status, code, retryable) in [
             (429, "HTTP_429", true),
@@ -370,7 +386,7 @@ async fn async_provider_helpers_preserve_http_error_contracts() -> anyhow::Resul
             let (_, result) = exchange(
                 agent,
                 provider,
-                "text-completion",
+                capability,
                 json!({"status":status,"headers":{"retry-after":"2"},"body":{"error":"fixture"}}),
             )
             .await?;

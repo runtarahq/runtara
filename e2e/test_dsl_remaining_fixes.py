@@ -49,31 +49,6 @@ def refused_with(name, source, code):
                                                   "codes": diagnostic_codes(body)}
 
 
-# ---------------------------------------------------------------------- B6
-
-
-def check_ai_agent_error_handling():
-    status, body = create_connection({
-        "title": f"rf-bedrock-{RUN}", "integrationId": "aws_credentials",
-        "connectionParameters": {"aws_access_key_id": "AKIATESTONLY", "aws_secret_access_key": "test-not-real",
-                                 "aws_region": "us-east-1"}})
-    assert status == 201, (status, body)
-    connection = body["connectionId"]
-    source = workflow_source("rf-ai-on-error", f"""(try
-    (fn [] (let [ai (wf/ai-agent {{:connection "{connection}" :system "s" :user "u"}})] {{:ok (:response ai)}}))
-    (fn [err] (cond (= (:code err) "A") {{:handled "a"}}
-                    (= (:code err) "B") {{:handled "b"}}
-                    :else {{:handled "other"}})))""")
-    workflow, status, body = save("rf-ai-on-error", source)
-    compiled = False
-    if status < 300:
-        compile_latest(workflow)
-        compiled = True
-    call("DELETE", f"/connections/{connection}")
-    check("B6 an AI agent's failure routed by error code saves and compiles",
-          status < 300 and compiled, {"status": status, "codes": diagnostic_codes(body)})
-
-
 # ------------------------------------------------------------- D-Delay, C8
 
 
@@ -402,7 +377,7 @@ def check_mcp_prose():
               "_loop_indices")), runtime_variables)
 
 
-CHECKS = [check_ai_agent_error_handling, check_non_durable_delay, check_static_values, check_child_versions,
+CHECKS = [check_non_durable_delay, check_static_values, check_child_versions,
           check_validate_matches_save, check_on_error_inside_handler, check_split_parallelism,
           check_variable_types, check_nested_values, check_workflow_inputs_in_bodies, check_group_by_keys,
           check_null_collections, check_runtime_variables, check_memory_tier, check_on_wait_step_ids,

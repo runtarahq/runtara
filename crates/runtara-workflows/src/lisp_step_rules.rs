@@ -6,16 +6,15 @@
 //! The language's analysis knows a call and its declaration. What a step may
 //! not do where it stands is Runtara's: a step that suspends in a workflow
 //! that is not durable, in a `try` handler or in a wait's `:on-wait`; a
-//! control step among an AI agent's tools; state kept by a workflow whose
+//! control step in a wait's `:on-wait`; state kept by a workflow whose
 //! state is local. The rules for a step that suspends and for a control step
 //! are the table in [`runtara_dsl::step_context_rules`]; a rule's code and
 //! its text come from there.
 //!
 //! With them are the checks of what a step is given that need Runtara's
 //! reading of the step: a duration that is written is above zero (E147), a
-//! state value that is written fits its field, an AI agent's tool names an
-//! agent that exists (E020, E021), and a step in a wait's `:on-wait` shares
-//! no id with one around the wait (E152).
+//! state value that is written fits its field, and a step in a wait's
+//! `:on-wait` shares no id with one around the wait (E152).
 //!
 //! A rule is here because a run does what it says, or cannot do what it
 //! refuses. What a run does without one has none: a step among a step's
@@ -29,7 +28,7 @@
 use std::collections::HashMap;
 
 use runtara_dsl::agent_meta::{AgentCatalog, CONTROL_AGENT_ID, canonical_agent_id};
-use runtara_dsl::lisp_steps::model::{AgentExpr, AiAgentExpr, Await, Effect, LispAiTool, StepNode};
+use runtara_dsl::lisp_steps::model::{AgentExpr, Await, Effect, StepNode};
 use runtara_dsl::lisp_steps::read::{on_wait_of, read_step};
 use runtara_dsl::lisp_steps::settings::WorkflowSettings;
 use runtara_dsl::step_context_rules::{
@@ -326,7 +325,6 @@ impl Rules<'_> {
     fn step(&mut self, step: &StepNode<Expr>, at: Span, scope: &Scope) {
         match step {
             StepNode::Effect(Effect::Agent(agent)) => self.agent(agent, at, scope),
-            StepNode::Effect(Effect::AiAgent(agent)) => self.ai_agent(agent, at),
             StepNode::Effect(Effect::EmbedWorkflow(child)) => {
                 if let Some(timeout) = &child.timeout_ms {
                     self.positive_duration(timeout, ":timeout-ms");
@@ -423,60 +421,6 @@ impl Rules<'_> {
                 && constant(&target.node).is_none()
             {
                 self.rule(StepContext::DynamicStartTarget, kind, target.span);
-            }
-        }
-    }
-
-    fn ai_agent(&mut self, agent: &AiAgentExpr<Expr>, at: Span) {
-        if let Some(timeout) = &agent.timeout_ms {
-            self.positive_duration(timeout, ":timeout-ms");
-        }
-        if let Some(memory) = &agent.memory
-            && let Some(catalog) = self.catalog
-            && let Some(provider) = catalog.agent(&memory.agent_id)
-            && let Some(kind) = provider.capabilities.iter().find_map(|capability| {
-                OperationScopedKind::classify(catalog, &memory.agent_id, &capability.id)
-            })
-        {
-            self.rule(StepContext::AiAgentMemory, kind, at);
-        }
-        for tool in agent.tools.values() {
-            let (LispAiTool::Agent { timeout_ms, .. }
-            | LispAiTool::EmbedWorkflow { timeout_ms, .. }
-            | LispAiTool::WaitForSignal { timeout_ms, .. }) = tool;
-            if let Some(timeout) = timeout_ms {
-                self.positive_duration(timeout, ":timeout-ms");
-            }
-            let LispAiTool::Agent {
-                agent_id,
-                capability_id,
-                ..
-            } = tool
-            else {
-                continue;
-            };
-            let Some(catalog) = self.catalog else {
-                continue;
-            };
-            if let Some(kind) = OperationScopedKind::classify(catalog, agent_id, capability_id) {
-                self.rule(StepContext::AiAgentTool, kind, at);
-            } else if catalog.is_partial() && catalog.capability(agent_id, capability_id).is_none()
-            {
-                // Not loaded yet in a partial catalog: not missing.
-            } else if catalog.agent(agent_id).is_none() {
-                self.found.push(Diagnostic::error(
-                    "E020",
-                    format!("unknown agent `{agent_id}` in AI tool"),
-                    at,
-                ));
-            } else if catalog.capability(agent_id, capability_id).is_none() {
-                self.found.push(Diagnostic::error(
-                    "E021",
-                    format!(
-                        "unknown capability `{capability_id}` on agent `{agent_id}` in AI tool"
-                    ),
-                    at,
-                ));
             }
         }
     }
@@ -776,53 +720,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_ai_agent_takes_no_operation_scoped_tool_or_memory() {
-        let agent = |rest: &str| format!(r#"(wf/ai-agent {{:system "s" :user "u" {rest}}})"#);
-        let tool = |agent_id: &str, capability: &str| {
-            agent(&format!(
-                r#":tools {{:t {{:tool-type :agent :agent-id "{agent_id}" :capability-id "{capability}"}}}}"#
-            ))
-        };
-        assert!(codes(&tool("http", "http-request")).is_empty());
-        assert_eq!(codes(&tool("waiter", "park-until")), ["E131"]);
-        assert_eq!(codes(&tool("control", "start")), ["E132"]);
-        let memory = |agent_id: &str| {
-            agent(&format!(
-                r#":memory {{:agent-id "{agent_id}" :conversation-id "c"}}"#
-            ))
-        };
-        assert!(codes(&memory("memory")).is_empty());
-        assert_eq!(codes(&memory("waiter")), ["E131"]);
-        assert_eq!(codes(&memory("control")), ["E132"]);
-    }
-
-    #[test]
-    fn an_ai_agent_s_tool_names_an_agent_and_a_capability_that_exist() {
-        let tool = |agent_id: &str, capability: &str| {
-            format!(
-                r#"(wf/ai-agent {{:system "s" :user "u" :tools {{:t {{:tool-type :agent :agent-id "{agent_id}" :capability-id "{capability}"}}}}}})"#
-            )
-        };
-        let found = check(r#"{:name "x"}"#, &tool("ghost", "x"), Some(&catalog()));
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, "E020");
-        assert!(
-            found[0]
-                .message
-                .contains("unknown agent `ghost` in AI tool")
-        );
-        let found = check(r#"{:name "x"}"#, &tool("http", "nope"), Some(&catalog()));
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].code, "E021");
-        assert!(found[0].message.contains("`nope`") && found[0].message.contains("`http`"));
-        // With no catalog, no agent is known to be missing.
-        assert!(check(r#"{:name "x"}"#, &tool("ghost", "x"), None).is_empty());
-    }
-
     /// A partial catalog (the browser's, loaded as needed) holds only some
     /// agents and capabilities: one it does not hold is not known yet, not
-    /// missing, whether in a call, a require or an AI tool.
+    /// missing, whether in a call or a require.
     #[test]
     fn against_a_partial_catalog_what_is_not_loaded_is_not_missing() {
         let unknown = |found: &[Diagnostic]| {
@@ -831,24 +731,20 @@ mod tests {
                 .filter(|d| d.code == "E020" || d.code == "E021")
                 .count()
         };
-        let tool = r#"(wf/ai-agent {:system "s" :user "u" :tools {:t {:tool-type :agent :agent-id "ghost" :capability-id "x"}}})"#;
         let call = "(http/nope {:url \"u\"})";
 
-        // Complete: the required agents that are not there, the ghost tool
-        // and the capability http does not have are all reported.
+        // Complete: the required agents that are not there and the
+        // capability http does not have are all reported.
         let nothing = AgentCatalog::from_agents(Vec::new());
         assert!(unknown(&check(r#"{:name "x"}"#, "1", Some(&nothing))) > 0);
         assert_eq!(unknown(&check(r#"{:name "x"}"#, call, Some(&catalog()))), 1);
-        assert_eq!(unknown(&check(r#"{:name "x"}"#, tool, Some(&catalog()))), 1);
 
         // Partial: none of them is.
         let partial = AgentCatalog::partial(Vec::new());
-        let found = check(r#"{:name "x"}"#, tool, Some(&partial));
+        let found = check(r#"{:name "x"}"#, call, Some(&partial));
         assert_eq!(unknown(&found), 0, "{found:?}");
         let partial = AgentCatalog::partial(catalog().agents().to_vec());
         let found = check(r#"{:name "x"}"#, call, Some(&partial));
-        assert_eq!(unknown(&found), 0, "{found:?}");
-        let found = check(r#"{:name "x"}"#, tool, Some(&partial));
         assert_eq!(unknown(&found), 0, "{found:?}");
     }
 
@@ -984,16 +880,6 @@ mod tests {
         );
         assert_eq!(codes("(wf/wait-for-signal {:timeout-ms -1})"), ["E147"]);
         assert_eq!(codes("(child/run {} {:timeout-ms 0})"), ["E147"]);
-        assert_eq!(
-            codes(r#"(wf/ai-agent {:system "s" :user "u" :timeout-ms 0})"#),
-            ["E147"]
-        );
-        assert_eq!(
-            codes(
-                r#"(wf/ai-agent {:system "s" :user "u" :tools {:t {:tool-type :agent :agent-id "http" :capability-id "http-request" :timeout-ms 0}}})"#
-            ),
-            ["E147"]
-        );
     }
 
     #[test]

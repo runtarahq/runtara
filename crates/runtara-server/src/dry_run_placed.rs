@@ -138,14 +138,6 @@ pub async fn dry_run(
             "mock '{unknown}' matches no effect of the workflow (see dry_run_prepare for the keys)"
         ));
     }
-    for effect in plan.effects.iter().filter(|e| e.kind == "ai-agent") {
-        if !request.mocks.contains_key(&effect.key) && request.unmocked != Unmocked::Synthesize {
-            warnings.push(format!(
-                "AI agent '{}' (line {}) has no mock: it is answered as unmocked ({:?})",
-                effect.key, effect.line, request.unmocked
-            ));
-        }
-    }
 
     // The same checks as the REPL's and as a save's.
     let closure_children: Vec<runtara_workflows::LispClosureChild> = loaded_children

@@ -331,7 +331,6 @@ pub fn action_from_request(workflow_id: &str, request: &InputRequest) -> Workflo
         runtime: json!({
             "requestId": request.request_id, "signalId": request.spec.signal_id,
             "stepId": step_id, "stepName": step_name, "toolName": tool_name,
-            "aiAgentStepId": payload.get("ai_agent_step_id"),
             "iteration": payload.get("iteration"), "callNumber": payload.get("call_number"),
         }),
     }

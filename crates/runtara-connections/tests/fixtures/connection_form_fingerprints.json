@@ -1,5 +1,11 @@
 [
   {
+    "integrationId": "anthropic_api_key",
+    "fieldCount": 1,
+    "serializedBytes": 504,
+    "fnv1a64": "c32c6d90d122d5fd"
+  },
+  {
     "integrationId": "asana_access_token",
     "fieldCount": 1,
     "serializedBytes": 562,
@@ -144,10 +150,22 @@
     "fnv1a64": "2e182a4e1f056590"
   },
   {
+    "integrationId": "mistral_api_key",
+    "fieldCount": 1,
+    "serializedBytes": 441,
+    "fnv1a64": "73ed5f2660081dfe"
+  },
+  {
     "integrationId": "openai_api_key",
     "fieldCount": 3,
     "serializedBytes": 1083,
     "fnv1a64": "5fce813c446be821"
+  },
+  {
+    "integrationId": "openai_compatible",
+    "fieldCount": 2,
+    "serializedBytes": 838,
+    "fnv1a64": "3daa966836587cdb"
   },
   {
     "integrationId": "paypal_client_credentials",

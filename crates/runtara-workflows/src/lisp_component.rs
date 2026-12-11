@@ -445,8 +445,8 @@ mod tests {
     }
 
     /// The canvas and the lowering name the same steps. A step a form made
-    /// inside a call (a child workflow's own, the AI agent's turns and tool
-    /// calls) is under the call's id and has no node of its own.
+    /// inside a call (a child workflow's own) is under the call's id and has
+    /// no node of its own.
     fn assert_same_steps(label: &str, source: &str, children: &HashMap<String, String>) {
         let lowered = lowered_step_ids(source, children).unwrap_or_else(|e| panic!("{label}: {e}"));
         let unique: BTreeSet<String> = lowered.iter().cloned().collect();
@@ -714,12 +714,11 @@ mod tests {
             for file in files {
                 let source = std::fs::read_to_string(&file).expect("readable");
                 let label = file.display().to_string();
-                // A source the lowering refuses for want of an agent's
-                // capabilities (the AI agent's model) names no step to compare.
+                // A source the lowering refuses for want of a child's source
+                // names no step to compare.
                 if let Err(refused) = lowered_step_ids(&source, &HashMap::new()) {
                     assert!(
-                        refused.contains("ai-tools")
-                            || refused.contains("whose source was not given"),
+                        refused.contains("whose source was not given"),
                         "{label}: {refused}"
                     );
                     continue;

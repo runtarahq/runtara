@@ -41,6 +41,42 @@ pub struct ChildStart {
     pub parent_close_policy: String,
     /// `v1:` + sha256 of the canonical JSON of the fields above.
     pub fingerprint: String,
+    /// The child's own execution limit in milliseconds of active time, when
+    /// the start names one: the lower of it and the workflow's own applies.
+    pub execution_timeout_ms: Option<u64>,
+}
+
+impl ChildStart {
+    /// The start with its own execution limit. A limit of 0 or over the
+    /// server's maximum is invalid. The fingerprint covers the limit when
+    /// there is one, so a replay naming another is a conflict; a start with
+    /// none keeps the fingerprint it always had.
+    pub fn with_execution_timeout(
+        mut self,
+        execution_timeout_ms: Option<u64>,
+    ) -> Result<Self, StartChildError> {
+        let Some(ms) = execution_timeout_ms else {
+            return Ok(self);
+        };
+        let maximum_ms =
+            u64::from(runtara_environment::execution_timeout::MAX_EXECUTION_TIMEOUT_SECS) * 1000;
+        if ms == 0 || ms > maximum_ms {
+            return Err(StartChildError::Invalid(format!(
+                "executionTimeoutMs must be 1-{maximum_ms}"
+            )));
+        }
+        let canonical = runtara_core::persistence::inputs::canonical_payload(&json!({
+            "workflowId": self.workflow_id,
+            "version": self.version,
+            "inputs": self.inputs,
+            "runLabel": self.run_label,
+            "parentClosePolicy": self.parent_close_policy,
+            "executionTimeoutMs": ms,
+        }));
+        self.fingerprint = format!("{START_FINGERPRINT_PREFIX}{:x}", Sha256::digest(canonical));
+        self.execution_timeout_ms = Some(ms);
+        Ok(self)
+    }
 }
 
 /// The child an admission returned.
@@ -137,6 +173,7 @@ pub fn normalize_start(
         run_label,
         parent_close_policy,
         fingerprint: format!("{START_FINGERPRINT_PREFIX}{:x}", Sha256::digest(canonical)),
+        execution_timeout_ms: None,
     })
 }
 
@@ -335,7 +372,8 @@ impl ExecutionEngine {
             operation.to_owned(),
             start.run_label.clone(),
             chrono::Utc::now().timestamp_millis(),
-        );
+        )
+        .with_execution_timeout_ms(start.execution_timeout_ms);
         let admission = ChildAdmission {
             parent_instance_id: parent,
             parent_close_policy: &start.parent_close_policy,
@@ -417,6 +455,21 @@ mod tests {
 
     fn start(input: &str) -> Result<ChildStart, StartChildError> {
         normalize_start("wf-1", None, input.as_bytes(), Some("order-7"), Cancel)
+    }
+
+    #[test]
+    fn a_child_s_own_execution_limit_is_checked_and_fingerprinted() {
+        let plain = start(r#"{"data": {}}"#).unwrap();
+        let unchanged = plain.clone().with_execution_timeout(None).unwrap();
+        assert_eq!(
+            unchanged.fingerprint, plain.fingerprint,
+            "no limit, same fingerprint"
+        );
+        let limited = plain.clone().with_execution_timeout(Some(60_000)).unwrap();
+        assert_eq!(limited.execution_timeout_ms, Some(60_000));
+        assert_ne!(limited.fingerprint, plain.fingerprint);
+        assert!(plain.clone().with_execution_timeout(Some(0)).is_err());
+        assert!(plain.with_execution_timeout(Some(u64::MAX)).is_err());
     }
 
     #[test]

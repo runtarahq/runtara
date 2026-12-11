@@ -270,7 +270,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "List every effect a dry run of a workflow must answer — agent and AI-agent calls (with capability, side-effect flag, input and output schemas, argument expressions), signals and actions, delays, embedded children, state and journal reads (`wf/now`, `wf/rand`) — in source order, keyed by the step id the run reports (`<child-id>/<id>` inside a child), with the loops each runs in. Returns `mocks`: an example answer per key, to edit and pass to dry_run. Static: nothing runs."
+        description = "List every effect a dry run of a workflow must answer — agent calls (with capability, side-effect flag, input and output schemas, argument expressions), signals and actions, delays, embedded children, state and journal reads (`wf/now`, `wf/rand`) — in source order, keyed by the step id the run reports (`<child-id>/<id>` inside a child), with the loops each runs in. Returns `mocks`: an example answer per key, to edit and pass to dry_run. Static: nothing runs."
     )]
     async fn dry_run_prepare(
         &self,
@@ -280,7 +280,7 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Run a workflow without its effects: compiled exactly as deploy would, every agent and AI-agent call answered by `mocks` (keys from dry_run_prepare), `wf/now` fixed to `clock` and random draws seeded by `seed` (reproducible), delays immediate, signals and wf/wait-for-instances answered by their mock. Nothing durable is written and no connection is opened unless `unmocked: real`. Returns the output or error (with line), and a trace of every effect with its evaluated input, input-schema check, answer and output-schema check."
+        description = "Run a workflow without its effects: compiled exactly as deploy would, every agent call answered by `mocks` (keys from dry_run_prepare), `wf/now` fixed to `clock` and random draws seeded by `seed` (reproducible), delays immediate, signals and wf/wait-for-instances answered by their mock. Nothing durable is written and no connection is opened unless `unmocked: real`. Returns the output or error (with line), and a trace of every effect with its evaluated input, input-schema check, answer and output-schema check."
     )]
     async fn dry_run(
         &self,

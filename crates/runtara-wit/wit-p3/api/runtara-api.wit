@@ -237,8 +237,10 @@ interface connections {
 }
 
 /// `/v1/tasks`: child runs (published workflow-agents), each in its own
-/// sandbox. A task is named by its id; the launch owns it, and it is
-/// cancelled and reaped when the launch ends.
+/// sandbox. A task is named by its id. A child run is a run of its own: it
+/// outlives the launch that started it (the parent parks while it runs),
+/// and it ends by itself, by `release`, or by the parent-close cascade once
+/// the parent has ended.
 interface tasks {
     use types.{api-error, error-info, wake};
 

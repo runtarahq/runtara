@@ -6,16 +6,21 @@
 //! dispatching based on `integration_id`.
 
 #[cfg(feature = "completion")]
-use crate::providers::{bedrock, gemini, openai};
+use crate::providers::{anthropic, bedrock, gemini, openai};
 use serde_json::{Value, json};
 
 pub const PROVIDER_OPENAI: &str = "openai";
 pub const PROVIDER_BEDROCK: &str = "bedrock";
 pub const PROVIDER_GEMINI: &str = "gemini";
+pub const PROVIDER_ANTHROPIC: &str = "anthropic";
 
-const OPENAI_COMPATIBLE_INTEGRATIONS: &[&str] = &["openai_api_key"];
+/// Integrations served by the OpenAI chat-completions implementation: OpenAI
+/// itself, Mistral, and any API that speaks OpenAI's protocol.
+const OPENAI_COMPATIBLE_INTEGRATIONS: &[&str] =
+    &["openai_api_key", "mistral_api_key", "openai_compatible"];
 const BEDROCK_COMPATIBLE_INTEGRATIONS: &[&str] = &["aws_credentials"];
 const GEMINI_COMPATIBLE_INTEGRATIONS: &[&str] = &["gemini_api_key"];
+const ANTHROPIC_COMPATIBLE_INTEGRATIONS: &[&str] = &["anthropic_api_key"];
 
 /// Errors that can occur during provider creation.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +29,8 @@ pub enum ProviderError {
     MissingConnection,
     #[error("Missing API key in connection parameters")]
     MissingApiKey,
+    #[error("A model is required for a '{0}' connection: it has no default")]
+    MissingModel(String),
     #[error("Unsupported LLM provider: {0}")]
     UnsupportedProvider(String),
 }
@@ -34,6 +41,7 @@ pub fn compatible_integration_ids_for_provider(provider: &str) -> Option<&'stati
         PROVIDER_OPENAI => Some(OPENAI_COMPATIBLE_INTEGRATIONS),
         PROVIDER_BEDROCK => Some(BEDROCK_COMPATIBLE_INTEGRATIONS),
         PROVIDER_GEMINI => Some(GEMINI_COMPATIBLE_INTEGRATIONS),
+        PROVIDER_ANTHROPIC => Some(ANTHROPIC_COMPATIBLE_INTEGRATIONS),
         _ => None,
     }
 }
@@ -56,8 +64,25 @@ pub fn provider_for_integration(integration_id: &str) -> Option<&'static str> {
         Some(PROVIDER_BEDROCK)
     } else if GEMINI_COMPATIBLE_INTEGRATIONS.contains(&integration_id) {
         Some(PROVIDER_GEMINI)
+    } else if ANTHROPIC_COMPATIBLE_INTEGRATIONS.contains(&integration_id) {
+        Some(PROVIDER_ANTHROPIC)
     } else {
         None
+    }
+}
+
+/// The model a call on a connection of `integration_id` uses when it names
+/// none. `None` for a connection with no sensible default (a generic
+/// OpenAI-compatible API, whose models only its operator knows).
+pub fn default_model_for_integration(integration_id: &str) -> Option<&'static str> {
+    match integration_id {
+        PROVIDER_OPENAI | "openai_api_key" => Some(crate::defaults::DEFAULT_OPENAI_MODEL),
+        "mistral_api_key" => Some(crate::defaults::DEFAULT_MISTRAL_MODEL),
+        "openai_compatible" => None,
+        PROVIDER_BEDROCK | "aws_credentials" => Some(crate::defaults::DEFAULT_BEDROCK_MODEL),
+        PROVIDER_GEMINI | "gemini_api_key" => Some(crate::defaults::DEFAULT_GEMINI_MODEL),
+        PROVIDER_ANTHROPIC | "anthropic_api_key" => Some(crate::defaults::DEFAULT_ANTHROPIC_MODEL),
+        _ => None,
     }
 }
 
@@ -158,7 +183,7 @@ pub fn openai_strict_compatible(schema: &Value) -> bool {
 /// best-effort via prompt instructions).
 pub fn structured_output_params(integration_id: &str, json_schema: Value) -> Option<Value> {
     match integration_id {
-        PROVIDER_OPENAI | "openai_api_key" => Some(json!({
+        PROVIDER_OPENAI | "openai_api_key" | "mistral_api_key" => Some(json!({
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -167,6 +192,18 @@ pub fn structured_output_params(integration_id: &str, json_schema: Value) -> Opt
                     // field of type object with no properties): such a schema
                     // is sent as guidance, and the answer is checked here.
                     "strict": openai_strict_compatible(&json_schema),
+                    "schema": json_schema
+                }
+            }
+        })),
+        // An API that only speaks OpenAI's protocol may not enforce a strict
+        // schema: it is sent as guidance, and the answer is checked here.
+        "openai_compatible" => Some(json!({
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "structured_response",
+                    "strict": false,
                     "schema": json_schema
                 }
             }
@@ -190,6 +227,10 @@ pub fn structured_output_params(integration_id: &str, json_schema: Value) -> Opt
                 "responseMimeType": "application/json",
                 "responseJsonSchema": json_schema
             }
+        })),
+        // The Anthropic provider forces one tool whose input is the answer.
+        PROVIDER_ANTHROPIC | "anthropic_api_key" => Some(json!({
+            "anthropic_output_schema": json_schema
         })),
         _ => None,
     }
@@ -230,8 +271,18 @@ pub fn create_completion_model_with_connection(
             let m = gemini::Client::from_connection_id(conn_id).completion_model(model);
             Ok(Box::new(m))
         }
-        PROVIDER_OPENAI | "openai_api_key" => {
-            let m = create_openai_model_with_connection(parameters, model, connection_id)?;
+        PROVIDER_ANTHROPIC | "anthropic_api_key" => {
+            let conn_id = connection_id
+                .filter(|id| !id.is_empty())
+                .ok_or(ProviderError::MissingConnection)?;
+            let m = anthropic::Client::from_connection_id(conn_id).completion_model(model);
+            Ok(Box::new(m))
+        }
+        PROVIDER_OPENAI | "openai_api_key" | "mistral_api_key" | "openai_compatible" => {
+            let model = model
+                .or_else(|| default_model_for_integration(integration_id))
+                .ok_or_else(|| ProviderError::MissingModel(integration_id.to_string()))?;
+            let m = create_openai_model_with_connection(parameters, Some(model), connection_id)?;
             Ok(Box::new(m))
         }
         other => Err(ProviderError::UnsupportedProvider(other.to_string())),
@@ -302,6 +353,10 @@ mod tests {
             PROVIDER_GEMINI,
             "gemini_api_key"
         ));
+        assert!(provider_supports_integration(
+            PROVIDER_ANTHROPIC,
+            "anthropic_api_key"
+        ));
         assert!(!provider_supports_integration(
             PROVIDER_OPENAI,
             "aws_credentials"
@@ -324,10 +379,13 @@ mod tests {
             PROVIDER_OPENAI,
             PROVIDER_BEDROCK,
             PROVIDER_GEMINI,
+            PROVIDER_ANTHROPIC,
             "openai_api_key",
             "aws_credentials",
             "gemini_api_key",
             "anthropic_api_key",
+            "mistral_api_key",
+            "openai_compatible",
             "sqs_credentials",
             "",
         ] {
@@ -356,6 +414,18 @@ mod tests {
         assert_eq!(
             provider_for_integration("gemini_api_key"),
             Some(PROVIDER_GEMINI)
+        );
+        assert_eq!(
+            provider_for_integration("anthropic_api_key"),
+            Some(PROVIDER_ANTHROPIC)
+        );
+        assert_eq!(
+            provider_for_integration("mistral_api_key"),
+            Some(PROVIDER_OPENAI)
+        );
+        assert_eq!(
+            provider_for_integration("openai_compatible"),
+            Some(PROVIDER_OPENAI)
         );
         assert_eq!(provider_for_integration("sqs_credentials"), None);
     }

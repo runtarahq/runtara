@@ -747,6 +747,12 @@ pub struct StartInput {
         enum_type = "ParentClosePolicyNames"
     )]
     pub parent_close_policy: String,
+    #[field(
+        display_name = "Execution Timeout (ms)",
+        description = "The child's own execution limit, in milliseconds of active time (time parked waiting for a person, a signal or its children does not count): the lower of it and the workflow's own limit applies"
+    )]
+    #[serde(default)]
+    pub execution_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, CapabilityOutput, PartialEq)]
@@ -785,6 +791,9 @@ fn start_args(input: &StartInput) -> Result<StartArgs, String> {
     require_id("workflowId", &input.workflow_id)?;
     if input.version == Some(0) {
         return Err(invalid("version must be at least 1".into()));
+    }
+    if input.execution_timeout_ms == Some(0) {
+        return Err(invalid("executionTimeoutMs must be at least 1".into()));
     }
     if let Some(label) = &input.run_label {
         let max = runtara_control_contract::MAX_RUN_LABEL_BYTES;
@@ -1228,6 +1237,73 @@ pub async fn query_workflow_runs(
     host::query_workflow_runs(input).await
 }
 
+// ---------------------------------------------------------------------------
+// The workflows a run may offer as tools (`docs/improved-ai.md`, 2.1).
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, CapabilityInput)]
+#[serde(rename_all = "camelCase")]
+#[capability_input(display_name = "List Workflows Input")]
+pub struct ListWorkflowsInput {
+    #[field(
+        display_name = "Scope",
+        description = "Which workflows: {allow: {spaces, tags, ids}, deny: {spaces, tags, ids}}. Deny wins; an empty allow lists nothing. spaces and tags are space ids (a workflow placed or tagged in the space or below it; tags: tagged only); ids are workflow ids.",
+        example = "{\"allow\": {\"tags\": [\"ai-tool\"]}}"
+    )]
+    pub scope: Value,
+}
+
+#[derive(Debug, Serialize, Deserialize, CapabilityOutput, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[capability_output(display_name = "List Workflows Output")]
+pub struct ListWorkflowsOutput {
+    #[field(
+        display_name = "Workflows",
+        description = "Each {workflowId, name, description, version, inputSchema, outputSchema}, by name"
+    )]
+    pub workflows: Vec<Value>,
+    #[field(
+        display_name = "Total",
+        description = "How many workflows the scope admits"
+    )]
+    pub total: u64,
+    #[field(
+        display_name = "Truncated",
+        description = "More workflows are in scope than were answered (at most 100)"
+    )]
+    pub truncated: bool,
+}
+
+#[capability(
+    module = "control",
+    id = "list-workflows",
+    display_name = "List Workflows",
+    description = "List the workflows of this tenant a scope rule admits, with their name, description, current version and input and output schemas: what an AI agent offers a model as tools.",
+    tags = "runtime:requires-run",
+    side_effects = false,
+    idempotent = true,
+    errors(
+        permanent("CONTROL_INVALID", "The scope is not a scope rule"),
+        permanent(
+            "CONTROL_REQUIRES_INSTANCE",
+            "list-workflows runs only as a step of a workflow run"
+        ),
+        permanent("CONTROL_DENIED", "Control is not available to this call"),
+        transient(
+            "CONTROL_UNAVAILABLE",
+            "The control service is temporarily unavailable"
+        ),
+        permanent("CONTROL_UNSUPPORTED", "The operation is not available in this build"),
+        permanent("CONTROL_TIMEOUT", "The control call ran past its deadline"),
+    )
+)]
+pub async fn list_workflows(input: ListWorkflowsInput) -> Result<ListWorkflowsOutput, String> {
+    if !input.scope.is_object() {
+        return Err(invalid("scope must be an object".into()));
+    }
+    host::list_workflows(input).await
+}
+
 /// The query `input` asks for, in the run query's own shape.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn run_query(input: &QueryWorkflowRunsInput) -> Value {
@@ -1528,6 +1604,18 @@ mod host {
         has_more: bool,
     }
 
+    pub(super) async fn list_workflows(
+        input: super::ListWorkflowsInput,
+    ) -> Result<super::ListWorkflowsOutput, String> {
+        answer(
+            api::call(
+                ControlCall::ListWorkflows(json!({"scope": input.scope})),
+                None,
+            )
+            .await?,
+        )
+    }
+
     pub(super) async fn query_workflow_runs(
         input: super::QueryWorkflowRunsInput,
     ) -> Result<super::QueryWorkflowRunsOutput, String> {
@@ -1668,6 +1756,7 @@ mod host {
             "version": input.version,
             "input": start_input,
             "runLabel": input.run_label,
+            "executionTimeoutMs": input.execution_timeout_ms,
             "parentClosePolicy": match args.policy {
                 ParentClosePolicy::Cancel => "cancel",
                 ParentClosePolicy::LeaveRunning => "leaveRunning",
@@ -1714,6 +1803,12 @@ mod host {
     pub(super) async fn query_workflow_runs(
         _input: super::QueryWorkflowRunsInput,
     ) -> Result<super::QueryWorkflowRunsOutput, String> {
+        Err(unavailable())
+    }
+
+    pub(super) async fn list_workflows(
+        _input: super::ListWorkflowsInput,
+    ) -> Result<super::ListWorkflowsOutput, String> {
         Err(unavailable())
     }
 
@@ -1781,6 +1876,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             "QueryWorkflowRunsOutput",
             &__OUTPUT_META_QueryWorkflowRunsOutput,
         ),
+        ("ListWorkflowsOutput", &__OUTPUT_META_ListWorkflowsOutput),
     ]);
     AgentInfo {
         id: runtara_dsl::agent_meta::CONTROL_AGENT_ID.into(),
@@ -1856,6 +1952,12 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
                 Some(&__OUTPUT_META_QueryWorkflowRunsOutput),
                 &output_types,
             ),
+            capability_to_api_with_types(
+                &__CAPABILITY_META_LIST_WORKFLOWS,
+                Some(&__INPUT_META_ListWorkflowsInput),
+                Some(&__OUTPUT_META_ListWorkflowsOutput),
+                &output_types,
+            ),
         ],
     }
 }
@@ -1874,7 +1976,8 @@ runtara_agent_macro::agent_component!(
         resume,
         get_state,
         get_latest_run,
-        query_workflow_runs
+        query_workflow_runs,
+        list_workflows
     ],
 );
 
@@ -1929,7 +2032,8 @@ mod tests {
                 "resume",
                 "get-state",
                 "get-latest-run",
-                "query-workflow-runs"
+                "query-workflow-runs",
+                "list-workflows"
             ]
         );
         assert!(

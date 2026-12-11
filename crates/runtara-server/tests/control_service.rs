@@ -637,6 +637,7 @@ async fn identity_calls_need_a_run_and_the_service_binds_late() {
         input: b"{}".to_vec(),
         run_label: None,
         parent_close_policy: runtara_component_host::control_host::ParentClosePolicy::Cancel,
+        execution_timeout_ms: None,
     };
     assert_eq!(
         fx.control
@@ -1586,6 +1587,7 @@ fn start_request(workflow: &str, order: i64, label: Option<&str>) -> StartReques
         input: serde_json::to_vec(&json!({"data": {"order": order}, "variables": {}})).unwrap(),
         run_label: label.map(str::to_owned),
         parent_close_policy: ParentClosePolicy::Cancel,
+        execution_timeout_ms: None,
     }
 }
 
@@ -2793,5 +2795,216 @@ async fn instance_waits_register_and_evaluate_through_the_host_trait() {
         .await
         .unwrap_err();
     assert_eq!(conflict.code, InstanceWaitErrorCode::ReplayConflict);
+    cx.cleanup().await;
+}
+
+fn answer_names(answer: &Value) -> Vec<&str> {
+    answer["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|workflow| workflow["name"].as_str().unwrap())
+        .collect()
+}
+
+/// `list-workflows` answers the tenant's workflows a scope rule admits, with
+/// what a tool is offered by, over real server tables and the tenant's space
+/// tree; deny wins, a malformed rule is invalid, and it needs a run.
+#[tokio::test]
+async fn list_workflows_answers_the_workflows_a_scope_admits() {
+    use runtara_server::api::repositories::spaces::SpaceRepository;
+    use runtara_server::api::services::spaces::SpaceService;
+
+    let cx = Children::new().await;
+    let tenant = cx.fx.tenant.clone();
+    let named = |name: &str| {
+        json!({
+            "name": name, "description": format!("The {name} tool"),
+            "steps": {}, "executionPlan": [], "entryPoint": null, "variables": {},
+            "inputSchema": {"sku": {"type": "string", "required": true}},
+            "outputSchema": {}
+        })
+    };
+    let price = cx.workflow(named("price")).await;
+    let stock = cx.workflow(named("stock")).await;
+    let refund = cx.workflow(named("refund")).await;
+    let top = SpaceService::new(SpaceRepository::new(cx.server.clone()))
+        .load_tree(&tenant)
+        .await
+        .expect("the tenant's space tree")
+        .top
+        .id;
+    let caller = Some("agent-run");
+    let list = |scope: Value| {
+        let control = &cx.control;
+        let tenant = tenant.clone();
+        async move {
+            control
+                .list_workflows(&authority(&tenant, caller), json!({ "scope": scope }))
+                .await
+        }
+    };
+
+    // Everything in the top space, but the one denied.
+    let answer = list(json!({"allow": {"spaces": [top]}, "deny": {"ids": [refund]}}))
+        .await
+        .unwrap();
+    let names: Vec<&str> = answer["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|workflow| workflow["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["price", "stock"], "{answer}");
+    assert_eq!(answer["total"], 2);
+    assert_eq!(answer["truncated"], false);
+    let first = &answer["workflows"][0];
+    assert_eq!(first["workflowId"], price.as_str());
+    assert_eq!(first["description"], "The price tool");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["inputSchema"]["sku"]["type"], "string");
+
+    // A tag dimension with an `ai-tool` value: three workflows tagged, one
+    // not. Tags admit the tagged ones; deny still wins.
+    let untagged = cx.workflow(named("untagged")).await;
+    sqlx::query(
+        "INSERT INTO dimensions (id, org_id, key, name, noun, none_label, position, created_at) \
+         VALUES ($1, $2, 'use', 'Use', 'use', 'No use', 0, NOW())",
+    )
+    .bind(format!("dim-use-{tenant}"))
+    .bind(&tenant)
+    .execute(&cx.server)
+    .await
+    .unwrap();
+    let ai_tool = format!("ai-tool-{tenant}");
+    sqlx::query(
+        "INSERT INTO spaces (id, org_id, name, slug, parent_id, dimension_id, icon, created_at) \
+         VALUES ($1, $2, 'AI tool', 'ai-tool', $3, $4, NULL, NOW())",
+    )
+    .bind(&ai_tool)
+    .bind(&tenant)
+    .bind(&top)
+    .bind(format!("dim-use-{tenant}"))
+    .execute(&cx.server)
+    .await
+    .unwrap();
+    for tagged in [&price, &stock, &refund] {
+        sqlx::query("UPDATE workflows SET tags = $3 WHERE tenant_id = $1 AND workflow_id = $2")
+            .bind(&tenant)
+            .bind(tagged)
+            .bind(json!([ai_tool]))
+            .execute(&cx.server)
+            .await
+            .unwrap();
+    }
+    let ids = |answer: &Value| -> Vec<String> {
+        answer["workflows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|workflow| workflow["workflowId"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let tagged = list(json!({"allow": {"tags": [ai_tool]}})).await.unwrap();
+    assert_eq!(
+        answer_names(&tagged),
+        ["price", "refund", "stock"],
+        "{tagged}"
+    );
+    assert!(
+        !ids(&tagged).contains(&untagged),
+        "an untagged workflow is not offered"
+    );
+    let denied = list(json!({"allow": {"tags": [ai_tool]}, "deny": {"ids": [refund]}}))
+        .await
+        .unwrap();
+    assert_eq!(answer_names(&denied), ["price", "stock"], "{denied}");
+
+    // Ids name exactly their workflows; an empty allow names none.
+    let answer = list(json!({"allow": {"ids": [stock]}})).await.unwrap();
+    assert_eq!(answer["total"], 1);
+    assert_eq!(answer["workflows"][0]["workflowId"], stock.as_str());
+    assert_eq!(list(json!({})).await.unwrap()["total"], 0);
+
+    // A rule of the wrong shape is invalid; outside a run it is refused.
+    let error = list(json!({"allow": {"folders": ["x"]}}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ControlErrorCode::Invalid);
+    let error = cx
+        .control
+        .list_workflows(&authority(&tenant, None), json!({"scope": {}}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ControlErrorCode::RequiresInstance);
+    cx.cleanup().await;
+}
+
+/// A child started with its own execution limit carries it to launch on its
+/// admitted request; a replay naming another limit is a conflict, and a
+/// limit of 0 is invalid.
+#[tokio::test]
+async fn a_child_s_own_execution_limit_rides_its_request() {
+    let cx = Children::new().await;
+    let tenant = cx.fx.tenant.clone();
+    let workflow = cx.child_workflow().await;
+    let parent = cx.fx.run("parent", &tenant).await;
+    let op = |n: &str| scoped(&tenant, &parent, n);
+    let limited = |ms: Option<u64>| StartRequest {
+        execution_timeout_ms: ms,
+        ..start_request(&workflow, 1, Some("tool-1"))
+    };
+
+    let child = cx
+        .control
+        .start(&op("1"), limited(Some(60_000)))
+        .await
+        .unwrap();
+    let carried: Option<i64> = sqlx::query_scalar(
+        "SELECT (trigger_event->>'executionTimeoutMs')::bigint FROM execution_requests \
+         WHERE tenant_id = $1 AND instance_id = $2",
+    )
+    .bind(&tenant)
+    .bind(&child.instance_id)
+    .fetch_one(&cx.server)
+    .await
+    .unwrap();
+    assert_eq!(carried, Some(60_000));
+
+    let replayed = cx
+        .control
+        .start(&op("1"), limited(Some(60_000)))
+        .await
+        .unwrap();
+    assert!(replayed.replayed);
+    let conflict = cx
+        .control
+        .start(&op("1"), limited(Some(5_000)))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, ControlErrorCode::ReplayConflict);
+    let invalid = cx
+        .control
+        .start(&op("2"), limited(Some(0)))
+        .await
+        .unwrap_err();
+    assert_eq!(invalid.code, ControlErrorCode::Invalid);
+
+    // A child started with none carries none.
+    let plain = cx
+        .control
+        .start(&op("3"), start_request(&workflow, 1, Some("tool-2")))
+        .await
+        .unwrap();
+    let carried: Option<i64> = sqlx::query_scalar(
+        "SELECT (trigger_event->>'executionTimeoutMs')::bigint FROM execution_requests \
+         WHERE tenant_id = $1 AND instance_id = $2",
+    )
+    .bind(&tenant)
+    .bind(&plain.instance_id)
+    .fetch_one(&cx.server)
+    .await
+    .unwrap();
+    assert_eq!(carried, None);
     cx.cleanup().await;
 }

@@ -4874,7 +4874,6 @@ version = "0.0.0"
 dependencies = [
  "runtara-agent-kit",
  "runtara-agent-macro",
- "runtara-ai",
  "runtara-dsl",
  "runtara-http",
  "serde",
@@ -5210,7 +5209,6 @@ version = "0.0.0"
 dependencies = [
  "runtara-agent-kit",
  "runtara-agent-macro",
- "runtara-ai",
  "runtara-dsl",
  "runtara-http",
  "serde",
@@ -6298,6 +6296,7 @@ dependencies = [
  "runtara-compiler",
  "runtara-component-host",
  "runtara-core",
+ "runtara-database-contract",
  "runtara-dsl",
  "runtara-durable-keys",
  "runtara-lisp",

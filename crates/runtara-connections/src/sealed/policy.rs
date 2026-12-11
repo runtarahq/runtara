@@ -10,7 +10,8 @@
 use std::collections::BTreeMap;
 
 use crate::extractors::connection_types::{
-    ASANA_API_BASE_URL, GEMINI_API_BASE_URL, SHIPPO_API_BASE_URL, twilio_basic_username,
+    ANTHROPIC_API_BASE_URL, ASANA_API_BASE_URL, GEMINI_API_BASE_URL, MISTRAL_API_BASE_URL,
+    SHIPPO_API_BASE_URL, twilio_basic_username,
 };
 use crate::registry::find_connection_type;
 use seal_format::Policy;
@@ -1906,6 +1907,13 @@ fn secrets_for(
             GEMINI_API_BASE_URL,
             header("x-goog-api-key", "{}"),
         ),
+        "anthropic_api_key" => one("api_key", ANTHROPIC_API_BASE_URL, header("x-api-key", "{}")),
+        "mistral_api_key" => one("api_key", MISTRAL_API_BASE_URL, bearer()),
+        "openai_compatible" => one(
+            "api_key",
+            &crate::auth::provider_auth::openai_compatible_base_url(params)?,
+            bearer(),
+        ),
         "shopify_access_token" => one(
             "access_token",
             &format!("https://{}", filled(params, "shop_domain")?),
@@ -2442,6 +2450,9 @@ pub fn is_sealable_type(integration_id: &str) -> bool {
 pub const SEALABLE_TYPES: &[&str] = &[
     "openai_api_key",
     "gemini_api_key",
+    "anthropic_api_key",
+    "mistral_api_key",
+    "openai_compatible",
     "shopify_access_token",
     "hubspot_access_token",
     "stripe_api_key",
@@ -4484,6 +4495,34 @@ mod tests {
                     "path_prefix": "/v1beta",
                 },
                 "inject": {"header": {"name": "x-goog-api-key", "format": "{}"}},
+            })
+        );
+
+        let (_, policy) = only("mistral_api_key", json!({"api_key": "s"}));
+        assert_eq!(
+            policy["rules"][0],
+            json!({
+                "destination": {"scheme": "https", "host": "api.mistral.ai"},
+                "inject": {"header": {"name": "Authorization", "format": "Bearer {}"}},
+            })
+        );
+
+        let (_, policy) = only(
+            "openai_compatible",
+            json!({"api_key": "s", "base_url": "https://openrouter.ai/api/v1"}),
+        );
+        assert_eq!(
+            policy["rules"][0]["destination"],
+            json!({"scheme": "https", "host": "openrouter.ai", "path_prefix": "/api"})
+        );
+
+        let (field, policy) = only("anthropic_api_key", json!({"api_key": "s"}));
+        assert_eq!(field, "api_key");
+        assert_eq!(
+            policy["rules"][0],
+            json!({
+                "destination": {"scheme": "https", "host": "api.anthropic.com"},
+                "inject": {"header": {"name": "x-api-key", "format": "{}"}},
             })
         );
     }

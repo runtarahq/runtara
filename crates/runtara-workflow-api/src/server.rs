@@ -839,6 +839,7 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route("/v1/instances/{id}/resume", post(control::post_resume))
         .route("/v1/runs/query", post(control::post_runs_query))
         .route("/v1/runs/latest", post(control::post_runs_latest))
+        .route("/v1/workflows/list", post(control::post_workflows_list))
         .route(
             "/v1/trusted/{agent_id}/{capability_id}",
             post(control::post_trusted).route_layer(paced()),

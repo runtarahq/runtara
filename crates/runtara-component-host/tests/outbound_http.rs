@@ -69,7 +69,9 @@ impl OutboundHttpHost for Service {
                 other => panic!("unexpected MCP method: {other}"),
             }
         } else {
-            json!({"ok":true})
+            // Any other provider answers alike; `results` and `model` are
+            // what a moderation answer carries.
+            json!({"ok":true,"results":[],"model":"fixture"})
         };
         Ok(Response {
             status: 200,
@@ -144,8 +146,8 @@ async fn components_preserve_typed_fields_identity_and_public_urls() -> anyhow::
     let result = dispatcher
         .test_capability(call(
             "openai",
-            "openai-chat-completion",
-            json!({"model":"fixture", "messages":[{"role":"user","content":"hi"}]}),
+            "openai-moderate-content",
+            json!({"input":"hi"}),
             true,
         ))
         .await?;

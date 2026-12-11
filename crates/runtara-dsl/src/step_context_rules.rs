@@ -83,10 +83,6 @@ pub enum StepContext {
     OnErrorRegion,
     /// Inside a WaitForSignal `onWait` subgraph.
     OnWait,
-    /// The target of an AiAgent tool edge (including an EmbedWorkflow tool).
-    AiAgentTool,
-    /// The target of an AiAgent `memory` edge.
-    AiAgentMemory,
     /// A control `start` inside a loop with a constant `runLabel`.
     ConstantRunLabelInLoop,
     /// A control `start` whose `workflowId` is not a literal.
@@ -276,22 +272,6 @@ pub const STEP_CONTEXT_RULES: &[StepContextRule] = &[
         wait_for_instances: Rejected { code: "E131" },
     },
     StepContextRule {
-        context: StepContext::AiAgentTool,
-        key: "ai-agent-tool",
-        description: "The target of an AiAgent tool edge, or an EmbedWorkflow tool whose workflow holds such a step.",
-        suspending: Rejected { code: "E131" },
-        control: Rejected { code: "E132" },
-        wait_for_instances: Rejected { code: "E131" },
-    },
-    StepContextRule {
-        context: StepContext::AiAgentMemory,
-        key: "ai-agent-memory",
-        description: "The target of an AiAgent memory edge.",
-        suspending: Rejected { code: "E131" },
-        control: Rejected { code: "E132" },
-        wait_for_instances: Rejected { code: "E131" },
-    },
-    StepContextRule {
         context: StepContext::ConstantRunLabelInLoop,
         key: "constant-run-label-in-loop",
         description: "A control start inside a Split or While with a literal runLabel; run labels are unique per parent, so the second iteration fails with label-conflict.",
@@ -394,14 +374,8 @@ mod tests {
         assert_eq!(code(StepContext::MissingTimeout, Suspending), Some("E029"));
         assert_eq!(code(StepContext::OnErrorRegion, Suspending), Some("E131"));
         assert_eq!(code(StepContext::OnErrorRegion, Control), None);
-        for context in [
-            StepContext::OnWait,
-            StepContext::AiAgentTool,
-            StepContext::AiAgentMemory,
-        ] {
-            assert_eq!(code(context, Suspending), Some("E131"));
-            assert_eq!(code(context, Control), Some("E132"));
-        }
+        assert_eq!(code(StepContext::OnWait, Suspending), Some("E131"));
+        assert_eq!(code(StepContext::OnWait, Control), Some("E132"));
         for context in [StepContext::ParallelSplit, StepContext::ParallelBranchGroup] {
             assert!(matches!(
                 step_context_rule(context).verdict(Suspending),
@@ -435,12 +409,7 @@ mod tests {
             assert_eq!(verdict(context), Allowed);
         }
         assert_eq!(verdict(StepContext::NonDurable).code(), Some("E028"));
-        for context in [
-            StepContext::OnErrorRegion,
-            StepContext::OnWait,
-            StepContext::AiAgentTool,
-            StepContext::AiAgentMemory,
-        ] {
+        for context in [StepContext::OnErrorRegion, StepContext::OnWait] {
             assert_eq!(verdict(context).code(), Some("E131"));
         }
         for context in [StepContext::ParallelSplit, StepContext::ParallelBranchGroup] {

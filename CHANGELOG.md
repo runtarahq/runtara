@@ -133,6 +133,14 @@ browser's validator.
 
 ### Removed
 
+- **The `wf/ai-agent` form.** An AI agent is an ordinary workflow
+  (`docs/examples/ai-agent.rt`, `docs/ai-agent-workflow.md`), so the form,
+  its step kind (`AiAgent` on the canvas, `updateAiAgentStep`, its
+  connection, child-workflow and dry-run entries, `aiAgentStepId` of a
+  pending input) and the E131/E132 contexts of its tools and memory are
+  gone. A source calling `wf/ai-agent` is refused as any member of
+  `runtara.core` there is none of (`L015`). Nothing migrates.
+
 - **Orphaned `runtara-text-parser` crate, unused DSL deps/features, and
   obsolete CLI/scripts.** Removed `crates/runtara-text-parser` (left over from
   native chat removal), dropped 5 unused dependencies from `runtara-dsl`

@@ -73,9 +73,8 @@ pub fn pass_scopes(around: &[runtara_durable_keys::Frame]) -> (Option<String>, O
 }
 
 /// The id of a step a form brings in under the step that makes it: a child
-/// workflow's step under the call that runs it (`priced-order`), an AI
-/// agent's turn and tools under the agent (`assistant-turn`,
-/// `assistant-tool-search`). `<outer>-<own>`, made a step ID
+/// workflow's step under the call that runs it (`priced-order`).
+/// `<outer>-<own>`, made a step ID
 /// (`runtara_durable_keys::normalize_step_id`), so that each step a run
 /// reports has an ID of its own. Its records are kept under the outer
 /// step's frame (`priced.priced-order`) whatever its ID.
@@ -105,8 +104,6 @@ pub enum StepKind<'a> {
         agent_id: &'a str,
         capability_id: &'a str,
     },
-    /// The AI agent: a model that calls tools until it answers.
-    AiAgent,
     /// Another workflow, run as a step of this one.
     EmbedWorkflow {
         child_workflow_id: &'a str,
@@ -127,7 +124,6 @@ impl StepKind<'_> {
     pub const fn step_type(self) -> &'static str {
         match self {
             Self::Agent { .. } => "Agent",
-            Self::AiAgent => "AiAgent",
             Self::EmbedWorkflow { .. } => "EmbedWorkflow",
             Self::Delay => "Delay",
             Self::Recorded(_) => "Journal",
@@ -152,7 +148,6 @@ pub struct Step<'a, E = Expr> {
 pub fn step_of<E>(call: &EffectCallExpr<E>) -> Step<'_, E> {
     let kind = if call.namespace == CORE_NAMESPACE {
         match call.member.as_str() {
-            "ai-agent" => StepKind::AiAgent,
             "delay" => StepKind::Delay,
             "now" => StepKind::Recorded(Recorded::Now),
             "rand" => StepKind::Recorded(Recorded::Rand),
@@ -205,13 +200,13 @@ impl<'a, E> Step<'a, E> {
         self.call.args.get(index)
     }
 
-    /// The map of inputs an agent call, a child workflow, a state write, a
-    /// wait or the AI agent is given: its first argument.
+    /// The map of inputs an agent call, a child workflow, a state write
+    /// or a wait is given: its first argument.
     pub fn input(&self) -> Option<&'a Spanned<E>> {
         self.arg(0)
     }
 
-    /// `:connection`: the connection an agent call or the AI agent uses.
+    /// `:connection`: the connection an agent call uses.
     pub fn connection(&self) -> Option<&'a Spanned<E>> {
         self.option("connection")
     }

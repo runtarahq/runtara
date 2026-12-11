@@ -17,9 +17,7 @@ use runtara_lisp::{Span, Spanned};
 use serde_json::Value;
 
 use super::model::*;
-use super::read::{
-    StepExpr, ai_mcp, ai_memory, ai_tools, child_version, schema_field, schema_fields, wait_action,
-};
+use super::read::{StepExpr, child_version, schema_field, schema_fields, wait_action};
 use super::{CORE_NAMESPACE, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
 use crate::{ErrorCategory, ErrorSeverity, WaitForInstancesMode};
 
@@ -374,221 +372,13 @@ fn action(original: Option<&Spanned<Expr>>, action: &LispWaitForSignalAction) ->
     map_like(original, wanted)
 }
 
-fn tool(original: Option<&Spanned<Expr>>, tool: &LispAiTool) -> Spanned<Expr> {
-    let mut wanted: Vec<(String, Spanned<Expr>)> = Vec::new();
-    let mut put = |key: &str, value: Spanned<Expr>| wanted.push((key.to_string(), value));
-    let text = |key: &str, value: &str| kept(entry(original, key), Expr::Str(value.to_string()));
-    let kind = |name: &str| {
-        kept(
-            entry(original, "tool-type"),
-            Expr::Keyword(name.to_string()),
-        )
-    };
-    match tool {
-        LispAiTool::Agent {
-            description,
-            agent_id,
-            capability_id,
-            connection,
-            fixed_inputs,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-        } => {
-            put("tool-type", kind("agent"));
-            if let Some(description) = description {
-                put("description", text("description", description));
-            }
-            put("agent-id", text("agent-id", agent_id));
-            put("capability-id", text("capability-id", capability_id));
-            if let Some(connection) = connection {
-                put("connection", (**connection).clone());
-            }
-            if !fixed_inputs.is_empty() {
-                put(
-                    "fixed-inputs",
-                    expr_map(entry(original, "fixed-inputs"), fixed_inputs),
-                );
-            }
-            if let Some(n) = max_retries {
-                put(
-                    "max-retries",
-                    kept(entry(original, "max-retries"), whole(u64::from(*n))),
-                );
-            }
-            if let Some(n) = retry_delay_ms {
-                put(
-                    "retry-delay-ms",
-                    kept(entry(original, "retry-delay-ms"), whole(*n)),
-                );
-            }
-            if let Some(timeout) = timeout_ms {
-                put("timeout-ms", (**timeout).clone());
-            }
-        }
-        LispAiTool::EmbedWorkflow {
-            description,
-            child_workflow_id,
-            child_version,
-            fixed_inputs,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-        } => {
-            put("tool-type", kind("embed-workflow"));
-            if let Some(description) = description {
-                put("description", text("description", description));
-            }
-            put(
-                "child-workflow-id",
-                text("child-workflow-id", child_workflow_id),
-            );
-            if let Some(written) = version(entry(original, "child-version"), *child_version) {
-                put("child-version", written);
-            }
-            if !fixed_inputs.is_empty() {
-                put(
-                    "fixed-inputs",
-                    expr_map(entry(original, "fixed-inputs"), fixed_inputs),
-                );
-            }
-            if let Some(n) = max_retries {
-                put(
-                    "max-retries",
-                    kept(entry(original, "max-retries"), whole(u64::from(*n))),
-                );
-            }
-            if let Some(n) = retry_delay_ms {
-                put(
-                    "retry-delay-ms",
-                    kept(entry(original, "retry-delay-ms"), whole(*n)),
-                );
-            }
-            if let Some(timeout) = timeout_ms {
-                put("timeout-ms", (**timeout).clone());
-            }
-        }
-        LispAiTool::WaitForSignal {
-            description,
-            timeout_ms,
-            response_schema,
-            action: tool_action,
-        } => {
-            put("tool-type", kind("wait-for-signal"));
-            if let Some(description) = description {
-                put("description", text("description", description));
-            }
-            if let Some(timeout) = timeout_ms {
-                put("timeout-ms", (**timeout).clone());
-            }
-            if !response_schema.is_empty() {
-                put(
-                    "response-schema",
-                    schema_map(entry(original, "response-schema"), response_schema),
-                );
-            }
-            if let Some(tool_action) = tool_action {
-                put("action", action(entry(original, "action"), tool_action));
-            }
-        }
-    }
-    map_like(original, wanted)
-}
-
-fn tools(original: Option<&Spanned<Expr>>, tools: &BTreeMap<String, LispAiTool>) -> Spanned<Expr> {
-    if let Some(original) = original
-        && ai_tools(original).as_ref() == Ok(tools)
-    {
-        return original.clone();
-    }
-    map_like(
-        original,
-        tools
-            .iter()
-            .map(|(name, one)| (name.clone(), tool(entry(original, name), one)))
-            .collect(),
-    )
-}
-
-fn memory(original: Option<&Spanned<Expr>>, memory: &LispAiMemory) -> Spanned<Expr> {
-    if let Some(original) = original
-        && ai_memory(original).as_ref() == Ok(memory)
-    {
-        return original.clone();
-    }
-    let mut wanted = vec![(
-        "agent-id".to_string(),
-        kept(
-            entry(original, "agent-id"),
-            Expr::Str(memory.agent_id.clone()),
-        ),
-    )];
-    if let Some(connection) = &memory.connection {
-        wanted.push(("connection".to_string(), (**connection).clone()));
-    }
-    wanted.push((
-        "conversation-id".to_string(),
-        (*memory.conversation_id).clone(),
-    ));
-    if let Some(compaction) = &memory.compaction {
-        let written = entry(original, "compaction");
-        let mut fields = Vec::new();
-        if let Some(n) = compaction.max_messages {
-            fields.push((
-                "max-messages".to_string(),
-                kept(
-                    entry(written, "max-messages"),
-                    Expr::Int(i64::from(n.get())),
-                ),
-            ));
-        }
-        if let Some(strategy) = compaction.strategy {
-            fields.push((
-                "strategy".to_string(),
-                kept(
-                    entry(written, "strategy"),
-                    Expr::Keyword(strategy.as_keyword().to_string()),
-                ),
-            ));
-        }
-        wanted.push(("compaction".to_string(), map_like(written, fields)));
-    }
-    map_like(original, wanted)
-}
-
-fn mcp(
-    original: Option<&Spanned<Expr>>,
-    servers: &BTreeMap<String, LispAiMcpServer>,
-) -> Spanned<Expr> {
-    if let Some(original) = original
-        && ai_mcp(original).as_ref() == Ok(servers)
-    {
-        return original.clone();
-    }
-    map_like(
-        original,
-        servers
-            .iter()
-            .map(|(name, server)| {
-                (
-                    name.clone(),
-                    map_like(
-                        entry(original, name),
-                        vec![("connection".to_string(), (*server.connection).clone())],
-                    ),
-                )
-            })
-            .collect(),
-    )
-}
-
 /// The parts a call is written with, each put where it stood in the
 /// original call: among the keys of the one map a form is written with, or
 /// among its options.
 struct Parts<'a> {
     original: &'a EffectCallExpr,
-    /// The one map, of a form that is written with one (`wf/ai-agent`,
-    /// `wf/wait-for-signal`).
+    /// The one map, of a form that is written with one
+    /// (`wf/wait-for-signal`).
     map: Option<&'a Spanned<Expr>>,
     one_map: bool,
     in_map: Vec<(String, Spanned<Expr>)>,
@@ -792,49 +582,6 @@ pub fn write_step(step: &StepNode<Expr>, original: &EffectCallExpr) -> Expr {
                 vec![expr_map(first, &embed.input)]
             };
             parts.finish(namespace, "run", alias, args)
-        }
-        StepNode::Effect(Effect::AiAgent(agent)) => {
-            let mut parts = Parts::new(original, true);
-            parts.meta(&agent.id, &agent.name);
-            parts.expr("connection", agent.connection.as_deref(), true);
-            parts.expr("system", Some(&agent.system), true);
-            parts.expr("user", Some(&agent.user), true);
-            parts.expr("model", agent.model.as_deref(), true);
-            parts.expr("temperature", agent.temperature.as_deref(), true);
-            parts.expr("max-tokens", agent.max_tokens.as_deref(), true);
-            parts.scalar(
-                "max-iterations",
-                agent.max_iterations.map(|n| Expr::Int(i64::from(n.get()))),
-                true,
-            );
-            parts.scalar(
-                "max-retries",
-                agent.max_retries.map(|n| whole(u64::from(n))),
-                true,
-            );
-            parts.scalar("retry-delay-ms", agent.retry_delay_ms.map(whole), true);
-            parts.expr("timeout-ms", agent.timeout_ms.as_deref(), true);
-            parts.scalar("turn-timeout-ms", agent.turn_timeout_ms.map(whole), true);
-            if !agent.output_schema.is_empty() || parts.written("output-schema").is_some() {
-                let written = schema_map(parts.written("output-schema"), &agent.output_schema);
-                parts.put("output-schema", written, true);
-            }
-            if !agent.tools.is_empty() || parts.written("tools").is_some() {
-                let written = tools(parts.written("tools"), &agent.tools);
-                parts.put("tools", written, true);
-            }
-            if let Some(configured) = &agent.memory {
-                let written = memory(parts.written("memory"), configured);
-                parts.put("memory", written, true);
-            }
-            if !agent.mcp.is_empty() || parts.written("mcp").is_some() {
-                let written = mcp(parts.written("mcp"), &agent.mcp);
-                parts.put("mcp", written, true);
-            }
-            parts.scalar("durable", agent.durable.map(Expr::Bool), true);
-            parts.scalar("breakpoint", agent.breakpoint.map(Expr::Bool), true);
-            let (namespace, alias) = core();
-            parts.finish(namespace, "ai-agent", alias, Vec::new())
         }
         StepNode::Effect(Effect::SetState(state)) => {
             let mut parts = Parts::new(original, false);
@@ -1125,35 +872,6 @@ mod tests {
         "(wf/wait-for-signal)",
         r#"(wf/wait-for-instances (:ids data) {:id "all" :mode :any :deadline-ms 60000})"#,
         "(wf/wait-for-instances (:ids data))",
-        r#"(wf/ai-agent
-             {:id "assistant"
-              :connection "llm-1"
-              :system "You help."
-              :user (:question data)
-              :model "large"
-              :temperature 0.2
-              :max-tokens 500
-              :max-iterations 4
-              :max-retries 1
-              :retry-delay-ms 100
-              :timeout-ms 60000
-              :turn-timeout-ms 5000
-              :output-schema {:answer {:type :string :required true}
-                              :tags {:type :array :items {:type :string}}}
-              :tools {:lookup {:tool-type :agent :agent-id "http" :capability-id "http-request"
-                               :description "Look something up" :connection "c-2"
-                               :fixed-inputs {:method "GET"} :max-retries 1 :timeout-ms 100}
-                      :price {:tool-type :embed-workflow :child-workflow-id "pricing"
-                              :child-version 2 :fixed-inputs {:currency "EUR"}}
-                      :ask {:tool-type :wait-for-signal :description "Ask a person"
-                            :response-schema {:reply {:type :string}}
-                            :action {:key "ask" :correlation {:thread (:thread data)}}}}
-              :memory {:agent-id "memory" :connection "m-1" :conversation-id (:thread data)
-                       :compaction {:max-messages 20 :strategy :sliding-window}}
-              :mcp {:docs {:connection "mcp-1"}}
-              :durable false}
-             {:name "Assistant" :breakpoint true})"#,
-        r#"(wf/ai-agent {:system "s" :user "u"})"#,
         r#"(fail {:code "TOO_MANY" :message (str "n=" (:n data)) :category :transient
                  :severity "warning" :context {:n (:n data)} :id "stop" :breakpoint true})"#,
         r#"(fail {:code "NO" :message "no"})"#,

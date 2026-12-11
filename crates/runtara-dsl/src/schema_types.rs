@@ -131,7 +131,7 @@ pub struct ReferenceValue {
 pub struct ImmediateValue {
     /// The literal value (string, number, boolean, object, or array).
     ///
-    /// In an Agent or AiAgent `inputMapping`, `{valueType: "reference", ...}`
+    /// In an Agent `inputMapping`, `{valueType: "reference", ...}`
     /// envelopes nested inside the value are resolved before the call: that
     /// is how a condition held in an immediate (an Object Model query) reads
     /// workflow data. Every other mapping passes the value on literally

@@ -236,9 +236,8 @@ fn step_type(kind: &str) -> &str {
 /// those passes, so a pass is matched to its step
 /// (`checkpoint_scope::scope_id_matches_loop_path`). An entry no step counts
 /// (parallel bodies at the root) is in no key and no scope, and in no loop
-/// path. A child workflow run in place and the AI agent's calls are steps of
-/// the module like any other, under the ids the run reports (`<call>-<step>`,
-/// `<agent>-turn`, `<agent>-tool-<name>`).
+/// path. The steps of a child workflow run in place are steps of the module
+/// like any other, under the ids the run reports (`<call>-<step>`).
 pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkflowStep> {
     let type_of = |step_id: &str| {
         steps
@@ -260,7 +259,6 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 .map(|(agent, _)| runtara_dsl::agent_meta::canonical_agent_id(agent));
             let kind_label = match (&agent, step_type.as_str()) {
                 (Some(agent), _) => format_connection_display_name(agent),
-                (None, "AiAgent") => "AI Agent".to_string(),
                 (None, "EmbedWorkflow") => "Workflow".to_string(),
                 (None, "WaitForSignal") => "Decision".to_string(),
                 (None, other) => other.to_string(),
@@ -451,14 +449,10 @@ mod tests {
             "steps": [
                 {"stepId": "first", "kind": "workflow.pricing/run", "name": null, "path": []},
                 {"stepId": "first-page", "kind": "Agent", "name": null, "path": [], "parent": 0},
-                {"stepId": "assistant", "kind": "AiAgent", "name": null, "path": []},
-                {"stepId": "assistant-turn", "kind": "Agent", "name": null, "path": [2],
-                 "parent": 2},
                 {"stepId": "answer", "kind": "WaitForSignal", "name": null, "path": []},
             ],
             "sites": [
                 {"effect": "http/http-request", "group": 1, "required": []},
-                {"effect": "ai-tools/chat-turn", "group": 3, "required": []},
             ],
         }))
         .unwrap();
@@ -481,8 +475,6 @@ mod tests {
             [
                 row("first", "EmbedWorkflow", "Workflow", "first"),
                 row("first-page", "Agent", "Http", "first"),
-                row("assistant", "AiAgent", "AI Agent", "assistant"),
-                row("assistant-turn", "Agent", "Ai Tools", "assistant"),
                 row("answer", "WaitForSignal", "Decision", "answer"),
             ]
         );

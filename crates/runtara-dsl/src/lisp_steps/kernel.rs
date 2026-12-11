@@ -21,10 +21,9 @@ use runtara_lisp::ast::{
 };
 
 use super::model::{
-    AgentExpr, AiAgentExpr, Await as StepAwait, DelayExpr, Effect as StepEffect, EmbedWorkflowExpr,
-    ErrorExpr, JournalExpr, LispAiMcpServer, LispAiMemory, LispAiTool, LispWaitForSignalAction,
-    LogExpr, OnWaitClause, SetStateExpr, SplitExpr, StepNode, WaitForInstancesExpr,
-    WaitForSignalExpr, WhileExpr,
+    AgentExpr, Await as StepAwait, DelayExpr, Effect as StepEffect, EmbedWorkflowExpr, ErrorExpr,
+    JournalExpr, LispWaitForSignalAction, LogExpr, OnWaitClause, SetStateExpr, SplitExpr, StepNode,
+    WaitForInstancesExpr, WaitForSignalExpr, WhileExpr,
 };
 use super::read::{read_fail, read_step};
 use runtara_lisp::Diagnostic;
@@ -224,51 +223,6 @@ impl KExpr {
                 out.extend(a.input.values());
                 opt(&mut out, &a.timeout_ms);
             }
-            Self::Effect(Effect::AiAgent(a)) => {
-                opt(&mut out, &a.connection);
-                out.push(&a.system);
-                out.push(&a.user);
-                opt(&mut out, &a.model);
-                opt(&mut out, &a.temperature);
-                opt(&mut out, &a.max_tokens);
-                opt(&mut out, &a.timeout_ms);
-                for tool in a.tools.values() {
-                    match tool {
-                        LispAiTool::Agent {
-                            connection,
-                            fixed_inputs,
-                            timeout_ms,
-                            ..
-                        } => {
-                            opt(&mut out, connection);
-                            out.extend(fixed_inputs.values());
-                            opt(&mut out, timeout_ms);
-                        }
-                        LispAiTool::EmbedWorkflow {
-                            fixed_inputs,
-                            timeout_ms,
-                            ..
-                        } => {
-                            out.extend(fixed_inputs.values());
-                            opt(&mut out, timeout_ms);
-                        }
-                        LispAiTool::WaitForSignal {
-                            timeout_ms, action, ..
-                        } => {
-                            opt(&mut out, timeout_ms);
-                            if let Some(act) = action {
-                                out.extend(act.correlation.values());
-                                out.extend(act.context.values());
-                            }
-                        }
-                    }
-                }
-                if let Some(m) = &a.memory {
-                    opt(&mut out, &m.connection);
-                    out.push(&m.conversation_id);
-                }
-                out.extend(a.mcp.values().map(|m| &*m.connection));
-            }
             Self::Effect(Effect::EmbedWorkflow(w)) => {
                 out.extend(w.input.values());
                 opt(&mut out, &w.timeout_ms);
@@ -358,7 +312,6 @@ impl KExpr {
     fn id_mut(&mut self) -> Option<&mut Option<String>> {
         Some(match self {
             Self::Effect(Effect::Agent(s)) => &mut s.id,
-            Self::Effect(Effect::AiAgent(s)) => &mut s.id,
             Self::Effect(Effect::EmbedWorkflow(s)) => &mut s.id,
             Self::Effect(Effect::SetState(s)) => &mut s.id,
             Self::Effect(Effect::GetState(s)) => &mut s.id,
@@ -383,7 +336,6 @@ impl KExpr {
         }
         match self {
             Self::Effect(Effect::Agent(s)) => pair(&s.id, &s.name),
-            Self::Effect(Effect::AiAgent(s)) => pair(&s.id, &s.name),
             Self::Effect(Effect::EmbedWorkflow(s)) => pair(&s.id, &s.name),
             Self::Effect(Effect::SetState(s)) => pair(&s.id, &s.name),
             Self::Effect(Effect::GetState(s)) => pair(&s.id, &s.name),
@@ -829,9 +781,6 @@ fn expand_call(call: &EffectCallExpr, span: Span) -> KExpr {
             invalid_step("a call cannot be an error step".to_string(), span)
         }
         StepNode::Effect(StepEffect::Agent(a)) => KExpr::Effect(Effect::Agent(expand_agent(a))),
-        StepNode::Effect(StepEffect::AiAgent(a)) => {
-            KExpr::Effect(Effect::AiAgent(expand_ai_agent(a)))
-        }
         StepNode::Effect(StepEffect::EmbedWorkflow(w)) => {
             KExpr::Effect(Effect::EmbedWorkflow(EmbedWorkflowExpr {
                 id: w.id.clone(),
@@ -1093,102 +1042,6 @@ fn expand_action(a: &LispWaitForSignalAction) -> LispWaitForSignalAction<KExpr> 
     }
 }
 
-fn expand_ai_tool(t: &LispAiTool) -> LispAiTool<KExpr> {
-    match t {
-        LispAiTool::Agent {
-            description,
-            agent_id,
-            capability_id,
-            connection,
-            fixed_inputs,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-        } => LispAiTool::Agent {
-            description: description.clone(),
-            agent_id: agent_id.clone(),
-            capability_id: capability_id.clone(),
-            connection: ex_opt(connection),
-            fixed_inputs: ex_map(fixed_inputs),
-            max_retries: *max_retries,
-            retry_delay_ms: *retry_delay_ms,
-            timeout_ms: ex_opt(timeout_ms),
-        },
-        LispAiTool::EmbedWorkflow {
-            description,
-            child_workflow_id,
-            child_version,
-            fixed_inputs,
-            max_retries,
-            retry_delay_ms,
-            timeout_ms,
-        } => LispAiTool::EmbedWorkflow {
-            description: description.clone(),
-            child_workflow_id: child_workflow_id.clone(),
-            child_version: *child_version,
-            fixed_inputs: ex_map(fixed_inputs),
-            max_retries: *max_retries,
-            retry_delay_ms: *retry_delay_ms,
-            timeout_ms: ex_opt(timeout_ms),
-        },
-        LispAiTool::WaitForSignal {
-            description,
-            timeout_ms,
-            response_schema,
-            action,
-        } => LispAiTool::WaitForSignal {
-            description: description.clone(),
-            timeout_ms: ex_opt(timeout_ms),
-            response_schema: response_schema.clone(),
-            action: action.as_ref().map(expand_action),
-        },
-    }
-}
-
-fn expand_ai_agent(a: &AiAgentExpr) -> AiAgentExpr<KExpr> {
-    AiAgentExpr {
-        id: a.id.clone(),
-        name: a.name.clone(),
-        connection: ex_opt(&a.connection),
-        system: exb(&a.system),
-        user: exb(&a.user),
-        model: ex_opt(&a.model),
-        temperature: ex_opt(&a.temperature),
-        max_tokens: ex_opt(&a.max_tokens),
-        max_iterations: a.max_iterations,
-        max_retries: a.max_retries,
-        retry_delay_ms: a.retry_delay_ms,
-        timeout_ms: ex_opt(&a.timeout_ms),
-        turn_timeout_ms: a.turn_timeout_ms,
-        output_schema: a.output_schema.clone(),
-        tools: a
-            .tools
-            .iter()
-            .map(|(k, t)| (k.clone(), expand_ai_tool(t)))
-            .collect(),
-        memory: a.memory.as_ref().map(|m| LispAiMemory {
-            agent_id: m.agent_id.clone(),
-            connection: ex_opt(&m.connection),
-            conversation_id: exb(&m.conversation_id),
-            compaction: m.compaction.clone(),
-        }),
-        mcp: a
-            .mcp
-            .iter()
-            .map(|(k, m)| {
-                (
-                    k.clone(),
-                    LispAiMcpServer {
-                        connection: exb(&m.connection),
-                    },
-                )
-            })
-            .collect(),
-        durable: a.durable,
-        breakpoint: a.breakpoint,
-    }
-}
-
 /// The kernel expression as source text: what a step shows when a value it records is an
 /// expression rather than a literal (a `wf/log` message, for one). Sugar prints expanded.
 pub fn render(e: &KExpr) -> String {
@@ -1356,7 +1209,6 @@ fn kernel_form_name(expr: &KExpr) -> Option<&'static str> {
         KExpr::Control(Control::Split(_)) => "mapv",
         KExpr::Control(Control::While(_)) => "loop",
         KExpr::Effect(Effect::Agent(_)) => "agent",
-        KExpr::Effect(Effect::AiAgent(_)) => "wf/ai-agent",
         KExpr::Effect(Effect::EmbedWorkflow(_)) => "embed-workflow",
         KExpr::Effect(Effect::Journal(j)) => j.kind.symbol(),
         KExpr::Effect(Effect::SetState(_)) => "wf/set-state",

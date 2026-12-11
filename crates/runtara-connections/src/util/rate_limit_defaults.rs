@@ -31,6 +31,9 @@ pub const RATE_LIMIT_OPT_OUT: &[&str] = &[
     "http_bearer",
     "http_mtls",
     "http_oauth2_client_credentials",
+    // Any OpenAI-compatible API: a local model server or a gateway, whose
+    // limits only its operator knows.
+    "openai_compatible",
     "http_oauth2_authorization_code",
     // Arbitrary user-provided MCP server — target limits unknowable.
     "mcp",
@@ -75,6 +78,25 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
         // sits well below paid ones. 2 req/s with burst of 5 keeps a paid project
         // comfortable; a free-tier 429 is still retried.
         "gemini_api_key" => Some(RateLimitConfigDto {
+            requests_per_second: 2,
+            burst_size: 5,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
+        // Mistral: La Plateforme's limits are per workspace and tier; its free
+        // tier allows about one request a second. A 429 is retried.
+        "mistral_api_key" => Some(RateLimitConfigDto {
+            requests_per_second: 1,
+            burst_size: 3,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
+        // Anthropic: limits are per organization and usage tier, in requests
+        // and tokens per minute. 2 req/s with a burst of 5 sits inside the
+        // lower tiers; a 429 is retried after the wait it names.
+        "anthropic_api_key" => Some(RateLimitConfigDto {
             requests_per_second: 2,
             burst_size: 5,
             retry_on_limit: true,
@@ -415,6 +437,20 @@ mod tests {
         let config = get_default_rate_limit_config("stripe_api_key").unwrap();
         assert_eq!(config.requests_per_second, 20);
         assert_eq!(config.burst_size, 40);
+    }
+
+    #[test]
+    fn test_mistral_defaults() {
+        let config = get_default_rate_limit_config("mistral_api_key").unwrap();
+        assert_eq!(config.requests_per_second, 1);
+        assert_eq!(config.burst_size, 3);
+    }
+
+    #[test]
+    fn test_anthropic_defaults() {
+        let config = get_default_rate_limit_config("anthropic_api_key").unwrap();
+        assert_eq!(config.requests_per_second, 2);
+        assert_eq!(config.burst_size, 5);
     }
 
     #[test]
