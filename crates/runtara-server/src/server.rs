@@ -3482,7 +3482,6 @@ async fn start_as_platform(
     // - Management protocol (images, instances) in-process, via runtara-environment's library
     // - Core functionality (checkpoints, signals) in-process, through the runner's host imports
     // - Core's HTTP instance API (a test surface) on loopback port 8003 only with
-    //   RUNTARA_CORE_INSTANCE_API=true (port: RUNTARA_CORE_HTTP_PORT)
     // Migrations are run automatically via runtara_environment::migrations::run()
 
     let database: Arc<dyn runtara_component_host::DatabaseHost> =
@@ -3548,12 +3547,6 @@ async fn start_as_platform(
     .await
     {
         Ok(Some(runtara)) => {
-            match runtara.core_addr() {
-                Some(addr) => println!("✓ Embedded runtara-core instance API started on {addr}"),
-                None => println!(
-                    "✓ Embedded runtara-core instance API not served (RUNTARA_CORE_INSTANCE_API)"
-                ),
-            }
             println!("✓ Embedded runtara-environment started (in-process)");
             // What makes a workflow runnable is the engine's own record, in
             // the runtime database (`engine::approvals`). What was compiled

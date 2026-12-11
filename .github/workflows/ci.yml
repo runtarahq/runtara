@@ -355,9 +355,9 @@ jobs:
         # both fail closed when their required services are unavailable.
         env:
           TEST_RUNTARA_SERVER_DATABASE_URL: postgres://postgres:postgres@localhost:5432/runtara_test
-          # tests/core_instance_api.rs drives CoreRuntime against the *runtime*
-          # schema, not the server one, so it reads this separate variable and
-          # panics without it.
+          # Runtime-schema integration tests (control_service, operations,
+          # managed_actions, peers, termination_reason_enum) read this separate
+          # database URL so their migrations do not collide with the server DB.
           #
           # It must be its own database, not runtara_test. Both schemas track
           # their state in the same `_sqlx_migrations` table, so a core migrator

@@ -1,6 +1,6 @@
 mod runtime;
 
-pub use runtime::{RuntimeOverrides, RuntimePoolConfig, ShutdownGrace, core_instance_api_enabled};
+pub use runtime::{RuntimePoolConfig, ShutdownGrace};
 
 use runtara_environment::execution_timeout::{
     DEFAULT_EXECUTION_TIMEOUT_SECS, ExecutionTimeoutPolicy, MAX_EXECUTION_TIMEOUT_SECS,

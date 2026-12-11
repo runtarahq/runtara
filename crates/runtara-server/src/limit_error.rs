@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 
 use crate::limits::Limit;
 
+/// Default Retry-After delay (in seconds) for transient limit refusals when
+/// the limiter does not compute an exact reset interval.
+const DEFAULT_RETRY_AFTER_SECONDS: u64 = 30;
+
 /// Stable error codes in the response body.
 pub mod codes {
     pub const LIMIT_EXCEEDED: &str = "LIMIT_EXCEEDED";
@@ -82,11 +86,9 @@ impl Refusal {
                 limit,
                 retry_after_seconds,
                 ..
-            } if limit.is_transient() => Some(retry_after_seconds.unwrap_or_else(|| {
-                crate::core_runtime::http_server::RETRY_AFTER_SECONDS
-                    .parse()
-                    .unwrap_or(1)
-            })),
+            } if limit.is_transient() => {
+                Some(retry_after_seconds.unwrap_or_else(|| DEFAULT_RETRY_AFTER_SECONDS))
+            }
             _ => None,
         }
     }
