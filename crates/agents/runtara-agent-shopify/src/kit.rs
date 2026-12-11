@@ -5,9 +5,7 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents carry. Trimmed from `runtara-agent-pipedrive`'s copy to what GraphQL
-//! operations use, with Shopify's GraphQL answers added:
+//! secret.
 //!
 //! - Shopify answers most failures with HTTP 200: `errors` for a request it
 //!   refused or could not run (`THROTTLED` among them), and the mutation's
@@ -15,8 +13,8 @@
 //!   [`decode_graphql`].
 //! - A query can be sent again. A mutation that got no answer, a 5xx or an
 //!   answer that cannot be read may have been carried out (a product created),
-//!   so it fails as `SHOPIFY_OUTCOME_UNKNOWN` and is not retried; see
-//!   [`outcome_unknown`]. A throttled mutation was not run, so it is retried.
+//!   so it fails as `SHOPIFY_OUTCOME_UNKNOWN` and is not retried. A throttled
+//!   mutation was not run, so it is retried.
 
 pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, Graphql, Protocol, RawConnection, header, nullable,
@@ -27,7 +25,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// How long [`Request::send_paced`] waits for one request, in all, and for a
+/// How long [`SendPaced::send_paced`] waits for one request, in all, and for a
 /// rate limit that names no wait.
 const PACED_WAIT_LIMIT_MS: u64 = 60_000;
 const PACED_WAIT_DEFAULT_MS: u64 = 1_000;
@@ -65,16 +63,6 @@ impl Protocol for Shopify {
 
     fn retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
         retry_after_ms(headers)
-    }
-
-    fn decode<T: DeserializeOwned>(
-        response: &runtara_http::HttpResponse,
-        _method: &str,
-        path: &str,
-        prefix: &str,
-        resendable: bool,
-    ) -> Result<T, AgentError> {
-        decode(response, resendable, path, prefix)
     }
 
     fn decode_graphql<T: DeserializeOwned>(
@@ -121,110 +109,32 @@ impl SendPaced for Request {
     }
 }
 
-/// A request that got no response (a network error or the timeout). Retried
-/// only if `repeatable`; anything else may have been carried out.
-pub fn network_error(
-    repeatable: bool,
-    method: &str,
-    path: &str,
-    prefix: &str,
-    cause: &str,
-) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if repeatable {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
-}
-
-/// A write that got no answer, a 5xx, or an answer that cannot be read:
-/// Shopify may or may not have carried it out. Permanent, so the step is not
-/// sent again; the workflow decides (look the product up) before retrying.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. It may have been carried out (a product created or changed); \
-             check before sending it again"
-        ),
-    )
-}
-
-/// Turns a response into JSON, or the error its status means.
-///
-/// - A non-2xx status is an error: 429 is transient (Shopify refused the
-///   request), a 5xx is transient if the request is `repeatable` and
-///   [`outcome_unknown`] otherwise, and the rest are permanent.
-/// - An empty 2xx body decodes as JSON `null`.
-pub fn decode<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    repeatable: bool,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        let body: String = String::from_utf8_lossy(&response.body)
-            .chars()
-            .take(ERROR_BODY_LIMIT)
-            .collect();
-        let message = format!("{prefix} HTTP {status} at {path}: {body}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if repeatable => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        return Err(err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path));
-    }
-
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {path}: {e}");
-        if repeatable {
-            AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message)
-        } else {
-            outcome_unknown(prefix, message)
-        }
-    };
-    if response.body.iter().all(u8::is_ascii_whitespace) {
-        return serde_json::from_value(Value::Null).map_err(invalid);
-    }
-    serde_json::from_slice(&response.body).map_err(invalid)
-}
-
 /// Reads a GraphQL answer: the value of `data.<field>`.
 ///
 /// - `errors` fail the step. With a mutation that answered its field as well,
-///   it ran, so the outcome is unknown ([`outcome_unknown`]). Otherwise
-///   Shopify did not run it: `THROTTLED` is transient, with the wait Shopify's
-///   cost report gives (Shopify did not run the operation); `ACCESS_DENIED`
-///   is `<PREFIX>_UNAUTHORIZED`; `INTERNAL_SERVER_ERROR` is transient for a
-///   query and [`outcome_unknown`] for a mutation; the rest are
+///   it ran, so the outcome is unknown. Otherwise Shopify did not run it:
+///   `THROTTLED` is transient, with the wait Shopify's cost report gives
+///   (Shopify did not run the operation); `ACCESS_DENIED` is
+///   `<PREFIX>_UNAUTHORIZED`; `INTERNAL_SERVER_ERROR` is transient for a query
+///   and `OUTCOME_UNKNOWN` for a mutation; the rest are
 ///   `<PREFIX>_GRAPHQL_ERROR`.
 /// - A non-empty `userErrors` in the field's value, or a list named like
 ///   `orderCancelUserErrors`, is `<PREFIX>_VALIDATION_ERROR`: Shopify refused
 ///   the input and changed nothing.
 /// - A `null` field is `<PREFIX>_NOT_FOUND` for a query (`product(id:)` of an
-///   unknown id), and [`outcome_unknown`] for a mutation.
+///   unknown id), and `OUTCOME_UNKNOWN` for a mutation.
 pub fn decode_graphql<T: DeserializeOwned>(
     response: &runtara_http::HttpResponse,
     graphql: Graphql,
     path: &str,
     prefix: &str,
 ) -> Result<T, AgentError> {
-    let envelope: Value = decode(response, graphql.read, path, prefix)?;
+    let envelope: Value = Shopify::decode(response, "POST", path, prefix, graphql.read)?;
     let unreadable = |message: String| {
         if graphql.read {
             AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message)
         } else {
-            outcome_unknown(prefix, message)
+            runtara_agent_kit::outcome_unknown::<Shopify>(prefix, message)
         }
     };
     let Value::Object(envelope) = envelope else {
@@ -246,7 +156,7 @@ pub fn decode_graphql<T: DeserializeOwned>(
                 .and_then(|data| data.get(graphql.field))
                 .is_some_and(|value| !value.is_null());
         if ran {
-            return Err(outcome_unknown(
+            return Err(runtara_agent_kit::outcome_unknown::<Shopify>(
                 prefix,
                 format!(
                     "{prefix} `{}` answered with errors as well: {}",
@@ -278,7 +188,7 @@ pub fn decode_graphql<T: DeserializeOwned>(
             )
             .with_attr("field", graphql.field)
         } else {
-            outcome_unknown(prefix, message)
+            runtara_agent_kit::outcome_unknown::<Shopify>(prefix, message)
         });
     }
 
@@ -361,7 +271,7 @@ fn graphql_error(
     } else if has("INTERNAL_SERVER_ERROR") && read {
         AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
     } else if has("INTERNAL_SERVER_ERROR") {
-        outcome_unknown(prefix, message)
+        runtara_agent_kit::outcome_unknown::<Shopify>(prefix, message)
     } else {
         AgentError::permanent(format!("{prefix}_GRAPHQL_ERROR"), message)
     };

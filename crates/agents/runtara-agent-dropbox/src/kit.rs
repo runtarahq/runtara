@@ -22,12 +22,21 @@ pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection, encode_path, header,
     is_json, nullable, require_connection, retry_after_ms_float as retry_after_ms,
 };
+use runtara_agent_kit::{
+    Empty2xx, ProxyErrorHints, decode_proxy_error, default_decode_error, format_http_message,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
 
 pub const CONTENT_TIMEOUT_MS: u64 = 60_000;
 pub const MAX_CONTENT_TIMEOUT_MS: u64 = 120_000;
+
+const PROXY_HINTS: ProxyErrorHints = ProxyErrorHints {
+    ignore_if_keys: &["error_summary"],
+    auth_permanent: "Dropbox rejected the connection's authorization — authorize the connection again",
+    auth_transient: "No access token could be obtained, so nothing was sent to Dropbox",
+};
 
 /// Serializes a JSON value for Dropbox's `Dropbox-API-Arg` HTTP header.
 ///
@@ -60,6 +69,9 @@ pub type Request = runtara_agent_kit::Request<Dropbox>;
 impl Protocol for Dropbox {
     const ACCEPT_JSON: bool = false;
     const EXPLODE_QUERY_LISTS: bool = true;
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOrArray;
+    const RESPONSE_TOO_LARGE_HINT: Option<&'static str> =
+        Some("Ask for fewer entries (`limit`) or use `get-temporary-link` for large files");
 
     fn outcome_unknown_hint() -> &'static str {
         "It may have been carried out (a file uploaded, moved, deleted, or shared); check before sending it again"
@@ -82,24 +94,125 @@ impl Protocol for Dropbox {
         retry_after_ms(headers)
     }
 
+    fn format_error_body(_status: u16, body: &[u8]) -> String {
+        let raw = match parse_dropbox_error(body) {
+            Some(d) => match (d.summary, d.user_message) {
+                (Some(s), Some(u)) => format!("{s}: {u}"),
+                (Some(s), None) => s,
+                (None, Some(u)) => u,
+                (None, None) => String::from_utf8_lossy(body).into_owned(),
+            },
+            None => String::from_utf8_lossy(body).into_owned(),
+        };
+        raw.chars().take(ERROR_BODY_LIMIT).collect()
+    }
+
     fn decode_error(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
-        _resendable: bool,
+        resendable: bool,
     ) -> AgentError {
-        decode_error(response, method, path, prefix)
-    }
+        if let Some(err) =
+            decode_proxy_error::<Self>(response, path, prefix, resendable, &PROXY_HINTS)
+        {
+            return err;
+        }
+        let status = response.status;
+        let detail = parse_dropbox_error(&response.body);
+        let summary = detail.as_ref().and_then(|d| d.summary.as_deref());
+        let required_scope = detail.as_ref().and_then(|d| d.required_scope.as_deref());
+        let retry_ms = retry_after_ms(&response.headers).or_else(|| {
+            detail
+                .as_ref()
+                .and_then(|d| d.retry_after_secs)
+                .map(|secs| secs.saturating_mul(1000))
+        });
 
-    fn decode_success<T: DeserializeOwned>(
-        response: &runtara_http::HttpResponse,
-        method: &str,
-        path: &str,
-        prefix: &str,
-        _resendable: bool,
-    ) -> Result<T, AgentError> {
-        decode_success(response, method, path, prefix)
+        let mut err = if matches!(status, 401 | 403 | 409 | 429) {
+            let body_text = Self::format_error_body(status, &response.body);
+            let message = format_http_message(prefix, status, path, &body_text);
+            let err = match status {
+                429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
+                    .with_retry_after_ms(retry_ms),
+                // Dropbox reports missing OAuth scopes on HTTP 401 (`AuthError.missing_scope`),
+                // not 403. Surface them as FORBIDDEN with the required scope name so workflows
+                // and users know to update app permissions/scopes rather than merely re-authing.
+                401 if summary.is_some_and(|s| summary_has_segment(s, "missing_scope"))
+                    || required_scope.is_some() =>
+                {
+                    let hint = match required_scope {
+                        Some(scope) => format!(
+                            "Required Dropbox scope `{scope}` is missing — enable `{scope}` on your \
+                             Dropbox app's Permissions tab, include it in the connection's Scopes field, \
+                             and re-authorize the connection"
+                        ),
+                        None => "Required Dropbox scope is missing — enable the needed scope on your \
+                                 Dropbox app's Permissions tab, include it in the connection's Scopes \
+                                 field, and re-authorize the connection"
+                            .to_string(),
+                    };
+                    AgentError::permanent(
+                        format!("{prefix}_FORBIDDEN"),
+                        format!("{message}. {hint}"),
+                    )
+                }
+                401 => AgentError::permanent(
+                    format!("{prefix}_UNAUTHORIZED"),
+                    format!(
+                        "{message}. Check or re-authorize the Dropbox connection in the console"
+                    ),
+                ),
+                403 => AgentError::permanent(
+                    format!("{prefix}_FORBIDDEN"),
+                    format!(
+                        "{message}. Dropbox denied access to this resource — check account permissions or \
+                         team policies"
+                    ),
+                ),
+                _ => match summary {
+                    Some(s)
+                        if summary_has_segment(s, "too_many_write_operations")
+                            || summary_has_segment(s, "too_many_requests") =>
+                    {
+                        AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
+                            .with_retry_after_ms(retry_ms)
+                    }
+                    Some(s)
+                        if summary_has_segment(s, "not_found")
+                            || summary_has_segment(s, "shared_link_not_found") =>
+                    {
+                        AgentError::permanent(format!("{prefix}_NOT_FOUND"), message)
+                    }
+                    Some(s)
+                        if summary_has_segment(s, "conflict")
+                            || summary_has_segment(s, "shared_link_already_exists") =>
+                    {
+                        AgentError::permanent(format!("{prefix}_CONFLICT"), message)
+                    }
+                    Some(s) if summary_has_segment(s, "insufficient_space") => {
+                        AgentError::permanent(format!("{prefix}_INSUFFICIENT_SPACE"), message)
+                    }
+                    Some(s) if summary_has_segment(s, "malformed_path") => {
+                        AgentError::permanent(format!("{prefix}_INVALID_PATH"), message)
+                    }
+                    _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
+                },
+            };
+            err.with_attr("status_code", status.to_string())
+                .with_attr("path", path)
+        } else {
+            default_decode_error::<Self>(response, method, path, prefix, resendable)
+        };
+
+        if let Some(s) = summary {
+            err = err.with_attr("error_summary", s);
+        }
+        if let Some(scope) = required_scope {
+            err = err.with_attr("required_scope", scope);
+        }
+        err
     }
 }
 
@@ -131,97 +244,28 @@ pub fn is_read(method: &str, path: &str) -> bool {
 /// transient transport failures; size-limit rejections are always permanent,
 /// and ambiguous writes fail as permanent `OUTCOME_UNKNOWN`.
 pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if cause.contains("HTTP_TOO_LARGE") {
-        if is_read(method, path) {
-            return AgentError::permanent(
-                format!("{prefix}_RESPONSE_TOO_LARGE"),
-                format!(
-                    "{message}. Ask for fewer entries (`limit`) or use `get-temporary-link` for \
-                     large files"
-                ),
-            );
-        }
-        return outcome_unknown(prefix, message);
-    }
-    if is_read(method, path) {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
+    runtara_agent_kit::network_error::<Dropbox>(method, path, prefix, cause, is_read(method, path))
 }
 
-/// A write whose outcome is unknown (timeout, 5xx, or unreadable 2xx response).
-/// Permanent so durable retries do not duplicate uploads, copies, or folders.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. Dropbox may have already carried it out; inspect the target path before \
-             retrying"
-        ),
-    )
-}
-
-/// An error the host outbound proxy returned itself, not Dropbox.
-///
-/// The proxy envelope carries string `error` and string `code` (whereas Dropbox
-/// 409 JSON errors carry an object `error` and string `error_summary`).
-fn proxy_error(
+/// Maps a non-2xx HTTP response from either the host proxy or Dropbox into an
+/// [`AgentError`].
+pub fn decode_error(
     response: &runtara_http::HttpResponse,
     method: &str,
     path: &str,
     prefix: &str,
-) -> Option<AgentError> {
-    let body: Value = serde_json::from_slice(&response.body).ok()?;
-    if body.get("error_summary").is_some() || !body.get("error").is_some_and(Value::is_string) {
-        return None;
-    }
-    let status = response.status;
-    let said = body["error"].as_str().unwrap_or_default();
-    let message = format!("{prefix} HTTP {status} at {path}: {said}");
-    let err = match body.get("code")?.as_str()? {
-        "CREDENTIAL_RESOLUTION_FAILED" => {
-            if body
-                .get("permanent")
-                .and_then(Value::as_bool)
-                .unwrap_or(true)
-            {
-                AgentError::permanent(
-                    format!("{prefix}_UNAUTHORIZED"),
-                    format!(
-                        "{message}. Dropbox rejected the connection's authorization — authorize \
-                         the connection again"
-                    ),
-                )
-            } else {
-                AgentError::transient(
-                    format!("{prefix}_AUTH_UNAVAILABLE"),
-                    format!(
-                        "{message}. No access token could be obtained, so nothing was sent to \
-                         Dropbox"
-                    ),
-                )
-            }
-        }
-        "CONNECTION_NOT_FOUND" => AgentError::permanent(
-            format!("{prefix}_MISSING_CONNECTION"),
-            format!("{message}. The step's connection does not exist"),
-        ),
-        "RESPONSE_TOO_LARGE" if !is_read(method, path) => outcome_unknown(prefix, message),
-        "RESPONSE_TOO_LARGE" => AgentError::permanent(
-            format!("{prefix}_RESPONSE_TOO_LARGE"),
-            format!(
-                "{message}. Ask for fewer entries (`limit`) or use `get-temporary-link` for large \
-                 files"
-            ),
-        ),
-        _ => return None,
-    };
-    Some(
-        err.with_attr("status_code", status.to_string())
-            .with_attr("path", path),
-    )
+) -> AgentError {
+    Dropbox::decode_error(response, method, path, prefix, is_read(method, path))
+}
+
+/// Decodes a 2xx Dropbox JSON response (or empty/`null` response).
+pub fn decode<T: DeserializeOwned>(
+    response: &runtara_http::HttpResponse,
+    method: &str,
+    path: &str,
+    prefix: &str,
+) -> Result<T, AgentError> {
+    Dropbox::decode(response, method, path, prefix, is_read(method, path))
 }
 
 /// Structured fields extracted from a Dropbox error JSON response.
@@ -271,160 +315,4 @@ fn summary_has_segment(summary: &str, segment: &str) -> bool {
     summary
         .split('/')
         .any(|part| part.eq_ignore_ascii_case(segment))
-}
-
-/// Maps a non-2xx HTTP response from either the host proxy or Dropbox into an
-/// [`AgentError`].
-pub fn decode_error(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> AgentError {
-    if let Some(err) = proxy_error(response, method, path, prefix) {
-        return err;
-    }
-
-    let status = response.status;
-    let detail = parse_dropbox_error(&response.body);
-    let summary = detail.as_ref().and_then(|d| d.summary.as_deref());
-    let required_scope = detail.as_ref().and_then(|d| d.required_scope.as_deref());
-    let retry_ms = retry_after_ms(&response.headers).or_else(|| {
-        detail
-            .as_ref()
-            .and_then(|d| d.retry_after_secs)
-            .map(|secs| secs.saturating_mul(1000))
-    });
-
-    let body_text: String = match &detail {
-        Some(d) => match (&d.summary, &d.user_message) {
-            (Some(s), Some(u)) => format!("{s}: {u}"),
-            (Some(s), None) => s.clone(),
-            (None, Some(u)) => u.clone(),
-            (None, None) => String::from_utf8_lossy(&response.body).into_owned(),
-        },
-        None => String::from_utf8_lossy(&response.body).into_owned(),
-    }
-    .chars()
-    .take(ERROR_BODY_LIMIT)
-    .collect();
-
-    let message = format!("{prefix} HTTP {status} at {path}: {body_text}");
-    let mut err = match status {
-        429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-            .with_retry_after_ms(retry_ms),
-        500..=599 if is_read(method, path) => {
-            AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-        }
-        500..=599 => outcome_unknown(prefix, message),
-        // Dropbox reports missing OAuth scopes on HTTP 401 (`AuthError.missing_scope`),
-        // not 403. Surface them as FORBIDDEN with the required scope name so workflows
-        // and users know to update app permissions/scopes rather than merely re-authing.
-        401 if summary.is_some_and(|s| summary_has_segment(s, "missing_scope"))
-            || required_scope.is_some() =>
-        {
-            let hint = match required_scope {
-                Some(scope) => format!(
-                    "Required Dropbox scope `{scope}` is missing — enable `{scope}` on your \
-                     Dropbox app's Permissions tab, include it in the connection's Scopes field, \
-                     and re-authorize the connection"
-                ),
-                None => "Required Dropbox scope is missing — enable the needed scope on your \
-                         Dropbox app's Permissions tab, include it in the connection's Scopes \
-                         field, and re-authorize the connection"
-                    .to_string(),
-            };
-            AgentError::permanent(format!("{prefix}_FORBIDDEN"), format!("{message}. {hint}"))
-        }
-        401 => AgentError::permanent(
-            format!("{prefix}_UNAUTHORIZED"),
-            format!("{message}. Check or re-authorize the Dropbox connection in the console"),
-        ),
-        403 => AgentError::permanent(
-            format!("{prefix}_FORBIDDEN"),
-            format!(
-                "{message}. Dropbox denied access to this resource — check account permissions or \
-                 team policies"
-            ),
-        ),
-        409 => match summary {
-            Some(s)
-                if summary_has_segment(s, "too_many_write_operations")
-                    || summary_has_segment(s, "too_many_requests") =>
-            {
-                AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                    .with_retry_after_ms(retry_ms)
-            }
-            Some(s)
-                if summary_has_segment(s, "not_found")
-                    || summary_has_segment(s, "shared_link_not_found") =>
-            {
-                AgentError::permanent(format!("{prefix}_NOT_FOUND"), message)
-            }
-            Some(s)
-                if summary_has_segment(s, "conflict")
-                    || summary_has_segment(s, "shared_link_already_exists") =>
-            {
-                AgentError::permanent(format!("{prefix}_CONFLICT"), message)
-            }
-            Some(s) if summary_has_segment(s, "insufficient_space") => {
-                AgentError::permanent(format!("{prefix}_INSUFFICIENT_SPACE"), message)
-            }
-            Some(s) if summary_has_segment(s, "malformed_path") => {
-                AgentError::permanent(format!("{prefix}_INVALID_PATH"), message)
-            }
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        },
-        _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-    };
-
-    if let Some(s) = summary {
-        err = err.with_attr("error_summary", s);
-    }
-    if let Some(scope) = required_scope {
-        err = err.with_attr("required_scope", scope);
-    }
-    err.with_attr("status_code", status.to_string())
-        .with_attr("path", path)
-}
-
-/// Decodes a 2xx Dropbox JSON response (or empty/`null` response).
-pub fn decode<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    if !(200..300).contains(&response.status) {
-        return Err(decode_error(response, method, path, prefix));
-    }
-    decode_success(response, method, path, prefix)
-}
-
-fn decode_success<T: DeserializeOwned>(
-    response: &runtara_http::HttpResponse,
-    method: &str,
-    path: &str,
-    prefix: &str,
-) -> Result<T, AgentError> {
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if is_read(method, path) {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
-        }
-        outcome_unknown(prefix, message)
-    };
-    let text = String::from_utf8_lossy(&response.body);
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null)
-            .or_else(|_| serde_json::from_value(Value::Array(Vec::new())))
-            .map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
 }

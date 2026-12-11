@@ -5,23 +5,21 @@
 //!
 //! Requests go through `runtara-http` with the step's connection id, so the
 //! host resolves credentials and the destination; the component never sees a
-//! secret. The error envelope and `RawConnection` mirror the shims hand-written
-//! agents (e.g. `runtara-agent-stripe`) carry. Meant to move into a crate shared
-//! by every generated agent.
+//! secret.
 //!
 //! A request that is not a read is never reported as worth retrying when its
 //! outcome is unknown: Zoho's creates, updates and deletes are not idempotent,
 //! so a record created again after a timeout or a 5xx is a duplicate. An upsert
 //! that names `duplicate_check_fields` is the write a workflow can send again
 //! safely; the kit cannot tell which one it sent. A write whose answer cannot be
-//! read counts as unknown too, because Zoho may have carried it out. See
-//! [`outcome_unknown`].
+//! read counts as unknown too, because Zoho may have carried it out.
 
 pub use runtara_agent_kit::{
     AgentError, Body, ERROR_BODY_LIMIT, ParamValue, Protocol, RawConnection, check_path,
     default_retry_after_ms as retry_after_ms, encode_path, header, is_json, nullable,
     require_connection,
 };
+use runtara_agent_kit::{Empty2xx, default_decode_success};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -29,6 +27,8 @@ pub struct ZohoCrm;
 pub type Request = runtara_agent_kit::Request<ZohoCrm>;
 
 impl Protocol for ZohoCrm {
+    const EMPTY_2XX: Empty2xx = Empty2xx::NullOrObject;
+
     fn outcome_unknown_hint() -> &'static str {
         "It may have been carried out (a record created, updated, or deleted); check before sending it again"
     }
@@ -46,116 +46,43 @@ impl Protocol for ZohoCrm {
         is_read(method, path)
     }
 
-    fn decode<T: DeserializeOwned>(
+    fn decode_success<T: DeserializeOwned>(
         response: &runtara_http::HttpResponse,
         method: &str,
         path: &str,
         prefix: &str,
-        _resendable: bool,
+        resendable: bool,
     ) -> Result<T, AgentError> {
-        decode(response, method, path, prefix)
+        if !resendable
+            && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(err) = refused_records(&body, method, path, prefix)
+        {
+            return Err(err.with_attr("status_code", response.status.to_string()));
+        }
+        default_decode_success::<Self, T>(response, method, path, prefix, resendable)
     }
 }
 
 /// A request that got no response (a network error or the timeout). Only a
 /// read is worth retrying; anything else may have been carried out.
 pub fn network_error(method: &str, path: &str, prefix: &str, cause: &str) -> AgentError {
-    let message = format!("{prefix} {method} {path} failed: {cause}");
-    if is_read(method, path) {
-        AgentError::transient(format!("{prefix}_NETWORK_ERROR"), message)
-    } else {
-        outcome_unknown(prefix, message)
-    }
-}
-
-/// A GET, or a COQL query: a read that Zoho takes as a POST to `/coql`.
-fn is_read(method: &str, path: &str) -> bool {
-    method.eq_ignore_ascii_case("GET")
-        || (method.eq_ignore_ascii_case("POST") && path.trim_end_matches('/').ends_with("/coql"))
-}
-
-/// A request that is not a read and got no answer, or a 5xx: Zoho may or may
-/// not have carried it out. Permanent, so the step is not sent again; the
-/// workflow decides (look the record up, or send it as an upsert) before
-/// retrying.
-pub fn outcome_unknown(prefix: &str, message: String) -> AgentError {
-    AgentError::permanent(
-        format!("{prefix}_OUTCOME_UNKNOWN"),
-        format!(
-            "{message}. It may have been carried out (a record created, changed or deleted); \
-             check before sending it again"
-        ),
-    )
+    runtara_agent_kit::network_error::<ZohoCrm>(method, path, prefix, cause, is_read(method, path))
 }
 
 /// Turns a response into the capability's output.
-///
-/// - A non-2xx status is an error: 429 is transient (Zoho refused the request),
-///   a 5xx is transient for a read and [`outcome_unknown`] otherwise, and the
-///   rest are permanent.
-/// - An empty 2xx body decodes as JSON `null`, so an operation without a
-///   response body returns `Value::Null`, or as an empty output when the
-///   output is a type: Zoho answers 204 with no body when a list, a search or
-///   a COQL query matches nothing.
-/// - A 2xx body that is not JSON (text, binary) decodes as a JSON string of its
-///   text, which suits operations whose output is `Value`.
-/// - A 2xx answer to a write that marks records as refused is an error: see
-///   [`refused_records`].
 pub fn decode<T: DeserializeOwned>(
     response: &runtara_http::HttpResponse,
     method: &str,
     path: &str,
     prefix: &str,
 ) -> Result<T, AgentError> {
-    let status = response.status;
-    if !(200..300).contains(&status) {
-        let body: String = String::from_utf8_lossy(&response.body)
-            .chars()
-            .take(ERROR_BODY_LIMIT)
-            .collect();
-        let message = format!("{prefix} HTTP {status} at {path}: {body}");
-        let err = match status {
-            429 => AgentError::transient(format!("{prefix}_RATE_LIMITED"), message)
-                .with_retry_after_ms(retry_after_ms(&response.headers)),
-            500..=599 if is_read(method, path) => {
-                AgentError::transient(format!("{prefix}_UPSTREAM_ERROR"), message)
-            }
-            500..=599 => outcome_unknown(prefix, message),
-            401 | 403 => AgentError::permanent(format!("{prefix}_UNAUTHORIZED"), message),
-            _ => AgentError::permanent(format!("{prefix}_REQUEST_FAILED"), message),
-        };
-        return Err(err
-            .with_attr("status_code", status.to_string())
-            .with_attr("path", path));
-    }
+    ZohoCrm::decode(response, method, path, prefix, is_read(method, path))
+}
 
-    let invalid = |e: serde_json::Error| {
-        let message = format!("{prefix} {method} {path}: {e}");
-        if is_read(method, path) {
-            return AgentError::permanent(format!("{prefix}_INVALID_RESPONSE"), message);
-        }
-        outcome_unknown(prefix, message)
-    };
-    if !is_read(method, path)
-        && let Ok(body) = serde_json::from_slice::<Value>(&response.body)
-        && let Some(err) = refused_records(&body, method, path, prefix)
-    {
-        return Err(err.with_attr("status_code", status.to_string()));
-    }
-
-    let text = String::from_utf8_lossy(&response.body);
-    if text.trim().is_empty() {
-        return serde_json::from_value(Value::Null)
-            .or_else(|_| serde_json::from_value(Value::Object(Default::default())))
-            .map_err(invalid);
-    }
-    match serde_json::from_slice(&response.body) {
-        Ok(value) => Ok(value),
-        Err(e) if !is_json(&response.headers) => {
-            serde_json::from_value(Value::String(text.into_owned())).map_err(|_| invalid(e))
-        }
-        Err(e) => Err(invalid(e)),
-    }
+/// A GET, or a COQL query: a read that Zoho takes as a POST to `/coql`.
+fn is_read(method: &str, path: &str) -> bool {
+    method.eq_ignore_ascii_case("GET")
+        || (method.eq_ignore_ascii_case("POST") && path.trim_end_matches('/').ends_with("/coql"))
 }
 
 /// The records a write's answer marks as refused, as an error; `None` when it
