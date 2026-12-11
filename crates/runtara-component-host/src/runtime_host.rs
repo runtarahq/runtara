@@ -129,10 +129,10 @@ impl RunTerminal {
     /// The terminal of an invocation that completed or failed; `None` when
     /// it parked, trapped, timed out or was cancelled, which the embedding
     /// records its own way.
-    pub fn from_exit(exit: &crate::workflow::InvokeExit) -> Option<Self> {
+    pub fn from_exit(exit: &crate::invoke::InvokeExit) -> Option<Self> {
         match exit {
-            crate::workflow::InvokeExit::Completed(output) => Some(Self::Completed(output.clone())),
-            crate::workflow::InvokeExit::Failed(error) => Some(Self::Failed(error_payload(error))),
+            crate::invoke::InvokeExit::Completed(output) => Some(Self::Completed(output.clone())),
+            crate::invoke::InvokeExit::Failed(error) => Some(Self::Failed(error_payload(error))),
             _ => None,
         }
     }
@@ -449,6 +449,10 @@ mod tests {
 #[derive(Default)]
 pub struct CallWithNoRun {
     checkpoints: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    /// Continuations of operation-scoped calls (a control call, a suspending
+    /// capability), by `(op_hash, attempt)`: kept in memory, as its
+    /// checkpoints are, for as long as the call lasts.
+    continuations: std::sync::Mutex<std::collections::HashMap<(String, u32), Vec<u8>>>,
     events: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
     run_state: Option<Arc<crate::run_state_host::EphemeralRunStateHost>>,
     control: Option<crate::api_launches::StandaloneControl>,
@@ -469,6 +473,7 @@ impl CallWithNoRun {
         )));
         Self {
             checkpoints: std::sync::Mutex::default(),
+            continuations: std::sync::Mutex::default(),
             events: std::sync::Mutex::default(),
             run_state,
             control: Some(control),
@@ -491,6 +496,41 @@ impl CallWithNoRun {
 impl RuntimeHost for CallWithNoRun {
     fn instance_id(&self) -> Result<String, String> {
         Ok(String::new())
+    }
+    async fn operation_continuation_load(
+        &self,
+        op_hash: String,
+        attempt: u32,
+    ) -> Result<Option<Vec<u8>>, String> {
+        Ok(self
+            .continuations
+            .lock()
+            .expect("a call's continuations poisoned")
+            .get(&(op_hash, attempt))
+            .cloned())
+    }
+    async fn operation_continuation_store(
+        &self,
+        op_hash: String,
+        attempt: u32,
+        state: Vec<u8>,
+    ) -> Result<(), String> {
+        self.continuations
+            .lock()
+            .expect("a call's continuations poisoned")
+            .insert((op_hash, attempt), state);
+        Ok(())
+    }
+    /// A call with no run registers no instance wait: there is none to close.
+    async fn operation_wait_close(&self, _op_hash: String) -> Result<(), String> {
+        Ok(())
+    }
+    async fn operation_release(&self, op_hash: String) -> Result<(), String> {
+        self.continuations
+            .lock()
+            .expect("a call's continuations poisoned")
+            .retain(|(hash, _), _| *hash != op_hash);
+        Ok(())
     }
     fn run_state_override(&self) -> Option<Arc<dyn crate::run_state_host::RunStateHost>> {
         self.run_state

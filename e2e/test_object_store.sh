@@ -193,7 +193,6 @@ start_server() {
     VALKEY_HOST=127.0.0.1 \
     VALKEY_PORT="${TEST_VALKEY_PORT}" \
     OTEL_SDK_DISABLED=true \
-    RUNTARA_SDK_BACKEND=http \
     SQLX_OFFLINE="${SQLX_OFFLINE}" \
     "${RUNTARA_SERVER_BIN}" >>"${TEST_LOG}" 2>&1 &
     SERVER_PID=$!
@@ -293,7 +292,7 @@ print_step "2. A second server: empty data dir, no components directory..."
 kill "${SERVER_PID}"; wait "${SERVER_PID}" 2>/dev/null || true
 SERVER_PID=""
 SERVER_DATA_DIR="${TEST_DATA_DIR}/b" AGENTS_DIR="" start_server
-grep -q "loaded [0-9]* agent(s) from release ${RELEASE}" "${TEST_LOG}" \
+grep -q "Loaded metadata for [0-9]* agent(s) from release ${RELEASE}" "${TEST_LOG}" \
     || { print_error "the second server did not load release ${RELEASE} from the bucket"; tail -20 "${TEST_LOG}"; exit 1; }
 run_workflow "${WF_ID}"
 [ -f "${TEST_DATA_DIR}/b/artifact-cache/blobs/sha256/${DIGEST}" ] \
@@ -322,7 +321,7 @@ grep -q "^published release ci-test: [1-9][0-9]* agents" "${TEST_DATA_DIR}/publi
 [ "$(STORE_PREFIX=published bucket_objects_in published "manifests/agents/index/")" = "ci-test.json" ] \
     || { print_error "the published prefix has no ci-test index"; exit 1; }
 SERVER_DATA_DIR="${TEST_DATA_DIR}/c" AGENTS_DIR="" STORE_PREFIX=published RELEASE_NAME=ci-test start_server
-grep -q "loaded [0-9]* agent(s) from release ci-test" "${TEST_LOG}" \
+grep -q "Loaded metadata for [0-9]* agent(s) from release ci-test" "${TEST_LOG}" \
     || { print_error "the server did not load release ci-test"; tail -20 "${TEST_LOG}"; exit 1; }
 PUBLISHED=$(create_and_compile "Hash Published" "${SOURCE/\"Hash\"/\"Hash Published\"}")
 run_workflow "${PUBLISHED}"

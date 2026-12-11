@@ -4,7 +4,7 @@
 //! children.
 //!
 //! The embedding implements [`InstanceWaitHost`] and installs it once at
-//! boot ([`crate::WorkflowExecutor::set_instance_wait_host`]). Compiled
+//! boot (the runner's `HostServices`). Compiled
 //! workflow code reaches it through the workflow API, never through agent
 //! bytes, so
 //! the caller's identity always comes from the calling run's store

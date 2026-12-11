@@ -161,7 +161,6 @@ start_server() {
     VALKEY_HOST=127.0.0.1 \
     VALKEY_PORT="${TEST_VALKEY_PORT}" \
     OTEL_SDK_DISABLED=true \
-    RUNTARA_SDK_BACKEND=http \
     SQLX_OFFLINE="${SQLX_OFFLINE}" \
     "${RUNTARA_SERVER_BIN}" >>"${TEST_LOG}" 2>&1 &
     SERVER_PID=$!
@@ -274,7 +273,7 @@ echo "  the image names the release and the crypto digest it was composed from â
 kill "${SERVER_PID}"; wait "${SERVER_PID}" 2>/dev/null || true
 SERVER_PID=""
 AGENTS_DIR="" start_server
-grep -q "loaded [0-9]* agent(s) from release ${RELEASE}" "${TEST_LOG}" \
+grep -q "Loaded metadata for [0-9]* agent(s) from release ${RELEASE}" "${TEST_LOG}" \
     || { print_error "the server did not load its agents from release ${RELEASE}"; tail -20 "${TEST_LOG}"; exit 1; }
 curl -sS "${API}/agents" | jq -e '[.. | objects | select(.id? == "crypto")] | length > 0' >/dev/null \
     || { print_error "the agents API does not list crypto: $(curl -sS "${API}/agents" | head -c 300)"; exit 1; }

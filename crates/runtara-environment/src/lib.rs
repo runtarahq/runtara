@@ -37,11 +37,12 @@
 //!            │                            │ hands one generation to
 //!            │ Arc<dyn Persistence>       ▼ the runner
 //!            │                  ┌──────────────────────────┐
-//!            │                  │  EmbeddedWasmRunner      │
-//!            │                  │  (in-process wasmtime)   │
+//!            │                  │  ProviderRunner          │
+//!            │                  │  (places each run on a   │
+//!            │                  │   runner elsewhere)      │
 //!            │                  └────────────┬─────────────┘
-//!            │                               │ host imports, satisfied by
-//!            │                               ▼ runtime_host (no HTTP)
+//!            │                               │ the workflow API, served
+//!            │                               ▼ over the run channel
 //!            │                  ┌──────────────────────────┐
 //!            ├─────────────────►│      runtara-core        │
 //!            │                  └────────────┬─────────────┘
@@ -65,9 +66,11 @@
 //!
 //! # Runner
 //!
-//! Workflows execute on `EmbeddedWasmRunner`, an in-process wasmtime engine.
-//! It is the only backend; `MockRunner` exists for tests. The `runner::Runner`
-//! trait keeps that seam.
+//! No workflow runs in this process. `ProviderRunner` places each run with a
+//! provider: `runtara-runner-executor`'s executors (one sandboxed
+//! `runtara-run` process per run), or a host's own (a VM per run). Runs reach
+//! the workflow API over the run channel. `MockRunner` exists for tests. The
+//! `runner::Runner` trait keeps that seam.
 //!
 //! # Instance Status State Machine
 //!
@@ -119,13 +122,8 @@
 //! `RUNTARA_WAKE_BATCH_SIZE`, `RUNTARA_WAKE_CONCURRENCY`,
 //! `RUNTARA_WAKE_CLAIM_LEASE_SECS`.
 //!
-//! Runner (read inside [`runner::build_runner`], with no builder path):
-//! `DATA_DIR`, `EXECUTION_TIMEOUT_SECS`, `RUNTARA_SKIP_CERT_VERIFICATION`,
-//! `RUNTARA_SDK_BACKEND`,
-//! `RUNTARA_INSTANCE_MEMORY_MAX_BYTES`, `RUNTARA_MAX_CONCURRENT_RUNS`,
-//! `RUNTARA_PREPARATION_CONCURRENCY`, `RUNTARA_PRECOMPILE_CHILD_CONCURRENCY`.
-//! A host that runs workflows elsewhere supplies its own runner
-//! ([`runner::RunnerFactory`]).
+//! Runner: built by the host ([`runner::RunnerFactory`]); this crate reads no
+//! runner setting of its own.
 //!
 //! Background workers: the `RUNTARA_{RUN_DIR,DB,IMAGE}_CLEANUP_*` families,
 //! `RUNTARA_EVENT_DEBUG_RETENTION_HOURS`, `RUNTARA_AUTO_RECOVER` and
@@ -143,17 +141,16 @@
 //! `RUNTARA_EVENT_DEBUG_RETENTION_HOURS` is the deliberate exception: zero
 //! means "do not sweep" there, and it says so.
 //!
-//! Three of the variables above are read and then have no effect, which is
+//! Two of the variables above are read and then have no effect, which is
 //! worth knowing before setting one and expecting something to change.
-//! `EXECUTION_TIMEOUT_SECS` lands in `WorkflowRunnerConfig::default_timeout`,
-//! which nothing reads — an execution is bounded by
-//! [`execution_timeout::ExecutionTimeoutPolicy`], built by the server from its
-//! own configuration. `RUNTARA_RUN_DIR_CLEANUP_POLL_INTERVAL_SECS` and
+//! (An execution is bounded by [`execution_timeout::ExecutionTimeoutPolicy`],
+//! built by the server from its own configuration.)
+//! `RUNTARA_RUN_DIR_CLEANUP_POLL_INTERVAL_SECS` and
 //! `RUNTARA_RUN_DIR_CLEANUP_MAX_AGE_DAYS` are parsed and then overwritten:
 //! `runtime::EnvironmentRuntimeConfig::start` replaces both fields with builder
 //! values that no caller sets, so the run-directory worker always runs on the
 //! builder's hour and three days. That worker's `_ENABLED` flag is not
-//! overwritten and does take effect. All three are long-standing and none is
+//! overwritten and does take effect. Both are long-standing and none is
 //! settled here; each is a question about the contract it belongs to rather
 //! than about how settings are parsed.
 //!
@@ -285,8 +282,7 @@ pub mod runtime_host;
 /// Content-addressed artifact storage: images name their workflow artifact by
 /// digest and runners read it from the store.
 pub use runtara_artifact_store as artifacts;
-/// The workflow API served to runs of the embedded runner.
-/// The in-process workflow API now lives in the component host.
+/// The workflow API served to runs, which lives in the component host.
 pub use runtara_component_host::api_launches as workflow_api;
 /// Workflow API idempotency receipts in the runtime database.
 pub mod workflow_api_receipts;

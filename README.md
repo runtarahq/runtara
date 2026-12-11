@@ -136,7 +136,7 @@ export RUNTARA_DATABASE_URL=postgres://localhost/runtara
 export VALKEY_HOST=localhost
 # Keep this key: secrets sealed under a lost key cannot be recovered.
 export RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
-export RUNTARA_RUNNER=executor RUNTARA_EXECUTOR_TLS_DIR=pki/server
+export RUNTARA_EXECUTOR_TLS_DIR=pki/server
 export RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444 RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444
 cargo run -p runtara-server --release
 ```
@@ -218,7 +218,7 @@ workflows in `examples/workflows`.
 | `crates/runtara-dsl` | Workflow schema and step metadata |
 | `crates/runtara-workflows` | Workflow validation and compilation |
 | `crates/runtara-lisp-component` | Guest-side workflow runtime module |
-| `crates/runtara-component-host` | Loading and invoking WebAssembly components |
+| `crates/runtara-component-host` | The server's side of the workflow API runs reach |
 | `crates/runtara-wit` | All WIT contracts |
 | `crates/agents/runtara-agent-*` | Workflow agents, one component crate each |
 | `crates/runtara-connections` | Connections, OAuth, sealed credentials, rate limiting |

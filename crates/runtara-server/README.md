@@ -132,11 +132,13 @@ the grouped search, `get_capability` one schema.
   execution, persistence, and the object model. Core is transport-free, so this
   crate owns the instance protocol's HTTP surface in `core_runtime`: a test
   and debugging transport, served on loopback only when
-  `RUNTARA_CORE_INSTANCE_API` is enabled. Workflows reach Core in-process.
+  `RUNTARA_CORE_INSTANCE_API` is enabled. Workflows run on runners and reach
+  Core through the workflow API this crate serves them.
 - Pulls in `runtara-dsl`, `runtara-connections` (including connection
   schemas and registry), and `runtara-database` to expose their functionality
-  over the HTTP API. Workflow capabilities execute in standalone WASM
-  components.
+  over the HTTP API. Workflows and agents run on runners (`runtara-executor`),
+  never in the server's process: a server without runner settings does not
+  start.
 - The main integration point is the external REST + MCP surface: `axum`
   handlers under `src/api/`, MCP transport under `src/mcp/`, and the generated
   OpenAPI document served by `server::start`.

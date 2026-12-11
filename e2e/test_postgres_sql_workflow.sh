@@ -118,7 +118,6 @@ start_server() {
     VALKEY_HOST=127.0.0.1 \
     VALKEY_PORT="${TEST_VALKEY_PORT}" \
     OTEL_SDK_DISABLED=true \
-    RUNTARA_SDK_BACKEND=http \
     RUNTARA_DEV_MODE=false \
     SQLX_OFFLINE="${SQLX_OFFLINE}" \
     "${RUNTARA_SERVER_BIN}" >>"${TEST_LOG}" 2>&1 &

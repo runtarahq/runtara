@@ -4,8 +4,8 @@
 //!
 //! Calls `POST /api/runtime/repl/eval` through the internal API bridge so it
 //! goes through the exact same caller auth, `Permission::WorkflowExecute` gate,
-//! `Engine::eval_lisp_repl` wire operation, compile sandbox, and `runtara-run` /
-//! `EmbeddedWasmRunner` WASM isolation as HTTP callers.
+//! `Engine::eval_lisp_repl` wire operation, compile on a runner, and
+//! `runtara-run` WASM isolation as HTTP callers.
 
 use rmcp::model::{CallToolResult, ContentBlock};
 use schemars::JsonSchema;

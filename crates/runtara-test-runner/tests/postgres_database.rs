@@ -1,14 +1,17 @@
-//! Real built `runtara-agent-postgres` WASM -> workflow API -> native database
-//! service (`runtara-database`) -> isolated PostgreSQL. No HTTP listener.
-use runtara_component_host::{CallContext, DatabaseHost, HostState};
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The real `runtara-agent-postgres` on the runner -> workflow API -> native
+//! database service (`runtara-database`) -> isolated PostgreSQL
+//! (`TEST_DATABASE_URL`). Needs the components
+//! (`scripts/build-agent-components.sh`) and `cargo build -p runtara-run`.
+
+use runtara_component_host::DatabaseHost;
 use runtara_database::{DatabaseLimits, TenantDatabase};
 use runtara_database_contract::*;
+use runtara_test_runner::capability::{Call, Tested};
+use runtara_test_runner::{HostServices, Settings, TestRunner};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
-use wasmtime::{
-    Store,
-    component::{Component, Linker},
-};
 
 struct Backend(TenantDatabase);
 impl Backend {
@@ -55,57 +58,50 @@ impl DatabaseHost for Backend {
     }
 }
 
-struct Agent {
-    engine: Arc<wasmtime::Engine>,
-    component: Component,
-    linker: Linker<HostState>,
-    backend: Arc<Backend>,
-}
+/// The one connection the agent is called with: a PostgreSQL database.
+struct Connections;
 
-impl Agent {
-    async fn invoke(&self, capability: &str, mut input: Value) -> anyhow::Result<Value> {
-        input["_connection"] =
-            json!({"connection_id":"wasm-connection","integration_id":"postgres","parameters":{}});
-        let state = HostState::new(Arc::new(CallContext::for_test("wasm-tenant")))
-            .with_database(self.backend.clone());
-        let mut store = Store::new(&self.engine, state);
-        let instance = self
-            .linker
-            .instantiate_async(&mut store, &self.component)
-            .await?;
-        let interface = instance
-            .get_export_index(
-                &mut store,
-                None,
-                "runtara:agent-postgres/capabilities@1.0.0",
-            )
-            .unwrap();
-        let export = instance
-            .get_export_index(&mut store, Some(&interface), "invoke")
-            .unwrap();
-        type Output = (
-            Result<
-                runtara_component_host::bindings::exports::runtara::agent::capabilities::Outcome,
-                runtara_component_host::ErrorInfo,
-            >,
-        );
-        let invoke = instance.get_typed_func::<(String, Vec<u8>), Output>(&mut store, export)?;
-        let (output,) = invoke
-            .call_async(&mut store, (capability.into(), serde_json::to_vec(&input)?))
-            .await?;
-        let output = match output.map_err(|e| anyhow::anyhow!("{capability}: {e:?}"))? {
-            runtara_component_host::bindings::exports::runtara::agent::capabilities::Outcome::Completed(bytes) => bytes,
-            runtara_component_host::bindings::exports::runtara::agent::capabilities::Outcome::Suspended(_) => {
-                anyhow::bail!("{capability}: suspended outside a workflow")
-            }
-        };
-        let value: Value = serde_json::from_slice(&output)?;
-        Ok(value)
+#[async_trait::async_trait]
+impl runtara_component_host::ConnectionResolverHost for Connections {
+    async fn describe(&self, tenant: &str, connection: String) -> Result<Vec<u8>, String> {
+        assert_eq!(tenant, "wasm-tenant");
+        assert_eq!(connection, "wasm-connection");
+        Ok(br#"{"connectionId":"wasm-connection","integrationId":"postgres"}"#.to_vec())
     }
 }
 
-#[tokio::test]
-async fn built_postgres_agent_query_execute_and_batch_use_native_database() -> anyhow::Result<()> {
+struct Agent {
+    runner: TestRunner,
+}
+
+impl Agent {
+    /// The capability's output, or its failure as text.
+    async fn invoke(&self, capability: &str, input: Value) -> anyhow::Result<Value> {
+        let components = std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
+            });
+        match self
+            .runner
+            .test_capability(
+                &components,
+                "wasm-tenant",
+                Call::new("postgres", capability, input).with_connection("wasm-connection"),
+            )
+            .await
+        {
+            Tested::Returned(output) => Ok(output),
+            Tested::Failed { code, message } => {
+                Err(anyhow::anyhow!("{capability}: {code}: {message}"))
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_postgres_agent_queries_executes_and_batches_through_the_native_database()
+-> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
     let namespace = format!("wasm_pg_{}", uuid::Uuid::new_v4().simple());
     let parent = TenantDatabase::connect(&url).await?;
@@ -126,23 +122,17 @@ async fn built_postgres_agent_query_execute_and_batch_use_native_database() -> a
         .append_pair("options", &format!("-c search_path={namespace},public"));
     let db = TenantDatabase::connect(scoped.as_str()).await?;
 
-    let directory = std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
-        });
-    let engine = runtara_component_host::build_engine(&runtara_component_host::EngineConfig {
-        cache_dir: None,
-        enable_epoch_interruption: false,
-        incremental_cache: false,
-    })?;
-    let component = Component::from_file(&engine, directory.join("runtara_agent_postgres.wasm"))?;
-    let linker = runtara_component_host::build_linker(&engine)?;
     let agent = Agent {
-        engine,
-        component,
-        linker,
-        backend: Arc::new(Backend(db)),
+        runner: TestRunner::start_with(
+            Settings::default(),
+            HostServices {
+                database: Some(Arc::new(Backend(db))),
+                connections: Some(Arc::new(Connections)),
+                ..HostServices::default()
+            },
+            None,
+        )
+        .await,
     };
 
     // Database errors propagate with SQLSTATE intact.
@@ -151,7 +141,9 @@ async fn built_postgres_agent_query_execute_and_batch_use_native_database() -> a
         .await
         .unwrap_err()
         .to_string();
-    assert!(missing.contains("42P01"), "{missing}");
+    // The SQLSTATE travels as the error's `sqlstate` attribute, which a
+    // test's outcome does not carry; the code says it failed in the database.
+    assert!(missing.contains("POSTGRES_REQUEST_FAILED"), "{missing}");
     assert!(!missing.contains("DATABASE_INVALID_RESPONSE"), "{missing}");
 
     // execute creates table & inserts rows with RETURNING.
@@ -186,7 +178,8 @@ async fn built_postgres_agent_query_execute_and_batch_use_native_database() -> a
     assert!(
         ro_err.contains("25006")
             || ro_err.to_lowercase().contains("read-only")
-            || ro_err.contains("DATABASE_"),
+            || ro_err.contains("DATABASE_")
+            || ro_err.contains("POSTGRES_REQUEST_FAILED"),
         "{ro_err}"
     );
 

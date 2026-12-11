@@ -1,10 +1,8 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A workflow's compile, placed where workflows run
-//! (docs/compiler-on-an-executor.md).
+//! A workflow's compile, placed where workflows run.
 //!
-//! With executors as the runner, a workflow is compiled by a guest placed on
-//! one: the compiler as a WASI command that asks its host for its request
+//! A workflow is compiled by a guest placed on a runner: the compiler as a WASI command that asks its host for its request
 //! and for each component it reads, in a `runtara-run` that can open no file
 //! and make no socket, on a host with no database. This process does not
 //! load the compiler at all.
@@ -254,7 +252,7 @@ impl Compiler for Arc<PlacedCompiler> {
         &self,
         tenant: &str,
         request: &CompileRequest,
-        shown: &Shown<'_>,
+        shown: &Shown,
     ) -> std::io::Result<(GuestOutcome, Vec<u8>)> {
         let placement = self
             .placement
@@ -372,15 +370,7 @@ mod tests {
 
     fn compile(compiler: &Arc<PlacedCompiler>) -> std::io::Result<(GuestOutcome, Vec<u8>)> {
         let by_digest = BTreeMap::from([("a".repeat(64), PathBuf::from("/components/a.wasm"))]);
-        compiler.compile(
-            "acme",
-            &request(),
-            &Shown {
-                components_dir: Path::new("/components"),
-                extra_component_dirs: &[],
-                by_digest,
-            },
-        )
+        compiler.compile("acme", &request(), &Shown { by_digest })
     }
 
     const FAILED: &[u8] = br#"{"failed":{"kind":"Other","message":"no","stale":null}}"#;

@@ -4,7 +4,7 @@ Durable execution semantics for Runtara: instances, checkpoints, signals, sleep,
 
 ## Using core
 
-Core is a library. The host supplies storage and transport; `runtara-environment` invokes the handlers directly in-process for every workflow.
+Core is a library. The host supplies storage and transport; `runtara-environment` invokes the handlers directly in the server's process, on behalf of every run, whose guest runs on a runner and reaches them through the workflow API.
 
 ```rust
 use std::sync::Arc;

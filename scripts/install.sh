@@ -515,11 +515,10 @@ write_runner_config() {
 
     # An existing server config (an upgrade) is given the runner's settings
     # once; nothing else in it changes.
-    if ! grep -q '^RUNTARA_RUNNER=' "$server_conf"; then
+    if ! grep -q '^RUNTARA_EXECUTOR_TLS_DIR=' "$server_conf"; then
         cat >> "$server_conf" <<CONFEOF
 
 # Workflows run on the runner beside this server (runtara-executor.service).
-RUNTARA_RUNNER=executor
 RUNTARA_EXECUTOR_TLS_DIR=${pki}/server
 RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444
 RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444

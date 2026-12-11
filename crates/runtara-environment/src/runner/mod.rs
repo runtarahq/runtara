@@ -1,18 +1,17 @@
 // Copyright (C) 2025 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Runner module - instance execution backends.
+//! Runner module - where instances run.
 //!
-//! This module is moved from runtara-core.
+//! No workflow runs in this process: a [`ProviderRunner`] places each run with
+//! a provider (`runtara-runner-executor`'s executors, or a host's own), and
+//! serves the workflow API runs reach over the run channel. [`MockRunner`]
+//! backs the tests.
 
-mod common;
-pub mod embedded;
 pub mod lifecycle;
 pub mod mock;
 pub mod provider;
 mod traits;
 
-pub use common::WorkflowRunnerConfig;
-pub use embedded::EmbeddedWasmRunner;
 pub use lifecycle::{
     LaunchLifecycle, PersistenceRunState, RootLease, publish_terminal, run_launch_lifecycle,
 };
@@ -21,23 +20,6 @@ pub use provider::{
     LaunchWorkflows, Provider, ProviderEnd, ProviderRunner, RunChannel, WarmCompilers, WarmSettings,
 };
 pub use traits::*;
-
-/// Build the workflow runner: the in-process embedded wasmtime engine,
-/// reading workflow artifacts from `artifacts`.
-pub fn build_runner(
-    persistence: std::sync::Arc<dyn runtara_core::persistence::Persistence>,
-    event_observer: Option<
-        std::sync::Arc<dyn runtara_core::instance_handlers::InstanceEventObserver>,
-    >,
-    artifacts: std::sync::Arc<dyn runtara_artifact_store::ArtifactStore>,
-) -> Result<std::sync::Arc<dyn Runner>> {
-    build_embedded_runner(RunnerParts {
-        persistence,
-        event_observer,
-        services: HostServices::default(),
-        artifacts,
-    })
-}
 
 /// Native services shared across runs; each invocation supplies its own identity.
 #[derive(Default)]
@@ -71,43 +53,7 @@ pub struct RunnerParts {
     pub artifacts: std::sync::Arc<dyn runtara_artifact_store::ArtifactStore>,
 }
 
-/// Builds the workflow runner from its parts. A host that runs workflows
-/// elsewhere (another process, a VM) supplies its own; the default is
-/// [`build_embedded_runner`].
+/// Builds the workflow runner from its parts: a [`ProviderRunner`] over the
+/// executors (`runtara-runner-executor`), or a host's own.
 pub type RunnerFactory =
     std::sync::Arc<dyn Fn(RunnerParts) -> Result<std::sync::Arc<dyn Runner>> + Send + Sync>;
-
-/// The in-process embedded wasmtime engine, built from its parts.
-pub fn build_embedded_runner(parts: RunnerParts) -> Result<std::sync::Arc<dyn Runner>> {
-    let RunnerParts {
-        persistence,
-        event_observer,
-        services,
-        artifacts,
-    } = parts;
-    let mut runner =
-        EmbeddedWasmRunner::new(WorkflowRunnerConfig::from_env(), persistence, artifacts)?;
-    if let Some(service) = services.outbound_http {
-        runner = runner.with_outbound_http(service)?;
-    }
-    if let Some(database) = services.database {
-        runner = runner.with_database(database)?;
-    }
-    if let Some(connections) = services.connections {
-        runner = runner.with_connection_resolver(connections)?;
-    }
-    if let Some(host) = services.control_host {
-        runner = runner.with_control_host(host)?;
-    }
-    if let Some(waits) = services.instance_waits {
-        runner = runner.with_instance_wait_host(waits)?;
-    }
-    if let Some(presign) = services.presign {
-        runner = runner.with_presign_host(presign)?;
-    }
-    if let Some(observer) = event_observer {
-        runner = runner.with_event_observer(observer);
-    }
-    tracing::info!("Using EmbeddedWasmRunner (in-process wasmtime) for workflow execution");
-    Ok(std::sync::Arc::new(runner))
-}

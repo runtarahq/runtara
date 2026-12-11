@@ -135,9 +135,6 @@ RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${PROJECT_ROOT}/target/debug/runtara-s
 source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 SQLX_OFFLINE="${SQLX_OFFLINE:-true}"
-# The compiler's WASI command, which an engine that is a process of its own
-# compiles in: RUNTARA_COMPILER_WASM, or built beside the components.
-COMPILER_WASM="${RUNTARA_COMPILER_WASM:-${COMPONENTS_DIR}/runtara-compile-sandboxed.wasm}"
 
 print_step()    { echo -e "${GREEN}[STEP]${NC} $1"; }
 # stderr so failures inside $(command substitution) helpers stay visible.
@@ -452,12 +449,8 @@ start_server() {
                 --intake-dir "${TEST_DATA_DIR}/pki-intake" >/dev/null
             mkdir "${TEST_DATA_DIR}/agent-descriptions"
             cp "${COMPONENTS_DIR}"/runtara_agent_*.meta.json "${TEST_DATA_DIR}/agent-descriptions/"
-            if [ ! -f "${COMPILER_WASM}" ]; then
-                cargo build -p runtara-compile-guest --bin runtara-compile-sandboxed --release --target wasm32-wasip2 >&2
-            fi
             start_seal
             RUNTARA_ROLE=engine \
-            RUNTARA_COMPILER_WASM="${COMPILER_WASM}" \
             RUNTARA_ENGINE_LISTEN="127.0.0.1:${TEST_ENGINE_PORT}" \
             RUNTARA_ENGINE_TLS_DIR="${TEST_DATA_DIR}/pki-engine" \
             RUNTARA_SEAL_WRAPPING_KEY= \
@@ -513,7 +506,6 @@ start_one_server() {
     VALKEY_HOST=127.0.0.1 \
     VALKEY_PORT="${TEST_VALKEY_PORT}" \
     OTEL_SDK_DISABLED=true \
-    RUNTARA_SDK_BACKEND=http \
     SQLX_OFFLINE="${SQLX_OFFLINE}" \
     "${RUNTARA_SERVER_BIN}" >>"${TEST_LOG}" 2>&1 &
     SERVER_PID=$!

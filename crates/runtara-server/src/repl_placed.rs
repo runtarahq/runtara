@@ -9,9 +9,9 @@
 //! 2. Reject durable-parking primitives (`wf/wait-for-signal`, `wf/wait-for-instances`).
 //! 3. Load any embedded Lisp child workflows and verify each against
 //!    [`crate::engine::approvals`] so tampered/unapproved children never run.
-//! 4. Run full closure validation (through `validation_placed` / `validation_sandbox`).
+//! 4. Run full closure validation on a runner (through `validation_placed`).
 //! 5. Enforce static connection ownership.
-//! 6. Compile via [`crate::compile_executor::compile_lisp`] in the existing compile sandbox.
+//! 6. Compile via [`crate::compile_executor::compile_lisp`], on a runner.
 //! 7. Execute inside the workflow runner via [`Runner::test_elsewhere`] under tight
 //!    REPL memory/timeout bounds, with sealed host credentials and in-memory state.
 //!
@@ -77,8 +77,8 @@ static RATE_LIMITER: OnceLock<Mutex<HashMap<String, VecDeque<Instant>>>> = OnceL
 /// Register the workflow runner and artifact store for ephemeral REPL execution.
 ///
 /// Called unconditionally from [`crate::embedded_runtara::EmbeddedRuntara::start`]
-/// so ephemeral REPL eval works identically on both `EmbeddedWasmRunner` and
-/// `ProviderRunner` (`runtara-executor` / `runtara-run`).
+/// so ephemeral REPL eval runs on the runner every run does (`ProviderRunner`:
+/// `runtara-executor` / `runtara-run`).
 pub fn runner_is_up(
     runner: Arc<dyn Runner>,
     artifacts: Arc<dyn runtara_artifact_store::ArtifactStore>,
@@ -295,7 +295,7 @@ pub async fn eval_lisp_repl(
             lisp_source: c.lisp_source.clone(),
         })
         .collect();
-    let report = if crate::validation_placed::installed() {
+    let report = {
         let vreq = runtara_workflows::ClosureValidationRequest {
             root_workflow_id: "__repl__".to_owned(),
             catalog: (*catalog).clone(),
@@ -307,13 +307,6 @@ pub async fn eval_lisp_repl(
         crate::validation_placed::validate(tenant_id, &vreq)
             .await
             .map_err(ReplEvalError::ExecutionFailed)?
-    } else {
-        crate::validation_sandbox::validate_lisp_workflow_closure(
-            "__repl__",
-            &wrapped.lisp_source,
-            &catalog,
-            &closure_children,
-        )
     };
     if !report.is_ok() {
         let all_errors: Vec<&runtara_workflows::ValidationError> = report

@@ -6,10 +6,14 @@
 //! `runtara-executor` registered to it, both in the test's process, and a
 //! real `runtara-run` process for each guest (sandboxed on Linux). A test
 //! hands it a workflow and the runtime that answers the workflow's API
-//! ([`TestRunner::run`]), or uses its [`Runner`] as a server does.
+//! ([`TestRunner::run`]), a call of one agent's capability
+//! ([`TestRunner::test_capability`]), or uses its [`Runner`] as a server does.
 //!
 //! Needs `runtara-run` built beside the test binary (`cargo build -p
 //! runtara-run`), or named by `RUNTARA_EXECUTOR_RUN_BIN`.
+
+pub mod capability;
+pub mod outbound;
 
 use std::path::PathBuf;
 use std::sync::Arc;

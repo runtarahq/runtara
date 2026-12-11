@@ -1,13 +1,18 @@
-//! Real components use typed outbound calls without any internal HTTP listener.
-mod common;
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Real agents on the runner make typed outbound calls through the server's
+//! outbound service, with no direct network: typed fields, the tenant's
+//! identity, a connection by its opaque id, public URLs, deadlines and host
+//! errors. Needs the components (`scripts/build-agent-components.sh`) and
+//! `cargo build -p runtara-run`.
 
 use runtara_component_host::outbound_http::{
     self, Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
 };
-use runtara_component_host::{
-    ComponentDispatcherService, ResolvedConnection, TestCapabilityRequest,
-};
+use runtara_test_runner::capability::{Call, Tested};
+use runtara_test_runner::{HostServices, Settings, TestRunner};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -91,76 +96,97 @@ impl runtara_component_host::ConnectionResolverHost for Resolver {
     }
 }
 
-async fn dispatcher(service: Option<Arc<Service>>) -> anyhow::Result<ComponentDispatcherService> {
-    let bundle = tempfile::tempdir()?;
-    for agent in ["http", "openai", "mcp"] {
-        for extension in ["wasm", "meta.json"] {
-            let name = format!("runtara_agent_{agent}.{extension}");
-            std::fs::copy(common::bundle_dir().join(&name), bundle.path().join(name))?;
-        }
-    }
-    let dispatcher = ComponentDispatcherService::from_dir(bundle.path()).await?;
-    dispatcher.set_connection_resolver(Arc::new(Resolver))?;
-    if let Some(service) = service {
-        dispatcher.set_outbound_http(service)?;
-    }
-    Ok(dispatcher)
+async fn runner(service: Option<Arc<Service>>) -> TestRunner {
+    TestRunner::start_with(
+        Settings::default(),
+        HostServices {
+            outbound_http: service.map(|service| service as Arc<dyn OutboundHttpHost>),
+            connections: Some(Arc::new(Resolver)),
+            ..HostServices::default()
+        },
+        None,
+    )
+    .await
 }
 
-fn call(agent: &str, capability: &str, input: Value, connection: bool) -> TestCapabilityRequest {
-    TestCapabilityRequest {
-        tenant_id: "host-tenant".into(),
-        agent_id: agent.into(),
-        capability_id: capability.into(),
-        input,
-        connection: connection.then(|| ResolvedConnection {
-            connection_id: "opaque-connection".into(),
-            integration_id: agent.into(),
-            connection_subtype: None,
-            parameters: json!({}),
-            rate_limit_config: None,
-        }),
+fn components() -> PathBuf {
+    std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
+        })
+}
+
+struct Outcome(Tested);
+
+impl Outcome {
+    fn success(&self) -> bool {
+        matches!(self.0, Tested::Returned(_))
+    }
+    fn output(self) -> Value {
+        self.0.output()
+    }
+    fn code(self) -> String {
+        self.0.failure().0
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn components_preserve_typed_fields_identity_and_public_urls() -> anyhow::Result<()> {
+async fn call(
+    runner: &TestRunner,
+    agent: &str,
+    capability: &str,
+    input: Value,
+    connection: bool,
+) -> Outcome {
+    let mut call = Call::new(agent, capability, input);
+    if connection {
+        call = call.with_connection("opaque-connection");
+    }
+    Outcome(
+        runner
+            .test_capability(&components(), "host-tenant", call)
+            .await,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn components_preserve_typed_fields_identity_and_public_urls() {
     let service = Arc::new(Service::default());
-    let dispatcher = dispatcher(Some(service.clone())).await?;
-    let result = dispatcher.test_capability(call("http", "http-request", json!({
+    let runner = runner(Some(service.clone())).await;
+    let result = call(&runner, "http", "http-request", json!({
         "url":"/echo", "method":"POST", "body":{"message":"hello"}, "connection_endpoint":"alternate",
         "headers":{"X-Org-Id":"forged-tenant","X-Runtara-Connection-Id":"forged-connection"}
-    }), true)).await?;
-    assert!(result.success, "{:?}", result.error);
-    assert_eq!(result.output.as_ref().unwrap()["headers"]["x-test"], "last");
+    }), true).await;
+    assert!(result.success(), "{:?}", result.0);
+    assert_eq!(result.output()["headers"]["x-test"], "last");
     let signed_url = "https://provider.invalid/file?signature=a%2Fb%2Bz&x=1&x=2";
-    let result = dispatcher
-        .test_capability(call(
-            "http",
-            "http-request",
-            json!({"url":signed_url}),
-            false,
-        ))
-        .await?;
-    assert!(result.success, "{:?}", result.error);
-    let result = dispatcher
-        .test_capability(call(
-            "openai",
-            "openai-moderate-content",
-            json!({"input":"hi"}),
-            true,
-        ))
-        .await?;
-    assert!(result.success, "{:?}", result.error);
-    let result = dispatcher
-        .test_capability(call(
-            "mcp",
-            "mcp-tool-invoke",
-            json!({"tool_name":"echo", "args":{"value":1}}),
-            true,
-        ))
-        .await?;
-    assert!(result.success, "{:?}", result.error);
+    let result = call(
+        &runner,
+        "http",
+        "http-request",
+        json!({"url":signed_url}),
+        false,
+    )
+    .await;
+    assert!(result.success(), "{:?}", result.0);
+    let result = call(
+        &runner,
+        "openai",
+        "openai-moderate-content",
+        json!({"input":"hi"}),
+        true,
+    )
+    .await;
+    assert!(result.success(), "{:?}", result.0);
+    let result = call(
+        &runner,
+        "mcp",
+        "mcp-tool-invoke",
+        json!({"tool_name":"echo", "args":{"value":1}}),
+        true,
+    )
+    .await;
+    assert!(result.success(), "{:?}", result.0);
     let calls = service.calls.lock().unwrap();
     assert_eq!(calls.len(), 6);
     assert!(calls.iter().all(|(context, _)| context.tenant_id == "host-tenant" && context.instance_id.is_none()));
@@ -170,7 +196,7 @@ async fn components_preserve_typed_fields_identity_and_public_urls() -> anyhow::
     assert_eq!(connection.connection_id, "opaque-connection");
     assert_eq!(connection.endpoint.as_deref(), Some("alternate"));
     assert_eq!(
-        serde_json::from_slice::<Value>(calls[0].1.body.as_deref().unwrap())?,
+        serde_json::from_slice::<Value>(calls[0].1.body.as_deref().unwrap()).unwrap(),
         json!({"message":"hello"})
     );
     assert!(matches!(&calls[1].1.destination, Destination::Public(url) if url == signed_url));
@@ -188,50 +214,45 @@ async fn components_preserve_typed_fields_identity_and_public_urls() -> anyhow::
             .1,
         "session"
     );
-    Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn deadline_and_host_errors_preserve_agent_behavior_and_allow_reuse() -> anyhow::Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deadline_and_host_errors_preserve_agent_behavior_and_allow_reuse() {
     let service = Arc::new(Service::default());
-    let dispatcher = dispatcher(Some(service)).await?;
-    let result = dispatcher
-        .test_capability(call(
-            "http",
-            "http-request",
-            json!({"url":"https://provider.invalid/timeout", "timeout_ms":20}),
-            false,
-        ))
-        .await?;
-    assert_eq!(result.error.unwrap().code, "NETWORK_ERROR");
-    let result = dispatcher
-        .test_capability(call(
-            "http",
-            "http-request",
-            json!({"url":"/missing"}),
-            true,
-        ))
-        .await?;
-    assert_eq!(result.error.unwrap().code, "HTTP_4XX");
-    let result = dispatcher
-        .test_capability(call("http", "http-request", json!({"url":"/ok"}), true))
-        .await?;
-    assert!(result.success, "{:?}", result.error);
-    Ok(())
+    let runner = runner(Some(service)).await;
+    let result = call(
+        &runner,
+        "http",
+        "http-request",
+        json!({"url":"https://provider.invalid/timeout", "timeout_ms":20}),
+        false,
+    )
+    .await;
+    assert_eq!(result.code(), "NETWORK_ERROR");
+    let result = call(
+        &runner,
+        "http",
+        "http-request",
+        json!({"url":"/missing"}),
+        true,
+    )
+    .await;
+    assert_eq!(result.code(), "HTTP_4XX");
+    let result = call(&runner, "http", "http-request", json!({"url":"/ok"}), true).await;
+    assert!(result.success(), "{:?}", result.0);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn missing_service_has_no_direct_network_fallback() -> anyhow::Result<()> {
-    let dispatcher = dispatcher(None).await?;
-    let result = dispatcher
-        .test_capability(call(
-            "http",
-            "http-request",
-            json!({"url":"https://provider.invalid/"}),
-            false,
-        ))
-        .await?;
-    assert_eq!(result.error.unwrap().code, "NETWORK_ERROR");
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_service_has_no_direct_network_fallback() {
+    let runner = runner(None).await;
+    let result = call(
+        &runner,
+        "http",
+        "http-request",
+        json!({"url":"https://provider.invalid/"}),
+        false,
+    )
+    .await;
+    assert_eq!(result.code(), "NETWORK_ERROR");
     assert_eq!(outbound_http::DEFAULT_TIMEOUT.as_secs(), 30);
-    Ok(())
 }

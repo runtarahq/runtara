@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Host side of a run's queryable state (`/v1/state`).
 //!
-//! The embedding implements [`RunStateHost`] and installs it once
-//! ([`crate::WorkflowExecutor::set_run_state_host`]). Compiled workflow code
+//! The embedding implements [`RunStateHost`] and installs it once (the
+//! runner's `HostServices`). Compiled workflow code
 //! reaches it through the workflow API, never through agent bytes, so the run always
 //! comes from the calling store ([`RunStateAuthority`]), and a write's
 //! identity is derived by the host from the SetState step's state key

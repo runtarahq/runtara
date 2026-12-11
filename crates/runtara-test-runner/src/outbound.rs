@@ -1,15 +1,14 @@
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Explicit native backends for loopback provider fixtures. Test metadata travels
 //! in a diagnostic header so fixtures can assert typed request fields while the
 //! HTTP wire carries the original method/body and the provider's raw response.
 //! Production uses NativeOutboundHttp and never emits this diagnostic header.
-#![allow(dead_code)]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use runtara_component_host::outbound_http::{
     self, Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
 };
-use runtara_component_host::{CallContext, HostState};
 use serde_json::json;
-use std::sync::Arc;
 
 pub struct PublicHttp {
     client: reqwest::Client,
@@ -116,33 +115,6 @@ pub fn response_bytes(fixture: &serde_json::Value) -> Vec<u8> {
     .into_bytes();
     bytes.extend_from_slice(&body);
     bytes
-}
-
-/// Test-owned identity and explicit upstream routing, never guest environment.
-pub struct FixtureContext {
-    context: CallContext,
-    upstream: Option<String>,
-}
-impl FixtureContext {
-    pub fn public() -> Self {
-        Self {
-            context: CallContext::for_test("fixture-tenant"),
-            upstream: None,
-        }
-    }
-    pub fn with_upstream(tenant: impl Into<String>, upstream: impl Into<String>) -> Self {
-        let upstream = upstream.into();
-        Self {
-            context: CallContext::for_test(tenant),
-            upstream: (!upstream.is_empty()).then_some(upstream),
-        }
-    }
-    pub fn into_state(self) -> HostState {
-        HostState::new(Arc::new(self.context)).with_outbound_http(Arc::new(PublicHttp {
-            upstream: self.upstream,
-            ..Default::default()
-        }))
-    }
 }
 
 #[async_trait::async_trait]

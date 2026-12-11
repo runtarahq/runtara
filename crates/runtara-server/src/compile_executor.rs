@@ -1,13 +1,13 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Where a workflow is compiled (M7.15): in this process, by default, or by
-//! an executor a deployment sets, which compiles elsewhere, so a tenant's
-//! workflow is never compiled in a process that serves tenants.
+//! Where a workflow is compiled: by the executor set at boot, which compiles
+//! elsewhere (on a runner, [`crate::compile_placed`]), so a tenant's workflow
+//! is never compiled in a process that serves tenants. There is no compiling
+//! in this process instead.
 //!
-//! An executor is handed exactly what the in-process compile would be, and
-//! answers as it would: the build in `options.output_dir`, or the error
-//! (`runtara_workflows::compile_request` turns a compile elsewhere's outcome
-//! and failure back into both).
+//! An executor is handed a compile request and answers with the build in
+//! `options.output_dir`, or the error (`runtara_workflows::compile_request`
+//! turns a compile elsewhere's outcome and failure back into both).
 
 use std::sync::{Arc, OnceLock};
 
@@ -40,9 +40,7 @@ pub trait CompileExecutor: Send + Sync {
         &self,
         input: runtara_workflows::compile_request::LispCompilationInput,
         options: DirectWorkflowCompileOptions,
-    ) -> std::io::Result<NativeCompilationResult> {
-        runtara_workflows::compile_request::compile_lisp_workflow_direct(input, options)
-    }
+    ) -> std::io::Result<NativeCompilationResult>;
 
     /// Compiles a native Lisp DSL 4.0 workflow to publish as a workflow-agent.
     fn compile_lisp_published_agent(
@@ -52,48 +50,16 @@ pub trait CompileExecutor: Send + Sync {
         components_dir: &std::path::Path,
         extra_component_dirs: &[std::path::PathBuf],
         source_checksum: Option<String>,
-    ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
-        compile_lisp_published_agent_in_process(
-            input,
-            output_dir,
-            components_dir,
-            extra_component_dirs,
-            source_checksum,
-        )
-    }
-}
-
-pub(crate) fn compile_lisp_published_agent_in_process(
-    input: runtara_workflows::compile_request::LispCompilationInput,
-    output_dir: &std::path::Path,
-    components_dir: &std::path::Path,
-    extra_component_dirs: &[std::path::PathBuf],
-    source_checksum: Option<String>,
-) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
-    // What is published is the artifact a run of the workflow has: a caller
-    // runs it as a child run.
-    runtara_workflows::compile_request::compile_lisp_published_agent_as_component(
-        input,
-        DirectWorkflowCompileOptions {
-            output_dir: output_dir.to_path_buf(),
-            components_dir: components_dir.to_path_buf(),
-            extra_component_dirs: extra_component_dirs.to_vec(),
-            source_checksum,
-        },
-    )
+    ) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent>;
 }
 
 /// What a compiler outside this process's trust is shown: the files a
-/// compile may read, as directories (for one that reads them where it is
-/// shown them) and each by its SHA-256 (for one that asks for them).
-pub(crate) struct Shown<'a> {
-    pub components_dir: &'a std::path::Path,
-    pub extra_component_dirs: &'a [std::path::PathBuf],
+/// compile may read, each by its SHA-256, which it asks for.
+pub(crate) struct Shown {
     pub by_digest: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
-/// A compiler that is not this process: a sandbox in it, or a guest placed
-/// elsewhere. It is handed a request and answers what the compiler said and
+/// A compiler that is not this process: a guest placed on a runner. It is handed a request and answers what the compiler said and
 /// the component it handed back. Neither is taken on its word
 /// ([`Untrusted`]).
 pub(crate) trait Compiler: Send + Sync {
@@ -101,7 +67,7 @@ pub(crate) trait Compiler: Send + Sync {
         &self,
         tenant: &str,
         request: &runtara_workflows::compile_request::CompileRequest,
-        shown: &Shown<'_>,
+        shown: &Shown,
     ) -> std::io::Result<(runtara_workflows::compile_request::GuestOutcome, Vec<u8>)>;
 }
 
@@ -135,15 +101,9 @@ impl<C: Compiler> CompileExecutor for Untrusted<C> {
     ) -> std::io::Result<NativeCompilationResult> {
         use runtara_workflows::compile_request::{self, GuestOutcome};
         let (request, by_digest) = compile_request::request_lisp(&input, &options)?;
-        let (outcome, made) = self.0.compile(
-            &input.tenant_id,
-            &request,
-            &Shown {
-                components_dir: &options.components_dir,
-                extra_component_dirs: &options.extra_component_dirs,
-                by_digest,
-            },
-        )?;
+        let (outcome, made) = self
+            .0
+            .compile(&input.tenant_id, &request, &Shown { by_digest })?;
         match outcome {
             GuestOutcome::Compiled {
                 outcome,
@@ -174,15 +134,9 @@ impl<C: Compiler> CompileExecutor for Untrusted<C> {
             extra_component_dirs,
             source_checksum.clone(),
         )?;
-        let (outcome, made) = self.0.compile(
-            &input.tenant_id,
-            &request,
-            &Shown {
-                components_dir,
-                extra_component_dirs,
-                by_digest,
-            },
-        )?;
+        let (outcome, made) = self
+            .0
+            .compile(&input.tenant_id, &request, &Shown { by_digest })?;
         match outcome {
             GuestOutcome::Compiled {
                 outcome,
@@ -219,13 +173,40 @@ pub(crate) fn executor() -> Option<Arc<dyn CompileExecutor>> {
     EXECUTOR.get().cloned()
 }
 
-/// Compiles a native Lisp workflow where this process compiles (sandboxed or in-process).
+/// Why a compile was not made: no executor is set, so there is nowhere to
+/// compile.
+fn no_executor() -> std::io::Error {
+    std::io::Error::other("no compiler is set: workflows are compiled only on runners")
+}
+
+/// Compiles a native Lisp workflow with the executor set for this process.
 pub(crate) fn compile_lisp(
     input: runtara_workflows::compile_request::LispCompilationInput,
     options: DirectWorkflowCompileOptions,
 ) -> std::io::Result<NativeCompilationResult> {
     match EXECUTOR.get().map(Arc::as_ref) {
         Some(executor) => executor.compile_lisp(input, options),
-        None => runtara_workflows::compile_request::compile_lisp_workflow_direct(input, options),
+        None => Err(no_executor()),
+    }
+}
+
+/// Compiles a native Lisp workflow to publish as a workflow-agent, with the
+/// executor set for this process.
+pub(crate) fn compile_lisp_published_agent(
+    input: runtara_workflows::compile_request::LispCompilationInput,
+    output_dir: &std::path::Path,
+    components_dir: &std::path::Path,
+    extra_component_dirs: &[std::path::PathBuf],
+    source_checksum: Option<String>,
+) -> std::io::Result<runtara_workflows::compile_request::PublishedAgent> {
+    match EXECUTOR.get().map(Arc::as_ref) {
+        Some(executor) => executor.compile_lisp_published_agent(
+            input,
+            output_dir,
+            components_dir,
+            extra_component_dirs,
+            source_checksum,
+        ),
+        None => Err(no_executor()),
     }
 }

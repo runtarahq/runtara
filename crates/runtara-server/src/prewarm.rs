@@ -4,7 +4,7 @@
 //! ahead of their first run ([`runtara_environment::runner::Runner::prewarm`]).
 //! The runner decides whether that does anything: an executor deployment
 //! with `RUNTARA_EXECUTOR_PREWARM=true` has its executors fetch and compile
-//! each one; in-process and other runners do nothing.
+//! each one; other runners do nothing.
 
 use std::sync::{Arc, OnceLock};
 

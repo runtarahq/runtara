@@ -59,12 +59,22 @@ async fn workflow(pool: &PgPool) -> (String, String, WorkflowService, Arc<Workfl
     .await
     .expect("seeding a workflow must succeed");
     let repository = Arc::new(WorkflowRepository::new(pool.clone()));
+    // The server validates on a runner; with no runner here, the test
+    // validates natively, as the validator placed there does.
     let service = WorkflowService::without_engine(
         repository.clone(),
         Arc::new(runtara_dsl::agent_meta::AgentCatalog::from_agents(
             Vec::new(),
         )),
-    );
+    )
+    .validating_with(Arc::new(|root, lisp, catalog| {
+        runtara_workflows::validate_lisp_workflow_closure(
+            root,
+            &lisp.root_source,
+            catalog,
+            &lisp.children,
+        )
+    }));
     (tenant, workflow_id, service, repository)
 }
 

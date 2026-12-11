@@ -186,7 +186,6 @@ const NOT_FOR_INTAKE: &[&str] = &[
     "RUNTARA_ARTIFACT_STORE_URL",
     "RUNTARA_ENGINE_LISTEN",
     "RUNTARA_ENGINE_HEALTH_LISTEN",
-    "RUNTARA_COMPILER_WASM",
 ];
 
 /// Which of what the intake role is not to be given this process was given.

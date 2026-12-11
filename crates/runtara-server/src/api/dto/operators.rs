@@ -23,11 +23,8 @@ pub struct AgentSummary {
     /// `integration_id` filter to find usable connections.
     #[serde(rename = "integrationIds")]
     pub integration_ids: Vec<String>,
-    /// True when a WebAssembly component is loaded for this agent. Set by the
-    /// server when `ComponentDispatcherService` is configured and knows about
-    /// the agent. The capability surface itself is unchanged; this flag
-    /// surfaces which execution backend a test_capability call would auto-pick
-    /// (`engine=auto`).
+    /// True for every agent: each is a WebAssembly component, run on a
+    /// runner. Kept so the surface stays stable.
     #[serde(rename = "componentBacked")]
     pub component_backed: bool,
 }

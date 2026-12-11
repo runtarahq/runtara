@@ -1,8 +1,7 @@
 #!/bin/bash
-# E2E Test: a server's executors come and go without the server being told
-# (docs/executor.md).
+# E2E Test: a server's executors come and go without the server being told.
 #
-# A server with RUNTARA_RUNNER=executor is configured with no executor: each
+# A server is configured with no executor: each
 # one tells the server it is here, and fetches the workflows it runs. This
 # test starts the server alone and then, against real `runtara-executor`
 # processes:
@@ -110,7 +109,6 @@ api_post() {
 }
 
 start_server() {
-    RUNTARA_RUNNER=executor \
     RUNTARA_EXECUTOR_TLS_DIR="${WORK_DIR}/pki-server" \
     RUNTARA_RUN_CHANNEL_LISTEN="127.0.0.1:${RUN_CHANNEL_PORT}" \
     RUNTARA_RUN_CHANNEL_ENDPOINT="https://127.0.0.1:${RUN_CHANNEL_PORT}" \
@@ -253,11 +251,10 @@ SOURCE=$(jq -nc --arg src "$(cat "${PROJECT_ROOT}/examples/workflows/01-conditio
 
 # --- 0 ------------------------------------------------------------------
 # A workflow is compiled where workflows run: on an executor, by a compiler
-# placed there as a guest (docs/compiler-on-an-executor.md). The server does
-# not compile it itself instead.
+# placed there as a guest. The server does not compile it itself instead.
 print_step "0. With no executor, a workflow is not validated or compiled, in the server or anywhere..."
-grep -q "Workflows are compiled on an executor" "${SERVER_LOG}" \
-    && grep -q "Workflows are validated on an executor" "${SERVER_LOG}" \
+grep -q "Workflows are compiled on a runner" "${SERVER_LOG}" \
+    && grep -q "Workflows are validated on a runner" "${SERVER_LOG}" \
     || { print_error "the server does not say it validates and compiles on an executor"; exit 1; }
 # Saving validates, and validating is placed too: with no executor the save
 # is refused, after a short wait for one to say it is here.

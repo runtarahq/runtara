@@ -5,9 +5,10 @@
 //! Requests, trigger workers, and the wake scheduler write an
 //! [`crate::launch_queue::Launch`] before returning. This worker is the only
 //! Environment path that hands those generations to a runner. In particular,
-//! it uses a bounded preparation phase followed by
-//! [`crate::runner::Runner::try_launch_prepared_detached`], so slow artifact
-//! work cannot consume a live guest permit or accumulate in-memory waiters.
+//! it uses a bounded preparation phase (reading the launch's options under a
+//! durable lease) followed by a start-gated
+//! [`crate::runner::Runner::try_launch_detached`], so slow database work
+//! cannot consume a live guest permit or accumulate in-memory waiters.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,9 +30,7 @@ use crate::launch_queue::{
     LAUNCH_QUEUE_TIMEOUT, Launch, LaunchKind, LaunchRepository, PREPARATION_CAPACITY_UNAVAILABLE,
     PREPARATION_TIMEOUT, RUNNER_CAPACITY_UNAVAILABLE, WORKFLOW_ARTIFACT_MISSING,
 };
-use crate::runner::{
-    LaunchOptions, PreparedLaunch, Runner, RunnerError, StartGate, StartGateConfirmation,
-};
+use crate::runner::{LaunchOptions, Runner, RunnerError, StartGate, StartGateConfirmation};
 
 /// Maximum time a newly accepted launch may remain unhanded to a runner.
 ///
@@ -490,14 +489,6 @@ impl LaunchDispatcher {
         // here as well, otherwise a slow database could grow an unbounded
         // preparation backlog while this scan keeps claiming queue rows.
         let local_capacity = self.preparation_workers.available_permits();
-        let runner_capacity = self
-            .runner
-            .preparation_occupancy()
-            .map(|occupancy| {
-                usize::try_from(occupancy.limit.saturating_sub(occupancy.held))
-                    .unwrap_or(usize::MAX)
-            })
-            .unwrap_or(self.config.batch_size);
         // Claim no more launches than the runner has run slots for. A claim
         // the runner then refuses with `CapacityUnavailable` is leased,
         // fenced, prepared and requeued only to be claimed again: while every
@@ -519,12 +510,7 @@ impl LaunchDispatcher {
                     .saturating_sub(preparing)
             })
             .unwrap_or(usize::MAX);
-        let claim_limit = self
-            .config
-            .batch_size
-            .min(local_capacity)
-            .min(runner_capacity)
-            .min(run_capacity);
+        let claim_limit = self.config.batch_size.min(local_capacity).min(run_capacity);
         let launches = repository
             .claim_ready_for_preparation_of(
                 &self.owner,
@@ -651,118 +637,6 @@ impl LaunchDispatcher {
             }
         };
 
-        // Run the entire runner preparation against the same absolute lease
-        // and concurrently watch its durable claim. A cancellation or lease
-        // recovery drops this future, which in turn kills/reaps the child
-        // compiler rather than letting it consume preparation capacity until
-        // the original lease happens to expire.
-        let preparation_outcome = {
-            let preparation = self.runner.try_prepare_launch(&options);
-            tokio::pin!(preparation);
-            let claim_watch =
-                self.watch_preparation_claim(&repository, &launch, preparation_deadline);
-            tokio::pin!(claim_watch);
-            tokio::select! {
-                result = &mut preparation => PreparationRace::Finished(result),
-                watch = &mut claim_watch => {
-                    match watch {
-                        PreparationClaimWatch::Revoked => {
-                            PreparationRace::Revoked
-                        }
-                        PreparationClaimWatch::Deadline => {
-                            PreparationRace::Deadline
-                        }
-                    }
-                }
-            }
-        };
-
-        // The selection scope above is intentionally over: on a revoked or
-        // elapsed claim the runner future (and therefore its child compiler)
-        // has been dropped before we await any durable cleanup.
-        let preparation_result = match preparation_outcome {
-            PreparationRace::Finished(result) => result,
-            PreparationRace::Revoked => {
-                debug!(
-                    launch_id = %launch.launch_id,
-                    attempt_count = launch.attempt_count,
-                    "Durable preparation ownership was cancelled or recovered; child work was dropped"
-                );
-                return Ok(());
-            }
-            PreparationRace::Deadline => {
-                self.requeue_owned_bounded(
-                    &repository,
-                    &launch,
-                    self.config.preparation_retry_delay,
-                    Some(PREPARATION_TIMEOUT),
-                )
-                .await?;
-                return Ok(());
-            }
-        };
-
-        // A synchronous parent deserialize/link cannot be force-cancelled,
-        // but it is a bounded post-child operation (the protocol caps the
-        // serialized component) with no source I/O or compilation. Do not
-        // promote it if that finite operation returned after its lease.
-        if Instant::now() >= preparation_deadline {
-            drop(preparation_result);
-            self.requeue_owned_bounded(
-                &repository,
-                &launch,
-                self.config.preparation_retry_delay,
-                Some(PREPARATION_TIMEOUT),
-            )
-            .await?;
-            return Ok(());
-        }
-
-        let prepared = match preparation_result {
-            Ok(prepared) => prepared,
-            Err(RunnerError::PreparationCapacityUnavailable) => {
-                self.requeue_owned_bounded(
-                    &repository,
-                    &launch,
-                    self.config.preparation_retry_delay,
-                    Some(PREPARATION_CAPACITY_UNAVAILABLE),
-                )
-                .await?;
-                return Ok(());
-            }
-            Err(RunnerError::PreparationTimedOut(_)) => {
-                self.requeue_owned_bounded(
-                    &repository,
-                    &launch,
-                    self.config.preparation_retry_delay,
-                    Some(PREPARATION_TIMEOUT),
-                )
-                .await?;
-                return Ok(());
-            }
-            // As at handoff: a missing artifact (a restore) is waited for.
-            Err(RunnerError::BinaryNotFound(missing)) => {
-                warn!(
-                    launch_id = %launch.launch_id,
-                    %missing,
-                    "Workflow artifact missing; the launch waits for it to be rebuilt"
-                );
-                self.requeue_owned_bounded(
-                    &repository,
-                    &launch,
-                    self.config.preparation_retry_delay,
-                    Some(WORKFLOW_ARTIFACT_MISSING),
-                )
-                .await?;
-                return Ok(());
-            }
-            Err(error) => {
-                self.fail_before_runner(&launch, &format!("launch preparation failed: {error}"))
-                    .await?;
-                return Ok(());
-            }
-        };
-
         let promoted = tokio::time::timeout_at(
             preparation_deadline,
             repository.promote_to_start(
@@ -815,7 +689,7 @@ impl LaunchDispatcher {
         };
         match tokio::time::timeout_at(
             handoff_deadline,
-            self.dispatch_prepared(leased, &mut options, prepared),
+            self.dispatch_prepared(leased, &mut options),
         )
         .await
         {
@@ -844,7 +718,6 @@ impl LaunchDispatcher {
         &self,
         launch: Launch,
         options: &mut LaunchOptions,
-        prepared: PreparedLaunch,
     ) -> anyhow::Result<()> {
         let repository = LaunchRepository::new(self.pool.clone());
         if self.drain.is_draining() {
@@ -871,11 +744,7 @@ impl LaunchDispatcher {
         );
         options.start_gate = Some(gate.clone());
 
-        match self
-            .runner
-            .try_launch_prepared_detached(options, prepared)
-            .await
-        {
+        match self.runner.try_launch_detached(options).await {
             Ok(handle) => {
                 let registry = ContainerRegistry::new(self.pool.clone());
                 let container = ContainerInfo {
@@ -977,7 +846,7 @@ impl LaunchDispatcher {
                         .await?;
                 }
             }
-            Err(RunnerError::CapacityUnavailable | RunnerError::PreparationCapacityUnavailable) => {
+            Err(RunnerError::CapacityUnavailable) => {
                 self.requeue_owned_bounded(
                     &repository,
                     &launch,
@@ -1335,9 +1204,9 @@ impl LaunchDispatcher {
         if image.tenant_id != launch.tenant_id {
             return Err("launch image tenant no longer matches instance".to_string());
         }
-        // The killable precompiler owns all artifact filesystem inspection,
-        // including a missing file. Keeping it out of the dispatcher means a
-        // wedged mount cannot stall queue expiry/recovery on this worker.
+        // The runner owns all artifact inspection, including a missing
+        // artifact. Keeping it out of the dispatcher means a wedged store
+        // cannot stall queue expiry/recovery on this worker.
         Ok(())
     }
 }

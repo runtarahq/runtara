@@ -1643,25 +1643,12 @@ impl Engine for LocalEngine {
         // tenant's overlay: a parent may target `agentId: <slug>`.
         let base = self.agent_catalog.clone().unwrap_or_default();
         let catalog = crate::workflow_agents::catalog_with_workflow_agents(&base, tenant_id);
-        if crate::validation_placed::installed() {
-            let request = runtara_workflows::ClosureValidationRequest {
-                root_workflow_id: root_workflow_id.to_owned(),
-                catalog: (*catalog).clone(),
-                lisp,
-            };
-            return crate::validation_placed::validate(tenant_id, &request).await;
-        }
-        let root_workflow_id = root_workflow_id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            crate::validation_sandbox::validate_lisp_workflow_closure(
-                &root_workflow_id,
-                &lisp.root_source,
-                &catalog,
-                &lisp.children,
-            )
-        })
-        .await
-        .map_err(|error| format!("validating: {error}"))
+        let request = runtara_workflows::ClosureValidationRequest {
+            root_workflow_id: root_workflow_id.to_owned(),
+            catalog: (*catalog).clone(),
+            lisp,
+        };
+        crate::validation_placed::validate(tenant_id, &request).await
     }
 
     async fn workflow_agents(&self, tenant_id: &str) -> Vec<runtara_dsl::agent_meta::AgentInfo> {

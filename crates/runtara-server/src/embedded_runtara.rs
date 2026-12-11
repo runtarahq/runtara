@@ -32,8 +32,8 @@ pub struct EmbeddedRuntaraConfig {
     /// Bounded active-execution timeout policy shared with the server runtime
     /// client and Environment lifecycle handlers.
     pub execution_timeout_policy: ExecutionTimeoutPolicy,
-    /// Builds the workflow runner; `None` is the embedded engine.
-    pub runner_factory: Option<runtara_environment::runner::RunnerFactory>,
+    /// Builds the workflow runner, which places every run elsewhere.
+    pub runner_factory: runtara_environment::runner::RunnerFactory,
     /// Where workflow artifacts are kept, shared by the image registry and
     /// the runner.
     pub artifacts: Arc<dyn runtara_environment::artifacts::ArtifactStore>,
@@ -77,8 +77,8 @@ impl EmbeddedRuntara {
         );
 
         // Create the workflow runner. Workflows are compiled to wasm32-wasip2
-        // and executed on the embedded in-process engine; they reach core
-        // through host imports, so no core address enters a guest.
+        // and run on runners; they reach core through the workflow API this
+        // process serves them, so no core address enters a guest.
         let parts = runtara_environment::runner::RunnerParts {
             persistence: persistence.clone(),
             event_observer,
@@ -93,11 +93,8 @@ impl EmbeddedRuntara {
             artifacts: config.artifacts.clone(),
         };
         let runner: Arc<dyn runtara_environment::runner::Runner> =
-            match config.runner_factory.as_ref() {
-                Some(factory) => factory(parts),
-                None => runtara_environment::runner::build_embedded_runner(parts),
-            }
-            .map_err(|e| anyhow::anyhow!("build workflow runner: {e}"))?;
+            (config.runner_factory)(parts)
+                .map_err(|e| anyhow::anyhow!("build workflow runner: {e}"))?;
         info!(
             runner_type = runner.runner_type(),
             "Workflow runner initialized"
@@ -362,7 +359,9 @@ pub async fn maybe_start_embedded(
                 &data_dir,
             ))
         }),
-        runner_factory: options.runner_factory,
+        runner_factory: options
+            .runner_factory
+            .ok_or("no workflow runner: the server places every run on a runner")?,
         data_dir,
     };
 

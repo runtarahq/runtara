@@ -2567,18 +2567,7 @@ fn the_compile_a_server_makes_goes_the_module_way_under_the_switch() {
         Some(Default::default())
     );
 
-    // The precompile worker makes of it what it makes of any workflow.
-    let precompiled = runtara_component_host::precompile::precompile_artifact(
-        &runtara_component_host::precompile::PrecompileRequest::for_artifact(
-            [7; runtara_component_host::precompile::PRECOMPILE_NONCE_BYTES],
-            &compiled.binary_path,
-        )
-        .expect("a precompile request"),
-    )
-    .expect("the artifact precompiles");
-    assert!(!precompiled.serialized_component().is_empty());
-
-    // And a runner runs it, as it runs any workflow.
+    // A runner runs it, as it runs any workflow.
     let harness = Harness::new();
     let built = Built {
         _temp: temp,

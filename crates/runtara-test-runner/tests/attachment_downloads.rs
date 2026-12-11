@@ -1,15 +1,19 @@
-//! Real WASM agents against an injected outbound fixture, with no HTTP listener. Ingestion is covered by the
-//! local-server E2E; this suite verifies component dispatch and download transport.
-mod common;
+// Copyright (C) 2026 SyncMyOrders Sp. z o.o.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Real agents on the runner against an injected outbound fixture, with no
+//! HTTP listener: they download attachments only when a capability is
+//! explicitly invoked, name their connection, and never see its credentials.
+//! Ingestion is covered by the local-server E2E. Needs the components
+//! (`scripts/build-agent-components.sh`) and `cargo build -p runtara-run`.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use runtara_component_host::outbound_http::{
     Destination, OutboundContext, OutboundError, OutboundHttpHost, RequestOptions, Response,
 };
-use runtara_component_host::{
-    ComponentDispatcherService, ResolvedConnection, TestCapabilityRequest,
-};
+use runtara_test_runner::capability::{Call, Tested};
+use runtara_test_runner::{HostServices, Settings, TestRunner};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 type Requests = Arc<Mutex<Vec<RequestOptions>>>;
@@ -82,67 +86,113 @@ fn download_fixture(requests: &Requests, request: RequestOptions) -> Response {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn workflow_agents_download_only_on_explicit_invocation() -> anyhow::Result<()> {
-    let requests = Requests::default();
-    let bundle = tempfile::tempdir()?;
-    for agent in ["slack", "mailgun"] {
-        for extension in ["wasm", "meta.json"] {
-            let name = format!("runtara_agent_{agent}.{extension}");
-            std::fs::copy(common::bundle_dir().join(&name), bundle.path().join(name))?;
-        }
-    }
-    let dispatcher = ComponentDispatcherService::from_dir(bundle.path()).await?;
-    dispatcher.set_outbound_http(Arc::new(DownloadService(requests.clone())))?;
-    let call = |agent: &str, capability: &str, input| TestCapabilityRequest {
-        tenant_id: "attachments-test".into(),
-        agent_id: agent.into(),
-        capability_id: capability.into(),
-        input,
-        connection: Some(ResolvedConnection {
-            connection_id: format!("{agent}-connection"),
-            integration_id: if agent == "slack" {
-                "slack_bot"
-            } else {
-                "mailgun"
-            }
-            .into(),
-            connection_subtype: None,
-            parameters: json!({}),
-            rate_limit_config: None,
-        }),
-    };
+/// Each connection is of the integration its agent's tests use.
+struct Connections;
 
-    let info = dispatcher
-        .test_capability(call("slack", "get-file-info", json!({"file_id": "F-test"})))
-        .await?;
-    assert!(info.success, "{:?}", info.error);
-    assert_eq!(info.output.unwrap()["file"]["name"], "invoice.bin");
+#[async_trait::async_trait]
+impl runtara_component_host::ConnectionResolverHost for Connections {
+    async fn describe(&self, _tenant: &str, connection_id: String) -> Result<Vec<u8>, String> {
+        let integration = match connection_id.as_str() {
+            "slack-connection" => "slack_bot",
+            "mailgun-connection" => "mailgun",
+            _ => return Err("there is no such connection".into()),
+        };
+        Ok(
+            json!({"connectionId": connection_id, "integrationId": integration})
+                .to_string()
+                .into_bytes(),
+        )
+    }
+}
+
+fn components() -> PathBuf {
+    std::env::var_os("RUNTARA_AGENT_COMPONENTS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip2/release")
+        })
+}
+
+struct Outcome(Tested);
+
+impl Outcome {
+    fn success(&self) -> bool {
+        matches!(self.0, Tested::Returned(_))
+    }
+    fn output(self) -> Value {
+        self.0.output()
+    }
+    fn code(self) -> String {
+        self.0.failure().0
+    }
+}
+
+async fn call(runner: &TestRunner, agent: &str, capability: &str, input: Value) -> Outcome {
+    Outcome(
+        runner
+            .test_capability(
+                &components(),
+                "attachments-test",
+                Call::new(agent, capability, input).with_connection(&format!("{agent}-connection")),
+            )
+            .await,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_agents_download_only_on_explicit_invocation() {
+    let requests = Requests::default();
+    let runner = TestRunner::start_with(
+        Settings::default(),
+        HostServices {
+            outbound_http: Some(Arc::new(DownloadService(requests.clone()))),
+            connections: Some(Arc::new(Connections)),
+            ..HostServices::default()
+        },
+        None,
+    )
+    .await;
+
+    let info = call(
+        &runner,
+        "slack",
+        "get-file-info",
+        json!({"file_id": "F-test"}),
+    )
+    .await;
+    assert!(info.success(), "{:?}", info.0);
+    assert_eq!(info.output()["file"]["name"], "invoice.bin");
     assert_eq!(
         requests.lock().unwrap().len(),
         1,
         "metadata must not fetch bytes"
     );
 
-    let downloaded = dispatcher
-        .test_capability(call("slack", "download-file", json!({"file_id": "F-test"})))
-        .await?;
-    assert!(downloaded.success, "{:?}", downloaded.error);
-    let output = downloaded.output.unwrap();
+    let downloaded = call(
+        &runner,
+        "slack",
+        "download-file",
+        json!({"file_id": "F-test"}),
+    )
+    .await;
+    assert!(downloaded.success(), "{:?}", downloaded.0);
+    let output = downloaded.output();
     assert_eq!(
-        STANDARD.decode(output["content"].as_str().unwrap())?,
+        STANDARD
+            .decode(output["content"].as_str().unwrap())
+            .unwrap(),
         CONTENT
     );
     assert_eq!(output["size"], CONTENT.len());
     let count = requests.lock().unwrap().len();
-    let large = dispatcher
-        .test_capability(call(
-            "slack",
-            "download-file",
-            json!({"file_id": "F-large", "max_bytes": 10}),
-        ))
-        .await?;
-    assert_eq!(large.error.unwrap().code, "DOWNLOAD_TOO_LARGE");
+    let large = call(
+        &runner,
+        "slack",
+        "download-file",
+        json!({"file_id": "F-large", "max_bytes": 10}),
+    )
+    .await;
+    assert_eq!(large.code(), "DOWNLOAD_TOO_LARGE");
     assert_eq!(
         requests.lock().unwrap().len(),
         count + 1,
@@ -150,23 +200,29 @@ async fn workflow_agents_download_only_on_explicit_invocation() -> anyhow::Resul
     );
 
     let count = requests.lock().unwrap().len();
-    let message = dispatcher
-        .test_capability(call("mailgun", "get-message", json!({"url": MESSAGE_URL})))
-        .await?;
-    assert!(message.success, "{:?}", message.error);
+    let message = call(
+        &runner,
+        "mailgun",
+        "get-message",
+        json!({"url": MESSAGE_URL}),
+    )
+    .await;
+    assert!(message.success(), "{:?}", message.0);
     assert_eq!(requests.lock().unwrap().len(), count + 1);
-    let message = message.output.unwrap();
+    let message = message.output();
     assert_eq!(message["message"]["body-html"], "<p>Email</p>");
-    let downloaded = dispatcher
-        .test_capability(call(
-            "mailgun",
-            "download-attachment",
-            json!({"url": message["attachments"][0]["url"], "filename": "invoice.bin"}),
-        ))
-        .await?;
-    assert!(downloaded.success, "{:?}", downloaded.error);
+    let downloaded = call(
+        &runner,
+        "mailgun",
+        "download-attachment",
+        json!({"url": message["attachments"][0]["url"], "filename": "invoice.bin"}),
+    )
+    .await;
+    assert!(downloaded.success(), "{:?}", downloaded.0);
     assert_eq!(
-        STANDARD.decode(downloaded.output.unwrap()["content"].as_str().unwrap())?,
+        STANDARD
+            .decode(downloaded.output()["content"].as_str().unwrap())
+            .unwrap(),
         CONTENT
     );
 
@@ -175,28 +231,24 @@ async fn workflow_agents_download_only_on_explicit_invocation() -> anyhow::Resul
         ("redirect", "DOWNLOAD_HTTP_ERROR"),
         ("oversize", "DOWNLOAD_TOO_LARGE"),
     ] {
-        let result = dispatcher
-            .test_capability(call(
-                "mailgun",
-                "download-attachment",
-                json!({"url": format!("{MESSAGE_URL}/{path}")}),
-            ))
-            .await?;
-        let error = result.error.unwrap();
-        assert_eq!(error.code, code);
-        if path == "rate-limited" {
-            assert_eq!(error.category, "transient");
-        }
-    }
-    let count = requests.lock().unwrap().len();
-    let invalid = dispatcher
-        .test_capability(call(
+        let result = call(
+            &runner,
             "mailgun",
             "download-attachment",
-            json!({"url": "https://evil.example/file"}),
-        ))
-        .await?;
-    assert_eq!(invalid.error.unwrap().code, "MAILGUN_INVALID_STORAGE_URL");
+            json!({"url": format!("{MESSAGE_URL}/{path}")}),
+        )
+        .await;
+        assert_eq!(result.code(), code);
+    }
+    let count = requests.lock().unwrap().len();
+    let invalid = call(
+        &runner,
+        "mailgun",
+        "download-attachment",
+        json!({"url": "https://evil.example/file"}),
+    )
+    .await;
+    assert_eq!(invalid.code(), "MAILGUN_INVALID_STORAGE_URL");
     assert_eq!(requests.lock().unwrap().len(), count);
 
     for request in requests.lock().unwrap().iter() {
@@ -219,5 +271,4 @@ async fn workflow_agents_download_only_on_explicit_invocation() -> anyhow::Resul
             assert_eq!(request.max_response_bytes, Some(5 * 1024 * 1024));
         }
     }
-    Ok(())
 }

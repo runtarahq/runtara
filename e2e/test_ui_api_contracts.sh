@@ -430,7 +430,6 @@ print_step "Starting isolated runtara-server on 127.0.0.1:${SERVER_PORT}..."
         RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS="127.0.0.1" \
         RUNTARA_SEAL_PRIVATE_CIDRS="127.0.0.0/8,::1/128" \
         RUNTARA_OAUTH_TENANTLESS_CALLBACK="false" \
-        RUNTARA_SDK_BACKEND="http" \
         RUST_LOG="warn,runtara_server=info" \
         "${RUNTARA_SERVER_BIN}"
 ) >>"${TEST_LOG}" 2>&1 &

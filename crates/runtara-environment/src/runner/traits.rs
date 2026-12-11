@@ -7,7 +7,6 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::any::Any;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,22 +32,6 @@ pub enum RunnerError {
     #[error("Runner capacity unavailable")]
     CapacityUnavailable,
 
-    /// No independently bounded preparation capacity is available right now.
-    ///
-    /// Preparation (artifact validation, component compilation, and linking)
-    /// must never wait while holding a run permit. Durable dispatchers return
-    /// this condition to PostgreSQL and retry it there instead of accumulating
-    /// local compiler waiters.
-    #[error("Preparation capacity unavailable")]
-    PreparationCapacityUnavailable,
-
-    /// A cancellable preparation operation exceeded its durable lease-derived
-    /// deadline. The dispatcher returns this incarnation to the durable queue
-    /// rather than treating a slow database/filesystem operation as a guest
-    /// execution failure.
-    #[error("Preparation timed out: {0}")]
-    PreparationTimedOut(String),
-
     /// Other error.
     #[error("Other: {0}")]
     Other(String),
@@ -56,80 +39,6 @@ pub enum RunnerError {
 
 /// Result type for runner operations.
 pub type Result<T> = std::result::Result<T, RunnerError>;
-
-/// Opaque result of preparing a launch before a runner permit is acquired.
-///
-/// The production runner stores a verified, linked component in this token.
-/// Keeping the payload private means the durable dispatcher can carry it
-/// between the preparation and start-gated handoff phases without learning
-/// about wasmtime types. The token is deliberately consumed by
-/// [`Runner::try_launch_prepared_detached`]: a failed handoff drops its
-/// preparation reservation rather than retaining an unbounded in-memory
-/// cache of compiled artifacts.
-pub struct PreparedLaunch {
-    launch_id: String,
-    payload: Box<dyn Any + Send + Sync>,
-}
-
-impl std::fmt::Debug for PreparedLaunch {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PreparedLaunch")
-            .field("launch_id", &self.launch_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl PreparedLaunch {
-    /// Build a passthrough token for runners whose preparation is a no-op.
-    pub fn passthrough(launch_id: impl Into<String>) -> Self {
-        Self {
-            launch_id: launch_id.into(),
-            payload: Box::new(()),
-        }
-    }
-
-    /// Wrap an implementation-specific prepared artifact.
-    pub(crate) fn new<T>(launch_id: impl Into<String>, payload: T) -> Self
-    where
-        T: Any + Send + Sync,
-    {
-        Self {
-            launch_id: launch_id.into(),
-            payload: Box::new(payload),
-        }
-    }
-
-    /// Identifier this preparation belongs to.
-    pub fn launch_id(&self) -> &str {
-        &self.launch_id
-    }
-
-    /// Whether preparation was a no-op, so discarding this token costs nothing.
-    ///
-    /// [`Self::passthrough`] boxes a unit payload; [`Self::new`] boxes real
-    /// work — a compiled component, a held preparation permit. That difference
-    /// is what makes the default [`Runner::try_launch_prepared_detached`] safe
-    /// for one and wrong for the other.
-    pub fn is_passthrough(&self) -> bool {
-        self.payload.downcast_ref::<()>().is_some()
-    }
-
-    /// Take an implementation-specific payload back out of this token.
-    pub(crate) fn take<T>(self) -> Result<T>
-    where
-        T: Any + Send + Sync,
-    {
-        self.payload
-            .downcast::<T>()
-            .map(|payload| *payload)
-            .map_err(|_| {
-                RunnerError::StartFailed(
-                    "prepared launch was passed to a different runner implementation".to_string(),
-                )
-            })
-    }
-}
 
 /// Result of waiting for a supervisor-owned launch gate.
 ///
@@ -803,29 +712,16 @@ pub struct RunnerOccupancy {
     pub held: u64,
 }
 
-/// Cheap preparation capacity used by the dispatcher to bound claims.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreparationOccupancy {
-    /// Configured preparation bound.
-    pub limit: u64,
-    /// Permits currently held.
-    pub held: u64,
-}
-
 /// Trait for instance runners.
 ///
-/// Runners are responsible for launching and managing workflow guests.
-/// `EmbeddedWasmRunner` is the only production implementation; `MockRunner`
-/// backs the tests.
-///
-/// A launch is two phases: [`Runner::try_prepare_launch`] does the bounded,
-/// permit-free work (artifact validation, compilation, reading the persisted
-/// input), and [`Runner::try_launch_prepared_detached`] takes a run permit and
-/// starts the guest. Database writes (registration, status updates) and reading
-/// what the guest reported are the caller's, not the runner's.
+/// Runners are responsible for launching and managing workflow guests, none
+/// of which runs in this process. `ProviderRunner` is the production
+/// implementation; `MockRunner` backs the tests. Database writes
+/// (registration, status updates) and reading what the guest reported are
+/// the caller's, not the runner's.
 #[async_trait]
 pub trait Runner: Send + Sync {
-    /// Runner type identifier (e.g., "wasm-embedded", "mock")
+    /// Runner type identifier (e.g., "provider", "mock")
     fn runner_type(&self) -> &'static str;
 
     /// Runs one guest of a workflow where this runner runs workflows, its
@@ -872,60 +768,7 @@ pub trait Runner: Send + Sync {
     /// runner returns [`RunnerError::CapacityUnavailable`] rather than parking
     /// the caller on an in-memory permit waiter, because the callers that
     /// matter own a durable queue and must return the launch to it.
-    ///
-    /// An implementation that satisfies this by calling
-    /// [`Self::try_prepare_launch`] then [`Self::try_launch_prepared_detached`]
-    /// MUST also override the latter, whose default delegates back here. A
-    /// runner that overrides one and inherits the other recurses forever.
-    /// Runners with no preparation phase inherit both defaults and are fine.
     async fn try_launch_detached(&self, options: &LaunchOptions) -> Result<RunnerHandle>;
-
-    /// Prepare an artifact without acquiring a live guest permit.
-    ///
-    /// Production runners use this for child-owned artifact identity
-    /// validation/compilation, parent-side linking, and persisted-input reads.
-    /// Durable embedded launches deliberately do not create run directories or
-    /// stderr files here: a parent-side filesystem operation can wedge outside
-    /// the killable child boundary. The default preserves simple runners and
-    /// tests that have no preparation phase; durable dispatchers still carry
-    /// the token through the same state-machine fence.
-    async fn try_prepare_launch(&self, options: &LaunchOptions) -> Result<PreparedLaunch> {
-        Ok(PreparedLaunch::passthrough(&options.launch_id))
-    }
-
-    /// Acquire a run permit and start a previously prepared launch.
-    ///
-    /// Implementations must consume `prepared`; dropping it releases any
-    /// preparation reservation on every stale/cancel/error path.
-    ///
-    /// The default discards the token and delegates to
-    /// [`Self::try_launch_detached`], which is correct only for a runner whose
-    /// preparation is a no-op — the passthrough token costs nothing to drop.
-    /// A real token is refused here rather than dropped: silently discarding a
-    /// compiled component and its preparation permit would re-do that work on
-    /// the delegated path, doubling preparation pressure precisely when
-    /// preparation is the bottleneck, and it would do so without a symptom
-    /// anyone could trace back to a missing override.
-    async fn try_launch_prepared_detached(
-        &self,
-        options: &LaunchOptions,
-        prepared: PreparedLaunch,
-    ) -> Result<RunnerHandle> {
-        if prepared.launch_id() != options.launch_id {
-            return Err(RunnerError::StartFailed(
-                "prepared launch does not match the requested generation".to_string(),
-            ));
-        }
-        if !prepared.is_passthrough() {
-            return Err(RunnerError::StartFailed(
-                "runner prepared a real launch but does not implement \
-                 try_launch_prepared_detached; the default would discard it"
-                    .to_string(),
-            ));
-        }
-        drop(prepared);
-        self.try_launch_detached(options).await
-    }
 
     /// Check if an instance is still running.
     async fn is_running(&self, handle: &RunnerHandle) -> bool;
@@ -970,15 +813,6 @@ pub trait Runner: Send + Sync {
     /// to zero is how a dashboard invents an idle system that is actually
     /// unobserved.
     fn occupancy(&self) -> Option<RunnerOccupancy> {
-        None
-    }
-
-    /// Current occupancy of the independently bounded preparation pool.
-    ///
-    /// `None` means this runner does not expose a preparation pool. It is not
-    /// interpreted as idle; dispatchers may use their batch bound as
-    /// conservative fallback capacity for compatibility runners.
-    fn preparation_occupancy(&self) -> Option<PreparationOccupancy> {
         None
     }
 
@@ -1117,53 +951,8 @@ mod start_gate_tests {
 }
 
 #[cfg(test)]
-mod prepared_launch_tests {
-    use super::{
-        ContainerMetrics, LaunchOptions, PreparedLaunch, Result, Runner, RunnerError, RunnerHandle,
-    };
-
-    /// A runner that does real preparation but forgets to override
-    /// `try_launch_prepared_detached` — the mistake the default guards against.
-    struct ForgetfulRunner;
-
-    struct RealPreparation {
-        _artifact: Vec<u8>,
-    }
-
-    #[async_trait::async_trait]
-    impl Runner for ForgetfulRunner {
-        fn runner_type(&self) -> &'static str {
-            "forgetful"
-        }
-
-        async fn try_launch_detached(&self, _options: &LaunchOptions) -> Result<RunnerHandle> {
-            panic!("the default must refuse before it ever delegates here");
-        }
-
-        async fn try_prepare_launch(&self, options: &LaunchOptions) -> Result<PreparedLaunch> {
-            Ok(PreparedLaunch::new(
-                &options.launch_id,
-                RealPreparation {
-                    _artifact: vec![0u8; 8],
-                },
-            ))
-        }
-
-        async fn is_running(&self, _handle: &RunnerHandle) -> bool {
-            false
-        }
-
-        async fn stop(&self, _handle: &RunnerHandle) -> Result<()> {
-            Ok(())
-        }
-
-        async fn collect_result(
-            &self,
-            _handle: &RunnerHandle,
-        ) -> (Option<serde_json::Value>, Option<String>, ContainerMetrics) {
-            (None, None, ContainerMetrics::default())
-        }
-    }
+mod launch_options_tests {
+    use super::LaunchOptions;
 
     fn options(launch_id: &str) -> LaunchOptions {
         LaunchOptions {
@@ -1209,57 +998,5 @@ mod prepared_launch_tests {
             "Debug no longer names the env keys"
         );
         assert!(printed.contains("launch-1"), "{printed}");
-    }
-
-    #[test]
-    fn a_passthrough_token_is_recognised_as_free_to_drop() {
-        assert!(PreparedLaunch::passthrough("launch-1").is_passthrough());
-        assert!(
-            !PreparedLaunch::new("launch-1", RealPreparation { _artifact: vec![1] })
-                .is_passthrough(),
-            "a real payload must never look free to discard"
-        );
-    }
-
-    /// The default consumes the token by dropping it, which is only free for a
-    /// passthrough. Handed real preparation it refuses, rather than throwing a
-    /// compiled component away and silently re-doing the work on the delegated
-    /// path — a cost that would show up only as preparation pressure.
-    #[tokio::test]
-    async fn the_default_refuses_to_discard_real_preparation() {
-        let runner = ForgetfulRunner;
-        let options = options("launch-1");
-        let prepared = runner.try_prepare_launch(&options).await.expect("prepare");
-
-        let error = runner
-            .try_launch_prepared_detached(&options, prepared)
-            .await
-            .expect_err("the default must not silently drop real preparation");
-
-        assert!(
-            matches!(error, RunnerError::StartFailed(ref message)
-                if message.contains("try_launch_prepared_detached")),
-            "the refusal must name the override that is missing: {error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_mismatched_generation_is_refused_before_the_payload_is_examined() {
-        let runner = ForgetfulRunner;
-        let prepared = runner
-            .try_prepare_launch(&options("launch-1"))
-            .await
-            .expect("prepare");
-
-        let error = runner
-            .try_launch_prepared_detached(&options("launch-2"), prepared)
-            .await
-            .expect_err("a token from another generation must be refused");
-
-        assert!(
-            matches!(error, RunnerError::StartFailed(ref message)
-                if message.contains("does not match the requested generation")),
-            "generation mismatch must be reported as such: {error}"
-        );
     }
 }

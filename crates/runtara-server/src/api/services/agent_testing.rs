@@ -1,9 +1,8 @@
 //! Agent Testing Service
 //!
-//! Business logic for testing agents. Routes every call through the embedded
-//! wasmtime component host (`ComponentDispatcherService`) — the legacy
-//! rustc-compiled dispatcher image was deleted in Phase 3 step 10 once every
-//! agent shipped as its own WASM component.
+//! Business logic for testing agents. Every call is placed on a runner, as a
+//! guest with no run behind it ([`crate::agent_test_placed`]); no agent's
+//! code runs in this process.
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -12,9 +11,6 @@ use std::time::{Duration, Instant};
 use tracing::info;
 
 use opentelemetry::KeyValue;
-use runtara_component_host::{
-    ComponentDispatcherService, ResolvedConnection, TestCapabilityRequest,
-};
 
 use crate::observability::metrics;
 
@@ -92,28 +88,22 @@ pub struct TestResult {
     pub engine: ActiveEngine,
 }
 
-/// The engine actually used for a given call. Only one backend exists today
-/// (`Components`); kept as an enum so the surfaces and telemetry stay stable
-/// if a future backend is added.
+/// The engine actually used for a given call. Only one exists: a runner;
+/// kept as an enum so the surfaces and telemetry stay stable.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum ActiveEngine {
-    Components,
-    /// On an executor, as a guest with no run behind it: where a test runs
-    /// when executors are the runner.
+    /// On a runner, as a guest with no run behind it.
     Executor,
 }
 
-/// Agent testing service. Routes every call through the embedded wasmtime
-/// component dispatcher.
+/// Agent testing service. Places every call on a runner.
 #[derive(Clone)]
 pub struct AgentTestingService {
     enabled: bool,
     rate_limiter: RateLimiter,
-    component_dispatcher: Option<Arc<ComponentDispatcherService>>,
-    connections: Option<Arc<runtara_connections::ConnectionsFacade>>,
     /// The agents there are, for a test that is placed on an executor: what
     /// its call is compiled against.
     agent_catalog: Option<Arc<runtara_dsl::agent_meta::AgentCatalog>>,
@@ -125,8 +115,6 @@ impl AgentTestingService {
         Self {
             enabled,
             rate_limiter: RateLimiter::new(),
-            component_dispatcher: None,
-            connections: None,
             agent_catalog: None,
         }
     }
@@ -140,47 +128,9 @@ impl AgentTestingService {
         self
     }
 
-    pub fn with_connections(mut self, facade: Arc<runtara_connections::ConnectionsFacade>) -> Self {
-        self.connections = Some(facade);
-        self
-    }
-
-    /// Plug in the embedded component dispatcher. Required for any actual
-    /// test execution — calls return `AgentNotFound` if it's unset.
-    pub fn with_component_dispatcher(
-        mut self,
-        dispatcher: Arc<ComponentDispatcherService>,
-    ) -> Self {
-        self.component_dispatcher = Some(dispatcher);
-        self
-    }
-
     /// Check if agent testing is enabled
     pub fn is_enabled(&self) -> bool {
         self.enabled
-    }
-
-    /// Resolve which execution backend handles the test call (`Executor` when
-    /// placed on an executor runner, otherwise `Components`).
-    fn pick_engine(&self, agent_name: &str) -> Result<ActiveEngine, ServiceError> {
-        // With executors a test is not run in this process, whatever it has
-        // loaded: it is placed, and an agent that is not there fails when
-        // its call is compiled.
-        if crate::agent_test_placed::installed() {
-            return Ok(ActiveEngine::Executor);
-        }
-        let has_component = self
-            .component_dispatcher
-            .as_deref()
-            .is_some_and(|d| d.has_agent(agent_name));
-        if has_component {
-            Ok(ActiveEngine::Components)
-        } else {
-            Err(ServiceError::AgentNotFound(format!(
-                "agent `{}` has no WASM component loaded",
-                agent_name
-            )))
-        }
     }
 
     /// Execute an agent with the given input.
@@ -210,7 +160,7 @@ impl AgentTestingService {
             return Err(ServiceError::RateLimitExceeded(wait_time));
         }
 
-        let active = self.pick_engine(agent_name)?;
+        let active = ActiveEngine::Executor;
         info!(
             tenant_id = %tenant_id,
             agent = %agent_name,
@@ -219,22 +169,14 @@ impl AgentTestingService {
             "Executing agent test"
         );
 
-        let result = match active {
-            ActiveEngine::Components => {
-                self.run_via_components(tenant_id, agent_name, capability_id, input, connection_id)
-                    .await
-            }
-            ActiveEngine::Executor => {
-                self.run_on_an_executor(tenant_id, agent_name, capability_id, input, connection_id)
-                    .await
-            }
-        };
+        let result = self
+            .run_on_an_executor(tenant_id, agent_name, capability_id, input, connection_id)
+            .await;
 
         // Telemetry: count + duration histogram, labeled by
         // engine/agent/capability.
         if let Some(m) = metrics() {
             let engine_label = match active {
-                ActiveEngine::Components => "components",
                 ActiveEngine::Executor => "executor",
             };
             let attrs = [
@@ -301,85 +243,6 @@ impl AgentTestingService {
             execution_time_ms: started.elapsed().as_secs_f64() * 1000.0,
             max_memory_mb: None,
             engine: ActiveEngine::Executor,
-        })
-    }
-
-    async fn run_via_components(
-        &self,
-        tenant_id: &str,
-        agent_name: &str,
-        capability_id: &str,
-        input: Value,
-        connection_id: Option<String>,
-    ) -> Result<TestResult, ServiceError> {
-        let dispatcher = self
-            .component_dispatcher
-            .as_ref()
-            .expect("pick_engine guards against missing dispatcher");
-
-        let connection = match connection_id.as_deref() {
-            Some(id) => Some(self.resolve_connection(tenant_id, id).await?),
-            None => None,
-        };
-
-        let req = TestCapabilityRequest {
-            tenant_id: tenant_id.to_string(),
-            agent_id: agent_name.to_string(),
-            capability_id: capability_id.to_string(),
-            input,
-            connection,
-        };
-        let result = dispatcher
-            .test_capability(req)
-            .await
-            .map_err(|e| ServiceError::ExecutionError(format!("Components: {}", e)))?;
-
-        Ok(TestResult {
-            success: result.success,
-            output: result.output,
-            error: result.error.map(|e| format!("{}: {}", e.code, e.message)),
-            execution_time_ms: result.execution_time_ms,
-            max_memory_mb: None,
-            engine: ActiveEngine::Components,
-        })
-    }
-
-    /// Resolve a connection record into the strongly-typed shape the
-    /// component dispatcher expects.
-    async fn resolve_connection(
-        &self,
-        tenant_id: &str,
-        connection_id: &str,
-    ) -> Result<ResolvedConnection, ServiceError> {
-        let facade = self.connections.as_ref().ok_or_else(|| {
-            ServiceError::DatabaseError("ConnectionsFacade not configured".to_string())
-        })?;
-        let conn = facade
-            .get_connection(connection_id, tenant_id)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(format!("Failed to query connection: {}", e)))?
-            .ok_or_else(|| {
-                ServiceError::ConnectionNotFound(format!(
-                    "Connection '{}' not found for tenant '{}'",
-                    connection_id, tenant_id
-                ))
-            })?;
-        let integration_id = conn.integration_id.ok_or_else(|| {
-            ServiceError::ExecutionError(format!(
-                "Connection '{}' has no integration_id configured",
-                connection_id
-            ))
-        })?;
-        Ok(ResolvedConnection {
-            connection_id: connection_id.to_string(),
-            integration_id,
-            connection_subtype: conn.connection_subtype,
-            parameters: serde_json::json!({}),
-            rate_limit_config: conn
-                .rate_limit_config
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|_| ServiceError::ExecutionError("Invalid rate limit metadata".into()))?,
         })
     }
 }

@@ -552,8 +552,8 @@ impl CompilationService {
     }
 
     /// Plug in the runtime agent catalog. Wired up at server boot from the
-    /// `ComponentDispatcherService` so every compile sees the same agent
-    /// set the dispatcher can route to.
+    /// release's agent descriptions so every compile sees the same agent set
+    /// runs can call.
     pub fn with_agent_catalog(
         mut self,
         catalog: Arc<runtara_dsl::agent_meta::AgentCatalog>,
@@ -926,13 +926,11 @@ impl CompilationService {
         }
 
         let artifact_metadata = direct_artifact_metadata_for_image(&result).await;
-        // A compile outside this process says what agents it composed, and a
-        // launch checks those against the tenant's allowlist. It is not taken
-        // on its word: every agent the graph calls is among them, or the
-        // build is refused.
-        if crate::compile_executor::executor().is_some()
-            && let Err(missing) =
-                records_the_agents_called(artifact_metadata.as_ref(), &agents_called)
+        // A compile, which is made outside this process, says what agents it
+        // composed, and a launch checks those against the tenant's allowlist.
+        // It is not taken on its word: every agent the graph calls is among
+        // them, or the build is refused.
+        if let Err(missing) = records_the_agents_called(artifact_metadata.as_ref(), &agents_called)
         {
             if let Some(r) = &progress_reporter {
                 r.clear().await;
@@ -1431,18 +1429,7 @@ impl CompilationService {
                 ServiceError::CompilationError(format!("Compilation queue closed: {e}"))
             })?;
             let result = tokio::task::spawn_blocking(move || {
-                if let Some(executor) = crate::compile_executor::executor() {
-                    return executor
-                        .compile_lisp_published_agent(
-                            lisp_input,
-                            &output_dir,
-                            &components_dir,
-                            &extra_dirs,
-                            Some(source_checksum),
-                        )
-                        .map_err(|error| crate::compile_executor::told(&error));
-                }
-                crate::compile_executor::compile_lisp_published_agent_in_process(
+                crate::compile_executor::compile_lisp_published_agent(
                     lisp_input,
                     &output_dir,
                     &components_dir,

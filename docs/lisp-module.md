@@ -605,16 +605,16 @@ with `AGENT_UNEXPECTED_SUSPEND`.
 
 | What | How |
 |---|---|
-| A compile in the server's process | `compile_executor::compile_lisp` calls `compile_request::compile_lisp_workflow_direct`, which makes the artifact in the build directory (`<workflow>-v<n>-direct`) |
-| The compile sandbox, the placed compiler | They are sent a request (`CompileRequest`), and `compile` and `compile_verified` compile it |
+| A compile the server asks for | `compile_executor::compile_lisp` places the compiler on a runner (`compile_placed`); `compile_request::compile_lisp_workflow_direct`, which tests call, makes the artifact in the build directory (`<workflow>-v<n>-direct`) |
+| The placed compiler | It is sent a request (`CompileRequest`), and `compile` and `compile_verified` compile it |
 | The runtime module | `runtara_lisp_component.wasm` is staged in the components directory by `scripts/build-agent-components.sh` (`scripts/stage-agent-components.py`), beside the agents. A request lists that directory's files by SHA-256, and the compiler fetches the runtime module by its digest when it first reads it, as it fetches an agent |
 | What identifies an image | `direct_lowering_tag()` is `abi=invoke-v5,lisp-lowering=module-v8`: the entry ABI and the epoch of what the compiler and the runtime module make. Raise the epoch when the runtime module's behaviour changes. The server keeps the tag on an image (`loweringMode`) and compares it before it serves one |
 | The artifact's metadata | `artifact-metadata.json`, which the server stores on the image (`directArtifact`): the agents composed, against which a tenant's allowed agents are checked, the trusted pins, the memory floor, the checksum of the compiler's description. `child_dependencies` names each child compiled in, so the server records it and a changed child rebuilds its parent |
 | Checkpoint scopes | The host reads from an artifact which steps share a child's checkpoints (`runtara_component_host::workflow_manifest::shared_child_steps`). An artifact's logic carries the compiler's description, which the host takes to mean none are shared |
-| The precompile worker, the embedded runner, `runtara-run` | The artifact is a workflow component. No stdlib is linked into its run |
+| `runtara-run` | The artifact is a workflow component. No stdlib is linked into its run |
 
-A compiler elsewhere must be of this build: rebuild
-`runtara-compile-sandboxed` and the compile guest with the server.
+A compiler elsewhere must be of this build: rebuild the compile guest
+(`runtara-compile-guest`) with the server.
 
 ### How a run's steps are named
 
