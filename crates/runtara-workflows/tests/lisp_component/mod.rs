@@ -192,14 +192,31 @@ impl OtherRuns {
     }
 
     fn end(&self, instance_id: &str, output: Value) {
+        self.end_as(
+            instance_id,
+            InstanceWaitStatus::Completed,
+            Some(output),
+            None,
+        );
+    }
+
+    /// A run ended as `status`, with its output or its error: what a wait on
+    /// it sees.
+    fn end_as(
+        &self,
+        instance_id: &str,
+        status: InstanceWaitStatus,
+        output: Option<Value>,
+        error: Option<Value>,
+    ) {
         self.ended.lock().unwrap().push(InstanceWaitOutcome {
             instance_id: instance_id.to_string(),
-            status: InstanceWaitStatus::Completed,
+            status,
             finished_at_ms: Some(1),
-            output: Some(output.to_string().into_bytes()),
+            output: output.map(|output| output.to_string().into_bytes()),
             output_bytes: None,
             output_omitted: false,
-            error: None,
+            error: error.map(|error| error.to_string().into_bytes()),
             error_omitted: false,
         });
     }
@@ -2892,8 +2909,15 @@ impl Children {
         run.2.output = output
             .as_ref()
             .map(|output| output.to_string().into_bytes());
-        run.2.error = error.map(|error| error.to_string().into_bytes());
-        self.waits.end(id, output.unwrap_or(Value::Null));
+        run.2.error = error.as_ref().map(|error| error.to_string().into_bytes());
+        use runtara_component_host::control_host::InstanceStatus as Child;
+        let seen = match status {
+            Child::Failed => InstanceWaitStatus::Failed,
+            Child::Cancelled => InstanceWaitStatus::Cancelled,
+            Child::NotStarted => InstanceWaitStatus::NotStarted,
+            _ => InstanceWaitStatus::Completed,
+        };
+        self.waits.end_as(id, seen, output, error);
     }
 
     fn complete(&self, id: &str, output: Value) {

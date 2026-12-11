@@ -101,24 +101,9 @@ fn spike_the_ai_agent_as_a_workflow_parks_on_its_workflow_tools_and_asks_nothing
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
 
     // Both ended: turn 2 is asked with every tool's answer, and answers.
-    // The harness's `Children::fail` tells the wait host the run completed
-    // (its fake only knows completions), so the failure is told to the wait
-    // host as the real one reports it.
     harness
-        .other_runs
-        .ended
-        .lock()
-        .unwrap()
-        .push(InstanceWaitOutcome {
-            instance_id: "child-2".to_string(),
-            status: InstanceWaitStatus::Failed,
-            finished_at_ms: Some(2),
-            output: None,
-            output_bytes: None,
-            output_omitted: false,
-            error: Some(json!({"code": "STOCK_DB_DOWN"}).to_string().into_bytes()),
-            error_omitted: false,
-        });
+        .children
+        .fail("child-2", json!({"code": "STOCK_DB_DOWN"}));
     let output = completed(harness.launch(&built, &host, spike_input()));
     eprintln!("spike: output {output}");
     assert_eq!(output["response"], "A costs 10; stock unknown.");
