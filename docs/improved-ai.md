@@ -199,6 +199,24 @@ connection users would pick, plus the edge cases.
   Dialects are code keyed by integration id, never user settings.
 - **Unverified:** the exact differences of Mistral's API from OpenAI's.
   The conformance suite's Mistral fixture is where they get pinned down.
+- **Done.** `mistral_api_key` (host pinned to `https://api.mistral.ai`) and
+  `openai_compatible` (Base URL required, reduced to its origin and path
+  without `/v1`, as `openai_proxy_base_url` already did for OpenAI), with
+  every AGENTS.md wiring point. Both are served by the OpenAI implementation
+  and run the conformance suite.
+  - **Dialect.** A strict `json_schema` is asked only of OpenAI and Mistral;
+    `openai_compatible` gets it non-strict, and the answer is checked.
+    Missing tool-call ids were already fixed for all in 1.1. Parallel tool
+    calls need no flag: nothing asks for or forbids them.
+  - **Models.** `default_model_for_integration` gives each connection its
+    default (Mistral: `mistral-large-latest`). `openai_compatible` has none,
+    and a call that names no model fails with `MissingModel` /
+    `AI_TOOLS_MISSING_MODEL`.
+  - **`ai-tools` passes the connection's integration id** into completions
+    (not the provider's), so the dialect follows the connection.
+  - **Deviation:** `openai_compatible`'s API key is required, not optional.
+    A server that takes none ignores the bearer token, and one required
+    secret keeps the seal policy a single rule. Its form says so.
 - **Acceptance:** `mistral_api_key` and `openai_compatible` pass the
   conformance suite with their dialects.
 

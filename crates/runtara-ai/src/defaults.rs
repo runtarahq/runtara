@@ -18,6 +18,10 @@ pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.6-flash";
 /// Default Anthropic model for AI Agent and agent-capability calls.
 pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-4-6";
 
+/// Default Mistral model, for a `mistral_api_key` connection served by the
+/// OpenAI-compatible implementation.
+pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-large-latest";
+
 /// Default OpenAI model for text/chat completion calls.
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
 
@@ -28,7 +32,9 @@ pub const DEFAULT_OPENAI_MINI_MODEL: &str = "gpt-4o-mini";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::providers::{anthropic_models, bedrock_models, gemini_models, openai_models};
+    use crate::providers::{
+        anthropic_models, bedrock_models, gemini_models, mistral_models, openai_models,
+    };
     use serde_json::Value;
 
     fn assert_recommended(catalog: &Value, model_id: &str) {
@@ -52,6 +58,11 @@ mod tests {
     #[test]
     fn anthropic_default_is_in_catalog_and_recommended() {
         assert_recommended(&anthropic_models::catalog_json(), DEFAULT_ANTHROPIC_MODEL);
+    }
+
+    #[test]
+    fn mistral_default_is_in_catalog_and_recommended() {
+        assert_recommended(&mistral_models::catalog_json(), DEFAULT_MISTRAL_MODEL);
     }
 
     #[test]

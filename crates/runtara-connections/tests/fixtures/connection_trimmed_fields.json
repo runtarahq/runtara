@@ -185,8 +185,24 @@
     ]
   },
   {
+    "integrationId": "mistral_api_key",
+    "trimmedByTheServer": [],
+    "trimmedFields": [
+      "api_key"
+    ]
+  },
+  {
     "integrationId": "openai_api_key",
     "trimmedByTheServer": [],
+    "trimmedFields": [
+      "api_key"
+    ]
+  },
+  {
+    "integrationId": "openai_compatible",
+    "trimmedByTheServer": [
+      "base_url"
+    ],
     "trimmedFields": [
       "api_key"
     ]

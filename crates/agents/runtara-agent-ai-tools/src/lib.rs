@@ -52,6 +52,10 @@ const INTEGRATION_AWS_CREDENTIALS: &str = "aws_credentials";
 const INTEGRATION_GEMINI_API_KEY: &str = "gemini_api_key";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_ANTHROPIC_API_KEY: &str = "anthropic_api_key";
+#[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_MISTRAL_API_KEY: &str = "mistral_api_key";
+#[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_OPENAI_COMPATIBLE: &str = "openai_compatible";
 
 fn require_connection(connection: Option<&RawConnection>) -> Result<&RawConnection, AgentError> {
     connection.ok_or_else(|| {
@@ -86,6 +90,30 @@ fn require_provider_for_connection(connection: &RawConnection) -> Result<&str, A
             .with_attr("integration_id", &connection.integration_id)
         })?;
     require_provider(provider)
+}
+
+/// The model a call through the OpenAI implementation uses: the one it
+/// names, else the connection's default (`fallback` for OpenAI itself). A
+/// generic OpenAI-compatible API has no default, and a call must name one.
+fn openai_family_model(
+    model: Option<&String>,
+    connection: &RawConnection,
+    fallback: &str,
+) -> Result<String, AgentError> {
+    if let Some(model) = model {
+        return Ok(model.clone());
+    }
+    match connection.integration_id.as_str() {
+        "openai_api_key" => Ok(fallback.to_string()),
+        other => runtara_ai::provider::default_model_for_integration(other)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                AgentError::permanent(
+                    "AI_TOOLS_MISSING_MODEL",
+                    format!("a '{other}' connection has no default model: name one in `model`"),
+                )
+            }),
+    }
 }
 
 /// What a provider cannot do: the same error whichever provider and feature.
@@ -406,10 +434,7 @@ async fn text_completion_openai(
     }
     messages.push(json!({"role": "user", "content": input.prompt}));
 
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+    let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
     let is_o_series = is_openai_o_series(&model);
 
     let mut body = json!({
@@ -469,8 +494,9 @@ async fn text_completion_openai_structured(
     }
     messages.push(json!({"role": "user", "content": input.prompt}));
 
+    let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MINI_MODEL)?;
     let mut body = json!({
-        "model": input.model.clone().unwrap_or_else(|| DEFAULT_OPENAI_MINI_MODEL.to_string()),
+        "model": model,
         "messages": messages,
         "response_format": {
             "type": "json_schema",
@@ -722,7 +748,9 @@ pub async fn chat_completion(
     input: ChatCompletionInput,
 ) -> Result<ChatCompletionOutput, AgentError> {
     let connection = require_connection(input._connection.as_ref())?;
-    let provider = require_provider_for_connection(connection)?;
+    // The connection must be one an AI provider serves; the completion
+    // takes the connection's own integration, which says how to speak to it.
+    require_provider_for_connection(connection)?;
 
     let chat_history = serde_json::from_value::<Vec<runtara_ai::Message>>(Value::Array(
         input.chat_history.clone(),
@@ -736,7 +764,7 @@ pub async fn chat_completion(
     .map_err(|e| AgentError::permanent("AI_CHAT_BAD_TOOLS", format!("invalid tools: {e}")))?;
 
     let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: provider.to_string(),
+        integration_id: connection.integration_id.clone(),
         conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
         model_id: input.model.clone(),
@@ -924,7 +952,9 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     use runtara_ai::message::{AssistantContent, Message, ToolResultContent, UserContent};
 
     let connection = require_connection(input._connection.as_ref())?;
-    let provider = require_provider_for_connection(connection)?;
+    // The connection must be one an AI provider serves; the completion
+    // takes the connection's own integration, which says how to speak to it.
+    require_provider_for_connection(connection)?;
 
     let mut history =
         serde_json::from_value::<Vec<Message>>(Value::Array(input.chat_history.clone())).map_err(
@@ -964,7 +994,7 @@ pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentErro
     let is_first = iterations == 1;
 
     let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: provider.to_string(),
+        integration_id: connection.integration_id.clone(),
         conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
         model_id: input.model.clone(),
@@ -1130,7 +1160,9 @@ pub async fn summarize_memory(
     use runtara_ai::message::Message;
 
     let connection = require_connection(input._connection.as_ref())?;
-    let provider = require_provider_for_connection(connection)?;
+    // The connection must be one an AI provider serves; the completion
+    // takes the connection's own integration, which says how to speak to it.
+    require_provider_for_connection(connection)?;
 
     let mut state = input.state.clone();
     let history = state
@@ -1149,7 +1181,7 @@ pub async fn summarize_memory(
     let summary_prompt = memory_summary_prompt(&history[..excess]);
 
     let req = runtara_ai::CompletionInvokeRequest {
-        integration_id: provider.to_string(),
+        integration_id: connection.integration_id.clone(),
         conn_params: connection.parameters.clone(),
         connection_id: connection.connection_id.clone(),
         model_id: input.model.clone(),
@@ -1600,10 +1632,7 @@ async fn vision_to_text_openai(
         }));
     }
 
-    let model = input
-        .model
-        .clone()
-        .unwrap_or_else(|| DEFAULT_OPENAI_MODEL.to_string());
+    let model = openai_family_model(input.model.as_ref(), connection, DEFAULT_OPENAI_MODEL)?;
     let is_o_series = is_openai_o_series(&model);
 
     let mut body = json!({
@@ -2997,6 +3026,8 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             INTEGRATION_AWS_CREDENTIALS.to_string(),
             INTEGRATION_GEMINI_API_KEY.to_string(),
             INTEGRATION_ANTHROPIC_API_KEY.to_string(),
+            INTEGRATION_MISTRAL_API_KEY.to_string(),
+            INTEGRATION_OPENAI_COMPATIBLE.to_string(),
         ],
         capabilities,
     }
@@ -3277,6 +3308,40 @@ mod tests {
         assert_eq!(anthropic_text(&answered).unwrap(), r#"{"ok":true}"#);
         assert_eq!(anthropic_finish_reason(&answered), "stop");
         assert_eq!(anthropic_usage(&answered).total_tokens, 3);
+    }
+
+    #[test]
+    fn an_openai_family_connection_names_its_own_default_model() {
+        let openai = fake_connection("openai_api_key");
+        let mistral = fake_connection("mistral_api_key");
+        let generic = fake_connection("openai_compatible");
+        assert_eq!(
+            openai_family_model(None, &openai, DEFAULT_OPENAI_MODEL).unwrap(),
+            DEFAULT_OPENAI_MODEL
+        );
+        assert_eq!(
+            openai_family_model(None, &mistral, DEFAULT_OPENAI_MODEL).unwrap(),
+            runtara_ai::defaults::DEFAULT_MISTRAL_MODEL
+        );
+        assert_eq!(
+            openai_family_model(None, &generic, DEFAULT_OPENAI_MODEL)
+                .unwrap_err()
+                .code,
+            "AI_TOOLS_MISSING_MODEL"
+        );
+        let named = "llama-3.3-70b".to_string();
+        assert_eq!(
+            openai_family_model(Some(&named), &generic, DEFAULT_OPENAI_MODEL).unwrap(),
+            named
+        );
+        assert_eq!(
+            require_provider_for_connection(&mistral).unwrap(),
+            PROVIDER_OPENAI
+        );
+        assert_eq!(
+            require_provider_for_connection(&generic).unwrap(),
+            PROVIDER_OPENAI
+        );
     }
 
     #[test]

@@ -1105,6 +1105,21 @@ fn test_anthropic_connection_type_is_registered() {
     assert_eq!(meta.fields.len(), 1, "the API host must stay pinned");
 }
 
+#[test]
+fn test_mistral_and_openai_compatible_connection_types_are_registered() {
+    for (id, name, fields) in [
+        ("mistral_api_key", "Mistral AI", 1),
+        ("openai_compatible", "OpenAI-compatible API", 2),
+    ] {
+        assert!(get_http_extractor_ids().contains(&id), "{id}");
+        let meta = crate::registry::find_connection_type(id).expect("registered");
+        assert_eq!(meta.display_name, name);
+        let key = meta.fields.iter().find(|f| f.name == "api_key").unwrap();
+        assert!(key.is_secret, "{id}");
+        assert_eq!(meta.fields.len(), fields, "{id}");
+    }
+}
+
 // ============================================================================
 // HTTP Basic Extractor Tests
 // ============================================================================

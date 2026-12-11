@@ -33,6 +33,10 @@ struct Call<'a> {
 /// A provider as this suite drives it.
 trait Wire {
     fn name(&self) -> &'static str;
+    /// The implementation that serves it.
+    fn provider(&self) -> &'static str {
+        self.name()
+    }
     /// The integration id its connections have.
     fn integration(&self) -> &'static str;
     fn body(&self, request: CompletionRequest) -> Value;
@@ -64,7 +68,9 @@ trait Wire {
 
 fn wires() -> Vec<Box<dyn Wire>> {
     vec![
-        Box::new(OpenAi),
+        Box::new(OpenAi::OPENAI),
+        Box::new(OpenAi::MISTRAL),
+        Box::new(OpenAi::COMPATIBLE),
         Box::new(Bedrock),
         Box::new(Gemini),
         Box::new(Anthropic),
@@ -90,9 +96,26 @@ fn response(status: u16, pairs: &[(&str, &str)], body: &str) -> runtara_http::Ht
 // OpenAI chat completions (and every OpenAI-compatible API)
 // ----------------------------------------------------------------------------
 
-struct OpenAi;
+/// OpenAI, and the connections its implementation serves.
+struct OpenAi {
+    name: &'static str,
+    integration: &'static str,
+}
 
 impl OpenAi {
+    const OPENAI: Self = Self {
+        name: "openai",
+        integration: "openai_api_key",
+    };
+    const MISTRAL: Self = Self {
+        name: "mistral",
+        integration: "mistral_api_key",
+    };
+    const COMPATIBLE: Self = Self {
+        name: "openai-compatible",
+        integration: "openai_compatible",
+    };
+
     fn model() -> openai::OpenAICompletionModel {
         openai::Client::from_url("test-key", "http://openai.test/v1").completion_model("gpt-4o")
     }
@@ -100,10 +123,13 @@ impl OpenAi {
 
 impl Wire for OpenAi {
     fn name(&self) -> &'static str {
+        self.name
+    }
+    fn provider(&self) -> &'static str {
         "openai"
     }
     fn integration(&self) -> &'static str {
-        "openai_api_key"
+        self.integration
     }
     fn body(&self, request: CompletionRequest) -> Value {
         Self::model().build_request_body(request).expect("a body")
@@ -840,9 +866,54 @@ fn every_provider_is_reached_through_its_connection() {
     for wire in wires() {
         assert_eq!(
             crate::provider::provider_for_integration(wire.integration()),
-            Some(wire.name()),
+            Some(wire.provider()),
             "{}",
             wire.name()
         );
     }
+}
+
+#[test]
+fn a_strict_schema_is_only_asked_of_an_api_known_to_keep_it() {
+    let closed = json!({
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": false
+    });
+    for (integration, strict) in [
+        ("openai_api_key", true),
+        ("mistral_api_key", true),
+        ("openai_compatible", false),
+    ] {
+        let params = crate::provider::structured_output_params(integration, closed.clone())
+            .expect("an envelope");
+        assert_eq!(
+            params["response_format"]["json_schema"]["strict"], strict,
+            "{integration}"
+        );
+    }
+}
+
+#[test]
+fn a_connection_with_no_default_model_asks_for_one() {
+    use crate::provider::{ProviderError, create_completion_model_with_connection};
+    let params = json!({"api_key": "k"});
+    assert!(matches!(
+        create_completion_model_with_connection("openai_compatible", &params, None, Some("c")),
+        Err(ProviderError::MissingModel(_))
+    ));
+    assert!(
+        create_completion_model_with_connection(
+            "openai_compatible",
+            &params,
+            Some("llama-3.3"),
+            Some("c")
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        crate::provider::default_model_for_integration("mistral_api_key"),
+        Some(crate::defaults::DEFAULT_MISTRAL_MODEL)
+    );
 }
