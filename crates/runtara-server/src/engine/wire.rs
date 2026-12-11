@@ -647,10 +647,6 @@ operations! {
     needs [WorkflowRead, WorkflowFolderRename],
     |engine, op| for Some(&op.tenant_id) => engine.space_connections(&op.tenant_id).await;
 
-    SpaceTables { tenant_id: String } -> Result<Vec<SpaceTableInfo>, String>,
-    needs [WorkflowRead, DatabaseRead, WorkflowFolderRename],
-    |engine, op| for Some(&op.tenant_id) => engine.space_tables(&op.tenant_id).await;
-
     SpaceRuntimeTelemetry {
         tenant_id: String,
         window_start_utc: chrono::DateTime<chrono::Utc>,
@@ -659,22 +655,6 @@ operations! {
     needs [WorkflowRead, WorkflowFolderRename],
     |engine, op| for Some(&op.tenant_id) => engine
         .space_runtime_telemetry(&op.tenant_id, op.window_start_utc, op.hour_buckets_utc)
-        .await;
-
-    AssignTablesSpace {
-        tenant_id: String,
-        expected_source_space_id: String,
-        top_space_id: String,
-        assignments: Vec<TableSpaceGroupAssignment>,
-    } -> Result<usize, TableAssignmentError>,
-    needs [WorkflowFolderRename],
-    |engine, op| for Some(&op.tenant_id) => engine
-        .assign_tables_space(
-            &op.tenant_id,
-            &op.expected_source_space_id,
-            &op.top_space_id,
-            op.assignments,
-        )
         .await;
 
     // Removing a space: what the engine keeps placed in it moves out first.

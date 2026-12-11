@@ -12,7 +12,6 @@ from ui_contracts.tests._helpers_m4 import (
     build_error_source,
     build_finish_source,
     build_http_conn_source,
-    build_obm_rw_input_source,
     build_template_a_multistep_source,
     build_template_b1_delay_source,
     build_template_c_retry_step2_source,
@@ -22,11 +21,9 @@ from ui_contracts.tests._helpers_m4 import (
     create_app_workflow_needing_connection,
     create_child_space,
     create_compile_execute_workflow,
-    create_obm_schema,
     create_pending_start,
     create_sealed_http_bearer_connection,
     create_sealed_stripe_connection,
-    create_temp_schemas,
     create_workflow,
     ensure_org_dimensions_and_spaces,
     ev_cursor,
@@ -42,7 +39,6 @@ from ui_contracts.tests._helpers_m4 import (
     parse_mcp_payload,
     poll_instance,
     poll_instance_status,
-    resolve_object_model_connection_id,
     safe_delete_workflow,
     safe_stop_instance,
     set_sse_topics,
@@ -488,94 +484,8 @@ def test_t3_10_ai_tool_mcp_sse_and_onboarding_suggestions(ctx: TestContext) -> N
     assert after["tool"] == target_tool
 
 
-@test(
-    id="T3-11",
-    tier=3,
-    feature="T3",
-    description="Table auto-grouping: 20 schemas + grouping:apply emits space.created, table.changed, rollup.changed [F09, F13, F15, F25]",
-)
-def test_t3_11_grouping_apply_moves_tables_and_emits_sse(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    sp = create_child_space(ctx.client, name=f"grp-app-{uid()}", parent_id=setup.top_space_id, dimension_id=setup.dim0_id)
-    sp_id = str(sp["id"])
-    create_temp_schemas(ctx, sp_id, [("orders", 10), ("billing", 10)])
-
-    sug = ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_id}/grouping-suggestion")).assert_envelope_ok(200)
-    assert sug is not None and sug["directCount"] == 20
-
-    sse, cid, _ = open_sse(ctx)
-    _, topic_res = set_sse_topics(
-        ctx.client,
-        cid,
-        [f"contents:{sp_id}", f"contents-deep:{sp_id}", f"rollup:{sp_id}"],
-    )
-    c0 = topic_res.assert_live_cursor()
-
-    groups = [{"name": g["name"], "tableIds": [t["id"] for t in g["tables"]]} for g in sug["groups"]]
-    app_res = ctx.client.post(
-        ctx.client.runtime_path(f"/spaces/{sp_id}/grouping:apply"),
-        json_body={"groups": groups},
-    )
-    app_res.assert_live_cursor()
-    applied = app_res.assert_envelope_ok(200)
-    assert applied["moved"] == 20
-
-    matched = collect_sse_until(
-        sse,
-        {
-            "space_created": lambda e: ev_type(e) == "space.created"
-            and (ev_payload(e).get("space") or {}).get("parentId") == sp_id,
-            "table_changed": lambda e: ev_type(e) == "table.changed",
-            "rollup_changed": lambda e: ev_type(e) == "rollup.changed"
-            and (ev_payload(e).get("rollup") or {}).get("scope", {}).get("spaceId") == sp_id,
-        },
-        timeout_s=12.0,
-        min_cursor=c0,
-    )
-    assert ev_cursor(matched["space_created"]) > c0
-
-    shallow = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": sp_id, "deep": False, "size": 50},
-    ).assert_page_shape()
-    assert shallow["totalElements"] == 0
-
-    deep = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": sp_id, "deep": True, "size": 50},
-    ).assert_page_shape()
-    assert deep["totalElements"] == 20
-    assert all(t["spacePath"] for t in deep["content"])
 
 
-@test(
-    id="T3-12",
-    tier=3,
-    feature="T3",
-    description="Table auto-grouping: grouping:dismiss suppresses suggestion while tables remain in space overview & unused list [F09, F13, F15]",
-)
-def test_t3_12_grouping_dismiss_preserves_tables(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    sp = create_child_space(ctx.client, name=f"grp-dis-{uid()}", parent_id=setup.top_space_id, dimension_id=setup.dim0_id)
-    sp_id = str(sp["id"])
-    create_temp_schemas(ctx, sp_id, [("inv", 10), ("ship", 10)])
-
-    before = ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_id}/grouping-suggestion")).assert_envelope_ok(200)
-    assert before is not None and before["directCount"] == 20
-
-    ctx.client.post(ctx.client.runtime_path(f"/spaces/{sp_id}/grouping:dismiss"), json_body={}).assert_status(204)
-    assert (
-        ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_id}/grouping-suggestion")).assert_envelope_ok(200)
-        is None
-    )
-
-    ov = ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_id}/overview")).assert_envelope_ok(200)
-    assert len(ov["tables"]) == 20
-    unused_page = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": sp_id, "flag": "unused", "size": 50},
-    ).assert_page_shape()
-    assert unused_page["totalElements"] == 20
 
 
 @test(
@@ -662,61 +572,6 @@ def test_t3_14_needs_connection_flag_and_resolution(ctx: TestContext) -> None:
     assert wf_ov["workflow"]["needsConnection"] is None
 
 
-@test(
-    id="T3-15",
-    tier=3,
-    feature="T3",
-    description="Table writer failing run sets TableSummary.writtenByFailing=True and recovery clears it [F09, F15, F16, F18]",
-)
-def test_t3_15_table_writer_failing_and_recovery_parity(ctx: TestContext) -> None:
-    setup = ensure_org_dimensions_and_spaces(ctx)
-    tags = [setup.tag_space_id] if setup.tag_space_id else []
-    pg_conn_id = resolve_object_model_connection_id(ctx.client)
-    schema_id, schema_name = create_obm_schema(
-        ctx, ctx.client, space_id=setup.primary_space_id, tags=tags
-    )
-    sku_fail = f"SKU-{uid()}"
-    sku_ok = f"SKU-{uid()}"
-    assert sku_ok != sku_fail
-
-    wf_id, _, fail_run, _ = create_compile_execute_workflow(
-        ctx,
-        ctx.client,
-        name=f"wf-t315-{uid()}",
-        source=build_obm_rw_input_source(
-            f"wf-t315-{uid()}", schema_name, connection_id=pg_conn_id, fail_after_write=True
-        ),
-        space_id=setup.primary_space_id,
-        tags=tags,
-        inputs_data={"sku": sku_fail, "succeed": False},
-        wait_for_status="failed",
-    )
-
-    tbl_q: dict[str, Any] = {"view": "summary", "spaceId": setup.primary_space_id, "q": schema_name}
-    if setup.tag_space_id:
-        tbl_q["cut"] = setup.tag_space_id
-    tbl_page = ctx.client.get(ctx.client.runtime_path("/object-model/schemas"), query=tbl_q).assert_page_shape()
-    tbl_row = next(t for t in tbl_page["content"] if t["id"] == schema_id)
-    assert tbl_row["writtenByFailing"] is True
-    assert tbl_row["rows"] >= 1
-
-    tbl_ov = ctx.client.get(ctx.client.runtime_path(f"/object-model/schemas/{schema_id}/overview")).assert_envelope_ok(200)
-    assert any(w["id"] == wf_id for w in tbl_ov["writtenBy"])
-
-    run2, _ = execute_workflow(ctx, ctx.client, wf_id, inputs_data={"sku": sku_ok, "succeed": True})
-    poll_instance_status(ctx.client, run2, "completed")
-
-    tbl_page2 = ctx.client.get(ctx.client.runtime_path("/object-model/schemas"), query=tbl_q).assert_page_shape()
-    tbl_row2 = next(t for t in tbl_page2["content"] if t["id"] == schema_id)
-    assert tbl_row2["writtenByFailing"] is False
-    assert tbl_row2["rows"] >= 2
-
-    runs_page = ctx.client.get(
-        ctx.client.runtime_path("/executions"),
-        query={"view": "summary", "workflowId": wf_id, "size": 20},
-    ).assert_page_shape()
-    statuses = {r["id"]: r["status"] for r in runs_page["content"]}
-    assert statuses.get(fail_run) == "failed" and statuses.get(run2) == "completed"
 
 
 @test(
@@ -1276,7 +1131,7 @@ def test_t3_24_stop_waiting_run_cancels_decision_and_emits_sse(ctx: TestContext)
     id="T3-25",
     tier=3,
     feature="T3",
-    description="Uniform dual error==code and non-empty message across connections, OBM schemas, and decision submit [F03, F14, F15, F24]",
+    description="Uniform dual error==code and non-empty message across connections and decision submit [F03, F14, F24]",
 )
 def test_t3_25_uniform_errors_across_connections_schemas_and_submit(ctx: TestContext) -> None:
     dup_title = f"Dup-T325-{uid()}"
@@ -1290,9 +1145,6 @@ def test_t3_25_uniform_errors_across_connections_schemas_and_submit(ctx: TestCon
         },
     ).assert_error_shape(409, expected_code="duplicate_title", enveloped=False, check_both_error_and_code=True)
 
-    ctx.client.get(
-        ctx.client.runtime_path(f"/object-model/schemas/{uuid.uuid4()}")
-    ).assert_error_shape(404, expected_code="not_found", enveloped=False, check_both_error_and_code=True)
 
     setup = ensure_org_dimensions_and_spaces(ctx)
     wf_id, _, run_id, _ = create_compile_execute_workflow(

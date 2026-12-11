@@ -107,24 +107,6 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         "remove_records" => ToolAuthz::Needs(InvocationHistoryDelete),
 
         // ── Object model / database ─────────────────────────────────────────────────────
-        "list_object_schemas"
-        | "get_object_schema"
-        | "list_object_instances"
-        | "query_object_instances"
-        | "query_aggregate"
-        | "query_sql"
-        | "query_sql_one"
-        | "query_sql_raw" => ToolAuthz::Needs(DatabaseRead),
-        "create_object_schema" | "create_object_instance" | "bulk_create_instances" => {
-            ToolAuthz::Needs(DatabaseCreate)
-        }
-        "update_object_schema" | "update_object_instance" | "bulk_update_instances" => {
-            ToolAuthz::Needs(DatabaseUpdate)
-        }
-        // `execute_sql` can run arbitrary DML — classified at the most privileged database tier.
-        "delete_object_schema" | "bulk_delete_instances" | "execute_sql" => {
-            ToolAuthz::Needs(DatabaseDelete)
-        }
 
         // ── Triggers ────────────────────────────────────────────────────────────────────
         "list_triggers" | "get_trigger" => ToolAuthz::Needs(TriggerRead),
@@ -229,21 +211,14 @@ mod tests {
     /// route gate alone and showing up for every scoped session). Keep this list in sync with
     /// the `#[tool]` functions in `mcp::server`.
     const ALL_TOOLS: &[&str] = &[
-        "bulk_create_instances",
-        "bulk_delete_instances",
-        "bulk_update_instances",
         "compile_workflow",
-        "create_object_instance",
-        "create_object_schema",
         "create_trigger",
         "create_workflow",
-        "delete_object_schema",
         "delete_trigger",
         "delete_workflow",
         "deploy_latest",
         "describe_connection",
         "describe_run_state",
-        "execute_sql",
         "execute_workflow",
         "execute_workflow_sync",
         "execute_workflow_wait",
@@ -251,7 +226,6 @@ mod tests {
         "get_capability",
         "get_execution",
         "get_integration",
-        "get_object_schema",
         "get_signal_schema",
         "get_step_events",
         "get_step_summaries",
@@ -272,8 +246,6 @@ mod tests {
         "list_connections",
         "list_executions",
         "list_integrations",
-        "list_object_instances",
-        "list_object_schemas",
         "list_pending_signals",
         "list_triggers",
         "list_workflow_folders",
@@ -283,12 +255,7 @@ mod tests {
         "pause_execution",
         "preflight_compile",
         "publish_workflow_agent",
-        "query_aggregate",
-        "query_object_instances",
         "query_runs",
-        "query_sql",
-        "query_sql_one",
-        "query_sql_raw",
         "remove_records",
         "resolve_connection_resource",
         "restore_version",
@@ -301,8 +268,6 @@ mod tests {
         "submit_signal_response",
         "test_capability",
         "unpublish_workflow_agent",
-        "update_object_instance",
-        "update_object_schema",
         "update_trigger",
         "why_execution_failed",
     ];
@@ -327,12 +292,7 @@ mod tests {
             ToolEffect::Reads
         );
         assert_eq!(tool_effect("create_workflow"), ToolEffect::Adds);
-        for changes in [
-            "edit_source",
-            "delete_workflow",
-            "execute_workflow",
-            "execute_sql",
-        ] {
+        for changes in ["edit_source", "delete_workflow", "execute_workflow"] {
             assert_eq!(tool_effect(changes), ToolEffect::Changes, "{changes}");
         }
     }
@@ -359,13 +319,13 @@ mod tests {
     #[test]
     fn read_only_allows_reads_and_metadata_but_not_writes() {
         assert!(scope_allows_tool(ApiKeyScope::ReadOnly, "list_workflows"));
-        assert!(scope_allows_tool(ApiKeyScope::ReadOnly, "query_sql"));
+        assert!(scope_allows_tool(ApiKeyScope::ReadOnly, "list_connections"));
         assert!(scope_allows_tool(
             ApiKeyScope::ReadOnly,
             "get_workflow_authoring_schema"
         )); // metadata
         assert!(!scope_allows_tool(ApiKeyScope::ReadOnly, "create_workflow"));
-        assert!(!scope_allows_tool(ApiKeyScope::ReadOnly, "execute_sql"));
+        assert!(!scope_allows_tool(ApiKeyScope::ReadOnly, "delete_workflow"));
         assert!(!scope_allows_tool(
             ApiKeyScope::ReadOnly,
             "execute_workflow"
@@ -384,7 +344,6 @@ mod tests {
         assert!(scope_allows_tool(scope, "execute_workflow"));
         assert!(scope_allows_tool(scope, "list_agents")); // metadata always allowed
         assert!(!scope_allows_tool(scope, "create_workflow"));
-        assert!(!scope_allows_tool(scope, "query_sql")); // database:read not in set
         assert!(!scope_allows_tool(scope, "list_connections"));
     }
 }

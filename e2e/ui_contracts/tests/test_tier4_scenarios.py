@@ -18,12 +18,10 @@ from ui_contracts.tests._helpers_m4 import (
     collect_sse_until,
     create_child_space,
     create_compile_execute_workflow,
-    create_obm_schema,
     create_pending_start,
     create_sealed_http_bearer_connection,
     create_sealed_stripe_connection,
     create_space,
-    create_temp_schemas,
     create_workflow,
     ensure_org_dimensions_and_spaces,
     ev_cursor,
@@ -387,9 +385,6 @@ def test_t4_05_matrix_space_cuts_grouping_and_rollup_consistency(ctx: TestContex
     conn_id, _ = create_sealed_http_bearer_connection(
         ctx, space_id=setup.child_space_id, tags=tags
     )
-    schema_id, _ = create_obm_schema(
-        ctx, ctx.client, space_id=setup.child_space_id, tags=tags
-    )
     wf_untagged = create_workflow(
         ctx, ctx.client, name=f"wf-cut-none-{uid()}", space_id=setup.primary_space_id, tags=[]
     )
@@ -407,12 +402,10 @@ def test_t4_05_matrix_space_cuts_grouping_and_rollup_consistency(ctx: TestContex
     assert ov["rollup"]["spaces"] == 0
     assert ov["rollup"]["workflows"] >= 1
     assert ov["rollup"]["connections"] >= 1
-    assert ov["rollup"]["tables"] >= 1
     assert ov["rollup"]["runsToday"] >= 1
     assert any(w["id"] == wf_tagged_id for w in ov["workflows"])
     assert not any(w["id"] == wf_untagged_id for w in ov["workflows"])
     assert any(c["id"] == conn_id for c in ov["connections"])
-    assert any(t["id"] == schema_id for t in ov["tables"])
 
     grp_res = ctx.client.get(
         ctx.client.runtime_path(f"/spaces/{setup.primary_space_id}/groups"),
@@ -459,80 +452,6 @@ def test_t4_05_matrix_space_cuts_grouping_and_rollup_consistency(ctx: TestContex
     )
 
 
-@test(
-    id="T4-06",
-    tier=4,
-    feature="T4",
-    description="Table Auto-Grouping Heuristic & Atomic Move: 20 tables -> suggestion -> apply -> SSE -> dismiss [F09, F13, F15, F25]",
-)
-def test_t4_06_table_auto_grouping_heuristic_and_atomic_move(ctx: TestContext) -> None:
-    ensure_org_dimensions_and_spaces(ctx)
-    sp_apply = create_space(ctx.client, unique_name("t406-apply"))
-    sp_dismiss = create_space(ctx.client, unique_name("t406-dismiss"))
-    sp_apply_id = str(sp_apply["id"])
-    sp_dismiss_id = str(sp_dismiss["id"])
-
-    sse, cid, _ = open_sse(ctx)
-    _, topic_res = set_sse_topics(
-        ctx.client,
-        cid,
-        [f"contents:{sp_apply_id}", f"contents-deep:{sp_apply_id}", f"rollup:{sp_apply_id}"],
-    )
-    c0 = topic_res.assert_live_cursor()
-
-    create_temp_schemas(ctx, sp_apply_id, [("orders", 10), ("billing", 10)])
-    sug = ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_apply_id}/grouping-suggestion")).assert_envelope_ok(200)
-    assert sug is not None and sug["kind"] == "tables" and sug["directCount"] == 20 and len(sug["groups"]) >= 1
-
-    apply_groups = [{"name": g["name"], "tableIds": [t["id"] for t in g["tables"]]} for g in sug["groups"]]
-    app_res = ctx.client.post(
-        ctx.client.runtime_path(f"/spaces/{sp_apply_id}/grouping:apply"),
-        json_body={"groups": apply_groups},
-    )
-    app_res.assert_live_cursor()
-    applied = app_res.assert_envelope_ok(200)
-    assert applied["moved"] == 20
-    assert len(applied["spaces"]) == len(apply_groups)
-
-    collect_sse_until(
-        sse,
-        {
-            "space_created": lambda e: ev_type(e) == "space.created"
-            and (ev_payload(e).get("space") or {}).get("parentId") == sp_apply_id,
-            "table_changed": lambda e: ev_type(e) == "table.changed",
-            "rollup_changed": lambda e: ev_type(e) == "rollup.changed"
-            and (ev_payload(e).get("rollup") or {}).get("scope", {}).get("spaceId") == sp_apply_id,
-        },
-        timeout_s=12.0,
-        min_cursor=c0,
-    )
-
-    assert (
-        ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_apply_id}/grouping-suggestion")).assert_envelope_ok(200)
-        is None
-    )
-    shallow = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": sp_apply_id, "deep": False, "size": 50},
-    ).assert_page_shape()
-    assert shallow["totalElements"] == 0
-    deep = ctx.client.get(
-        ctx.client.runtime_path("/object-model/schemas"),
-        query={"view": "summary", "spaceId": sp_apply_id, "deep": True, "size": 50},
-    ).assert_page_shape()
-    assert deep["totalElements"] == 20
-    assert all(t["spacePath"] for t in deep["content"])
-
-    create_temp_schemas(ctx, sp_dismiss_id, [("inv", 10), ("ship", 10)])
-    assert (
-        ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_dismiss_id}/grouping-suggestion")).assert_envelope_ok(200)
-        is not None
-    )
-    ctx.client.post(ctx.client.runtime_path(f"/spaces/{sp_dismiss_id}/grouping:dismiss"), json_body={}).assert_status(204)
-    assert (
-        ctx.client.get(ctx.client.runtime_path(f"/spaces/{sp_dismiss_id}/grouping-suggestion")).assert_envelope_ok(200)
-        is None
-    )
 
 
 @test(
@@ -1070,7 +989,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     # Create primary fixtures with LIFO cleanup
     conn_title = f"IsoConn-{uid()}"
     conn_id, _ = create_sealed_stripe_connection(ctx, title=conn_title, space_id=setup.primary_space_id)
-    schema_id, schema_name = create_obm_schema(ctx, ctx.client, space_id=setup.primary_space_id)
     trig_id, _, _ = create_pending_start(
         ctx, space_id=setup.primary_space_id, source="request", name=f"IsoTrig-{uid()}"
     )
@@ -1103,7 +1021,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
         (ro.onboarding_path("/setup"), None),
         (ro.onboarding_path("/ai-tool"), None),
         (ro.runtime_path("/connections"), {"view": "summary"}),
-        (ro.runtime_path("/object-model/schemas"), {"view": "summary"}),
         (ro.runtime_path("/workflows"), {"view": "summary"}),
         (ro.runtime_path("/executions"), {"view": "summary"}),
         (ro.runtime_path("/operations/queues"), {"for": "team"}),
@@ -1149,9 +1066,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     c_page = other.get(other.runtime_path("/connections"), query={"view": "summary", "q": conn_title}).assert_page_shape()
     assert not any(c.get("id") == conn_id for c in c_page["content"])
 
-    t_page = other.get(other.runtime_path("/object-model/schemas"), query={"view": "summary", "q": schema_name}).assert_page_shape()
-    assert not any(t.get("id") == schema_id for t in t_page["content"])
-
     w_page = other.get(other.runtime_path("/workflows"), query={"view": "summary"}).assert_page_shape()
     assert not any(w.get("id") in (wf_fail_id, wf_wait_id) for w in w_page["content"])
 
@@ -1173,7 +1087,6 @@ def test_t4_13_multi_tenant_isolation_and_readonly_scope_sweep(ctx: TestContext)
     for path in (
         other.runtime_path(f"/spaces/{setup.primary_space_id}/overview"),
         other.runtime_path(f"/connections/{conn_id}/overview"),
-        other.runtime_path(f"/object-model/schemas/{schema_id}/overview"),
         other.runtime_path(f"/workflows/{wf_fail_id}/overview"),
         other.runtime_path(f"/triggers/{trig_id}"),
         other.runtime_path(f"/workflows/instances/{wait_run_id}"),

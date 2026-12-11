@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
 use runtara_server::api::dto::onboarding::*;
 use runtara_server::api::dto::spaces::*;
 use runtara_server::api::dto::workspace::*;
@@ -242,79 +241,13 @@ async fn spaces_organisation_people_and_grouping_flow() {
     .unwrap();
     assert_eq!(groups.rows.len(), 5); // 4 regions + None row last
     assert!(groups.rows.last().unwrap().value.is_none());
-
-    // 4. Table grouping suggestion & apply on 20 legacy object_schema rows
-    for i in 0..20 {
-        let name = if i < 12 {
-            format!("orders_item_{i}")
-        } else {
-            format!("invoices_row_{i}")
-        };
-        scoped(tenant.clone(), async {
-            sqlx::query(
-                "INSERT INTO object_schema (id, tenant_id, name, table_name, columns, updated_at) \
-                 VALUES ($1, $2, $3, $3, '[]'::jsonb, $4)",
-            )
-            .bind(format!("tbl_{i}_{}", Uuid::new_v4().simple()))
-            .bind(&tenant)
-            .bind(&name)
-            .bind(Utc::now())
-            .execute(&pool)
-            .await
-            .unwrap();
-        })
-        .await;
-    }
-
-    let gs = scoped(
-        tenant.clone(),
-        space_svc.grouping_suggestion(&tenant, engine.as_ref(), &ws.top_space_id),
-    )
-    .await
-    .unwrap()
-    .expect("should suggest groups for 20 direct tables");
-    assert_eq!(gs.direct_count, 20);
-    assert_eq!(gs.groups.len(), 2);
-
-    let applied = scoped(
-        tenant.clone(),
-        space_svc.apply_grouping(
-            &tenant,
-            engine.as_ref(),
-            &ws.top_space_id,
-            ApplyGroupingRequest {
-                groups: gs
-                    .groups
-                    .into_iter()
-                    .map(|g| ApplyGroupingGroupRequest {
-                        name: g.name,
-                        table_ids: g.tables.into_iter().map(|t| t.id).collect(),
-                    })
-                    .collect(),
-            },
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(applied.spaces.len(), 2);
-    assert_eq!(applied.moved, 20);
-
-    // Dismissed after apply -> None
-    let after = scoped(
-        tenant.clone(),
-        space_svc.grouping_suggestion(&tenant, engine.as_ref(), &ws.top_space_id),
-    )
-    .await
-    .unwrap();
-    assert!(after.is_none());
 }
 
 #[tokio::test]
-async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
+async fn viewer_member_onboarding_rbac() {
     let pool = setup_pool().await;
     let tenant = format!("m2-rbac-{}", Uuid::new_v4().simple());
     let repo = SpaceRepository::new(pool.clone());
-    let space_svc = SpaceService::new(repo.clone());
     let onboarding_svc = OnboardingService::new(repo.clone());
 
     let mut viewer = AuthContext::new(tenant.clone(), "u_viewer".into(), AuthMethod::Jwt);
@@ -367,59 +300,6 @@ async fn viewer_member_onboarding_rbac_and_grouping_cleanup() {
         err,
         runtara_server::api::services::onboarding::OnboardingError::PermissionDenied(_)
     ));
-
-    // 3. apply_grouping compensating cleanup removes auto-created dimension when assign fails.
-    let ws = scoped(tenant.clone(), space_svc.get_workspace(&tenant, &viewer))
-        .await
-        .unwrap();
-    let workflow_repo = Arc::new(
-        runtara_server::api::repositories::workflows::WorkflowRepository::new(pool.clone()),
-    );
-    let (event_tx, _event_rx) = tokio::sync::mpsc::channel(1);
-    let exec_engine = Arc::new(ExecutionEngine::new(
-        pool.clone(),
-        workflow_repo,
-        None::<Arc<RuntimeClient>>,
-        None,
-        runtara_server::product_events::ProductEventSink::new(event_tx),
-    ));
-    let engine: Arc<dyn Engine> = Arc::new(runtara_server::engine::LocalEngine::new(
-        None,
-        exec_engine,
-        pool.clone(),
-    ));
-
-    let err = scoped(
-        tenant.clone(),
-        space_svc.apply_grouping(
-            &tenant,
-            engine.as_ref(),
-            &ws.top_space_id,
-            ApplyGroupingRequest {
-                groups: vec![ApplyGroupingGroupRequest {
-                    name: "Invoices".to_string(),
-                    table_ids: vec!["nonexistent_tbl".to_string()],
-                }],
-            },
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        SpaceError::Validation {
-            code: "empty_group",
-            ..
-        }
-    ));
-
-    let dims = scoped(tenant.clone(), repo.list_dimensions(&tenant))
-        .await
-        .unwrap();
-    assert!(
-        dims.is_empty(),
-        "auto-created dimension must be removed after assign_tables_space failure"
-    );
 
     // Subsequent create_organisation succeeds (does not fail with already_organised).
     let org_res = scoped(
@@ -576,11 +456,7 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
         )
         .await
         .unwrap();
-    let (conn, trigger, table) = (
-        format!("c-{tenant}"),
-        format!("t-{tenant}"),
-        format!("s-{tenant}"),
-    );
+    let (conn, trigger) = (format!("c-{tenant}"), format!("t-{tenant}"));
     sqlx::query(
         "INSERT INTO connection_data_entity \
             (id, tenant_id, title, connection_subtype, integration_id, space_id, tags) \
@@ -600,17 +476,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
     .bind(&trigger)
     .bind(&tenant)
     .bind(&sales_eu.id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO object_schema_placements (tenant_id, schema_id, space_id, tags) \
-         VALUES ($1, $2, $3, $4)",
-    )
-    .bind(&tenant)
-    .bind(&table)
-    .bind(&sales_eu.id)
-    .bind(serde_json::json!([germany.id]))
     .execute(&pool)
     .await
     .unwrap();
@@ -850,7 +715,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
             workflows: 1,
             triggers: 1,
             connections: 1,
-            tables: 1,
             members: 1,
         }
     );
@@ -889,14 +753,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
         }]
     );
     assert_eq!(
-        removed.items.tables,
-        vec![Placed {
-            id: table.clone(),
-            space_id: Some(sales_eu.id.clone()),
-            tags: vec![germany.id.clone()],
-        }]
-    );
-    assert_eq!(
         removed.parent_ancestors,
         vec![sales.id.clone(), top.clone()]
     );
@@ -930,10 +786,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
         placement(&pool, "invocation_trigger", "id", &trigger).await,
         (sales.id.clone(), vec![])
     );
-    assert_eq!(
-        placement(&pool, "object_schema_placements", "schema_id", &table).await,
-        (sales.id.clone(), germany_only.clone())
-    );
     let (teams,): (serde_json::Value,) = sqlx::query_as(
         "SELECT space_ids FROM workspace_members WHERE org_id = $1 AND user_id = 'u_sam'",
     )
@@ -952,10 +804,7 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
     .unwrap();
     let removed = removed.removal;
     assert_eq!(removed.tag_moved_to.as_deref(), Some(emea.id.as_str()));
-    assert_eq!(
-        (removed.workflows, removed.connections, removed.tables),
-        (2, 1, 1)
-    );
+    assert_eq!((removed.workflows, removed.connections), (2, 1));
     let emea_only = vec![emea.id.clone()];
     assert_eq!(
         placement(&pool, "workflows", "workflow_id", &w1).await.1,
@@ -967,12 +816,6 @@ async fn spaces_are_renamed_moved_and_removed_with_what_they_hold() {
     );
     assert_eq!(
         placement(&pool, "connection_data_entity", "id", &conn)
-            .await
-            .1,
-        emea_only
-    );
-    assert_eq!(
-        placement(&pool, "object_schema_placements", "schema_id", &table)
             .await
             .1,
         emea_only

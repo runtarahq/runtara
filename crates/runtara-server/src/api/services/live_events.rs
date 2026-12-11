@@ -238,17 +238,6 @@ pub(crate) async fn publish_placements_changed(
         )
         .await;
     }
-    for table in bundle.tables {
-        bus.publish(
-            tenant_id,
-            LiveBusEventPayload::TableChanged {
-                table: table.table,
-                space_paths: table.space_paths,
-                scope_ctx: table.scope_ctx,
-            },
-        )
-        .await;
-    }
     for rollup in bundle.rollups {
         bus.publish(tenant_id, LiveBusEventPayload::RollupChanged { rollup })
             .await;
@@ -346,7 +335,6 @@ pub(crate) async fn publish_workflow_changed(
     workflow_id: &str,
     prev_space_id: Option<&str>,
     prev_tags: &[String],
-    extra_table_refs: &[String],
 ) {
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
     let cut_scopes = bus.subscribed_rollup_cut_scopes(tenant_id).await;
@@ -357,7 +345,6 @@ pub(crate) async fn publish_workflow_changed(
             workflow_id,
             prev_space_id,
             prev_tags,
-            extra_table_refs,
             &cut_scopes,
         )
         .await
@@ -372,17 +359,6 @@ pub(crate) async fn publish_workflow_changed(
                 },
             )
             .await;
-            for tbl in bundle.affected_tables {
-                bus.publish(
-                    tenant_id,
-                    LiveBusEventPayload::TableChanged {
-                        table: tbl.table,
-                        space_paths: tbl.space_paths,
-                        scope_ctx: tbl.scope_ctx,
-                    },
-                )
-                .await;
-            }
             for rollup in bundle.rollups {
                 bus.publish(tenant_id, LiveBusEventPayload::RollupChanged { rollup })
                     .await;
@@ -407,33 +383,15 @@ pub(crate) async fn publish_workflow_deleted(
     tenant_id: &str,
     space_id: Option<&str>,
     tags: &[String],
-    affected_table_refs: &[String],
 ) {
     let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
     let cut_scopes = bus.subscribed_rollup_cut_scopes(tenant_id).await;
     let extra = vec![(space_id.unwrap_or_default().to_string(), tags.to_vec())];
     match space_service
-        .project_tables_and_rollups_bundle(
-            tenant_id,
-            engine,
-            affected_table_refs,
-            &extra,
-            &cut_scopes,
-        )
+        .project_rollups_for_placements(tenant_id, engine, &extra, &cut_scopes)
         .await
     {
-        Ok((tables, rollups)) => {
-            for tbl in tables {
-                bus.publish(
-                    tenant_id,
-                    LiveBusEventPayload::TableChanged {
-                        table: tbl.table,
-                        space_paths: tbl.space_paths,
-                        scope_ctx: tbl.scope_ctx,
-                    },
-                )
-                .await;
-            }
+        Ok(rollups) => {
             for rollup in rollups {
                 bus.publish(tenant_id, LiveBusEventPayload::RollupChanged { rollup })
                     .await;
@@ -528,55 +486,6 @@ pub(crate) async fn publish_connection_deleted(
     .await;
 }
 
-pub(crate) async fn publish_table_changed(
-    pool: &PgPool,
-    engine: &dyn Engine,
-    bus: &LiveEventBus,
-    tenant_id: &str,
-    table_id_or_name: &str,
-    prev_space_id: Option<&str>,
-    prev_tags: &[String],
-) {
-    let space_service = SpaceService::new(SpaceRepository::new(pool.clone()));
-    let cut_scopes = bus.subscribed_rollup_cut_scopes(tenant_id).await;
-    match space_service
-        .project_table_live_bundle(
-            tenant_id,
-            engine,
-            table_id_or_name,
-            prev_space_id,
-            prev_tags,
-            &cut_scopes,
-        )
-        .await
-    {
-        Ok(Some(bundle)) => {
-            bus.publish(
-                tenant_id,
-                LiveBusEventPayload::TableChanged {
-                    table: bundle.table.table,
-                    space_paths: bundle.table.space_paths,
-                    scope_ctx: bundle.table.scope_ctx,
-                },
-            )
-            .await;
-            for rollup in bundle.rollups {
-                bus.publish(tenant_id, LiveBusEventPayload::RollupChanged { rollup })
-                    .await;
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            tracing::warn!(
-                tenant_id,
-                table_id_or_name,
-                ?err,
-                "Failed to project table.changed"
-            );
-        }
-    }
-}
-
 pub(crate) async fn publish_start_received(
     bus: &LiveEventBus,
     tenant_id: &str,
@@ -642,7 +551,7 @@ pub(crate) async fn publish_queued_run_started(
     )
     .await;
     if let Some(engine) = engine {
-        publish_workflow_changed(pool, engine, bus, tenant_id, workflow_id, None, &[], &[]).await;
+        publish_workflow_changed(pool, engine, bus, tenant_id, workflow_id, None, &[]).await;
     }
 }
 
@@ -772,7 +681,7 @@ pub(crate) async fn publish_run_lifecycle(
     if let Some(engine) = engine
         && !workflow_id.is_empty()
     {
-        publish_workflow_changed(pool, engine, bus, tenant_id, &workflow_id, None, &[], &[]).await;
+        publish_workflow_changed(pool, engine, bus, tenant_id, &workflow_id, None, &[]).await;
     }
 }
 

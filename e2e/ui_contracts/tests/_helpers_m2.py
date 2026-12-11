@@ -429,49 +429,6 @@ def create_space(
     return resp.assert_envelope_ok(201)
 
 
-def create_temp_schemas(
-    ctx: TestContext,
-    space_id: str,
-    prefixes_counts: list[tuple[str, int]],
-    *,
-    client: ApiClient | None = None,
-) -> list[dict[str, Any]]:
-    """Create unique object-model schemas in `space_id` and register LIFO `DELETE` cleanup."""
-    active_client = client or ctx.client
-    created: list[dict[str, Any]] = []
-    for prefix, count in prefixes_counts:
-        for idx in range(1, count + 1):
-            ident = unique_ident(f"{prefix}_{idx:02d}")
-            body = {
-                "name": ident,
-                "description": f"E2E temp schema {ident}",
-                "tableName": ident,
-                "columns": [{"name": "sku", "type": "string"}],
-                "spaceId": space_id,
-            }
-            resp = active_client.post(
-                active_client.runtime_path("/object-model/schemas"),
-                json_body=body,
-            )
-            resp.assert_status((200, 201))
-            assert isinstance(resp.json_body, dict) and resp.json_body.get("schemaId"), (
-                f"Expected schemaId in create_schema response: {resp.json_body!r}"
-            )
-            schema_id = resp.json_body["schemaId"]
-
-            def _delete_schema(sid: str = schema_id) -> None:
-                del_resp = active_client.delete(
-                    active_client.runtime_path(f"/object-model/schemas/{sid}")
-                )
-                if del_resp.status not in (200, 204, 404):
-                    raise AssertionError(
-                        f"Cleanup delete schema {sid} returned {del_resp.status}: {del_resp.text[:300]}"
-                    )
-
-            ctx.add_cleanup(_delete_schema)
-            created.append({"id": schema_id, "name": ident, "tableName": ident})
-    return created
-
 
 def parse_mcp_payload(resp: ApiResult) -> dict[str, Any]:
     """Parse JSON-RPC payload from either plain JSON or SSE `data:` frames returned by MCP."""

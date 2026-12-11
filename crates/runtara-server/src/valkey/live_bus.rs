@@ -29,9 +29,7 @@ use uuid::Uuid;
 use crate::api::dto::executions::RunSummary;
 use crate::api::dto::live::TopicsResponse;
 use crate::api::dto::onboarding::AiToolState;
-use crate::api::dto::spaces::{
-    ConnectionSummary, Rollup, Scope, Space, TableSummary, WorkflowSummary,
-};
+use crate::api::dto::spaces::{ConnectionSummary, Rollup, Scope, Space, WorkflowSummary};
 use crate::api::dto::triggers::PendingStart;
 use crate::api::services::workflow_runtime::{DecisionAssigneeDto, DecisionDto};
 use crate::middleware::live_cursor::format_cursor;
@@ -236,11 +234,6 @@ pub enum LiveBusEventPayload {
         connection: ConnectionSummary,
         space_paths: BTreeMap<String, String>,
         used_by_placements: Vec<ScopeMatchInfo>,
-        scope_ctx: ScopeMatchInfo,
-    },
-    TableChanged {
-        table: TableSummary,
-        space_paths: BTreeMap<String, String>,
         scope_ctx: ScopeMatchInfo,
     },
     RunStarted {
@@ -1448,30 +1441,6 @@ pub fn render_event_for_subscriber(
                 }
             }
         }
-        LiveBusEventPayload::TableChanged { scope_ctx, .. } => {
-            for t in client_topics {
-                match parse_topic(t) {
-                    Some(ParsedTopic::Contents(scope)) => {
-                        if scope_ctx.matches_direct_contents(&scope.space_id, scope.cut.as_deref())
-                        {
-                            if first_matched_scope.is_none() {
-                                first_matched_scope = Some(scope);
-                            }
-                            matched_topics.push(t.clone());
-                        }
-                    }
-                    Some(ParsedTopic::ContentsDeep(scope))
-                        if scope_ctx.in_scope(&scope.space_id, scope.cut.as_deref()) =>
-                    {
-                        if first_matched_scope.is_none() {
-                            first_matched_scope = Some(scope);
-                        }
-                        matched_topics.push(t.clone());
-                    }
-                    _ => {}
-                }
-            }
-        }
         LiveBusEventPayload::RunStarted { scope_ctx, .. } => {
             for t in client_topics {
                 if let Some(ParsedTopic::Activity(scope)) = parse_topic(t)
@@ -1615,17 +1584,6 @@ pub fn render_event_for_subscriber(
             }
             ("connection.changed", json!({ "connection": conn }))
         }
-        LiveBusEventPayload::TableChanged {
-            table, space_paths, ..
-        } => {
-            let mut tbl = table.clone();
-            if let Some(scope) = first_matched_scope.as_ref()
-                && let Some(path) = space_paths.get(&scope.space_id)
-            {
-                tbl.space_path = path.clone();
-            }
-            ("table.changed", json!({ "table": tbl }))
-        }
         LiveBusEventPayload::RunStarted { run, .. } => ("run.started", json!({ "run": run })),
         LiveBusEventPayload::RunChanged { run, .. } => ("run.changed", json!({ "run": run })),
         LiveBusEventPayload::RunStep { run_id, step } => {
@@ -1701,7 +1659,7 @@ mod tests {
     use crate::api::dto::executions::{RunStatus, RunSummary};
     use crate::api::dto::onboarding::{AiTool, AiToolState, AiToolStatus};
     use crate::api::dto::spaces::{
-        ConnectionSummary, Rollup, SpaceRef, StatusLabel, TableSummary, Tone, WorkflowSummary,
+        ConnectionSummary, Rollup, SpaceRef, StatusLabel, Tone, WorkflowSummary,
     };
     use crate::api::dto::triggers::PendingStart;
     use crate::api::services::workflow_runtime::{DecisionAnswerDto, DecisionDto, DecisionFactDto};
@@ -1786,24 +1744,6 @@ mod tests {
         }
     }
 
-    fn dummy_table(id: &str, space_id: &str) -> TableSummary {
-        TableSummary {
-            id: id.to_string(),
-            name: id.to_string(),
-            space_id: space_id.to_string(),
-            space_path: String::new(),
-            tags: vec![],
-            shares: vec![],
-            owner: None,
-            used_by: 0,
-            rows: 0,
-            size: "0 B".to_string(),
-            last_written_at: None,
-            unused: true,
-            written_by_failing: false,
-        }
-    }
-
     fn dummy_rollup(space_id: &str, cut: Option<&str>) -> Rollup {
         Rollup {
             scope: Scope {
@@ -1817,7 +1757,6 @@ mod tests {
             handoffs_today: 0,
             workflows: 1,
             connections: 0,
-            tables: 0,
             spaces: 1,
             series24h: vec![0; 24],
             hands_work_to: vec![],
@@ -2253,15 +2192,6 @@ mod tests {
                     space_id: "sub".into(),
                     parent_id: "top".into(),
                     ancestors: vec!["top".into()],
-                },
-            ),
-            (
-                "table.changed",
-                vec!["contents:top".into()],
-                LiveBusEventPayload::TableChanged {
-                    table: dummy_table("tbl1", "top"),
-                    space_paths: BTreeMap::new(),
-                    scope_ctx: scope.clone(),
                 },
             ),
             (

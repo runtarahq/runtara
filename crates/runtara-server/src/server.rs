@@ -174,9 +174,6 @@ use runtime_client::RuntimeClient;
         api::handlers::spaces::get_space_overview,
         api::handlers::spaces::get_space_rollup,
         api::handlers::spaces::get_space_groups,
-        api::handlers::spaces::get_grouping_suggestion,
-        api::handlers::spaces::apply_grouping,
-        api::handlers::spaces::dismiss_grouping,
         api::handlers::people::get_people,
         api::handlers::people::create_invitations,
         api::handlers::people::delete_invitation,
@@ -433,18 +430,10 @@ use runtime_client::RuntimeClient;
             api::dto::spaces::LastRunSummary,
             api::dto::spaces::WorkflowSummary,
             api::dto::spaces::ConnectionSummary,
-            api::dto::spaces::TableSummary,
             api::dto::spaces::ConnectionOverviewData,
-            api::dto::spaces::TableOverviewData,
             api::dto::spaces::WorkflowStepSummary,
             api::dto::spaces::WorkflowOverviewData,
             api::dto::spaces::SpaceOverview,
-            api::dto::spaces::GroupingTableRef,
-            api::dto::spaces::GroupingGroup,
-            api::dto::spaces::GroupingSuggestion,
-            api::dto::spaces::ApplyGroupingGroupRequest,
-            api::dto::spaces::ApplyGroupingRequest,
-            api::dto::spaces::ApplyGroupingResponse,
             api::dto::people::MemberRole,
             api::dto::people::Member,
             api::dto::people::People,
@@ -1222,18 +1211,6 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/spaces/{spaceId}/groups",
             get(api::handlers::spaces::get_space_groups),
-        )
-        .route(
-            "/api/runtime/spaces/{spaceId}/grouping-suggestion",
-            get(api::handlers::spaces::get_grouping_suggestion),
-        )
-        .route(
-            "/api/runtime/spaces/{spaceId}/grouping:apply",
-            post(api::handlers::spaces::apply_grouping),
-        )
-        .route(
-            "/api/runtime/spaces/{spaceId}/grouping:dismiss",
-            post(api::handlers::spaces::dismiss_grouping),
         )
         .route(
             "/api/runtime/people",
@@ -4887,8 +4864,6 @@ mod openapi_doc_tests {
             "AiToolState",
             "GettingStarted",
             "SuggestionsResponse",
-            "GroupingSuggestion",
-            "ApplyGroupingResponse",
         ] {
             assert!(
                 schemas.contains_key(expected),
@@ -4906,9 +4881,6 @@ mod openapi_doc_tests {
             "/api/runtime/spaces/{spaceId}/overview",
             "/api/runtime/spaces/{spaceId}/rollup",
             "/api/runtime/spaces/{spaceId}/groups",
-            "/api/runtime/spaces/{spaceId}/grouping-suggestion",
-            "/api/runtime/spaces/{spaceId}/grouping:apply",
-            "/api/runtime/spaces/{spaceId}/grouping:dismiss",
             "/api/runtime/people",
             "/api/onboarding/setup",
             "/api/onboarding/setup/finish",
@@ -4976,10 +4948,6 @@ mod openapi_doc_tests {
                     "/api/onboarding/organisation",
                     post(api::handlers::onboarding::create_organisation),
                 )
-                .route(
-                    "/api/runtime/spaces/{spaceId}/grouping:dismiss",
-                    post(api::handlers::spaces::dismiss_grouping),
-                )
                 .with_state(state.clone())
                 .route_layer(from_fn(
                     crate::middleware::live_cursor::live_cursor_middleware,
@@ -5032,13 +5000,10 @@ mod openapi_doc_tests {
         assert!(err_json["message"].is_string());
 
         // 3. Member is denied 403 PERMISSION_DENIED on organisation and grouping:dismiss
-        for (path, body) in [
-            (
-                "/api/onboarding/organisation",
-                r#"{"structure":"clean","dimensions":[]}"#,
-            ),
-            ("/api/runtime/spaces/sp_1/grouping:dismiss", "{}"),
-        ] {
+        for (path, body) in [(
+            "/api/onboarding/organisation",
+            r#"{"structure":"clean","dimensions":[]}"#,
+        )] {
             let res = build_router(crate::authz::Role::Member)
                 .oneshot(
                     Request::post(path)
