@@ -37,6 +37,7 @@ use std::time::Duration;
 const PROVIDER_OPENAI: &str = runtara_ai::provider::PROVIDER_OPENAI;
 const PROVIDER_BEDROCK: &str = runtara_ai::provider::PROVIDER_BEDROCK;
 const PROVIDER_GEMINI: &str = runtara_ai::provider::PROVIDER_GEMINI;
+const PROVIDER_ANTHROPIC: &str = runtara_ai::provider::PROVIDER_ANTHROPIC;
 const DEFAULT_OPENAI_MODEL: &str = runtara_ai::defaults::DEFAULT_OPENAI_MODEL;
 const DEFAULT_OPENAI_MINI_MODEL: &str = runtara_ai::defaults::DEFAULT_OPENAI_MINI_MODEL;
 const DEFAULT_BEDROCK_MODEL: &str = runtara_ai::defaults::DEFAULT_BEDROCK_MODEL;
@@ -49,6 +50,8 @@ const INTEGRATION_OPENAI_API_KEY: &str = "openai_api_key";
 const INTEGRATION_AWS_CREDENTIALS: &str = "aws_credentials";
 #[cfg(not(target_arch = "wasm32"))]
 const INTEGRATION_GEMINI_API_KEY: &str = "gemini_api_key";
+#[cfg(not(target_arch = "wasm32"))]
+const INTEGRATION_ANTHROPIC_API_KEY: &str = "anthropic_api_key";
 
 fn require_connection(connection: Option<&RawConnection>) -> Result<&RawConnection, AgentError> {
     connection.ok_or_else(|| {
@@ -83,6 +86,17 @@ fn require_provider_for_connection(connection: &RawConnection) -> Result<&str, A
             .with_attr("integration_id", &connection.integration_id)
         })?;
     require_provider(provider)
+}
+
+/// What a provider cannot do: the same error whichever provider and feature.
+/// Nothing is emulated.
+fn unsupported_feature(provider: &str, feature: &str) -> AgentError {
+    AgentError::permanent(
+        "AI_TOOLS_UNSUPPORTED_FEATURE",
+        format!("{feature} is not supported by the {provider} provider"),
+    )
+    .with_attr("provider", provider)
+    .with_attr("feature", feature)
 }
 
 fn unsupported_provider(provider: &str) -> AgentError {
@@ -372,6 +386,7 @@ pub async fn text_completion(
         PROVIDER_OPENAI => text_completion_openai(&input, connection).await,
         PROVIDER_BEDROCK => text_completion_bedrock(&input, connection).await,
         PROVIDER_GEMINI => text_completion_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => text_completion_anthropic(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
 }
@@ -1322,6 +1337,7 @@ pub async fn image_generation(
         PROVIDER_OPENAI => image_generation_openai(&input, connection).await,
         PROVIDER_BEDROCK => image_generation_bedrock(&input, connection).await,
         PROVIDER_GEMINI => image_generation_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => Err(unsupported_feature(PROVIDER_ANTHROPIC, "image-generation")),
         other => Err(unsupported_provider(other)),
     }
 }
@@ -1558,6 +1574,7 @@ pub async fn vision_to_text(input: VisionToTextInput) -> Result<VisionToTextOutp
         PROVIDER_OPENAI => vision_to_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_text_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_text_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => vision_to_text_anthropic(&input, connection).await,
         other => Err(unsupported_provider(other)),
     }
 }
@@ -1819,6 +1836,7 @@ pub async fn vision_to_image(input: VisionToImageInput) -> Result<VisionToImageO
         PROVIDER_OPENAI => vision_to_image_openai(&input, connection).await,
         PROVIDER_BEDROCK => vision_to_image_bedrock(&input, connection).await,
         PROVIDER_GEMINI => vision_to_image_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => Err(unsupported_feature(PROVIDER_ANTHROPIC, "vision-to-image")),
         other => Err(unsupported_provider(other)),
     }
 }
@@ -2043,6 +2061,7 @@ pub async fn embed_text(input: EmbedTextInput) -> Result<EmbedTextOutput, AgentE
         PROVIDER_OPENAI => embed_text_openai(&input, connection).await,
         PROVIDER_BEDROCK => embed_text_bedrock(&input, connection).await,
         PROVIDER_GEMINI => embed_text_gemini(&input, connection).await,
+        PROVIDER_ANTHROPIC => Err(unsupported_feature(PROVIDER_ANTHROPIC, "embed-text")),
         other => Err(unsupported_provider(other)),
     }
 }
@@ -2977,6 +2996,7 @@ pub fn agent_info() -> runtara_dsl::agent_meta::AgentInfo {
             INTEGRATION_OPENAI_API_KEY.to_string(),
             INTEGRATION_AWS_CREDENTIALS.to_string(),
             INTEGRATION_GEMINI_API_KEY.to_string(),
+            INTEGRATION_ANTHROPIC_API_KEY.to_string(),
         ],
         capabilities,
     }
@@ -3000,9 +3020,273 @@ runtara_agent_macro::agent_component!(
     ],
 );
 
+// ============================================================================
+// Anthropic (Messages API)
+// ============================================================================
+
+/// The tool a structured Anthropic answer is forced through.
+const ANTHROPIC_STRUCTURED_TOOL: &str = "structured_response";
+/// Anthropic requires `max_tokens`; sent when a call gives none.
+const ANTHROPIC_DEFAULT_MAX_TOKENS: i32 = 4096;
+
+/// POST a Messages request through the connection's proxy.
+async fn anthropic_post(
+    connection: &RawConnection,
+    body: Value,
+    timeout_ms: u64,
+) -> Result<Value, AgentError> {
+    let body_bytes = serde_json::to_vec(&body)
+        .map_err(|e| AgentError::permanent("SERIALIZATION_ERROR", e.to_string()))?;
+    let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(timeout_ms));
+    let response = client
+        .request("POST", "/v1/messages")
+        .header("Content-Type", "application/json")
+        .connection_id(&connection.connection_id)
+        .ai_provider(PROVIDER_ANTHROPIC)
+        .body_bytes(&body_bytes)
+        .call_agent_async()
+        .await
+        .map_err(|e| {
+            AgentError::transient(
+                "NETWORK_ERROR",
+                format!("Anthropic request to /v1/messages failed: {e}"),
+            )
+        })?;
+
+    let status = response.status;
+    if !(200..300).contains(&status) {
+        let body_text = String::from_utf8_lossy(&response.body).to_string();
+        let (category, code) = classify_http_status(status);
+        let message = format!("Anthropic HTTP {status}: {}", truncate(&body_text, 512));
+        let mut err = if category == "transient" {
+            AgentError::transient(code, message)
+        } else {
+            AgentError::permanent(code, message)
+        };
+        err = err
+            .with_attr("status_code", status.to_string())
+            .with_attr("path", "/v1/messages")
+            .with_attr("body", truncate(&body_text, 512));
+        if let Some(ms) = parse_retry_after(&response.headers) {
+            err = err.with_retry_after_ms(ms);
+        }
+        return Err(err);
+    }
+
+    serde_json::from_slice(&response.body).map_err(|e| {
+        AgentError::permanent(
+            "RESPONSE_PARSE_ERROR",
+            format!("Anthropic response parse error: {e}"),
+        )
+    })
+}
+
+/// A Messages body for one user turn of `content` blocks.
+fn anthropic_body(
+    model: &str,
+    content: Value,
+    system_prompt: Option<&str>,
+    max_tokens: Option<i32>,
+    output_schema: Option<&Value>,
+) -> Value {
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens.unwrap_or(ANTHROPIC_DEFAULT_MAX_TOKENS),
+        "messages": [{"role": "user", "content": content}],
+    });
+    if let Some(system) = system_prompt.filter(|system| !system.trim().is_empty()) {
+        body["system"] = json!(system);
+    }
+    if let Some(schema) = output_schema {
+        body["tools"] = json!([{
+            "name": ANTHROPIC_STRUCTURED_TOOL,
+            "description": "Give the final answer in this shape.",
+            "input_schema": schema
+        }]);
+        body["tool_choice"] = json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL});
+    }
+    body
+}
+
+/// The answer's text: its text blocks joined, or a forced structured
+/// answer's input as JSON text.
+fn anthropic_text(resp: &Value) -> Result<String, AgentError> {
+    let blocks = resp["content"].as_array().ok_or_else(|| {
+        AgentError::permanent(
+            "ANTHROPIC_INVALID_RESPONSE",
+            "Anthropic response contained no content",
+        )
+    })?;
+    if let Some(structured) = blocks
+        .iter()
+        .find(|block| block["type"] == "tool_use" && block["name"] == ANTHROPIC_STRUCTURED_TOOL)
+    {
+        return Ok(structured["input"].to_string());
+    }
+    let text: String = blocks
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    if text.is_empty() {
+        return Err(AgentError::permanent(
+            "ANTHROPIC_INVALID_RESPONSE",
+            format!(
+                "Anthropic response contained no text (stop_reason: {})",
+                resp["stop_reason"]
+            ),
+        ));
+    }
+    Ok(text)
+}
+
+fn anthropic_usage(resp: &Value) -> LlmUsage {
+    let count = |key: &str| resp["usage"][key].as_i64().unwrap_or(0) as i32;
+    let prompt_tokens = count("input_tokens")
+        + count("cache_creation_input_tokens")
+        + count("cache_read_input_tokens");
+    let completion_tokens = count("output_tokens");
+    LlmUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens + completion_tokens,
+    }
+}
+
+/// Anthropic's stop reason in the words the other providers' answers use.
+fn anthropic_finish_reason(resp: &Value) -> String {
+    match resp["stop_reason"].as_str() {
+        Some("max_tokens") => "length".to_string(),
+        Some("tool_use") | Some("end_turn") | Some("stop_sequence") | None => "stop".to_string(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// A base64 image as a Messages image block, or a URL as one.
+fn anthropic_image_block(input: &VisionToTextInput) -> Result<Value, AgentError> {
+    match (input.image_data.as_deref(), input.image_url.as_deref()) {
+        (Some(data), _) => Ok(json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": gemini_image_mime(data), "data": data}
+        })),
+        (None, Some(url)) => Ok(json!({
+            "type": "image",
+            "source": {"type": "url", "url": url}
+        })),
+        (None, None) => Err(AgentError::permanent(
+            "AI_TOOLS_INVALID_INPUT",
+            "vision-to-text needs image_data or image_url",
+        )),
+    }
+}
+
+async fn text_completion_anthropic(
+    input: &TextCompletionInput,
+    connection: &RawConnection,
+) -> Result<TextCompletionOutput, AgentError> {
+    let model = input
+        .model
+        .clone()
+        .unwrap_or_else(|| runtara_ai::defaults::DEFAULT_ANTHROPIC_MODEL.to_string());
+    let mut body = anthropic_body(
+        &model,
+        json!([{"type": "text", "text": input.prompt}]),
+        input.system_prompt.as_deref(),
+        input.max_tokens,
+        input.output_schema.as_ref(),
+    );
+    if let Some(temperature) = input.temperature {
+        body["temperature"] = json!(temperature);
+    }
+    if let Some(top_p) = input.top_p {
+        body["top_p"] = json!(top_p);
+    }
+    if let Some(stop) = &input.stop_sequences {
+        body["stop_sequences"] = json!(stop);
+    }
+
+    let resp = anthropic_post(connection, body, 120_000).await?;
+    let text = anthropic_text(&resp)?;
+    let structured_output = input
+        .output_schema
+        .as_ref()
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
+    Ok(TextCompletionOutput {
+        text,
+        model: resp["model"].as_str().unwrap_or(&model).to_string(),
+        usage: anthropic_usage(&resp),
+        finish_reason: anthropic_finish_reason(&resp),
+        structured_output,
+    })
+}
+
+async fn vision_to_text_anthropic(
+    input: &VisionToTextInput,
+    connection: &RawConnection,
+) -> Result<VisionToTextOutput, AgentError> {
+    let model = input
+        .model
+        .clone()
+        .unwrap_or_else(|| runtara_ai::defaults::DEFAULT_ANTHROPIC_MODEL.to_string());
+    let body = anthropic_body(
+        &model,
+        json!([anthropic_image_block(input)?, {"type": "text", "text": input.prompt}]),
+        None,
+        input.max_tokens,
+        input.output_schema.as_ref(),
+    );
+    let resp = anthropic_post(connection, body, 120_000).await?;
+    let text = anthropic_text(&resp)?;
+    let structured_output = input
+        .output_schema
+        .as_ref()
+        .map(|schema| structured_response(&text, schema))
+        .transpose()?;
+    Ok(VisionToTextOutput {
+        text,
+        model: resp["model"].as_str().unwrap_or(&model).to_string(),
+        usage: anthropic_usage(&resp),
+        structured_output,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_bodies_ask_for_structured_output_through_one_forced_tool() {
+        let schema = json!({"type": "object", "properties": {"ok": {"type": "boolean"}}});
+        let body = anthropic_body(
+            "claude-sonnet-4-6",
+            json!([{"type": "text", "text": "hi"}]),
+            Some("Be brief."),
+            None,
+            Some(&schema),
+        );
+        assert_eq!(body["max_tokens"], ANTHROPIC_DEFAULT_MAX_TOKENS);
+        assert_eq!(body["system"], "Be brief.");
+        assert_eq!(body["tools"][0]["input_schema"], schema);
+        assert_eq!(
+            body["tool_choice"],
+            json!({"type": "tool", "name": ANTHROPIC_STRUCTURED_TOOL})
+        );
+        let answered = json!({"content": [{"type": "tool_use", "id": "t", "name": ANTHROPIC_STRUCTURED_TOOL, "input": {"ok": true}}],
+                              "stop_reason": "tool_use", "usage": {"input_tokens": 2, "output_tokens": 1}});
+        assert_eq!(anthropic_text(&answered).unwrap(), r#"{"ok":true}"#);
+        assert_eq!(anthropic_finish_reason(&answered), "stop");
+        assert_eq!(anthropic_usage(&answered).total_tokens, 3);
+    }
+
+    #[test]
+    fn what_anthropic_cannot_do_fails_the_same_way_as_any_provider() {
+        let error = unsupported_feature(PROVIDER_ANTHROPIC, "embed-text");
+        assert_eq!(error.code, "AI_TOOLS_UNSUPPORTED_FEATURE");
+        assert_eq!(error.category, "permanent");
+        assert_eq!(error.attributes["provider"], "anthropic");
+        assert_eq!(error.attributes["feature"], "embed-text");
+    }
 
     #[test]
     fn provider_throttles_become_rate_limited_agent_errors() {

@@ -81,6 +81,16 @@ pub fn get_default_rate_limit_config(integration_id: &str) -> Option<RateLimitCo
             max_retries: 3,
             max_wait_ms: 60000,
         }),
+        // Anthropic: limits are per organization and usage tier, in requests
+        // and tokens per minute. 2 req/s with a burst of 5 sits inside the
+        // lower tiers; a 429 is retried after the wait it names.
+        "anthropic_api_key" => Some(RateLimitConfigDto {
+            requests_per_second: 2,
+            burst_size: 5,
+            retry_on_limit: true,
+            max_retries: 3,
+            max_wait_ms: 60000,
+        }),
         // AWS Bedrock: per-model invocation throttling.
         // 2 req/s with burst of 5 is conservative for most models.
         "aws_credentials" => Some(RateLimitConfigDto {
@@ -403,6 +413,13 @@ mod tests {
         let config = get_default_rate_limit_config("stripe_api_key").unwrap();
         assert_eq!(config.requests_per_second, 20);
         assert_eq!(config.burst_size, 40);
+    }
+
+    #[test]
+    fn test_anthropic_defaults() {
+        let config = get_default_rate_limit_config("anthropic_api_key").unwrap();
+        assert_eq!(config.requests_per_second, 2);
+        assert_eq!(config.burst_size, 5);
     }
 
     #[test]

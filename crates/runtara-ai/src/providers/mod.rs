@@ -3,6 +3,9 @@
 //! LLM provider implementations.
 
 #[cfg(feature = "completion")]
+pub mod anthropic;
+pub mod anthropic_models;
+#[cfg(feature = "completion")]
 pub mod bedrock;
 pub mod bedrock_models;
 #[cfg(feature = "completion")]

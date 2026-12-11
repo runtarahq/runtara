@@ -1094,6 +1094,17 @@ fn test_gemini_connection_type_is_registered() {
     assert_eq!(meta.fields.len(), 1, "the API host must stay pinned");
 }
 
+#[test]
+fn test_anthropic_connection_type_is_registered() {
+    assert!(get_http_extractor_ids().contains(&"anthropic_api_key"));
+    let meta = crate::registry::find_connection_type("anthropic_api_key")
+        .expect("anthropic_api_key is in the static registry");
+    assert_eq!(meta.display_name, "Anthropic");
+    let key = meta.fields.iter().find(|f| f.name == "api_key").unwrap();
+    assert!(key.is_secret);
+    assert_eq!(meta.fields.len(), 1, "the API host must stay pinned");
+}
+
 // ============================================================================
 // HTTP Basic Extractor Tests
 // ============================================================================

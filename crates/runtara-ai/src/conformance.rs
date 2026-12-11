@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::completion::{CompletionError, CompletionRequest, CompletionResponse};
 use crate::message::{AssistantContent, Message, ToolResultContent, UserContent};
 use crate::one_or_many::OneOrMany;
-use crate::providers::{bedrock, gemini, openai};
+use crate::providers::{anthropic, bedrock, gemini, openai};
 use crate::types::ToolDefinition;
 
 /// One call the model asks for, as a provider's answer carries it.
@@ -63,7 +63,12 @@ trait Wire {
 }
 
 fn wires() -> Vec<Box<dyn Wire>> {
-    vec![Box::new(OpenAi), Box::new(Bedrock), Box::new(Gemini)]
+    vec![
+        Box::new(OpenAi),
+        Box::new(Bedrock),
+        Box::new(Gemini),
+        Box::new(Anthropic),
+    ]
 }
 
 fn headers(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -380,6 +385,106 @@ impl Wire for Gemini {
     }
     fn schema_of<'b>(&self, body: &'b Value) -> Option<&'b Value> {
         body.pointer("/generationConfig/responseJsonSchema")
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Anthropic Messages
+// ----------------------------------------------------------------------------
+
+struct Anthropic;
+
+impl Anthropic {
+    fn model() -> anthropic::AnthropicCompletionModel {
+        anthropic::Client::from_connection_id("conn-anthropic").completion_model(None)
+    }
+}
+
+impl Wire for Anthropic {
+    fn name(&self) -> &'static str {
+        "anthropic"
+    }
+    fn integration(&self) -> &'static str {
+        "anthropic_api_key"
+    }
+    fn body(&self, request: CompletionRequest) -> Value {
+        Self::model().build_request_body(request).expect("a body")
+    }
+    fn parse(&self, answer: Value) -> Result<CompletionResponse, CompletionError> {
+        Self::model().parse_response(answer)
+    }
+    fn finish(
+        &self,
+        status: u16,
+        pairs: &[(&str, &str)],
+        body: &str,
+    ) -> Result<CompletionResponse, CompletionError> {
+        Self::model().finish_http_response(response(status, pairs, body))
+    }
+    fn text_answer(&self, text: &str) -> Value {
+        json!({
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 3, "output_tokens": 2}
+        })
+    }
+    fn calls_answer(&self, calls: &[Call<'_>]) -> Value {
+        let content: Vec<Value> = calls
+            .iter()
+            .enumerate()
+            .map(|(index, call)| {
+                // The Messages API always names a call.
+                let id = call
+                    .id
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("toolu_{index}"));
+                json!({"type": "tool_use", "id": id, "name": call.name, "input": call.args})
+            })
+            .collect();
+        json!({
+            "content": content,
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 3, "output_tokens": 2}
+        })
+    }
+    fn system_of(&self, body: &Value) -> Option<String> {
+        body["system"].as_str().map(str::to_string)
+    }
+    fn tools_of(&self, body: &Value) -> Vec<String> {
+        body["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+            .collect()
+    }
+    fn results_of(&self, body: &Value) -> Vec<(String, String)> {
+        body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|message| message["content"].as_array().cloned().unwrap_or_default())
+            .filter(|block| block["type"] == "tool_result")
+            .map(|block| {
+                (
+                    block["tool_use_id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    block["content"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    }
+    fn result_ref(&self, id: &str, _name: &str) -> String {
+        id.to_string()
+    }
+    fn schema_of<'b>(&self, body: &'b Value) -> Option<&'b Value> {
+        body["tools"]
+            .as_array()?
+            .iter()
+            .find(|tool| tool["name"] == anthropic::STRUCTURED_TOOL)
+            .map(|tool| &tool["input_schema"])
     }
 }
 

@@ -1,10 +1,10 @@
 use crate::extractors::connection_types::{
-    GEMINI_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE, SHIPPO_API_BASE_URL, SHIPPO_API_VERSION,
-    ZAPIER_BASE_URL, ZAPIER_TOKEN_URL, ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url,
-    braintree_base_url, connection_environment, freshbooks_account_id, freshdesk_base_url,
-    jira_base_url, magento_base_url, paypal_base_url, prestashop_base_url, sendgrid_base_url,
-    sendgrid_region, shopware_base_url, twilio_base_url, ups_base_url, woocommerce_base_url,
-    zendesk_base_url,
+    ANTHROPIC_API_BASE_URL, ANTHROPIC_API_VERSION, GEMINI_API_BASE_URL, PRESTASHOP_DEFAULT_SCOPE,
+    SHIPPO_API_BASE_URL, SHIPPO_API_VERSION, ZAPIER_BASE_URL, ZAPIER_TOKEN_URL,
+    ZENDESK_DEFAULT_SCOPE, bigcommerce_base_url, braintree_base_url, connection_environment,
+    freshbooks_account_id, freshdesk_base_url, jira_base_url, magento_base_url, paypal_base_url,
+    prestashop_base_url, sendgrid_base_url, sendgrid_region, shopware_base_url, twilio_base_url,
+    ups_base_url, woocommerce_base_url, zendesk_base_url,
 };
 use crate::registry::find_connection_type;
 use runtara_dsl::agent_meta::{OAuthConfig, TokenEndpointAuth};
@@ -244,6 +244,17 @@ pub(crate) fn describe_connection_auth(
             azure_signing: None,
             deferred_auth: None,
         },
+        // Anthropic: one host, and every request names the Messages API
+        // version. The key is seal's to attach.
+        "anthropic_api_key" => {
+            headers.insert("anthropic-version".into(), ANTHROPIC_API_VERSION.into());
+            ConnectionAuthDescriptor {
+                base_url: Some(ANTHROPIC_API_BASE_URL.into()),
+                aws_signing: None,
+                azure_signing: None,
+                deferred_auth: None,
+            }
+        }
         "pipedrive_api_token" => ConnectionAuthDescriptor {
             base_url: Some("https://api.pipedrive.com".into()),
             aws_signing: None,
@@ -1423,6 +1434,27 @@ mod tests {
             // The credential is seal's to attach.
             assert!(!headers.contains_key("Authorization"));
         }
+    }
+
+    #[test]
+    fn anthropic_pins_the_api_host_and_version() {
+        let mut headers = HashMap::new();
+        let descriptor = describe_connection_auth(
+            "conn-1",
+            "anthropic_api_key",
+            &json!({ "api_key": "key-value" }),
+            &mut headers,
+        );
+        // The credential is seal's to attach.
+        assert!(!headers.contains_key("x-api-key"));
+        assert_eq!(
+            headers.get("anthropic-version").map(String::as_str),
+            Some(ANTHROPIC_API_VERSION)
+        );
+        assert_eq!(
+            descriptor.base_url.as_deref(),
+            Some("https://api.anthropic.com")
+        );
     }
 
     #[test]

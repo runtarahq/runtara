@@ -158,6 +158,18 @@ it and the existing three show where they already differ.
 - **`ai-tools`:** vision (image content blocks) and `summarize-memory`
   through the trait. No embeddings or image generation: they fail with the
   1.4 error.
+- **Done.** `providers/anthropic.rs`, the `anthropic_api_key` connection
+  type, `ai-tools` dispatch (`text-completion` and `vision-to-text` through
+  the Messages API, `chat-*` through the completion model), and the model
+  catalog (`GET /api/runtime/metadata/llm-models?provider=anthropic`).
+  Deviations:
+  - **The connection has no `base_url` field.** The host is pinned, like
+    Gemini's, so the seal policy has one fixed destination.
+  - **`image-generation`, `vision-to-image` and `embed-text` fail with
+    `AI_TOOLS_UNSUPPORTED_FEATURE`.** The error was added here rather than
+    waiting for 1.4.
+  - **No live model listing** (a connection resource like Gemini's
+    `models`); the static catalog serves the model picker.
 - **Acceptance:** Anthropic passes the conformance suite, and
   `cargo test -p runtara-connections` passes, including the tests that fail a
   secret with no policy or a type with no rate limit.

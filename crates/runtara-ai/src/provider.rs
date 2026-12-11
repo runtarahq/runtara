@@ -6,16 +6,18 @@
 //! dispatching based on `integration_id`.
 
 #[cfg(feature = "completion")]
-use crate::providers::{bedrock, gemini, openai};
+use crate::providers::{anthropic, bedrock, gemini, openai};
 use serde_json::{Value, json};
 
 pub const PROVIDER_OPENAI: &str = "openai";
 pub const PROVIDER_BEDROCK: &str = "bedrock";
 pub const PROVIDER_GEMINI: &str = "gemini";
+pub const PROVIDER_ANTHROPIC: &str = "anthropic";
 
 const OPENAI_COMPATIBLE_INTEGRATIONS: &[&str] = &["openai_api_key"];
 const BEDROCK_COMPATIBLE_INTEGRATIONS: &[&str] = &["aws_credentials"];
 const GEMINI_COMPATIBLE_INTEGRATIONS: &[&str] = &["gemini_api_key"];
+const ANTHROPIC_COMPATIBLE_INTEGRATIONS: &[&str] = &["anthropic_api_key"];
 
 /// Errors that can occur during provider creation.
 #[derive(Debug, thiserror::Error)]
@@ -34,6 +36,7 @@ pub fn compatible_integration_ids_for_provider(provider: &str) -> Option<&'stati
         PROVIDER_OPENAI => Some(OPENAI_COMPATIBLE_INTEGRATIONS),
         PROVIDER_BEDROCK => Some(BEDROCK_COMPATIBLE_INTEGRATIONS),
         PROVIDER_GEMINI => Some(GEMINI_COMPATIBLE_INTEGRATIONS),
+        PROVIDER_ANTHROPIC => Some(ANTHROPIC_COMPATIBLE_INTEGRATIONS),
         _ => None,
     }
 }
@@ -56,6 +59,8 @@ pub fn provider_for_integration(integration_id: &str) -> Option<&'static str> {
         Some(PROVIDER_BEDROCK)
     } else if GEMINI_COMPATIBLE_INTEGRATIONS.contains(&integration_id) {
         Some(PROVIDER_GEMINI)
+    } else if ANTHROPIC_COMPATIBLE_INTEGRATIONS.contains(&integration_id) {
+        Some(PROVIDER_ANTHROPIC)
     } else {
         None
     }
@@ -191,6 +196,10 @@ pub fn structured_output_params(integration_id: &str, json_schema: Value) -> Opt
                 "responseJsonSchema": json_schema
             }
         })),
+        // The Anthropic provider forces one tool whose input is the answer.
+        PROVIDER_ANTHROPIC | "anthropic_api_key" => Some(json!({
+            "anthropic_output_schema": json_schema
+        })),
         _ => None,
     }
 }
@@ -228,6 +237,13 @@ pub fn create_completion_model_with_connection(
                 .filter(|id| !id.is_empty())
                 .ok_or(ProviderError::MissingConnection)?;
             let m = gemini::Client::from_connection_id(conn_id).completion_model(model);
+            Ok(Box::new(m))
+        }
+        PROVIDER_ANTHROPIC | "anthropic_api_key" => {
+            let conn_id = connection_id
+                .filter(|id| !id.is_empty())
+                .ok_or(ProviderError::MissingConnection)?;
+            let m = anthropic::Client::from_connection_id(conn_id).completion_model(model);
             Ok(Box::new(m))
         }
         PROVIDER_OPENAI | "openai_api_key" => {
@@ -302,6 +318,10 @@ mod tests {
             PROVIDER_GEMINI,
             "gemini_api_key"
         ));
+        assert!(provider_supports_integration(
+            PROVIDER_ANTHROPIC,
+            "anthropic_api_key"
+        ));
         assert!(!provider_supports_integration(
             PROVIDER_OPENAI,
             "aws_credentials"
@@ -324,6 +344,7 @@ mod tests {
             PROVIDER_OPENAI,
             PROVIDER_BEDROCK,
             PROVIDER_GEMINI,
+            PROVIDER_ANTHROPIC,
             "openai_api_key",
             "aws_credentials",
             "gemini_api_key",
@@ -356,6 +377,10 @@ mod tests {
         assert_eq!(
             provider_for_integration("gemini_api_key"),
             Some(PROVIDER_GEMINI)
+        );
+        assert_eq!(
+            provider_for_integration("anthropic_api_key"),
+            Some(PROVIDER_ANTHROPIC)
         );
         assert_eq!(provider_for_integration("sqs_credentials"), None);
     }

@@ -40,6 +40,7 @@ pub static CONNECTION_TYPES: &[&ConnectionTypeMeta] = &[
     &crate::extractors::connection_types::__CONNECTION_META_ShopwareClientCredentialsParams,
     &crate::extractors::connection_types::__CONNECTION_META_PrestaShopClientCredentialsParams,
     &crate::extractors::connection_types::__CONNECTION_META_GeminiApiKeyParams,
+    &crate::extractors::connection_types::__CONNECTION_META_AnthropicApiKeyParams,
     &crate::extractors::connection_types::__CONNECTION_META_ZendeskClientCredentialsParams,
     &crate::extractors::connection_types::__CONNECTION_META_JiraApiTokenParams,
     &crate::extractors::connection_types::__CONNECTION_META_UpsClientCredentialsParams,

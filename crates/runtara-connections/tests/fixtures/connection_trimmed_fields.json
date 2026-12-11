@@ -1,5 +1,12 @@
 [
   {
+    "integrationId": "anthropic_api_key",
+    "trimmedByTheServer": [],
+    "trimmedFields": [
+      "api_key"
+    ]
+  },
+  {
     "integrationId": "aws_credentials",
     "trimmedByTheServer": [
       "aws_access_key_id"

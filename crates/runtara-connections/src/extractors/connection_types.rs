@@ -254,6 +254,37 @@ pub struct GeminiApiKeyParams {
 }
 
 // ============================================================================
+// Anthropic Connection Type
+// ============================================================================
+
+/// The Anthropic API. Paths are relative to this base (`/v1/messages`).
+pub const ANTHROPIC_API_BASE_URL: &str = "https://api.anthropic.com";
+
+/// The Messages API version every request names (`anthropic-version`).
+pub const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+
+/// Parameters for Anthropic API key authentication
+#[derive(Deserialize, ConnectionParams)]
+#[connection(
+    integration_id = "anthropic_api_key",
+    display_name = "Anthropic",
+    description = "Connect to Claude models with an Anthropic API key",
+    category = "llm",
+    auth_type = "api_key"
+)]
+pub struct AnthropicApiKeyParams {
+    /// Anthropic API key
+    #[field(
+        display_name = "API Key",
+        description = "API key from the Anthropic Console (console.anthropic.com), starts with sk-ant-",
+        placeholder = "sk-ant-xxxxxxxxxxxxx",
+        secret,
+        trim
+    )]
+    pub api_key: String,
+}
+
+// ============================================================================
 // AWS Bedrock Connection Type
 // ============================================================================
 
