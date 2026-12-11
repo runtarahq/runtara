@@ -36,6 +36,7 @@
 //! WASM invocations.
 #![allow(clippy::result_large_err)]
 
+pub use runtara_agent_kit::{AgentError, RawConnection};
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -50,54 +51,6 @@ use types::{McpError, Tool};
 // ============================================================================
 // Local AgentError shim (mirrors the shim in runtara-agent-slack)
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent",
-            severity: "error",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "transient",
-            severity: "warning",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-}
-
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
 
 impl From<McpError> for AgentError {
     fn from(err: McpError) -> Self {
@@ -123,18 +76,6 @@ impl From<McpError> for AgentError {
 // ============================================================================
 // RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
 
 // ============================================================================
 // Connection params shape (subset we need — full model is in
@@ -265,12 +206,6 @@ pub struct McpToolSearchOutput {
     module = "mcp",
     display_name = "MCP Tool Search",
     description = "Discover relevant tools from a connected MCP server using a free-text query. Returns the top-K ranked by token overlap with tool names, descriptions, and configured hints.",
-    module_display_name = "MCP (Model Context Protocol)",
-    module_description = "Connect to external MCP servers and discover/invoke their tools dynamically. Use through the AI Agent step's `mcp.<toolset>` edges.",
-    module_has_side_effects = false,
-    module_supports_connections = true,
-    module_integration_ids = "mcp",
-    module_secure = true,
     side_effects = false,
     tags = "mcp:search"
 )]
@@ -576,6 +511,7 @@ mod tests {
             integration_id: "mcp".into(),
             connection_subtype: None,
             parameters: json!({}),
+            metadata: None,
             rate_limit_config: None,
         };
 
@@ -599,6 +535,7 @@ mod tests {
                     "X-Custom": "val"
                 }
             }),
+            metadata: None,
             rate_limit_config: None,
         };
 

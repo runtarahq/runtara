@@ -22,7 +22,6 @@ struct FakeRun {
     acked: Vec<(String, String)>,
     custom: Option<Vec<u8>>,
     /// Polls of the custom signal left before it shows up.
-    custom_after: u32,
     events: Vec<Event>,
     heartbeats: u32,
     breakpoints: Vec<u64>,
@@ -163,15 +162,6 @@ impl WorkflowApiBackend for FakeBackend {
         Ok(run.signal.take().is_some())
     }
 
-    async fn poll_custom_signal(&self, _: &Binding, _: &str) -> Result<Option<Vec<u8>>, ApiError> {
-        let mut run = self.run.lock().unwrap();
-        if run.custom_after > 0 {
-            run.custom_after -= 1;
-            return Ok(None);
-        }
-        Ok(run.custom.clone())
-    }
-
     async fn now_ms(&self, _: &Binding) -> Result<u64, ApiError> {
         Ok(1_730_000_000_000)
     }
@@ -213,18 +203,6 @@ impl WorkflowApiBackend for FakeBackend {
         Ok(run
             .task_done
             .then(|| crate::TaskOutcome::Completed(b"42".to_vec())))
-    }
-    async fn cancel_task(
-        &self,
-        _: &Binding,
-        task_id: &str,
-    ) -> Result<crate::CancelStatus, ApiError> {
-        self.run
-            .lock()
-            .unwrap()
-            .task_calls
-            .push(format!("cancel {task_id}"));
-        Ok(crate::CancelStatus::Requested)
     }
     async fn release_task(&self, _: &Binding, task_id: &str) -> Result<(), ApiError> {
         self.run
@@ -636,14 +614,12 @@ async fn a_segment_that_is_not_a_key_is_refused_with_the_envelope() {
             ("GET", format!("/v1/checkpoints/{segment}")),
             ("PUT", format!("/v1/checkpoints/{segment}")),
             ("POST", format!("/v1/checkpoints/{segment}/retry-attempts")),
-            ("GET", format!("/v1/signals/custom/{segment}")),
             ("GET", format!("/v1/state/{segment}")),
             ("PATCH", format!("/v1/state/{segment}")),
             ("PUT", format!("/v1/inputs/{segment}")),
             ("GET", format!("/v1/inputs/{segment}")),
             ("DELETE", format!("/v1/inputs/{segment}")),
             ("PUT", format!("/v1/waits/{segment}")),
-            ("GET", format!("/v1/waits/{segment}")),
             ("DELETE", format!("/v1/waits/{segment}")),
         ] {
             n += 1;
@@ -784,35 +760,6 @@ async fn lifecycle_signals_are_polled_then_acknowledged() {
         backend.run.lock().unwrap().acked,
         vec![("cmd-7".to_string(), "pause".to_string())]
     );
-}
-
-#[tokio::test]
-async fn a_custom_signal_long_poll_waits_for_it() {
-    let backend = Arc::new(FakeBackend::default());
-    {
-        let mut run = backend.run.lock().unwrap();
-        run.custom = Some(b"approved".to_vec());
-        run.custom_after = 2;
-    }
-    let app = app(backend.clone());
-    let (status, _, _) = send(
-        &app,
-        request("GET", "/v1/signals/custom/c")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "no wait, not there yet");
-
-    let (status, _, body) = send(
-        &app,
-        request("GET", "/v1/signals/custom/c?waitMs=5000")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(&body[..], b"approved");
 }
 
 #[tokio::test]
@@ -1476,19 +1423,11 @@ async fn tasks_start_join_cancel_and_release() {
     assert_eq!(headers_out[headers::OUTCOME], "completed");
     assert_eq!(&body[..], b"42");
 
-    let (status, _, body) = send(&app, write("POST", "/v1/tasks/task-1/cancel", "c1", "")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(&body[..], br#"{"status":"requested"}"#);
     let (status, _, _) = send(&app, write("DELETE", "/v1/tasks/task-1", "d1", "")).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(
         backend.run.lock().unwrap().task_calls,
-        [
-            "outcome task-1 5",
-            "outcome task-1 5",
-            "cancel task-1",
-            "release task-1"
-        ]
+        ["outcome task-1 5", "outcome task-1 5", "release task-1"]
     );
 
     // The metadata is required.

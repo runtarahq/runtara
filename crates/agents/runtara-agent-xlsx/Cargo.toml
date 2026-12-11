@@ -24,3 +24,4 @@ base64 = { workspace = true }
 calamine = "0.37"
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }

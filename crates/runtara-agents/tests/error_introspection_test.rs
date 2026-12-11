@@ -23,7 +23,6 @@ pub struct ErrorTestInput {
     display_name = "Error Test Action",
     description = "A test action with declared errors",
     side_effects = true,
-    module_display_name = "Error Test Module",
     errors(
         transient("NETWORK_ERROR", "Network request failed", ["url"]),
         transient("TIMEOUT", "Request timed out", ["url", "timeout_ms"]),

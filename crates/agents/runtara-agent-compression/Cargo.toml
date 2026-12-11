@@ -26,4 +26,5 @@ base64 = { workspace = true }
 zip = { version = "9.1", default-features = false, features = ["deflate"] }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 strum = { version = "0.26", features = ["derive"] }

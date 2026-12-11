@@ -51,23 +51,6 @@ impl ConnectionResolverHost for NativeConnectionResolver {
         }
         serde_json::to_vec(&descriptor).map_err(|_| "Cannot encode connection metadata".into())
     }
-
-    async fn resolve_resource(
-        &self,
-        tenant: &str,
-        connection_id: String,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>, String> {
-        let request = serde_json::from_slice(&request).map_err(|_| {
-            guest_error(&connection_id, ConnectionsError::Validation(String::new()))
-        })?;
-        let page = self
-            .0
-            .resolve_connection_resource(&connection_id, tenant, &request)
-            .await
-            .map_err(|error| guest_error(&connection_id, error))?;
-        serde_json::to_vec(&page).map_err(|_| "Cannot encode connection resource".into())
-    }
 }
 
 #[cfg(test)]

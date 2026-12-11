@@ -161,15 +161,6 @@ impl runtara_component_host::ConnectionResolverHost for Connections {
         .to_string()
         .into_bytes())
     }
-
-    async fn resolve_resource(
-        &self,
-        _tenant: &str,
-        _connection_id: String,
-        _request: Vec<u8>,
-    ) -> Result<Vec<u8>, String> {
-        Err("a test's connections have no resources".to_string())
-    }
 }
 
 /// The runs a workflow waits on, as a test says they ended: a wait is open

@@ -4,21 +4,10 @@
 //! Response decoding, including Slack's errors that arrive as `200 OK`.
 #![allow(clippy::result_large_err)]
 
-use std::collections::HashMap;
-
 use runtara_agent_slack_web_api::{ChatPostMessageSuccessSchema, kit};
 use serde_json::{Value, json};
 
-fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.as_bytes().to_vec(),
-        headers: headers
-            .iter()
-            .map(|(name, value)| (name.to_string(), value.to_string()))
-            .collect::<HashMap<_, _>>(),
-    }
-}
+use runtara_agent_kit::testing::response;
 
 fn decode<T: serde::de::DeserializeOwned>(
     response: runtara_http::HttpResponse,

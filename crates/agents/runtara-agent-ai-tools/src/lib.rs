@@ -23,6 +23,7 @@
 //! - `embed-text`        — vector embedding for one or more strings
 #![allow(clippy::result_large_err)]
 
+pub use runtara_agent_kit::{AgentError, RawConnection};
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,67 +40,6 @@ use std::time::Duration;
 // `{"code","message","category","severity",...}`), so we inline a minimal
 // version here. Mirrors the shim in `runtara-agent-mailgun`.
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent",
-            severity: "error",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "transient",
-            severity: "warning",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-
-    pub fn with_attr_value(mut self, key: impl Into<String>, value: Value) -> Self {
-        self.attributes.insert(key.into(), value);
-        self
-    }
-
-    pub fn with_retry_after_ms(mut self, ms: u64) -> Self {
-        self.retry_after_ms = Some(ms);
-        self
-    }
-}
-
-/// Serialize into the canonical JSON envelope so the `#[capability]` macro
-/// executor passes us straight through to `error_string_to_error_info` on the
-/// wasm side (which parses the JSON back into a typed `ErrorInfo`).
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
 // ============================================================================
 // RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
 // ============================================================================
@@ -108,18 +48,6 @@ impl From<AgentError> for String {
 // wasm-compatible dependency. We mirror just the struct so the macro-derived
 // executor can deserialize what the wasm Guest::invoke wrapper injects into
 // the input JSON under the `_connection` key.
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
 
 // ============================================================================
 // Provider routing
@@ -453,13 +381,7 @@ pub struct TextCompletionOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm"
 )]
 pub async fn text_completion(
     input: TextCompletionInput,
@@ -798,13 +720,7 @@ pub struct ChatCompletionOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm,internal",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm,internal"
 )]
 pub async fn chat_completion(
     input: ChatCompletionInput,
@@ -1005,13 +921,7 @@ pub struct ChatTurnOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm,internal",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm,internal"
 )]
 pub async fn chat_turn(input: ChatTurnInput) -> Result<ChatTurnOutput, AgentError> {
     use runtara_ai::OneOrMany;
@@ -1216,13 +1126,7 @@ pub struct SummarizeMemoryOutput {
     side_effects = true,
     idempotent = false,
     rate_limited = true,
-    tags = "ai,llm,internal",
-    module_display_name = "AI Tools",
-    module_description = "AI tools — deterministic AI capabilities for text completion, image generation, structured output, and vision across multiple LLM providers",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "openai_api_key,aws_credentials,gemini_api_key",
-    module_secure = true
+    tags = "ai,llm,internal"
 )]
 pub async fn summarize_memory(
     input: SummarizeMemoryInput,
@@ -3143,6 +3047,7 @@ mod tests {
             connection_subtype: None,
             integration_id: integration_id.into(),
             parameters: serde_json::Value::Null,
+            metadata: None,
             rate_limit_config: None,
         }
     }

@@ -768,9 +768,6 @@ impl RuntimeHost for DryRunHost {
     async fn check_signals(&self) -> Result<bool, String> {
         Ok(false)
     }
-    async fn poll_custom_signal(&self, checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {
-        self.call.poll_custom_signal(checkpoint_id).await
-    }
     async fn register_input(
         &self,
         descriptor: Vec<u8>,

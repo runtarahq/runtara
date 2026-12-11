@@ -4,21 +4,10 @@
 //! Request builder, path encoding, and PrestaShop/API Platform error mapping tests.
 #![allow(clippy::result_large_err)]
 
-use std::collections::HashMap;
-
 use runtara_agent_prestashop::kit;
 use serde_json::{Value, json};
 
-fn response(status: u16, body: &str, headers: &[(&str, &str)]) -> runtara_http::HttpResponse {
-    runtara_http::HttpResponse {
-        status,
-        body: body.as_bytes().to_vec(),
-        headers: headers
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-            .collect::<HashMap<_, _>>(),
-    }
-}
+use runtara_agent_kit::testing::response;
 
 fn decode<T: serde::de::DeserializeOwned>(
     method: &str,

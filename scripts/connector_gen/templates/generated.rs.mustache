@@ -107,13 +107,7 @@ pub struct {{operationIdCamelCase}}Input {
     display_name = r##"{{{vendorExtensions.x-runtara-summary}}}"##{{#unescapedNotes}},
     description = r##"{{{.}}}"##{{/unescapedNotes}}{{#vendorExtensions.x-runtara-side-effects}},
     side_effects = true{{/vendorExtensions.x-runtara-side-effects}}{{#rateLimited}},
-    rate_limited = true{{/rateLimited}}{{#vendorExtensions.x-runtara-first}},
-    module_display_name = r##"{{{agentName}}}"##,
-    module_description = r##"{{{agentDescription}}}"##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "{{integrationIdList}}",
-    module_secure = true{{/vendorExtensions.x-runtara-first}}
+    rate_limited = true{{/rateLimited}}
 )]
 pub async fn {{operationId}}(input: {{operationIdCamelCase}}Input) -> Result<{{#returnProperty}}{{>rt_type}}{{/returnProperty}}{{^returnProperty}}Value{{/returnProperty}}, AgentError> {
     let connection = kit::require_connection(&input._connection, "{{errorPrefix}}")?;

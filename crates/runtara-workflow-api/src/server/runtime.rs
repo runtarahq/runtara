@@ -273,31 +273,6 @@ pub(super) struct Wait {
 /// How often a long poll re-asks the backend.
 const LONG_POLL_STEP: Duration = Duration::from_millis(200);
 
-pub(super) async fn get_custom_signal(
-    State(state): State<WorkflowApiState>,
-    Key(checkpoint_id): Key,
-    Query(wait): Query<Wait>,
-    request: Request,
-) -> Result<Response, Failure> {
-    let binding = binding_of(&request)?;
-    let wait_ms = wait.wait_ms.min(state.caps.long_poll_ms);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-    loop {
-        if let Some(payload) = state
-            .backend
-            .poll_custom_signal(&binding, &checkpoint_id)
-            .await?
-        {
-            return Ok(octets(payload, StatusCode::OK));
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            return Ok(StatusCode::ACCEPTED.into_response());
-        }
-        tokio::time::sleep((deadline - now).min(LONG_POLL_STEP)).await;
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Now {
@@ -533,35 +508,6 @@ pub(super) async fn put_wait(
     }
     let read = state.backend.register_wait(&binding, &key, wait).await?;
     Ok(json(&read)?)
-}
-
-/// Whether a wait read is still pending (its `resolution` is null).
-fn wait_pending(read: &serde_json::Value) -> bool {
-    read.get("resolution")
-        .is_none_or(serde_json::Value::is_null)
-}
-
-pub(super) async fn get_wait(
-    State(state): State<WorkflowApiState>,
-    Key(key): Key,
-    Query(wait): Query<Wait>,
-    request: Request,
-) -> Result<Response, Failure> {
-    let binding = binding_of(&request)?;
-    let wait_ms = wait.wait_ms.min(state.caps.long_poll_ms);
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-    loop {
-        let read = state.backend.poll_wait(&binding, &key).await?;
-        let now = tokio::time::Instant::now();
-        if !wait_pending(&read) || now >= deadline {
-            let mut response = json(&read)?;
-            if wait_pending(&read) && wait_ms > 0 {
-                *response.status_mut() = StatusCode::ACCEPTED;
-            }
-            return Ok(response);
-        }
-        tokio::time::sleep((deadline - now).min(LONG_POLL_STEP)).await;
-    }
 }
 
 pub(super) async fn delete_wait(

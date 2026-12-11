@@ -19,10 +19,9 @@
 #![allow(clippy::result_large_err)]
 
 use base64::Engine as _;
+pub use runtara_agent_kit::{AgentError, RawConnection};
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::HashMap;
 use std::time::Duration;
 
 // ============================================================================
@@ -35,62 +34,6 @@ use std::time::Duration;
 // `{"code","message","category","severity",...}`), so we inline a minimal
 // version here. Mirrors the shim in `runtara-agent-mailgun`.
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent",
-            severity: "error",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "transient",
-            severity: "warning",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-
-    pub fn with_retry_after_ms(mut self, ms: u64) -> Self {
-        self.retry_after_ms = Some(ms);
-        self
-    }
-}
-
-/// Serialize into the canonical JSON envelope so the `#[capability]` macro
-/// executor passes us straight through to `error_string_to_error_info` on the
-/// wasm side (which parses the JSON back into a typed `ErrorInfo`).
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
 // ============================================================================
 // RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
 // ============================================================================
@@ -99,18 +42,6 @@ impl From<AgentError> for String {
 // wasm-compatible dependency. We mirror just the struct so the macro-derived
 // executor can deserialize what the wasm Guest::invoke wrapper injects into
 // the input JSON under the `_connection` key.
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
 
 // ============================================================================
 // Shared helpers
@@ -321,12 +252,6 @@ pub struct CreateBucketOutput {
     module = "azure_blob_storage",
     display_name = "Create Container",
     description = "Create a new container in Azure Blob Storage",
-    module_display_name = "Azure Blob Storage",
-    module_description = "Azure Blob Storage: container and blob management, plus SAS URL generation. Requests use host-managed connections; SAS generation runs in an isolated trusted capability.",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
-    module_secure = true,
     side_effects = true
 )]
 pub async fn storage_create_bucket(
@@ -388,10 +313,7 @@ pub struct ListBucketsOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "List Containers",
-    description = "List all containers in the storage account",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "List all containers in the storage account"
 )]
 pub async fn storage_list_buckets(
     input: ListBucketsInput,
@@ -454,9 +376,6 @@ pub struct DeleteBucketOutput {
     module = "azure_blob_storage",
     display_name = "Delete Container",
     description = "Delete an empty container from Azure Blob Storage",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_delete_bucket(
@@ -560,9 +479,6 @@ pub struct UploadFileOutput {
     module = "azure_blob_storage",
     display_name = "Upload Blob",
     description = "Upload a blob to Azure Blob Storage. Content can be base64-encoded binary or plain text.",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_upload_file(input: UploadFileInput) -> Result<UploadFileOutput, AgentError> {
@@ -694,10 +610,7 @@ pub struct DownloadFileOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "Download Blob",
-    description = "Download a blob from Azure Blob Storage. Returns base64-encoded content by default, or UTF-8 text if as_text is true.",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "Download a blob from Azure Blob Storage. Returns base64-encoded content by default, or UTF-8 text if as_text is true."
 )]
 pub async fn storage_download_file(
     input: DownloadFileInput,
@@ -824,10 +737,7 @@ pub struct ListFilesOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "List Blobs",
-    description = "List blobs in a container with optional prefix filter and pagination",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "List blobs in a container with optional prefix filter and pagination"
 )]
 pub async fn storage_list_files(input: ListFilesInput) -> Result<ListFilesOutput, AgentError> {
     let conn = require_connection(&input._connection)?;
@@ -917,10 +827,7 @@ pub struct GetFileInfoOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "Get Blob Info",
-    description = "Get metadata about a blob without downloading it (content type, size, last modified)",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "Get metadata about a blob without downloading it (content type, size, last modified)"
 )]
 pub async fn storage_get_file_info(
     input: GetFileInfoInput,
@@ -994,9 +901,6 @@ pub struct DeleteFileOutput {
     module = "azure_blob_storage",
     display_name = "Delete Blob",
     description = "Delete a blob from Azure Blob Storage",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_delete_file(input: DeleteFileInput) -> Result<DeleteFileOutput, AgentError> {
@@ -1059,9 +963,6 @@ pub struct CopyFileOutput {
     module = "azure_blob_storage",
     display_name = "Copy Blob",
     description = "Copy a blob within or across containers in the same Azure Blob Storage account",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage",
     side_effects = true
 )]
 pub async fn storage_copy_file(input: CopyFileInput) -> Result<CopyFileOutput, AgentError> {
@@ -1163,10 +1064,7 @@ pub struct GeneratePresignedUrlOutput {
 #[capability(
     module = "azure_blob_storage",
     display_name = "Generate Presigned URL",
-    description = "Generate a time-limited Shared Access Signature URL for downloading, uploading, or deleting a blob. Callers consume the URL directly without going through runtara.",
-    module_display_name = "Azure Blob Storage",
-    module_supports_connections = true,
-    module_integration_ids = "azure_blob_storage"
+    description = "Generate a time-limited Shared Access Signature URL for downloading, uploading, or deleting a blob. Callers consume the URL directly without going through runtara."
 )]
 pub async fn storage_generate_presigned_url(
     input: GeneratePresignedUrlInput,

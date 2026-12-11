@@ -1059,32 +1059,20 @@ impl Backend {
     }
 
     /// Request that a child run stop.
-    async fn cancel_child_run(
-        &self,
-        binding: &Binding,
-        task_id: &str,
-    ) -> Result<runtara_workflow_api::CancelStatus, ApiError> {
+    async fn cancel_child_run(&self, binding: &Binding, task_id: &str) -> Result<(), ApiError> {
         let (host, authority) =
             self.child_control(binding, Some(format!("task-cancel:{task_id}")))?;
-        let result = host
-            .cancel(
-                &authority,
-                control_host::CancelRequest {
-                    instance_id: task_id.to_owned(),
-                    reason: Some("cancelled by its parent".into()),
-                    grace_ms: None,
-                },
-            )
-            .await
-            .map_err(|error| control_host::json::api_error(&error))?;
-        use control_host::CommandOutcome;
-        Ok(match result.outcome {
-            CommandOutcome::Requested | CommandOutcome::Applied => {
-                runtara_workflow_api::CancelStatus::Requested
-            }
-            CommandOutcome::Unchanged => runtara_workflow_api::CancelStatus::AlreadyRequested,
-            CommandOutcome::AlreadyTerminal => runtara_workflow_api::CancelStatus::AlreadyTerminal,
-        })
+        host.cancel(
+            &authority,
+            control_host::CancelRequest {
+                instance_id: task_id.to_owned(),
+                reason: Some("cancelled by its parent".into()),
+                grace_ms: None,
+            },
+        )
+        .await
+        .map_err(|error| control_host::json::api_error(&error))?;
+        Ok(())
     }
 
     /// The runtime host of `binding`'s launch, while the launch is served.
@@ -1684,17 +1672,6 @@ impl WorkflowApiBackend for Backend {
             .map_err(host_error)
     }
 
-    async fn poll_custom_signal(
-        &self,
-        binding: &Binding,
-        checkpoint_id: &str,
-    ) -> Result<Option<Vec<u8>>, ApiError> {
-        self.runtime(binding)?
-            .poll_custom_signal(checkpoint_id.to_string())
-            .await
-            .map_err(host_error)
-    }
-
     async fn now_ms(&self, binding: &Binding) -> Result<u64, ApiError> {
         self.runtime(binding)?.now_ms().map_err(host_error)
     }
@@ -1724,14 +1701,6 @@ impl WorkflowApiBackend for Backend {
         wait_ms: u64,
     ) -> Result<Option<runtara_workflow_api::TaskOutcome>, ApiError> {
         self.child_run_outcome(binding, task_id, wait_ms).await
-    }
-
-    async fn cancel_task(
-        &self,
-        binding: &Binding,
-        task_id: &str,
-    ) -> Result<runtara_workflow_api::CancelStatus, ApiError> {
-        self.cancel_child_run(binding, task_id).await
     }
 
     async fn release_task(&self, binding: &Binding, task_id: &str) -> Result<(), ApiError> {
@@ -1834,21 +1803,6 @@ impl WorkflowApiBackend for Backend {
                 Err(wait_error(error))
             }
         }
-    }
-
-    async fn poll_wait(&self, binding: &Binding, key: &str) -> Result<serde_json::Value, ApiError> {
-        let wait_id = wait_instances_id(key).map_err(|e| ApiError::new(ErrorCode::Invalid, e))?;
-        if let Some(answer) = self.runtime(binding)?.dry_run_instance_wait(&wait_id, None) {
-            return answer
-                .map_err(wait_error)
-                .and_then(|poll| wait_read(&wait_id, &poll));
-        }
-        let (host, authority) = self.wait_service(binding)?;
-        let poll = host.poll(&authority, &wait_id).await.map_err(wait_error)?;
-        if let Some(slot) = self.0.slot(binding) {
-            slot.track_wait(&wait_id, &poll);
-        }
-        wait_read(&wait_id, &poll)
     }
 
     async fn release_wait(&self, binding: &Binding, key: &str) -> Result<(), ApiError> {
@@ -1994,18 +1948,6 @@ impl WorkflowApiBackend for Backend {
     ) -> Result<Vec<u8>, ApiError> {
         self.resolver(binding)?
             .describe(connection_id.to_string())
-            .await
-            .map_err(connection_error)
-    }
-
-    async fn resolve_resource(
-        &self,
-        binding: &Binding,
-        connection_id: &str,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>, ApiError> {
-        self.resolver(binding)?
-            .resolve_resource(connection_id.to_string(), request)
             .await
             .map_err(connection_error)
     }
@@ -2328,9 +2270,6 @@ impl RuntimeHost for NoRun {
         unreachable!()
     }
     async fn check_signals(&self) -> Result<bool, String> {
-        unreachable!()
-    }
-    async fn poll_custom_signal(&self, _: String) -> Result<Option<Vec<u8>>, String> {
         unreachable!()
     }
     async fn get_checkpoint(&self, _: String) -> Result<Option<Vec<u8>>, String> {
@@ -3116,9 +3055,6 @@ mod tests {
             unreachable!()
         }
         async fn check_signals(&self) -> Result<bool, String> {
-            unreachable!()
-        }
-        async fn poll_custom_signal(&self, _: String) -> Result<Option<Vec<u8>>, String> {
             unreachable!()
         }
         async fn get_checkpoint(&self, _: String) -> Result<Option<Vec<u8>>, String> {

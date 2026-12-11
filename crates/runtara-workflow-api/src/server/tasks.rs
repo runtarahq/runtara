@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::{Failure, WorkflowApiState, binding_of};
-use crate::{ApiError, CancelAnswer, ErrorCode, TaskStart, TaskStarted, headers};
+use crate::{ApiError, ErrorCode, TaskStart, TaskStarted, headers};
 
 /// `Runtara-Task` metadata, raw body = the child's input.
 pub(super) async fn post_task(
@@ -67,16 +67,6 @@ pub(super) async fn get_task_outcome(
         .headers_mut()
         .insert(headers::OUTCOME, HeaderValue::from_static(outcome.kind()));
     Ok(response)
-}
-
-pub(super) async fn post_task_cancel(
-    State(state): State<WorkflowApiState>,
-    Path(task_id): Path<String>,
-    request: Request,
-) -> Result<Response, Failure> {
-    let binding = binding_of(&request)?;
-    let status = state.backend.cancel_task(&binding, &task_id).await?;
-    Ok((StatusCode::OK, axum::Json(CancelAnswer { status })).into_response())
 }
 
 pub(super) async fn delete_task(

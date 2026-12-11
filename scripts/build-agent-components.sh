@@ -222,7 +222,7 @@ cargo build --release --target wasm32-wasip2 -p runtara-agent-testkit
 # The components the compiler composes around a workflow's logic:
 # runtara:api and the run shim.
 echo "==> workflow API adapters"
-cargo build --release --target wasm32-wasip2 -p runtara-workflow-api-run -p runtara-api-component
+cargo build --release --target wasm32-wasip2 -p runtara-api-component
 emit_workflow_component_meta \
     "runtara-api-component" \
     "runtara:api-component" \
@@ -230,13 +230,6 @@ emit_workflow_component_meta \
     "runtara:api/run@1.0.0" \
     "$out_dir/runtara_api_component.wasm" \
     "$out_dir/runtara_api_component.meta.json"
-emit_workflow_component_meta \
-    "runtara-workflow-api-run" \
-    "runtara:workflow-api-run" \
-    "run-shim" \
-    "wasi:cli/run@0.3.0" \
-    "$out_dir/runtara_workflow_api_run.wasm" \
-    "$out_dir/runtara_workflow_api_run.meta.json"
 
 # The mock agent a dry run composes in place of every agent it does not keep
 # real (runtara_dry_run_mock.wasm; the compiler copies it per agent). It

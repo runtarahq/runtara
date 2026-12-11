@@ -24,8 +24,7 @@ use super::{
     sha256_hex,
 };
 use crate::direct_wasm::component::{
-    RUNTARA_API_COMPONENT_REQUIREMENT, WORKFLOW_API_ADAPTER_REQUIREMENTS, agent_component,
-    dry_run_mock_package, workflow_wac,
+    RUNTARA_API_COMPONENT_REQUIREMENT, agent_component, dry_run_mock_package, workflow_wac,
 };
 
 /// The custom section the logic component carries the compiler's description
@@ -98,13 +97,7 @@ fn logic_world(
         .push_str("runtara-api.wit", runtara_wit::api::WIT)
         .map_err(component_error)?;
     resolve
-        .push_str(
-            "runtara-agent-workflow-agent.wit",
-            &runtara_wit::agent_package(
-                runtara_wit::workflow::ENTRY_AGENT_ID,
-                runtara_wit::AgentShape::default(),
-            ),
-        )
+        .push_str("wasi-cli-run.wit", runtara_wit::wasi::CLI_RUN_WIT)
         .map_err(component_error)?;
     let package = resolve
         .push_str("runtara-lisp-logic.wit", runtara_wit::lisp_logic::WIT)
@@ -189,8 +182,7 @@ pub fn compose_lisp_component(
     let wac_source = workflow_wac(input.agents, input.mocked);
     crate::compile_fs::write(build_dir.join("workflow.wac"), &wac_source)?;
 
-    let mut requirements = WORKFLOW_API_ADAPTER_REQUIREMENTS.to_vec();
-    requirements.push(RUNTARA_API_COMPONENT_REQUIREMENT);
+    let requirements = [RUNTARA_API_COMPONENT_REQUIREMENT];
     let shared = resolve_shared_component_dependencies(input.components_dir, &requirements)?;
     // An agent composed in is one of the bundle's. A workflow published as
     // an agent is called as a child run, and is not composed in.

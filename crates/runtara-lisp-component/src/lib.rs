@@ -82,8 +82,7 @@ mod bindings {
     wit_bindgen::generate!({
         path: [
             "../runtara-wit/wit-p3/api",
-            "../runtara-wit/wit/agent",
-            "../runtara-wit/wit-p3/entry",
+            "../runtara-wit/wit-p3/cli-run",
             "../runtara-wit/wit/deps/random",
             "../runtara-wit/wit-p3/lisp",
         ],
@@ -106,11 +105,9 @@ mod module {
     use runtara_plug_durable::{Durable, Store};
     use serde_json::{Value, json};
 
-    use crate::bindings::exports::runtara::agent_workflow_agent::capabilities::Guest;
-    use crate::bindings::runtara::agent::types::{
-        ErrorInfo, Outcome, SignalWait, Suspension, Wake,
-    };
-    use crate::bindings::runtara::api::types::ApiError;
+    use crate::bindings::exports::wasi::cli::run::Guest;
+    use crate::bindings::runtara::api::run::Outcome;
+    use crate::bindings::runtara::api::types::{ApiError, ErrorInfo, SignalWait, Wake};
     use crate::bindings::runtara::api::{
         checkpoints, connections, events, inputs, operations, run, signals, state, tasks, time,
         waits,
@@ -2539,20 +2536,7 @@ mod module {
                 .map_err(|reason| host_failure("a child run's output is not JSON", reason)),
             tasks::TaskOutcome::Failed(info) => {
                 let (agent, capability) = call.effect.split_once('/').unwrap_or((&call.effect, ""));
-                Err(Stop::Error(agent_error(
-                    ErrorInfo {
-                        code: info.code,
-                        message: info.message,
-                        category: info.category,
-                        severity: info.severity,
-                        retryable: info.retryable,
-                        retry_after_ms: info.retry_after_ms,
-                        attributes: info.attributes,
-                        details: info.details,
-                    },
-                    agent,
-                    capability,
-                )))
+                Err(Stop::Error(agent_error(info, agent, capability)))
             }
             tasks::TaskOutcome::Cancelled => Err(child_error(
                 call,
@@ -2665,51 +2649,71 @@ mod module {
 
     struct Entry;
 
+    fn execute_workflow(input: &[u8], info: &run::RunInfo) -> Outcome {
+        let host_error =
+            |message: String| error_info(&error_value("HOST_ERROR", message, "transient"));
+        let input = match workflow_input(input, info) {
+            Ok(value) => value.to_string(),
+            Err(reason) => {
+                return Outcome::Failed(error_info(&error_value(
+                    "WORKFLOW_INPUT_INVALID",
+                    reason,
+                    "permanent",
+                )));
+            }
+        };
+        // SAFETY: `run` reads the input for its length, and gives the
+        // address of a status and of a text's address and length, in the
+        // module's own memory.
+        let (status, text) = unsafe {
+            let record = workflow_run(input.as_ptr(), input.len() as u32);
+            let (status, at, len) = (*record, *record.add(1), *record.add(2));
+            (
+                status,
+                std::slice::from_raw_parts(at as *const u8, len as usize).to_vec(),
+            )
+        };
+        abandon_started();
+        if let Some(reason) = faulted() {
+            return Outcome::Failed(host_error(reason));
+        }
+        match status {
+            1 => Outcome::Completed(text),
+            0 => Outcome::Failed(error_info(&outcome_json(&text))),
+            // Suspended: the run is launched again when any of these
+            // comes about. What it has done is in its checkpoints.
+            _ => match wakes_of(&outcome_json(&text)) {
+                wakes if wakes.is_empty() => Outcome::Failed(error_info(&error_value(
+                    "WORKFLOW_SUSPENSION_INVALID",
+                    "the workflow suspended and named nothing that would wake it",
+                    "permanent",
+                ))),
+                wakes => Outcome::Suspended(wakes),
+            },
+        }
+    }
+
     impl Guest for Entry {
-        fn invoke(_capability_id: String, input: Vec<u8>) -> Result<Outcome, ErrorInfo> {
+        fn run() -> Result<(), ()> {
             let host_error =
                 |message: String| error_info(&error_value("HOST_ERROR", message, "transient"));
-            let info = run::info().map_err(|error| {
-                host_error(format!("the run could not be read: {}", error.message))
-            })?;
-            INSTANCE.with(|id| id.borrow_mut().clone_from(&info.instance_id));
-            let input = workflow_input(&input, &info)
-                .map_err(|reason| {
-                    error_info(&error_value("WORKFLOW_INPUT_INVALID", reason, "permanent"))
-                })?
-                .to_string();
-            // SAFETY: `run` reads the input for its length, and gives the
-            // address of a status and of a text's address and length, in the
-            // module's own memory.
-            let (status, text) = unsafe {
-                let record = workflow_run(input.as_ptr(), input.len() as u32);
-                let (status, at, len) = (*record, *record.add(1), *record.add(2));
-                (
-                    status,
-                    std::slice::from_raw_parts(at as *const u8, len as usize).to_vec(),
-                )
+            // Read `run::info()` before `run::input()` so the fresh-launch
+            // checkpoint-miss hint returned on `GET /v1/run/input` is not
+            // cleared by `GET /v1/run`.
+            let info = match run::info() {
+                Ok(info) => info,
+                Err(error) => {
+                    let outcome = Outcome::Failed(host_error(format!(
+                        "the run could not be read: {}",
+                        error.message
+                    )));
+                    return run::post_outcome(&outcome).map_err(|_| ());
+                }
             };
-            abandon_started();
-            if let Some(reason) = faulted() {
-                return Err(host_error(reason));
-            }
-            match status {
-                1 => Ok(Outcome::Completed(text)),
-                0 => Err(error_info(&outcome_json(&text))),
-                // Suspended: the run is launched again when any of these
-                // comes about. What it has done is in its checkpoints.
-                _ => match wakes_of(&outcome_json(&text)) {
-                    wakes if wakes.is_empty() => Err(error_info(&error_value(
-                        "WORKFLOW_SUSPENSION_INVALID",
-                        "the workflow suspended and named nothing that would wake it",
-                        "permanent",
-                    ))),
-                    wakes => Ok(Outcome::Suspended(Suspension {
-                        wakes,
-                        state: Vec::new(),
-                    })),
-                },
-            }
+            INSTANCE.with(|id| id.borrow_mut().clone_from(&info.instance_id));
+            let input = run::input().map_err(|_| ())?;
+            let outcome = execute_workflow(&input, &info);
+            run::post_outcome(&outcome).map_err(|_| ())
         }
     }
 

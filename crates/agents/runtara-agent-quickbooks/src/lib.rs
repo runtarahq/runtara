@@ -14,6 +14,7 @@
 //! Bearer token. The component never sees the host, the realmId, or any secret.
 #![allow(clippy::result_large_err)]
 
+pub use runtara_agent_kit::{AgentError, RawConnection};
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,69 +25,9 @@ use std::time::Duration;
 // Local AgentError shim (mirrors runtara-agent-hubspot / -mailgun)
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent",
-            severity: "error",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "transient",
-            severity: "warning",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-}
-
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
 // ============================================================================
 // RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
 // ============================================================================
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
 
 // ============================================================================
 // Shared HTTP helpers (relative paths — proxy appends under the base URL)
@@ -378,13 +319,7 @@ pub struct QueryOutput {
 #[capability(
     module = "quickbooks",
     display_name = "Query",
-    description = "Run a QuickBooks query (SELECT … FROM Entity) and return the matching rows",
-    module_display_name = "QuickBooks Online",
-    module_description = "QuickBooks Online (Intuit) Accounting API — query, read, create, update, delete, and report on customers, invoices, bills, payments, items, and more",
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "quickbooks_online",
-    module_secure = true
+    description = "Run a QuickBooks query (SELECT … FROM Entity) and return the matching rows"
 )]
 pub async fn query(input: QueryInput) -> Result<QueryOutput, AgentError> {
     let connection = require_connection(&input._connection)?;

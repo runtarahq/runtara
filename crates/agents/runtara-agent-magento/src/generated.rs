@@ -10588,13 +10588,7 @@ pub struct GetStoreConfigsInput {
     module = "magento",
     id = "get-store-configs",
     display_name = r##"Get Store Configs"##,
-    description = r##"The configuration of each store view (its base URLs, locale, currencies and time zone), or of the views named in `storeCodes`."##,
-    module_display_name = r##"Magento / Adobe Commerce"##,
-    module_description = r##"Magento Open Source and Adobe Commerce — orders, invoices, shipments, refunds, products, inventory and customers."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "magento_access_token",
-    module_secure = true
+    description = r##"The configuration of each store view (its base URLs, locale, currencies and time zone), or of the views named in `storeCodes`."##
 )]
 pub async fn get_store_configs(
     input: GetStoreConfigsInput,

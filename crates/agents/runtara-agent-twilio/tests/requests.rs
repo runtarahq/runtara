@@ -208,10 +208,13 @@ fn send_message_encodes_form_body_and_repeated_media_urls() {
     }))
     .unwrap();
     let req = input.request().unwrap();
-    assert_eq!(req.method, "POST");
-    assert_eq!(req.path, "/Messages.json");
-    assert_eq!(req.endpoint, None);
-    assert_eq!(req.content_type, Some("application/x-www-form-urlencoded"));
+    assert_eq!(req.method(), "POST");
+    assert_eq!(req.path(), "/Messages.json");
+    assert_eq!(req.selected_endpoint(), None);
+    assert_eq!(
+        req.content_type(),
+        Some("application/x-www-form-urlencoded")
+    );
     let form = req.body_form().expect("form body");
     assert!(form.contains("To=%2B15558675310"), "{form}");
     assert!(form.contains("From=%2B15005550006"), "{form}");
@@ -234,18 +237,21 @@ fn list_messages_and_calls_preserve_comparison_query_params() {
     }))
     .unwrap();
     let req = msg.request().unwrap();
-    assert_eq!(req.method, "GET");
-    assert_eq!(req.path, "/Messages.json");
-    assert_eq!(req.endpoint, None);
+    assert_eq!(req.method(), "GET");
+    assert_eq!(req.path(), "/Messages.json");
+    assert_eq!(req.selected_endpoint(), None);
     assert!(
-        req.query
+        req.query_pairs()
             .contains(&("DateSent<".into(), "2026-12-03T00:00:00Z".into()))
     );
     assert!(
-        req.query
+        req.query_pairs()
             .contains(&("DateSent>".into(), "2026-12-01T00:00:00Z".into()))
     );
-    assert!(req.query.contains(&("PageSize".into(), "20".into())));
+    assert!(
+        req.query_pairs()
+            .contains(&("PageSize".into(), "20".into()))
+    );
 
     let call: ListCallsInput = serde_json::from_value(json!({
         "StartTime>": "2026-12-01T00:00:00Z",
@@ -253,13 +259,13 @@ fn list_messages_and_calls_preserve_comparison_query_params() {
     }))
     .unwrap();
     let req = call.request().unwrap();
-    assert_eq!(req.path, "/Calls.json");
+    assert_eq!(req.path(), "/Calls.json");
     assert!(
-        req.query
+        req.query_pairs()
             .contains(&("StartTime>".into(), "2026-12-01T00:00:00Z".into()))
     );
     assert!(
-        req.query
+        req.query_pairs()
             .contains(&("EndTime<".into(), "2026-12-03T00:00:00Z".into()))
     );
 }
@@ -267,19 +273,19 @@ fn list_messages_and_calls_preserve_comparison_query_params() {
 #[test]
 fn message_call_and_phone_number_paths_encode_sids() {
     let get_msg: GetMessageInput = serde_json::from_value(json!({"Sid": "SM123"})).unwrap();
-    assert_eq!(get_msg.request().unwrap().path, "/Messages/SM123.json");
+    assert_eq!(get_msg.request().unwrap().path(), "/Messages/SM123.json");
 
     let upd_msg: UpdateMessageInput =
         serde_json::from_value(json!({"Sid": "SM123", "Body": ""})).unwrap();
     let req = upd_msg.request().unwrap();
-    assert_eq!(req.method, "POST");
-    assert_eq!(req.path, "/Messages/SM123.json");
+    assert_eq!(req.method(), "POST");
+    assert_eq!(req.path(), "/Messages/SM123.json");
     assert_eq!(req.body_form(), Some("Body="));
 
     let del_msg: DeleteMessageInput = serde_json::from_value(json!({"Sid": "SM123"})).unwrap();
     let req = del_msg.request().unwrap();
-    assert_eq!(req.method, "DELETE");
-    assert_eq!(req.path, "/Messages/SM123.json");
+    assert_eq!(req.method(), "DELETE");
+    assert_eq!(req.path(), "/Messages/SM123.json");
 
     let create_call: CreateCallInput = serde_json::from_value(json!({
         "To": "+15558675310",
@@ -288,8 +294,8 @@ fn message_call_and_phone_number_paths_encode_sids() {
     }))
     .unwrap();
     let req = create_call.request().unwrap();
-    assert_eq!(req.method, "POST");
-    assert_eq!(req.path, "/Calls.json");
+    assert_eq!(req.method(), "POST");
+    assert_eq!(req.path(), "/Calls.json");
     assert!(
         req.body_form()
             .unwrap()
@@ -297,7 +303,7 @@ fn message_call_and_phone_number_paths_encode_sids() {
     );
 
     let get_call: GetCallInput = serde_json::from_value(json!({"Sid": "CA123"})).unwrap();
-    assert_eq!(get_call.request().unwrap().path, "/Calls/CA123.json");
+    assert_eq!(get_call.request().unwrap().path(), "/Calls/CA123.json");
 
     let upd_call: UpdateCallInput =
         serde_json::from_value(json!({"Sid": "CA123", "Status": "completed"})).unwrap();
@@ -305,19 +311,19 @@ fn message_call_and_phone_number_paths_encode_sids() {
     assert_eq!(req.body_form(), Some("Status=completed"));
 
     let del_call: DeleteCallInput = serde_json::from_value(json!({"Sid": "CA123"})).unwrap();
-    assert_eq!(del_call.request().unwrap().method, "DELETE");
+    assert_eq!(del_call.request().unwrap().method(), "DELETE");
 
     let list_pn: ListIncomingPhoneNumbersInput =
         serde_json::from_value(json!({"PageSize": 5})).unwrap();
     assert_eq!(
-        list_pn.request().unwrap().path,
+        list_pn.request().unwrap().path(),
         "/IncomingPhoneNumbers.json"
     );
 
     let get_pn: GetIncomingPhoneNumberInput =
         serde_json::from_value(json!({"Sid": "PN123"})).unwrap();
     assert_eq!(
-        get_pn.request().unwrap().path,
+        get_pn.request().unwrap().path(),
         "/IncomingPhoneNumbers/PN123.json"
     );
 }
@@ -330,19 +336,19 @@ fn lookups_and_verify_route_to_named_endpoints() {
     }))
     .unwrap();
     let req = lookup.request().unwrap();
-    assert_eq!(req.method, "GET");
-    assert_eq!(req.endpoint, Some("lookups"));
-    assert_eq!(req.path, "/v2/PhoneNumbers/%2B14155552671");
+    assert_eq!(req.method(), "GET");
+    assert_eq!(req.selected_endpoint(), Some("lookups"));
+    assert_eq!(req.path(), "/v2/PhoneNumbers/%2B14155552671");
     assert_eq!(
-        req.query,
+        req.query_pairs(),
         vec![("Fields".into(), "line_type_intelligence".into())]
     );
 
     let list_svc: ListVerifyServicesInput =
         serde_json::from_value(json!({"PageSize": 10})).unwrap();
     let req = list_svc.request().unwrap();
-    assert_eq!(req.endpoint, Some("verify"));
-    assert_eq!(req.path, "/v2/Services");
+    assert_eq!(req.selected_endpoint(), Some("verify"));
+    assert_eq!(req.path(), "/v2/Services");
 
     let create_svc: CreateVerifyServiceInput = serde_json::from_value(json!({
         "FriendlyName": "Runtara Verify",
@@ -351,22 +357,28 @@ fn lookups_and_verify_route_to_named_endpoints() {
     }))
     .unwrap();
     let req = create_svc.request().unwrap();
-    assert_eq!(req.method, "POST");
-    assert_eq!(req.endpoint, Some("verify"));
-    assert_eq!(req.path, "/v2/Services");
+    assert_eq!(req.method(), "POST");
+    assert_eq!(req.selected_endpoint(), Some("verify"));
+    assert_eq!(req.path(), "/v2/Services");
     let form = req.body_form().unwrap();
     assert!(form.contains("FriendlyName=Runtara%20Verify"), "{form}");
     assert!(form.contains("CodeLength=6"), "{form}");
     assert!(form.contains("Totp.Issuer=Runtara"), "{form}");
 
     let get_svc: GetVerifyServiceInput = serde_json::from_value(json!({"Sid": "VA123"})).unwrap();
-    assert_eq!(get_svc.request().unwrap().endpoint, Some("verify"));
-    assert_eq!(get_svc.request().unwrap().path, "/v2/Services/VA123");
+    assert_eq!(
+        get_svc.request().unwrap().selected_endpoint(),
+        Some("verify")
+    );
+    assert_eq!(get_svc.request().unwrap().path(), "/v2/Services/VA123");
 
     let del_svc: DeleteVerifyServiceInput =
         serde_json::from_value(json!({"Sid": "VA123"})).unwrap();
-    assert_eq!(del_svc.request().unwrap().endpoint, Some("verify"));
-    assert_eq!(del_svc.request().unwrap().method, "DELETE");
+    assert_eq!(
+        del_svc.request().unwrap().selected_endpoint(),
+        Some("verify")
+    );
+    assert_eq!(del_svc.request().unwrap().method(), "DELETE");
 
     let create_ver: CreateVerificationInput = serde_json::from_value(json!({
         "ServiceSid": "VA123",
@@ -376,8 +388,8 @@ fn lookups_and_verify_route_to_named_endpoints() {
     }))
     .unwrap();
     let req = create_ver.request().unwrap();
-    assert_eq!(req.endpoint, Some("verify"));
-    assert_eq!(req.path, "/v2/Services/VA123/Verifications");
+    assert_eq!(req.selected_endpoint(), Some("verify"));
+    assert_eq!(req.path(), "/v2/Services/VA123/Verifications");
     let form = req.body_form().unwrap();
     assert!(form.contains("Channel=sms"), "{form}");
     assert!(form.contains("To=%2B15558675310"), "{form}");
@@ -388,9 +400,12 @@ fn lookups_and_verify_route_to_named_endpoints() {
 
     let get_ver: GetVerificationInput =
         serde_json::from_value(json!({"ServiceSid": "VA123", "Sid": "VE123"})).unwrap();
-    assert_eq!(get_ver.request().unwrap().endpoint, Some("verify"));
     assert_eq!(
-        get_ver.request().unwrap().path,
+        get_ver.request().unwrap().selected_endpoint(),
+        Some("verify")
+    );
+    assert_eq!(
+        get_ver.request().unwrap().path(),
         "/v2/Services/VA123/Verifications/VE123"
     );
 
@@ -401,7 +416,7 @@ fn lookups_and_verify_route_to_named_endpoints() {
     }))
     .unwrap();
     let req = upd_ver.request().unwrap();
-    assert_eq!(req.endpoint, Some("verify"));
+    assert_eq!(req.selected_endpoint(), Some("verify"));
     assert_eq!(req.body_form(), Some("Status=canceled"));
 
     let check_ver: CheckVerificationInput = serde_json::from_value(json!({
@@ -411,8 +426,8 @@ fn lookups_and_verify_route_to_named_endpoints() {
     }))
     .unwrap();
     let req = check_ver.request().unwrap();
-    assert_eq!(req.endpoint, Some("verify"));
-    assert_eq!(req.path, "/v2/Services/VA123/VerificationCheck");
+    assert_eq!(req.selected_endpoint(), Some("verify"));
+    assert_eq!(req.path(), "/v2/Services/VA123/VerificationCheck");
     let form = req.body_form().unwrap();
     assert!(form.contains("Code=123456"), "{form}");
     assert!(form.contains("To=%2B15558675310"), "{form}");

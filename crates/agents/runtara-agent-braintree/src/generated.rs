@@ -4363,13 +4363,7 @@ pub struct PingInput {
     id = "ping",
     display_name = r##"Check Connection"##,
     description = r##"Answers `pong` when the connection's keys are accepted: a check of the connection that reads and changes nothing."##,
-    rate_limited = true,
-    module_display_name = r##"Braintree"##,
-    module_description = r##"Braintree payments over its GraphQL API: charges, authorizations, captures, refunds and reversals, transaction search, package tracking, customers, the vault and disputes."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "braintree_api_keys",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn ping(input: PingInput) -> Result<String, AgentError> {
     let connection = kit::require_connection(&input._connection, "BRAINTREE")?;

@@ -4837,6 +4837,7 @@ dependencies = [
 name = "runtara-agent-ai-tools"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-ai",
  "runtara-dsl",
@@ -4852,6 +4853,7 @@ name = "runtara-agent-azure-blob-storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -4866,6 +4868,7 @@ dependencies = [
 name = "runtara-agent-bedrock"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-ai",
  "runtara-dsl",
@@ -4880,6 +4883,7 @@ dependencies = [
 name = "runtara-agent-bigcommerce"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -4892,6 +4896,7 @@ dependencies = [
 name = "runtara-agent-braintree"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -4964,6 +4969,7 @@ name = "runtara-agent-compression"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "serde",
@@ -5023,6 +5029,7 @@ name = "runtara-agent-dropbox"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5035,6 +5042,7 @@ dependencies = [
 name = "runtara-agent-ebay"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5058,6 +5066,7 @@ dependencies = [
 name = "runtara-agent-freshbooks"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5070,6 +5079,7 @@ dependencies = [
 name = "runtara-agent-freshdesk"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5083,6 +5093,7 @@ name = "runtara-agent-http"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5099,6 +5110,7 @@ dependencies = [
 name = "runtara-agent-hubspot"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5111,12 +5123,22 @@ dependencies = [
 name = "runtara-agent-jira"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
  "serde",
  "serde_json",
  "wit-bindgen 0.58.0",
+]
+
+[[package]]
+name = "runtara-agent-kit"
+version = "0.0.0"
+dependencies = [
+ "runtara-http",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5139,6 +5161,7 @@ dependencies = [
 name = "runtara-agent-magento"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5152,6 +5175,7 @@ name = "runtara-agent-mailgun"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5164,6 +5188,7 @@ dependencies = [
 name = "runtara-agent-mcp"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5178,6 +5203,7 @@ dependencies = [
 name = "runtara-agent-object-model"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-database-contract",
  "runtara-dsl",
@@ -5196,6 +5222,7 @@ dependencies = [
 name = "runtara-agent-openai"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-ai",
  "runtara-dsl",
@@ -5209,6 +5236,7 @@ dependencies = [
 name = "runtara-agent-paypal"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5221,6 +5249,7 @@ dependencies = [
 name = "runtara-agent-pipedrive"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5233,6 +5262,7 @@ dependencies = [
 name = "runtara-agent-prestashop"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5245,6 +5275,7 @@ dependencies = [
 name = "runtara-agent-quickbooks"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5258,6 +5289,7 @@ name = "runtara-agent-s3-storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5272,6 +5304,7 @@ dependencies = [
 name = "runtara-agent-sendgrid"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5286,6 +5319,7 @@ name = "runtara-agent-sharepoint"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5298,6 +5332,7 @@ dependencies = [
 name = "runtara-agent-shippo"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5310,6 +5345,7 @@ dependencies = [
 name = "runtara-agent-shopify"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5322,6 +5358,7 @@ dependencies = [
 name = "runtara-agent-shopware"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5335,6 +5372,7 @@ name = "runtara-agent-slack"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5348,6 +5386,7 @@ dependencies = [
 name = "runtara-agent-slack-web-api"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5360,6 +5399,7 @@ dependencies = [
 name = "runtara-agent-sqs"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5372,6 +5412,7 @@ dependencies = [
 name = "runtara-agent-stripe"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5392,6 +5433,7 @@ dependencies = [
 name = "runtara-agent-teams"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5422,6 +5464,7 @@ dependencies = [
  "minijinja",
  "regex",
  "runtara-agent-encoding",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "serde",
@@ -5435,6 +5478,7 @@ dependencies = [
 name = "runtara-agent-transform"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "serde",
@@ -5447,6 +5491,7 @@ dependencies = [
 name = "runtara-agent-twilio"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5459,6 +5504,7 @@ dependencies = [
 name = "runtara-agent-ups"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5482,6 +5528,7 @@ dependencies = [
 name = "runtara-agent-woocommerce"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5494,6 +5541,7 @@ dependencies = [
 name = "runtara-agent-xero"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5508,6 +5556,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "calamine",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "serde",
@@ -5522,6 +5571,7 @@ dependencies = [
  "base64 0.22.1",
  "roxmltree",
  "runtara-agent-encoding",
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "serde",
@@ -5533,6 +5583,7 @@ dependencies = [
 name = "runtara-agent-zapier"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5545,6 +5596,7 @@ dependencies = [
 name = "runtara-agent-zendesk"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -5557,6 +5609,7 @@ dependencies = [
 name = "runtara-agent-zoho-crm"
 version = "0.0.0"
 dependencies = [
+ "runtara-agent-kit",
  "runtara-agent-macro",
  "runtara-dsl",
  "runtara-http",
@@ -6247,16 +6300,6 @@ dependencies = [
 
 [[package]]
 name = "runtara-workflow-api-probe"
-version = "0.0.0"
-dependencies = [
- "runtara-workflow-api",
- "runtara-workflow-sdk",
- "serde_json",
- "wit-bindgen 0.58.0",
-]
-
-[[package]]
-name = "runtara-workflow-api-run"
 version = "0.0.0"
 dependencies = [
  "runtara-workflow-api",

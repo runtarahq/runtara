@@ -170,15 +170,6 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = binding;
         Err(unsupported_service("lifecycle signals"))
     }
-    /// The custom signal payload waiting at `checkpoint_id`, if any.
-    async fn poll_custom_signal(
-        &self,
-        binding: &Binding,
-        checkpoint_id: &str,
-    ) -> Result<Option<Vec<u8>>, ApiError> {
-        let _ = (binding, checkpoint_id);
-        Err(unsupported_service("custom signals"))
-    }
     /// Persistence time, so deadlines agree with the host.
     async fn now_ms(&self, binding: &Binding) -> Result<u64, ApiError> {
         let _ = binding;
@@ -217,14 +208,6 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         wait_ms: u64,
     ) -> Result<Option<crate::TaskOutcome>, ApiError> {
         let _ = (binding, task_id, wait_ms);
-        Err(unsupported_service("tasks"))
-    }
-    async fn cancel_task(
-        &self,
-        binding: &Binding,
-        task_id: &str,
-    ) -> Result<crate::CancelStatus, ApiError> {
-        let _ = (binding, task_id);
         Err(unsupported_service("tasks"))
     }
     /// Cancel and reap the task. Idempotent.
@@ -291,11 +274,6 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         let _ = (binding, key, request);
         Err(unsupported_service("instance waits"))
     }
-    /// Read the step `key`'s registered wait without blocking.
-    async fn poll_wait(&self, binding: &Binding, key: &str) -> Result<serde_json::Value, ApiError> {
-        let _ = (binding, key);
-        Err(unsupported_service("instance waits"))
-    }
     /// Drop the step `key`'s settled wait. Idempotent.
     async fn release_wait(&self, binding: &Binding, key: &str) -> Result<(), ApiError> {
         let _ = (binding, key);
@@ -353,16 +331,6 @@ pub trait WorkflowApiBackend: Send + Sync + 'static {
         connection_id: &str,
     ) -> Result<Vec<u8>, ApiError> {
         let _ = (binding, connection_id);
-        Err(unsupported_service("connections"))
-    }
-    /// Resolve a resource request (JSON) against `connection_id`.
-    async fn resolve_resource(
-        &self,
-        binding: &Binding,
-        connection_id: &str,
-        request: Vec<u8>,
-    ) -> Result<Vec<u8>, ApiError> {
-        let _ = (binding, connection_id, request);
         Err(unsupported_service("connections"))
     }
     /// Run a SQL `operation` (JSON request) on `connection_id`; the result is
@@ -807,10 +775,6 @@ pub fn router(state: WorkflowApiState) -> Router {
             "/v1/signals/lifecycle/cancelled",
             post(runtime::lifecycle_cancelled),
         )
-        .route(
-            "/v1/signals/custom/{checkpoint_id}",
-            get(runtime::get_custom_signal),
-        )
         .route("/v1/time", get(runtime::get_time))
         .route("/v1/time/sleep", get(runtime::get_sleep))
         .route("/v1/heartbeat", post(runtime::post_heartbeat))
@@ -818,7 +782,6 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route("/v1/tasks", post(tasks::post_task).route_layer(paced()))
         .route("/v1/tasks/{task_id}", delete(tasks::delete_task))
         .route("/v1/tasks/{task_id}/outcome", get(tasks::get_task_outcome))
-        .route("/v1/tasks/{task_id}/cancel", post(tasks::post_task_cancel))
         .route("/v1/events", post(runtime::post_events))
         .route(
             "/v1/inputs/{signal_id}",
@@ -828,9 +791,7 @@ pub fn router(state: WorkflowApiState) -> Router {
         )
         .route(
             "/v1/waits/{key}",
-            put(runtime::put_wait)
-                .get(runtime::get_wait)
-                .delete(runtime::delete_wait),
+            put(runtime::put_wait).delete(runtime::delete_wait),
         )
         .route("/v1/operations", post(runtime::post_operation))
         .route(
@@ -848,10 +809,6 @@ pub fn router(state: WorkflowApiState) -> Router {
         .route(
             "/v1/connections/{connection_id}",
             get(connections::get_connection),
-        )
-        .route(
-            "/v1/connections/{connection_id}/resources",
-            post(connections::post_resources).route_layer(paced()),
         )
         .route(
             "/v1/connections/{connection_id}/sql/{operation}",

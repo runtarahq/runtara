@@ -6933,13 +6933,7 @@ See [Sideloading](/documentation/api-basics/working-with-data/side_loading/#supp
 #[capability(
     module = "zendesk",
     id = "list-tickets",
-    display_name = r##"List Tickets"##,
-    module_display_name = r##"Zendesk"##,
-    module_description = r##"Zendesk Support — tickets, comments, users, organizations, groups and search."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "zendesk_client_credentials",
-    module_secure = true
+    display_name = r##"List Tickets"##
 )]
 pub async fn list_tickets(input: ListTicketsInput) -> Result<TicketsResponse, AgentError> {
     let connection = kit::require_connection(&input._connection, "ZENDESK")?;

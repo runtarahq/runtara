@@ -5834,13 +5834,7 @@ pub struct ListStoredActionsInput {
     id = "list-stored-actions",
     display_name = r##"List Stored Actions"##,
     description = r##"Lists pre-configured Stored Actions available on the Zapier account."##,
-    rate_limited = true,
-    module_display_name = r##"Zapier"##,
-    module_description = r##"Zapier — manage Zapier Tables (tables, fields, and records), Stored Actions and action runs, and Trigger Inboxes and event messages."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "zapier_client_credentials",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn list_stored_actions(
     input: ListStoredActionsInput,

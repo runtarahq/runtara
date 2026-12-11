@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::kit::{self, AgentError, RawConnection};
+use crate::kit::{self, AgentError, RawConnection, SendPaced as _};
 use crate::{
     CreateFulfillmentFulfillment, CreateFulfillmentInput, CreateFulfillmentResult,
     CreateMediaInput, FileUpdateInput, FulfillmentOrderLineItemInput,
@@ -1606,9 +1606,9 @@ pub async fn fulfill_by_sku(input: FulfillBySkuInput) -> Result<FulfillBySkuOutp
                     ),
                 )
                 .with_attr("order_id", input.order_id.as_str())
-                .with_attr("fulfillment_ids", json!(ids))
-                .with_attr("fulfilled", json!(fulfilled))
-                .with_attr(
+                .with_attr_value("fulfillment_ids", json!(ids))
+                .with_attr_value("fulfilled", json!(fulfilled))
+                .with_attr_value(
                     "error",
                     json!({ "code": error.code, "message": error.message }),
                 ));

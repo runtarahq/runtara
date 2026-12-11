@@ -18,6 +18,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 runtara-agent-macro = { workspace = true }
 runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
 # Shared LLM completion logic for the `chat-completion` capability (the Ai Agent
 # loop's LLM call). `default-features = false` drops `tracing` from the .wasm;
 # `completion` brings the provider clients and `run_completion_async`.

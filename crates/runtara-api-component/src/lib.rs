@@ -54,8 +54,8 @@ mod api {
 
     use super::{envelope, json, json_text};
     use crate::bindings::exports::runtara::api::{
-        checkpoints, connections, control, debug, events, inputs, operations, run, signals, state,
-        tasks, time, types, waits,
+        checkpoints, connections, events, inputs, operations, run, signals, state, tasks, time,
+        types, waits,
     };
     use types::{ApiError, Wake};
 
@@ -207,10 +207,6 @@ mod api {
             };
             sdk::post_outcome(outcome).await.map_err(api_error)
         }
-
-        async fn set_deadline(abort_after_ms: u64) -> Result<(), ApiError> {
-            sdk::set_deadline(abort_after_ms).await.map_err(api_error)
-        }
     }
 
     impl time::Guest for Api {
@@ -218,57 +214,14 @@ mod api {
             sdk::now_ms().await.map_err(api_error)
         }
 
-        async fn heartbeat() -> Result<(), ApiError> {
-            sdk::heartbeat().await.map_err(api_error)
-        }
-
         async fn sleep(ms: u64) {
             sdk::sleep(ms).await;
-        }
-
-        async fn abort_after(ms: u64) {
-            match sdk::alarm(ms).await {
-                // Expired: the host aborts the execution; never return,
-                // which the caller would read as the alarm firing.
-                sdk::Error::Api(error) if error.code.as_str() == "finished" => {
-                    std::future::pending::<()>().await
-                }
-                // Unarmable: fail the execution, as the old host alarm did.
-                error => panic!("the cleanup alarm could not be armed: {error:?}"),
-            }
         }
     }
 
     impl signals::Guest for Api {
-        async fn poll_lifecycle() -> Result<Option<signals::LifecycleSignal>, ApiError> {
-            Ok(sdk::poll_lifecycle_signal()
-                .await
-                .map_err(api_error)?
-                .map(|signal| signals::LifecycleSignal {
-                    notice: notice(signal.notice),
-                    payload: signal.payload,
-                }))
-        }
-
         async fn ack_lifecycle(command_id: String, signal_type: String) -> Result<bool, ApiError> {
             sdk::ack_lifecycle_signal(&command_id, &signal_type)
-                .await
-                .map_err(api_error)
-        }
-
-        async fn check_lifecycle() -> Result<bool, ApiError> {
-            sdk::check_lifecycle_signals().await.map_err(api_error)
-        }
-
-        async fn cancelled() -> Result<bool, ApiError> {
-            sdk::lifecycle_cancelled().await.map_err(api_error)
-        }
-
-        async fn poll_custom(
-            checkpoint_id: String,
-            wait_ms: u64,
-        ) -> Result<Option<Vec<u8>>, ApiError> {
-            sdk::poll_custom_signal(&checkpoint_id, wait_ms)
                 .await
                 .map_err(api_error)
         }
@@ -297,16 +250,6 @@ mod api {
                         checkpoint_id: signal.checkpoint_id,
                     }),
             })
-        }
-
-        async fn record_retry_attempt(
-            checkpoint_id: String,
-            attempt_number: u32,
-            error_message: Option<String>,
-        ) -> Result<(), ApiError> {
-            sdk::record_retry_attempt(&checkpoint_id, attempt_number, error_message.as_deref())
-                .await
-                .map_err(api_error)
         }
     }
 
@@ -369,13 +312,6 @@ mod api {
             .await
             .map(|read| json_bytes(&read))
             .map_err(api_error)
-        }
-
-        async fn poll(key: String, wait_ms: u64) -> Result<Vec<u8>, ApiError> {
-            sdk::poll_wait(&key, wait_ms)
-                .await
-                .map(|read| json_bytes(&read))
-                .map_err(api_error)
         }
 
         async fn release(key: String) -> Result<(), ApiError> {
@@ -443,176 +379,6 @@ mod api {
                 .map(|descriptor| json_bytes(&descriptor))
                 .map_err(api_error)
         }
-
-        async fn resolve_resource(
-            connection_id: String,
-            request: Vec<u8>,
-        ) -> Result<Vec<u8>, ApiError> {
-            let request = json(&request, "a resource request").map_err(invalid)?;
-            sdk::resolve_resource(&connection_id, &request)
-                .await
-                .map(|resolved| json_bytes(&resolved))
-                .map_err(api_error)
-        }
-
-        async fn sql(
-            connection_id: String,
-            operation: connections::SqlOperation,
-            request: Vec<u8>,
-        ) -> Result<Vec<u8>, ApiError> {
-            let operation = match operation {
-                connections::SqlOperation::Query => wire::SqlOperation::Query,
-                connections::SqlOperation::Execute => wire::SqlOperation::Execute,
-                connections::SqlOperation::Batch => wire::SqlOperation::Batch,
-            };
-            let request = json(&request, "a SQL request").map_err(invalid)?;
-            sdk::sql(&connection_id, operation, &request)
-                .await
-                .map(|result| json_bytes(&result))
-                .map_err(api_error)
-        }
-
-        async fn http(
-            request: connections::OutboundRequest,
-            body: Option<Vec<u8>>,
-        ) -> Result<Result<connections::OutboundReply, connections::OutboundFailure>, ApiError>
-        {
-            let destination = match request.destination {
-                connections::Destination::Connection(target) => {
-                    wire::OutboundDestination::Connection(wire::ConnectionTarget {
-                        connection_id: target.connection_id,
-                        url: target.url,
-                        endpoint: target.endpoint,
-                        endpoint_ref: target.endpoint_ref,
-                        ai_provider: target.ai_provider,
-                        aws_service: target.aws_service,
-                    })
-                }
-                connections::Destination::Public(url) => wire::OutboundDestination::Public(url),
-            };
-            let meta = wire::OutboundMeta {
-                method: request.method,
-                destination,
-                headers: request.headers,
-                timeout_ms: request.timeout_ms,
-                max_response_bytes: request.max_response_bytes,
-                has_body: body.is_some(),
-                stream: false,
-            };
-            Ok(match sdk::http(&meta, body).await.map_err(api_error)? {
-                sdk::Outbound::Reply {
-                    status,
-                    headers,
-                    body,
-                } => Ok(connections::OutboundReply {
-                    status,
-                    headers,
-                    body,
-                }),
-                sdk::Outbound::Failed { failure, body } => Err(connections::OutboundFailure {
-                    code: failure.code,
-                    message: failure.message,
-                    status: failure.status,
-                    retry_after_ms: failure.retry_after_ms,
-                    body,
-                }),
-            })
-        }
-    }
-
-    async fn call_control(
-        call: wire::ControlCall,
-        operation_id: Option<String>,
-    ) -> Result<Vec<u8>, ApiError> {
-        sdk::control(&call, operation_id.as_deref())
-            .await
-            .map(|answer| json_bytes(&answer))
-            .map_err(api_error)
-    }
-
-    fn body(bytes: &[u8], what: &str) -> Result<serde_json::Value, ApiError> {
-        json(bytes, what).map_err(invalid)
-    }
-
-    impl control::Guest for Api {
-        async fn start(
-            request: Vec<u8>,
-            operation_id: Option<String>,
-        ) -> Result<Vec<u8>, ApiError> {
-            call_control(
-                wire::ControlCall::Start(body(&request, "a start request")?),
-                operation_id,
-            )
-            .await
-        }
-
-        async fn get(instance_id: String) -> Result<Vec<u8>, ApiError> {
-            call_control(wire::ControlCall::Get(instance_id), None).await
-        }
-
-        async fn get_state(instance_id: String) -> Result<Vec<u8>, ApiError> {
-            call_control(wire::ControlCall::GetState(instance_id), None).await
-        }
-
-        async fn query(request: Vec<u8>) -> Result<Vec<u8>, ApiError> {
-            call_control(wire::ControlCall::Query(body(&request, "a query")?), None).await
-        }
-
-        async fn pending_signals(request: Vec<u8>) -> Result<Vec<u8>, ApiError> {
-            call_control(
-                wire::ControlCall::PendingSignals(body(&request, "a pending-signals request")?),
-                None,
-            )
-            .await
-        }
-
-        async fn send_signal(
-            instance_id: String,
-            request: Vec<u8>,
-            operation_id: Option<String>,
-        ) -> Result<Vec<u8>, ApiError> {
-            call_control(
-                wire::ControlCall::SendSignal(instance_id, body(&request, "a signal")?),
-                operation_id,
-            )
-            .await
-        }
-
-        async fn cancel(
-            instance_id: String,
-            request: Option<Vec<u8>>,
-            operation_id: Option<String>,
-        ) -> Result<Vec<u8>, ApiError> {
-            let request = match request {
-                Some(request) => body(&request, "a cancel request")?,
-                None => serde_json::Value::Null,
-            };
-            call_control(
-                wire::ControlCall::Cancel(instance_id, request),
-                operation_id,
-            )
-            .await
-        }
-
-        async fn pause(
-            instance_id: String,
-            operation_id: Option<String>,
-        ) -> Result<Vec<u8>, ApiError> {
-            call_control(wire::ControlCall::Pause(instance_id), operation_id).await
-        }
-
-        async fn resume(
-            instance_id: String,
-            operation_id: Option<String>,
-        ) -> Result<Vec<u8>, ApiError> {
-            call_control(wire::ControlCall::Resume(instance_id), operation_id).await
-        }
-    }
-
-    impl debug::Guest for Api {
-        async fn breakpoint(wait_ms: u64) -> Result<bool, ApiError> {
-            sdk::breakpoint(wait_ms).await.map_err(api_error)
-        }
     }
 
     impl tasks::Guest for Api {
@@ -636,12 +402,6 @@ mod api {
             sdk::task_start(&start, input).await.map_err(api_error)
         }
 
-        async fn join(task_id: String) -> Result<tasks::TaskOutcome, ApiError> {
-            Ok(task_outcome(
-                sdk::task_join(&task_id).await.map_err(api_error)?,
-            ))
-        }
-
         async fn outcome(
             task_id: String,
             wait_ms: u64,
@@ -650,14 +410,6 @@ mod api {
                 .await
                 .map_err(api_error)?
                 .map(task_outcome))
-        }
-
-        async fn request_cancel(task_id: String) -> Result<tasks::CancelStatus, ApiError> {
-            Ok(match sdk::task_cancel(&task_id).await.map_err(api_error)? {
-                wire::CancelStatus::Requested => tasks::CancelStatus::Requested,
-                wire::CancelStatus::AlreadyRequested => tasks::CancelStatus::AlreadyRequested,
-                wire::CancelStatus::AlreadyTerminal => tasks::CancelStatus::AlreadyTerminal,
-            })
         }
 
         async fn release(task_id: String) -> Result<(), ApiError> {

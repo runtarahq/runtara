@@ -71,9 +71,6 @@ impl RuntimeHost for Host {
     async fn check_signals(&self) -> Result<bool, String> {
         Ok(false)
     }
-    async fn poll_custom_signal(&self, _: String) -> Result<Option<Vec<u8>>, String> {
-        Ok(None)
-    }
     async fn get_checkpoint(&self, _: String) -> Result<Option<Vec<u8>>, String> {
         Ok(None)
     }

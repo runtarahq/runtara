@@ -397,25 +397,6 @@ pub struct OutputField {
 }
 
 // ============================================================================
-// Agent Module Configuration (static metadata not derivable from macros)
-// ============================================================================
-
-/// Static configuration for agent modules
-#[derive(Debug, Clone)]
-pub struct AgentModuleConfig {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
-    pub has_side_effects: bool,
-    pub supports_connections: bool,
-    pub integration_ids: &'static [&'static str],
-    /// Whether this agent can receive sensitive connection data from Connection steps.
-    /// Only secure agents (http) should have this set to true.
-    /// This prevents connection credentials from leaking through non-secure agents.
-    pub secure: bool,
-}
-
-// ============================================================================
 // Connection Type Metadata (for connection form generation)
 // ============================================================================
 

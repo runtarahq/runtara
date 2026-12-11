@@ -91,8 +91,6 @@ pub struct GetCurrentIsoDatetimeInput {}
 
 #[capability(
     module = "testkit",
-    module_display_name = "Testkit",
-    module_description = "Test-only capabilities for exercising agent dispatch (never shipped).",
     display_name = "Random Double",
     description = "Generate a random double between 0 and 1"
 )]

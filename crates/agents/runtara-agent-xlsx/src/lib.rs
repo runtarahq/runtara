@@ -13,10 +13,10 @@
 
 use base64::{Engine as _, engine::general_purpose};
 use calamine::{Data, Reader, open_workbook_auto_from_rs};
+pub use runtara_agent_kit::{AgentError, RawConnection};
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io::Cursor;
 
 // ============================================================================
@@ -29,63 +29,6 @@ use std::io::Cursor;
 // `{"code","message","category","severity",...}`), so we inline a minimal
 // version here. Mirrors the shim in `runtara-agent-mailgun`.
 
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent",
-            severity: "error",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "transient",
-            severity: "warning",
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-}
-
-impl From<serde_json::Error> for AgentError {
-    fn from(err: serde_json::Error) -> Self {
-        AgentError::permanent("XLSX_JSON_ERROR", err.to_string())
-    }
-}
-
-/// Serialize into the canonical JSON envelope so the `#[capability]` macro
-/// executor passes us straight through to `error_string_to_error_info` on the
-/// wasm side (which parses the JSON back into a typed `ErrorInfo`).
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
 // ============================================================================
 // RawConnection (local mirror of crates/runtara-agents/src/connections.rs)
 // ============================================================================
@@ -93,18 +36,6 @@ impl From<AgentError> for String {
 // The xlsx agent itself doesn't use connections (`supports_connections: false`),
 // but its input structs retain the optional `_connection` field for schema
 // compatibility. Keep this shape consistent with the other component agents.
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
 
 // ============================================================================
 // FileData / XlsxDataInput
@@ -222,8 +153,6 @@ fn default_true() -> bool {
     module = "xlsx",
     display_name = "Parse Spreadsheet",
     description = "Parse a spreadsheet sheet into a JSON array of objects or arrays. Supports XLSX, XLS, XLSB, and ODS formats.",
-    module_display_name = "Spreadsheet",
-    module_description = "Parse Excel and OpenDocument spreadsheets (XLSX, XLS, XLSB, ODS).",
     errors(
         permanent("XLSX_DECODE_ERROR", "Failed to decode base64 or file data"),
         permanent("XLSX_PARSE_ERROR", "Failed to open or parse the spreadsheet file"),

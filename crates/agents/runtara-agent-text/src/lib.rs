@@ -23,6 +23,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use minijinja::{Environment, ErrorKind};
 use regex::RegexBuilder;
 use runtara_agent_encoding::Encoding;
+pub use runtara_agent_kit::AgentError;
 use runtara_agent_macro::{CapabilityInput, CapabilityOutput, capability};
 use runtara_dsl::agent_meta::EnumVariants;
 use serde::{Deserialize, Serialize};
@@ -39,55 +40,6 @@ use strum::VariantNames;
 // shape that the `#[capability]` macro expects (`Into<String>` returning
 // `{"code","message","category","severity",...}`), so we inline a minimal
 // version here.
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: String,
-    pub severity: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub attributes: std::collections::HashMap<String, Value>,
-}
-
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category: "permanent".into(),
-            severity: "error".into(),
-            retry_after_ms: None,
-            attributes: std::collections::HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attributes
-            .insert(key.into(), Value::String(value.into()));
-        self
-    }
-}
-
-impl std::fmt::Display for AgentError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[{}] {}", self.code, self.message)
-    }
-}
-
-impl std::error::Error for AgentError {}
-
-/// Serialize into the canonical JSON envelope so the `#[capability]` macro
-/// executor passes us straight through to `error_string_to_error_info` on
-/// the wasm side (which parses the JSON back into a typed `ErrorInfo`).
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
 
 // ============================================================================
 // Default value functions (needed before struct definitions)
@@ -971,8 +923,6 @@ pub struct DetectEncodingOutput {
 #[capability(
     id = "render-template",
     module = "text",
-    module_display_name = "Text",
-    module_description = "Text capabilities for string manipulation, formatting, and text processing",
     display_name = "Render Template",
     description = "Render a Jinja2-style template with provided variables",
     errors(

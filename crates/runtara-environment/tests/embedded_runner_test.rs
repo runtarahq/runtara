@@ -1562,19 +1562,6 @@ mod workflow_api_connections {
                     .unwrap(),
             )
         }
-        async fn resolve_resource(
-            &self,
-            tenant: &str,
-            connection_id: String,
-            _request: Vec<u8>,
-        ) -> Result<Vec<u8>, String> {
-            self.0
-                .resolved
-                .lock()
-                .unwrap()
-                .push((tenant.to_string(), connection_id));
-            Ok(br#"{"items":[1,2]}"#.to_vec())
-        }
     }
 
     /// Connection metadata, resources, SQL and outbound HTTP over the workflow
@@ -1640,7 +1627,6 @@ mod workflow_api_connections {
             output["describe"],
             serde_json::json!({"id": "conn-1", "tenant": "embedded-test"})
         );
-        assert_eq!(output["resource"], serde_json::json!({"items": [1, 2]}));
         assert_eq!(
             output["rows"],
             serde_json::json!({"columns": [], "rows": []})

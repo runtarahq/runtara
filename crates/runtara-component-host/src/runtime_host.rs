@@ -265,8 +265,6 @@ pub trait RuntimeHost: Send + Sync {
     /// Poll lifecycle signals; true when a stop-like signal was handled and
     /// the guest should return.
     async fn check_signals(&self) -> Result<bool, String>;
-    /// Poll a custom signal scoped to `checkpoint_id`.
-    async fn poll_custom_signal(&self, checkpoint_id: String) -> Result<Option<Vec<u8>>, String>;
     /// Register a managed wait under this host's immutable execution authority.
     async fn register_input(
         &self,
@@ -531,9 +529,6 @@ impl RuntimeHost for CallWithNoRun {
     }
     async fn check_signals(&self) -> Result<bool, String> {
         Ok(false)
-    }
-    async fn poll_custom_signal(&self, _checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {
-        Ok(None)
     }
     async fn get_checkpoint(&self, checkpoint_id: String) -> Result<Option<Vec<u8>>, String> {
         Ok(self

@@ -5638,13 +5638,7 @@ pub struct ListProductsInput {
     module = "prestashop",
     id = "list-products",
     display_name = r##"List Products"##,
-    description = r##"Lists products with pagination (`limit`, `offset`), sorting (`orderBy`, `sortOrder`) and grid `filters` (for example `{"name": "t-shirt"}` or `{"reference": "demo_1"}`)."##,
-    module_display_name = r##"PrestaShop"##,
-    module_description = r##"PrestaShop 9 Admin API — products and combinations, categories, customers and addresses, order returns and order messages, and catalog lookups (languages, carriers, countries, tax rules groups, manufacturers and suppliers). Orders CRUD and stock quantity updates are not yet exposed by PrestaShop 9.2.1's Admin API."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "prestashop_client_credentials",
-    module_secure = true
+    description = r##"Lists products with pagination (`limit`, `offset`), sorting (`orderBy`, `sortOrder`) and grid `filters` (for example `{"name": "t-shirt"}` or `{"reference": "demo_1"}`)."##
 )]
 pub async fn list_products(input: ListProductsInput) -> Result<PaginatedProductList, AgentError> {
     let connection = kit::require_connection(&input._connection, "PRESTASHOP")?;

@@ -2601,13 +2601,7 @@ pub struct ListFolderInput {
     id = "list-folder",
     display_name = r##"List Folder"##,
     description = r##"Lists the files and subfolders in a Dropbox folder. Pass an empty string `""` for `path` to list the root folder (or the app folder root for an App Folder app). When `has_more` is true, pass `cursor` to `list-folder-continue` to fetch the next page."##,
-    rate_limited = true,
-    module_display_name = r##"Dropbox"##,
-    module_description = r##"Dropbox file storage — files, folders, binary upload and download, search, revisions, temporary links, save-from-URL, shared links, and account info."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "dropbox_oauth",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn list_folder(input: ListFolderInput) -> Result<ListFolderResult, AgentError> {
     let connection = kit::require_connection(&input._connection, "DROPBOX")?;

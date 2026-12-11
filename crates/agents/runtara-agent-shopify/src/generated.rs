@@ -14154,13 +14154,7 @@ Use the `product` query when you need to:
 - Manage product variants and product options.
 
 Learn more about working with Shopify's product model."##,
-    rate_limited = true,
-    module_display_name = r##"Shopify"##,
-    module_description = r##"Shopify Admin GraphQL API: products, variants, inventory, orders, fulfillment, draft orders, customers, collections and metafields."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "shopify_access_token,shopify_client_credentials",
-    module_secure = true
+    rate_limited = true
 )]
 pub async fn get_product(input: GetProductInput) -> Result<GetProductResult, AgentError> {
     let connection = kit::require_connection(&input._connection, "SHOPIFY")?;

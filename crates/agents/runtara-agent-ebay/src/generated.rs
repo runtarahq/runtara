@@ -9962,13 +9962,7 @@ The returned Order objects contain information you can use to create and process
 - A summary of monetary amounts specific to the order such as pricing, payments, and shipping costs
 - A summary of applied taxes and fees, and optionally a breakdown of each
 
-Important: In this call, the cancelStatus.cancelRequests array is returned but is always empty. Use the getOrder call instead, which returns this array fully populated with information about any cancellation requests."##,
-    module_display_name = r##"eBay"##,
-    module_description = r##"eBay Sell APIs — orders and their shipments and refunds, inventory items, offers and listings, inventory locations, and the seller's business policies."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "ebay_oauth",
-    module_secure = true
+Important: In this call, the cancelStatus.cancelRequests array is returned but is always empty. Use the getOrder call instead, which returns this array fully populated with information about any cancellation requests."##
 )]
 pub async fn get_orders(input: GetOrdersInput) -> Result<OrderSearchPagedCollection, AgentError> {
     let connection = kit::require_connection(&input._connection, "EBAY")?;

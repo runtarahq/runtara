@@ -17280,13 +17280,7 @@ ISO-8601: `2017-04-20T11:32:00.000-04:00`"##
 **Notes**
 
 * The default sort is by order id, from lowest to highest.
-* By default, requests sent without parameters will only return 50 orders. "##,
-    module_display_name = r##"BigCommerce"##,
-    module_description = r##"BigCommerce — orders, shipments, refunds, products, variants, inventory and customers."##,
-    module_has_side_effects = true,
-    module_supports_connections = true,
-    module_integration_ids = "bigcommerce_api_token",
-    module_secure = true
+* By default, requests sent without parameters will only return 50 orders. "##
 )]
 pub async fn orders_get_orders(input: OrdersGetOrdersInput) -> Result<Vec<OrderResp>, AgentError> {
     let connection = kit::require_connection(&input._connection, "BIGCOMMERCE")?;

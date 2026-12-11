@@ -307,8 +307,6 @@ fn default_true() -> bool {
 #[capability(
     id = "from-csv",
     module = "csv",
-    module_display_name = "CSV",
-    module_description = "CSV parsing and generation.",
     display_name = "Parse CSV",
     description = "Parse CSV bytes into a JSON array of objects or arrays"
 )]

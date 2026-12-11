@@ -103,9 +103,6 @@ impl ConnectionResolverHost for NativeFixture {
         self.step(tenant, &connection).await;
         Ok(sql_fixture::descriptor(&connection))
     }
-    async fn resolve_resource(&self, _: &str, _: String, _: Vec<u8>) -> Result<Vec<u8>, String> {
-        panic!("unexpected resource lookup")
-    }
 }
 #[async_trait::async_trait]
 impl DatabaseHost for NativeFixture {

@@ -21,20 +21,17 @@
 //!   so it fails as `<PREFIX>_OUTCOME_UNKNOWN` and is not retried; see
 //!   [`outcome_unknown`].
 
-use std::collections::HashMap;
-use std::time::Duration;
-
+pub use runtara_agent_kit::{
+    AgentError, Body, ERROR_BODY_LIMIT, Graphql, Protocol, RawConnection, header, nullable,
+    require_connection, retry_after_ms_float as retry_after_ms,
+};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// The `Braintree-Version` every request sends: the date of the schema the
 /// generated types are read from, so the API answers in that shape.
 pub const BRAINTREE_VERSION: &str = "2026-11-10";
-
-/// Braintree asks clients to wait up to a minute for an answer.
-const TIMEOUT_MS: u64 = 60_000;
-const ERROR_BODY_LIMIT: usize = 512;
 
 /// The statuses that say a payment, refund, settlement or card verification
 /// was refused: the processor declined it, the gateway rejected it, it
@@ -74,242 +71,51 @@ const API_REQUEST_KEY_IN_FLIGHT: &str = "915233";
 /// How long to wait before sending a request again whose key is in flight.
 const IN_FLIGHT_RETRY_MS: u64 = 2_000;
 
-/// The JSON envelope the `#[capability]` macro passes back to the host.
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentError {
-    pub code: String,
-    pub message: String,
-    pub category: &'static str,
-    pub severity: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub attributes: HashMap<String, Value>,
-}
+pub struct Braintree;
+pub type Request = runtara_agent_kit::Request<Braintree>;
 
-impl AgentError {
-    pub fn permanent(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new(code, message, "permanent", "error")
+impl Protocol for Braintree {
+    const TIMEOUT_MS: u64 = 60_000;
+    const EXTRA_HEADERS: &'static [(&'static str, &'static str)] =
+        &[("Braintree-Version", BRAINTREE_VERSION)];
+
+    fn outcome_unknown_hint() -> &'static str {
+        "It may have been carried out (a charge, a refund, a vault write); check before sending it again"
     }
 
-    pub fn transient(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::new(code, message, "transient", "warning")
-    }
-
-    fn new(
-        code: impl Into<String>,
-        message: impl Into<String>,
-        category: &'static str,
-        severity: &'static str,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            category,
-            severity,
-            retry_after_ms: None,
-            attributes: HashMap::new(),
-        }
-    }
-
-    pub fn with_attr(mut self, key: &str, value: impl Into<Value>) -> Self {
-        self.attributes.insert(key.to_string(), value.into());
-        self
-    }
-
-    pub fn with_retry_after_ms(mut self, ms: Option<u64>) -> Self {
-        self.retry_after_ms = ms;
-        self
-    }
-}
-
-impl From<AgentError> for String {
-    fn from(err: AgentError) -> Self {
-        serde_json::to_string(&err).unwrap_or_else(|_| format!("[{}] {}", err.code, err.message))
-    }
-}
-
-/// What the component's `invoke` wrapper injects under the input's
-/// `_connection` key.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RawConnection {
-    #[serde(default)]
-    pub connection_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub connection_subtype: Option<String>,
-    pub integration_id: String,
-    pub parameters: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rate_limit_config: Option<Value>,
-}
-
-pub fn require_connection<'a>(
-    connection: &'a Option<RawConnection>,
-    prefix: &str,
-) -> Result<&'a RawConnection, AgentError> {
-    connection.as_ref().ok_or_else(|| {
-        AgentError::permanent(
-            format!("{prefix}_MISSING_CONNECTION"),
-            format!("{prefix} capability invoked without a connection — add one in the step configuration"),
-        )
-    })
-}
-
-/// `deserialize_with` for a nullable optional input: an explicit `null`
-/// becomes `Some(None)` instead of collapsing into an absent field (`None`).
-pub fn nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-/// The variables of a GraphQL operation, built from the step's inputs. Unset
-/// optional inputs are left out, so Braintree applies the variable's default.
-#[derive(Default)]
-pub struct Body {
-    fields: serde_json::Map<String, Value>,
-    error: Option<serde_json::Error>,
-}
-
-impl Body {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn field<T: Serialize>(mut self, name: &str, value: &T) -> Self {
-        match serde_json::to_value(value) {
-            Ok(value) => {
-                self.fields.insert(name.to_string(), value);
-            }
-            Err(e) => {
-                self.error.get_or_insert(e);
-            }
-        }
-        self
-    }
-
-    pub fn field_opt<T: Serialize>(self, name: &str, value: &Option<T>) -> Self {
-        match value {
-            Some(value) => self.field(name, value),
-            None => self,
-        }
-    }
-
-    fn build(self, prefix: &str) -> Result<Value, AgentError> {
-        match self.error {
-            Some(e) => Err(AgentError::permanent(
-                format!("{prefix}_INVALID_REQUEST"),
-                e.to_string(),
-            )),
-            None => Ok(Value::Object(self.fields)),
-        }
-    }
-}
-
-/// What a GraphQL request needs to read its answer.
-#[derive(Debug, Clone, Copy)]
-pub struct Graphql {
-    /// The response key of the operation's one top-level field.
-    pub field: &'static str,
-    /// A query: sending it again changes nothing.
-    pub read: bool,
-}
-
-#[derive(Clone)]
-pub struct Request {
-    method: &'static str,
-    path: String,
-    body: Option<Vec<u8>>,
-    graphql: Option<Graphql>,
-}
-
-impl Request {
-    /// `path` is relative to the connection's base URL.
-    pub fn new(method: &'static str, path: String) -> Self {
-        Self {
-            method,
-            path,
-            body: None,
-            graphql: None,
-        }
-    }
-
-    pub fn method(&self) -> &str {
-        self.method
-    }
-
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    /// The JSON body, if one is set.
-    pub fn body_json(&self) -> Option<Value> {
-        self.body
-            .as_ref()
-            .and_then(|bytes| serde_json::from_slice(bytes).ok())
-    }
-
-    /// Set for a GraphQL operation.
-    pub fn graphql_call(&self) -> Option<Graphql> {
-        self.graphql
-    }
-
-    /// A GraphQL operation: `document` and its `variables` as the JSON body,
-    /// the answer read from `data.<field>`.
-    pub fn graphql(
-        mut self,
-        document: &str,
-        field: &'static str,
-        read: bool,
-        variables: Body,
-        prefix: &str,
-    ) -> Result<Self, AgentError> {
-        let body = json!({ "query": document, "variables": variables.build(prefix)? });
-        let bytes = serde_json::to_vec(&body).map_err(|e| {
-            AgentError::permanent(format!("{prefix}_INVALID_REQUEST"), e.to_string())
-        })?;
-        self.body = Some(bytes);
-        self.graphql = Some(Graphql { field, read });
-        Ok(self)
-    }
-
-    /// Whether sending the request twice leaves the same result as sending it
-    /// once, so it can be retried when its outcome is unknown.
-    fn safe_to_repeat(&self) -> bool {
-        match self.graphql {
+    fn can_resend(
+        method: &str,
+        _path: &str,
+        _headers: &[(String, String)],
+        graphql: Option<Graphql>,
+    ) -> bool {
+        match graphql {
             Some(graphql) => graphql.read,
-            None => self.method.eq_ignore_ascii_case("GET"),
+            None => method.eq_ignore_ascii_case("GET"),
         }
     }
 
-    /// Sends the request through the connection and decodes the response.
-    pub async fn send<T: DeserializeOwned>(
-        self,
-        connection: &RawConnection,
+    fn retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
+        retry_after_ms(headers)
+    }
+
+    fn decode<T: DeserializeOwned>(
+        response: &runtara_http::HttpResponse,
+        _method: &str,
+        path: &str,
+        prefix: &str,
+        resendable: bool,
+    ) -> Result<T, AgentError> {
+        decode(response, resendable, path, prefix)
+    }
+
+    fn decode_graphql<T: DeserializeOwned>(
+        response: &runtara_http::HttpResponse,
+        graphql: Graphql,
+        path: &str,
         prefix: &str,
     ) -> Result<T, AgentError> {
-        let client = runtara_http::HttpClient::with_timeout(Duration::from_millis(TIMEOUT_MS));
-        let mut builder = client
-            .request(self.method, &self.path)
-            .header("Accept", "application/json")
-            .header("Braintree-Version", BRAINTREE_VERSION)
-            .connection_id(&connection.connection_id);
-        if let Some(body) = &self.body {
-            builder = builder
-                .header("Content-Type", "application/json")
-                .body_bytes(body);
-        }
-        let repeatable = self.safe_to_repeat();
-        let response = builder.call_agent_async().await.map_err(|e| {
-            network_error(repeatable, self.method, &self.path, prefix, &e.to_string())
-        })?;
-
-        match self.graphql {
-            Some(graphql) => decode_graphql(&response, graphql, &self.path, prefix),
-            None => decode(&response, repeatable, &self.path, prefix),
-        }
+        decode_graphql(response, graphql, path, prefix)
     }
 }
 
@@ -454,7 +260,7 @@ pub fn decode_graphql<T: DeserializeOwned>(
         && let Some(declined) = declined_payment(&value, graphql.field, prefix)
     {
         return Err(match errors {
-            Some(errors) => declined.with_attr("errors", errors.clone()),
+            Some(errors) => declined.with_attr_value("errors", errors.clone()),
             None => declined,
         });
     }
@@ -472,7 +278,7 @@ pub fn decode_graphql<T: DeserializeOwned>(
                     graphql_messages(errors)
                 ),
             )
-            .with_attr("errors", errors.clone()));
+            .with_attr_value("errors", errors.clone()));
         }
         return Err(graphql_error(errors, graphql, prefix));
     }
@@ -681,29 +487,9 @@ fn graphql_error(errors: &Value, graphql: Graphql, prefix: &str) -> AgentError {
             })
             .collect();
         AgentError::permanent(format!("{prefix}_VALIDATION_ERROR"), message)
-            .with_attr("validation_errors", Value::Array(refused))
+            .with_attr_value("validation_errors", Value::Array(refused))
     } else {
         AgentError::permanent(format!("{prefix}_GRAPHQL_ERROR"), message)
     };
-    err.with_attr("errors", errors.clone())
-}
-
-fn header<'a>(headers: &'a HashMap<String, String>, name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.trim())
-}
-
-/// The host's `retry-after-ms` (set by its rate limiter) when present,
-/// otherwise `Retry-After` in seconds.
-fn retry_after_ms(headers: &HashMap<String, String>) -> Option<u64> {
-    header(headers, "retry-after-ms")
-        .and_then(|value| value.parse::<u64>().ok())
-        .or_else(|| {
-            header(headers, "retry-after")
-                .and_then(|value| value.parse::<f64>().ok())
-                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                .map(|seconds| (seconds * 1000.0).ceil() as u64)
-        })
+    err.with_attr_value("errors", errors.clone())
 }

@@ -542,8 +542,7 @@ fn search_customers_encodes_indexed_phrases_and_normalizes_object_or_empty_array
     // Rejects empty / whitespace-only phrases before calling the API.
     let err = input::<SearchCustomersInput>(json!({ "phrases": ["  ", ""] }))
         .request()
-        .err()
-        .expect("empty phrases should fail");
+        .expect_err("empty phrases should fail");
     assert_eq!(err.code, "PRESTASHOP_INVALID_REQUEST");
     assert_eq!(err.category, "permanent");
 
