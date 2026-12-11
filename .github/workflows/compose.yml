@@ -1,73 +1,122 @@
 name: Self-hosted compose
 
-# Self-hosted runtara as its compose files bring it up, from an image built
-# from this commit: docker-compose.yml alone, and with
-# docker-compose.executor.yml. Each stack must come up healthy, take the
-# examples and run a workflow to its output (e2e/test_compose.sh). Nothing
-# else here pulls the stacks people run, so a change that breaks them is
-# caught here, before a release.
+# Self-hosted runtara as its compose files bring it up, using only published
+# GHCR images (ghcr.io/runtarahq/runtara, runtara-frontend, and seal):
+# docker-compose.yml alone, with docker-compose.executor.yml (cold and warm),
+# and the split-roles stack with seal and executors (e2e/test_compose.sh).
+#
+# Runs after "Publish Dev Snapshot" succeeds on main, separately so it never
+# blocks the rolling dev release, testing the exact :<commit12> image just
+# published. Can also be dispatched by hand (or called via workflow_call) for
+# any published tag (dev, latest, X.Y.Z, or <commit12>).
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE*'
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE*'
+  workflow_run:
+    workflows: ["Publish Dev Snapshot"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "ghcr.io/runtarahq/runtara tag to test (dev, latest, X.Y.Z, or 12-char commit)"
+        required: false
+        default: "dev"
+        type: string
+      console_tag:
+        description: "ghcr.io/runtarahq/runtara-frontend tag (leave empty to match image_tag, or dev for dev/commit)"
+        required: false
+        default: ""
+        type: string
+      seal_tag:
+        description: "ghcr.io/runtarahq/seal tag"
+        required: false
+        default: "main"
+        type: string
+  workflow_call:
+    inputs:
+      image_tag:
+        description: "ghcr.io/runtarahq/runtara tag to test (dev, latest, X.Y.Z, or 12-char commit)"
+        required: true
+        type: string
+      console_tag:
+        description: "ghcr.io/runtarahq/runtara-frontend tag (leave empty to match image_tag, or dev for dev/commit)"
+        required: false
+        default: ""
+        type: string
+      seal_tag:
+        description: "ghcr.io/runtarahq/seal tag"
+        required: false
+        default: "main"
+        type: string
+      runtara_ref:
+        description: "Optional runtara git ref/commit to check out (defaults to the caller's ref)"
+        required: false
+        default: ""
+        type: string
 
 concurrency:
-  group: compose-${{ github.ref }}
-  cancel-in-progress: true
+  group: compose-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-  SQLX_OFFLINE: "true"
-
 jobs:
   compose:
-    # The bundle is built where the release builds it: the image's glibc is
-    # ubuntu 22.04's.
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    name: Self-hosted compose
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
+      - name: Resolve ref and GHCR image tags
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          INPUT_CONSOLE_TAG: ${{ inputs.console_tag }}
+          INPUT_SEAL_TAG: ${{ inputs.seal_tag }}
+          INPUT_RUNTARA_REF: ${{ inputs.runtara_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+              checkout_ref="$WORKFLOW_RUN_SHA"
+              image_tag="${WORKFLOW_RUN_SHA:0:12}"
+              console_tag="dev"
+              seal_tag="main"
+          else
+              checkout_ref="${INPUT_RUNTARA_REF:-$GITHUB_SHA_VAL}"
+              image_tag="${INPUT_IMAGE_TAG:-dev}"
+              if [ -n "$INPUT_CONSOLE_TAG" ]; then
+                  console_tag="$INPUT_CONSOLE_TAG"
+              elif [ "$image_tag" = "dev" ] || [[ "$image_tag" =~ ^[0-9a-f]{12}$ ]]; then
+                  console_tag="dev"
+              else
+                  console_tag="$image_tag"
+              fi
+              seal_tag="${INPUT_SEAL_TAG:-main}"
+          fi
+          {
+              echo "checkout_ref=${checkout_ref}"
+              echo "image_tag=${image_tag}"
+              echo "console_tag=${console_tag}"
+              echo "seal_tag=${seal_tag}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Testing ghcr.io/runtarahq/runtara:${image_tag} (console=${console_tag}, seal=${seal_tag}, ref=${checkout_ref})"
+
       - uses: actions/checkout@v4
         with:
-          submodules: true
+          repository: ${{ github.event_name == 'workflow_call' && 'runtarahq/runtara' || github.repository }}
+          ref: ${{ steps.resolve.outputs.checkout_ref }}
 
-      - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          target: wasm32-wasip1,wasm32-wasip2
-          cache: false
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: compose-bundle
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install lld
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq lld
-
-      - name: Build the bundle
-        run: ./scripts/build-bundle.sh --output-dir target/bundle --version 0.0.0-compose
-
-      - name: Build the image from it
-        run: |
-          mkdir -p docker/runtara
-          tar -xzf target/bundle/runtara-0.0.0-compose-x86_64-linux.tar.gz --strip-components=1 -C docker/runtara
-          docker build -t ghcr.io/runtarahq/runtara:compose docker
-
+      # Pull anonymously from GHCR (no docker/login-action) so this also
+      # verifies the published images are publicly pullable by self-hosters.
       - name: Run the compose stacks
-        run: RUNTARA_IMAGE_TAG=compose e2e/test_compose.sh
+        env:
+          RUNTARA_IMAGE_TAG: ${{ steps.resolve.outputs.image_tag }}
+          RUNTARA_CONSOLE_TAG: ${{ steps.resolve.outputs.console_tag }}
+          RUNTARA_SEAL_TAG: ${{ steps.resolve.outputs.seal_tag }}
+        run: e2e/test_compose.sh
 
       - name: Keep the stacks' logs
         if: failure()
@@ -77,3 +126,34 @@ jobs:
           path: target/compose-*.log
           if-no-files-found: ignore
           retention-days: 7
+
+  notify-failure:
+    name: Notify Slack — self-hosted compose failed
+    needs: compose
+    if: failure() && github.event_name == 'workflow_run'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Notify Slack — self-hosted compose failed
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          ACTOR: ${{ github.event.workflow_run.triggering_actor.login || github.actor }}
+          RUN_NUM: ${{ github.run_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+              echo "::notice::SLACK_WEBHOOK_URL is not set; skipping Slack notification"
+              exit 0
+          fi
+          payload=$(jq -nc \
+            --arg repo "$REPO" \
+            --arg sha "${SHA:0:12}" \
+            --arg actor "$ACTOR" \
+            --arg run_num "$RUN_NUM" \
+            --arg run_url "$RUN_URL" \
+            '{text: ":x: Self-hosted compose failed — \($repo) on `main` at `\($sha)` (image `:\($sha)`) by \($actor) (<\($run_url)|run #\($run_num)>)"}')
+          curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' \
+            --data "$payload" "$SLACK_WEBHOOK_URL"
