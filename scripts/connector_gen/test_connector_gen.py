@@ -578,6 +578,63 @@ class NormalizeTest(unittest.TestCase):
         schema = operation(sliced, "op")["requestBody"]["content"]["application/json"]["schema"]
         self.assertEqual(list(schema["properties"]), ["name", "email"])
 
+    def test_all_of_envelope_merges_its_parts(self):
+        # Asana's `{"data": TaskRequest}` where `TaskRequest` is an `allOf` of base + create fields.
+        base = {"type": "object", "properties": {"gid": {"type": "string", "readOnly": True}, "name": {"type": "string"}}}
+        task = {"allOf": [
+            {"$ref": "#/components/schemas/Base"},
+            {"type": "object", "required": ["workspace"], "properties": {"workspace": {"type": "string"}}},
+        ]}
+        body = json_body({"type": "object", "properties": {"data": {"$ref": "#/components/schemas/Task"}}})
+        sliced = cg.slice_spec(spec_with(body, {"Base": base, "Task": task}), ["op"], body_envelopes=["data"])
+        request_body = operation(sliced, "op")["requestBody"]
+        self.assertEqual(request_body["x-runtara-body-envelope"], "data")
+        schema = request_body["content"]["application/json"]["schema"]
+        self.assertEqual(list(schema["properties"]), ["gid", "name", "workspace"])
+        self.assertEqual(schema["required"], ["workspace"])
+
+    def test_unflatten_all_of_envelope_stays_one_input(self):
+        task = {"allOf": [{"type": "string"}]}
+        body = json_body({"type": "object", "properties": {"data": {"$ref": "#/components/schemas/Task"}}})
+        sliced = cg.slice_spec(spec_with(body, {"Task": task}), ["op"], body_envelopes=["data"])
+        self.assertNotIn("x-runtara-body-envelope", operation(sliced, "op")["requestBody"])
+
+    def test_properties_with_unflatten_all_of_envelope_stays_one_raw_input(self):
+        task = {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "allOf": [{"type": "string"}],
+        }
+        body = json_body({"type": "object", "properties": {"data": {"$ref": "#/components/schemas/Task"}}})
+        sliced = cg.slice_spec(spec_with(body, {"Task": task}), ["op"], body_envelopes=["data"])
+        request_body = operation(sliced, "op")["requestBody"]
+        self.assertNotIn("x-runtara-body-envelope", request_body)
+        self.assertEqual(request_body["content"]["application/json"]["schema"]["properties"]["data"], {"type": "object"})
+
+    def test_nested_all_of_and_one_of_envelope_merges_all_parts(self):
+        grandbase = {"type": "object", "properties": {"gid": {"type": "string"}}}
+        base = {"allOf": [
+            {"$ref": "#/components/schemas/GrandBase"},
+            {"type": "object", "properties": {"name": {"type": "string"}}},
+        ]}
+        task = {
+            "allOf": [{"$ref": "#/components/schemas/Base"}],
+            "oneOf": [
+                {"type": "object", "properties": {"workspace": {"type": "string"}}},
+                {"type": "object", "properties": {"parent": {"type": "string"}}},
+            ],
+        }
+        body = json_body({"type": "object", "properties": {"data": {"$ref": "#/components/schemas/Task"}}})
+        sliced = cg.slice_spec(
+            spec_with(body, {"GrandBase": grandbase, "Base": base, "Task": task}),
+            ["op"],
+            body_envelopes=["data"],
+        )
+        request_body = operation(sliced, "op")["requestBody"]
+        self.assertEqual(request_body["x-runtara-body-envelope"], "data")
+        schema = request_body["content"]["application/json"]["schema"]
+        self.assertEqual(list(schema["properties"]), ["gid", "name", "workspace", "parent"])
+
     def test_unmatched_envelope_fails(self):
         with self.assertRaises(SystemExit) as raised:
             cg.slice_spec(spec_with(json_body({"type": "object"})), ["op"], body_envelopes=["tikcet"])

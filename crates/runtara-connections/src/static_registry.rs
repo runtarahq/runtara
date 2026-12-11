@@ -48,6 +48,8 @@ pub static CONNECTION_TYPES: &[&ConnectionTypeMeta] = &[
     &crate::extractors::connection_types::__CONNECTION_META_TwilioCredentialsParams,
     &crate::extractors::connection_types::__CONNECTION_META_SendGridApiKeyParams,
     &crate::extractors::connection_types::__CONNECTION_META_FreshdeskApiKeyParams,
+    &crate::extractors::connection_types::__CONNECTION_META_AsanaAccessTokenParams,
+    &crate::extractors::connection_types::__CONNECTION_META_AsanaOAuthParams,
     &crate::extractors::connection_types::__CONNECTION_META_ZapierClientCredentialsParams,
     &crate::extractors::connection_types::__CONNECTION_META_McpConnectionParams,
 ];

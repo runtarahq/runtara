@@ -3634,3 +3634,234 @@ async fn a_prestashop_client_secret_and_token_stay_on_allowed_endpoints() {
         }
     }
 }
+
+#[tokio::test]
+async fn asana_tokens_only_reach_allowed_operational_routes() {
+    let server = MockServer::start().await;
+
+    // 1. Access Token (PAT / SAT) flow through the real broker against a stand-in.
+    let pat_canary = "asana-pat-canary-token";
+    let pat_params = json!({ "access_token": pat_canary });
+    let stand_in_pat = sealed_standing_in(&server, &["asana_access_token"]);
+    let stored_pat =
+        entered_and_saved(&stand_in_pat, CONNECTION, "asana_access_token", &pat_params)
+            .await
+            .unwrap();
+
+    for (verb, allowed_path) in [
+        ("GET", "/api/1.0/workspaces"),
+        ("GET", "/api/1.0/users/me"),
+        ("GET", "/api/1.0/projects/120001/tasks"),
+        ("POST", "/api/1.0/tasks"),
+        ("POST", "/api/1.0/tasks/120002/stories"),
+        ("GET", "/api/1.0/workspaces/120001/tasks/search"),
+    ] {
+        Mock::given(method(verb))
+            .and(path(allowed_path))
+            .and(header(
+                "authorization",
+                format!("Bearer {pat_canary}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":{}}"#))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let response = stand_in_pat
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "asana_access_token",
+                &stored_pat,
+                verb,
+                &format!("{}{allowed_path}", server.uri()),
+                headers(&[("Authorization", "Bearer agent-forged")]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect("allowed Asana PAT route should succeed");
+        assert_eq!(response.status, 200);
+    }
+
+    for (case, verb, refused_path, expected_code) in [
+        (
+            "pat_batch_smuggling",
+            "POST",
+            "/api/1.0/batch",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_organization_exports",
+            "POST",
+            "/api/1.0/organization_exports",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_webhooks",
+            "POST",
+            "/api/1.0/webhooks",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_workspace_add_user",
+            "POST",
+            "/api/1.0/workspaces/120001/addUser",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_workspace_audit_logs",
+            "GET",
+            "/api/1.0/workspaces/120001/audit_log_events",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_team_add_user",
+            "POST",
+            "/api/1.0/teams/120003/addUser",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_team_get",
+            "GET",
+            "/api/1.0/teams/120003",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_workspace_update",
+            "PUT",
+            "/api/1.0/workspaces/120001",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_user_update",
+            "PUT",
+            "/api/1.0/users/me",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_project_add_members",
+            "POST",
+            "/api/1.0/projects/120001/addMembers",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_prefix_lookalike",
+            "GET",
+            "/api/1.0/tasks_admin",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "pat_path_traversal",
+            "GET",
+            "/api/1.0/tasks/../webhooks",
+            SealErrorCode::BadRequest,
+        ),
+    ] {
+        let error = stand_in_pat
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "asana_access_token",
+                &stored_pat,
+                verb,
+                &format!("{}{refused_path}", server.uri()),
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(pat_canary), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+
+    // 2. OAuth 2.0 access token sealed for stand-in Asana enforces the same boundaries.
+    let oauth_canary = "asana-oauth-canary-token";
+    let oauth_params = json!({
+        "client_id": "1200000000000001",
+        "client_secret": SECRET,
+        "access_token": oauth_canary,
+    });
+    let stand_in_oauth = sealed_standing_in(&server, &["asana_oauth"]);
+    let stored_oauth = stand_in_oauth
+        .seal_parameters(TENANT, CONNECTION, "asana_oauth", &oauth_params, None)
+        .await
+        .unwrap()
+        .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/api/1.0/tasks/120004"))
+        .and(header(
+            "authorization",
+            format!("Bearer {oauth_canary}").as_str(),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"data":{"gid":"120004"}}"#))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let response = stand_in_oauth
+        .send_bounded(
+            TENANT,
+            CONNECTION,
+            "asana_oauth",
+            &stored_oauth,
+            "GET",
+            &format!("{}/api/1.0/tasks/120004", server.uri()),
+            headers(&[("Authorization", "Bearer agent-forged")]),
+            None,
+            64 * 1024,
+        )
+        .await
+        .expect("allowed Asana OAuth route should succeed");
+    assert_eq!(response.status, 200);
+
+    for (case, verb, refused_path, expected_code) in [
+        (
+            "oauth_batch_smuggling",
+            "POST",
+            "/api/1.0/batch",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "oauth_workspace_add_user",
+            "POST",
+            "/api/1.0/workspaces/120001/addUser",
+            SealErrorCode::PolicyDenied,
+        ),
+        (
+            "oauth_traversal",
+            "GET",
+            "/api/1.0/tasks/../organization_exports",
+            SealErrorCode::BadRequest,
+        ),
+    ] {
+        let error = stand_in_oauth
+            .send_bounded(
+                TENANT,
+                CONNECTION,
+                "asana_oauth",
+                &stored_oauth,
+                verb,
+                &format!("{}{refused_path}", server.uri()),
+                headers(&[]),
+                None,
+                64 * 1024,
+            )
+            .await
+            .expect_err(case);
+        match error {
+            SendError::Seal(e) => {
+                assert_eq!(e.code, expected_code, "{case}");
+                assert!(!e.detail.contains(oauth_canary), "{case}");
+            }
+            _ => panic!("{case}: expected seal refusal"),
+        }
+    }
+}

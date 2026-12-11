@@ -1,0 +1,69 @@
+# Input to scripts/connector_gen/connector_gen.py; see its README.md.
+agent:
+  id: asana
+  name: Asana
+  description: >-
+    Asana work management — workspaces, users, teams, projects, sections,
+    tasks, subtasks, task search, stories (comments), and tags.
+  integration_id:
+    - asana_access_token
+    - asana_oauth
+  error_prefix: ASANA
+  rate_limited: true
+# Pinned to a commit of github.com/Asana/openapi (Apache 2.0).
+spec:
+  url: https://raw.githubusercontent.com/Asana/openapi/b1f3c1cfa8cf00e614e6a84853b2f442066dc1d6/defs/asana_oas.yaml
+  sha256: 92e8a5e4a2bcb20d8b30802590c2dc4e4ce8fe30765b164d7df3c27e77b076b4
+# Every POST/PUT request body wraps its fields inside `{"data": {...}}`.
+body_envelopes:
+  - data
+# `opt_fields` expects a comma-separated list of field names.
+comma_separated_query_arrays: true
+# Asana's spec embeds HTML tags (`<b>Required scope:</b> <code>...</code>`) in descriptions.
+html_descriptions: true
+# Omit `opt_pretty` (whitespace formatting toggle) from every step form.
+omit_parameters:
+  - opt_pretty
+labels:
+  gid: GID
+  workspace_gid: Workspace GID
+  project_gid: Project GID
+  section_gid: Section GID
+  task_gid: Task GID
+  user_gid: User GID
+  opt_fields: Optional Fields
+operations:
+  # Workspaces, users, and teams
+  - getWorkspaces
+  - getWorkspace
+  - getUser
+  - getUsersForWorkspace
+  - getTeamsForWorkspace
+  # Projects and sections
+  - getProjects
+  - getProject
+  - createProject
+  - updateProject
+  - deleteProject
+  - getSectionsForProject
+  - createSectionForProject
+  - addTaskForSection
+  # Tasks, subtasks, associations, and search
+  - getTasks
+  - getTasksForProject
+  - getTask
+  - createTask
+  - updateTask
+  - deleteTask
+  - getSubtasksForTask
+  - createSubtaskForTask
+  - addProjectForTask
+  - removeProjectForTask
+  - addTagForTask
+  - removeTagForTask
+  - searchTasksForWorkspace
+  # Stories (comments) and tags
+  - getStoriesForTask
+  - createStoryForTask
+  - getTagsForWorkspace
+  - createTagForWorkspace

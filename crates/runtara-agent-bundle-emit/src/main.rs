@@ -22,6 +22,7 @@ use runtara_dsl::agent_meta::AgentInfo;
 fn agents() -> Vec<(&'static str, AgentInfo)> {
     vec![
         ("ai-tools", runtara_agent_ai_tools::agent_info()),
+        ("asana", runtara_agent_asana::agent_info()),
         (
             "azure-blob-storage",
             runtara_agent_azure_blob_storage::agent_info(),
