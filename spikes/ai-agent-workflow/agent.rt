@@ -1,0 +1,138 @@
+;; Spike: the AI agent as an ordinary workflow, not a form.
+;; Tools are only (a) MCP toolsets, searched and invoked by name at run time,
+;; and (b) tenant workflows, started as child runs and waited on passively.
+;; Discovery of workflows by scope does not exist yet: the caller passes the
+;; workflow tools it found (name, workflowId, description, parameters).
+(ns workflow.ai-agent-spike
+  (:require [runtara.core :as wf]
+            [ai-tools :as ai]
+            [mcp :as mcp]
+            [control :as control]))
+
+(def config
+  {:name "AI agent (workflow spike)"
+   :description "Asks a model in turns; calls MCP tools and workflows it asks for, until it answers."
+   :durable true
+   :inputs {:system {:type :string :required true}
+            :user {:type :string :required true}
+            :model {:type :string}
+            :llm {:type :connection :required true}
+            :workflows {:type :array}
+            :mcp {:type :array}
+            :maxIterations {:type :integer}
+            :toolTimeoutMs {:type :integer}}
+   :outputs {:response {:type :string}
+             :iterations {:type :integer}
+             :toolCalls {:type :array}}})
+
+;; What the model is offered for one workflow tool.
+(defn- workflow-def [w]
+  {:name (:name w)
+   :description (or (:description w) "")
+   :parameters (or (:parameters w) {:type "object" :properties {}})})
+
+;; The two tools one MCP toolset is offered as.
+(defn- mcp-defs [{:keys [toolset]}]
+  [{:name (str toolset "_search")
+    :description (str "Search the `" toolset "` MCP toolset for tools matching a free-text query. Use before `" toolset "_invoke`.")
+    :parameters {:type "object"
+                 :properties {:query {:type "string"} :limit {:type "integer"}}
+                 :required ["query"]}}
+   {:name (str toolset "_invoke")
+    :description (str "Invoke a tool of the `" toolset "` MCP toolset by its exact name from `" toolset "_search`.")
+    :parameters {:type "object"
+                 :properties {:tool_name {:type "string"} :args {:type "object"}}
+                 :required ["tool_name" "args"]}}])
+
+;; Which MCP toolset and which of its two tools a name asks for, or nil.
+(defn- mcp-target [servers tool-name]
+  (some (fn [s]
+          (cond
+            (= tool-name (str (:toolset s) "_search")) {:server s :op "search"}
+            (= tool-name (str (:toolset s) "_invoke")) {:server s :op "invoke"}
+            :else nil))
+        servers))
+
+(defn- workflow-target [workflows tool-name]
+  (some (fn [w] (when (= (:name w) tool-name) w)) workflows))
+
+(defn run [data]
+  (let [servers (or (:mcp data) [])
+        workflows (or (:workflows data) [])
+        tool-timeout (or (:toolTimeoutMs data) 3600000)
+        max-iterations (or (:maxIterations data) 10)
+        base {:system_prompt (:system data)
+              :user_prompt (:user data)
+              :model (:model data)
+              :tools (vec (concat (mapv workflow-def workflows) (mapcat mcp-defs servers)))}
+        final
+        ^{:id "turns"}
+        (loop [state {:chat_history [] :iterations 0 :tool_call_log [] :pending []}
+               turns 0]
+          (let [turn (ai/chat-turn
+                      ;; An agent's input is a map literal: each key written out.
+                      {:system_prompt (:system_prompt base)
+                       :user_prompt (:user_prompt base)
+                       :model (:model base)
+                       :tools (:tools base)
+                       :chat_history (:chat_history state)
+                       :iterations (:iterations state)
+                       :tool_call_log (:tool_call_log state)
+                       :pending_tool_results (:pending state)}
+                      {:id "turn" :connection (:llm data) :max-retries 0})]
+            (if (= (:action turn) "complete")
+              turn
+              (let [asked (or (:tool_calls turn) [])
+                    ;; MCP calls answer at once; a workflow call is started
+                    ;; here and answered after the one wait below.
+                    first-pass
+                    ^{:id "dispatch"}
+                    (mapv (fn [call]
+                            (let [tool-name (:name call)
+                                  args (if (map? (:arguments call)) (:arguments call) {})
+                                  m (mcp-target servers tool-name)
+                                  w (workflow-target workflows tool-name)]
+                              (cond
+                                (and m (= (:op m) "search"))
+                                {:id (:tool_call_id call)
+                                 :content (try (fn [] (mcp/mcp-tool-search {:query (:query args) :limit (:limit args)} {:id "mcp-search" :connection (:connection (:server m))}))
+                                               (fn [failure] failure))}
+                                m
+                                {:id (:tool_call_id call)
+                                 :content (try (fn [] (mcp/mcp-tool-invoke {:tool_name (:tool_name args) :args (:args args)} {:id "mcp-invoke" :connection (:connection (:server m))}))
+                                               (fn [failure] failure))}
+                                w
+                                {:id (:tool_call_id call)
+                                 :started (try (fn [] (control/start {:workflowId (:workflowId w)
+                                                                      :inputs {:data args :variables {}}
+                                                                      :runLabel (str "turn-" turns "-" (:tool_call_id call))
+                                                                      :parentClosePolicy "cancel"}
+                                                                     {:id "tool-start" :max-retries 5}))
+                                               (fn [failure] {:failed failure}))}
+                                :else
+                                {:id (:tool_call_id call)
+                                 :content {:error (str "No tool named " tool-name)}})))
+                          asked)
+                    started (filter (fn [r] (some? (:instanceId (:started r)))) first-pass)
+                    waited (wf/wait-for-instances (mapv (fn [r] (:instanceId (:started r))) started)
+                                                  {:id "tools-wait" :deadline-ms tool-timeout})
+                    by-instance (zipmap (mapv :instanceId (:finished waited)) (:finished waited))
+                    results (mapv (fn [r]
+                                    (cond
+                                      (contains? r :content) {:tool_call_id (:id r) :content (:content r)}
+                                      (:failed (:started r)) {:tool_call_id (:id r) :content (:failed (:started r))}
+                                      :else
+                                      (let [done (get by-instance (:instanceId (:started r)))]
+                                        {:tool_call_id (:id r)
+                                         :content (cond
+                                                    (nil? done) {:error "The tool did not finish in time"}
+                                                    (= (:status done) "completed") (:output done)
+                                                    :else {:error (or (:error done) (:status done))})})))
+                                  first-pass)
+                    answered (assoc turn :pending results)]
+                (if (< (+ turns 1) max-iterations)
+                  (recur answered (+ turns 1))
+                  answered)))))]
+    {:response (:response final)
+     :iterations (:iterations final)
+     :toolCalls (:tool_call_log final)}))

@@ -7,6 +7,9 @@
 //!
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
 //! include the runtime module such a workflow is linked with.
+// SPIKE (not for merge): the AI agent as an ordinary workflow.
+mod spike_ai_agent_workflow;
+
 use super::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use super::*;
 use runtara_component_host::InstanceWaitHost;
