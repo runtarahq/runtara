@@ -6,7 +6,7 @@ The all-in-one HTTP API server binary for Runtara — one process, one port, the
 
 `runtara-server` is the native host binary that fronts a full Runtara deployment
 over HTTP. It wires together the workflow engine, agent integrations, the DSL
-compiler, the management SDK, the object-model repositories, and
+compiler, the management SDK, and
 Valkey/Redis-backed session queues behind a single `axum` router with an
 `utoipa`-generated OpenAPI document.
 
@@ -41,7 +41,7 @@ added, and stops serving one removed, within seconds, without a restart (the
 primary, `TENANT_ID`, cannot be removed). Each row may also hold the tenant's
 limits: `max-concurrent-executions`, `api-requests-per-minute`,
 `compilations-per-hour`, `workflow-calls-per-minute`,
-`object-model-bulk-request-limit`, `max-workflows`, `max-object-schemas` and
+`max-workflows` and
 `max-api-keys` (`runtara-server tenants set acme --max-workflows 50`), and
 `oauth-apps`, the platform OAuth apps its connections may use (every one unless
 named). A limit the row leaves unset is the server's default,
@@ -134,9 +134,9 @@ the grouped search, `get_capability` one schema.
   and debugging transport, served on loopback only when
   `RUNTARA_CORE_INSTANCE_API` is enabled. Workflows reach Core in-process.
 - Pulls in `runtara-dsl`, `runtara-connections` (including connection
-  schemas and registry), and `runtara-object-store` to expose their
-  functionality over the HTTP API. Workflow capabilities execute in standalone
-  WASM components.
+  schemas and registry), and `runtara-database` to expose their functionality
+  over the HTTP API. Workflow capabilities execute in standalone WASM
+  components.
 - The main integration point is the external REST + MCP surface: `axum`
   handlers under `src/api/`, MCP transport under `src/mcp/`, and the generated
   OpenAPI document served by `server::start`.

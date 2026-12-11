@@ -189,7 +189,6 @@ class TestServer:
             "RUNTARA_SEAL_WRAPPING_KEY": base64.b64encode(os.urandom(32)).decode(),
             "RUNTARA_SERVER_DATABASE_URL": database_url("server"),
             "RUNTARA_DATABASE_URL": database_url("runtime"),
-            "OBJECT_MODEL_DATABASE_URL": database_url("objects"),
             "VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": str(valkey_port),
             "AUTH_PROVIDER": "oidc", "TENANT_ID": self.tenant,
             "OAUTH2_JWKS_URI": self.fixture.url + "/jwks", "OAUTH2_ISSUER": self.fixture.url,

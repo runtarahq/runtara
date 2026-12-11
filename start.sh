@@ -24,7 +24,7 @@ TENANT_ID="${TENANT_ID:-local}"
 
 # Runtara keeps two databases: the server's own, and the durable-runtime one
 # shared by core and environment. A tenant's object model database is a
-# connection of the tenant's: `runtara-server object-model set`.
+# connection of the tenant's: a sealed `postgres` connection.
 SERVER_DATABASE_URL="${RUNTARA_SERVER_DATABASE_URL:-postgres://localhost/runtara_server}"
 DATABASE_URL="${RUNTARA_DATABASE_URL:-postgres://localhost/runtara}"
 

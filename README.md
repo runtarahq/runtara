@@ -135,7 +135,7 @@ The API listens on port `7001`. Valkey supports auth (`VALKEY_USER` /
 self-signed certificate).
 
 To give a tenant an object model, enter its PostgreSQL connection with
-`runtara-server object-model set`; it is stored sealed.
+sealed `postgres` connections (via the Connections API).
 
 ### Images And Releases
 
@@ -211,7 +211,7 @@ workflows in `examples/workflows`.
 | `crates/runtara-wit` | All WIT contracts |
 | `crates/agents/runtara-agent-*` | Workflow agents, one component crate each |
 | `crates/runtara-connections` | Connections, OAuth, sealed credentials, rate limiting |
-| `crates/runtara-object-store` | Schema-driven object storage |
+| `crates/runtara-database` | Bounded per-tenant PostgreSQL pool and `/v1/database` SQL execution |
 | `crates/runtara-tenant-scope` | Tenant scoping for database work |
 | `crates/runtara-validation-wasm` | Workflow validation for the browser console |
 | `examples` | Example workflows and the seeding script |

@@ -51,7 +51,7 @@ fn handed_over_limit(part: Served) -> usize {
         }
         // A redirect from a provider carries its answer in the query.
         Served::OAuthCallbacks => 64 * 1024,
-        Served::Connections | Served::ObjectModel | Served::Triggers => HANDED_OVER_LIMIT,
+        Served::Connections | Served::Triggers => HANDED_OVER_LIMIT,
     }
 }
 

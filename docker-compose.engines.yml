@@ -44,8 +44,6 @@ services:
           RUNTARA_SEAL_WRAPPING_KEY="$$(cat "$$key_file")"
           export RUNTARA_SEAL_WRAPPING_KEY
         fi
-        printf '%s' 'postgres://runtara_objects:runtara_objects@postgres/runtara_objects?sslmode=disable' \
-          | runtara-server object-model set --tenant-id "$${TENANT_ID}" --if-unset || exit 1
         rmdir /data/.first-start
         trap - EXIT
         # This replica's own directory, and its own run channel's address.

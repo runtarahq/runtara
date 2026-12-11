@@ -694,8 +694,11 @@ print_step "4. A connection is made through the API, sealed by seal, and used...
 RESP=$(connection_post "{\"title\": \"two roles\", \"integrationId\": \"postgres\", \"connectionParameters\": {\"database_url\": \"${SERVER_DB_URL}?sslmode=disable\"}}")
 CONN=$(echo "${RESP}" | jq -r '.connection_id // .connectionId // empty')
 [ -n "${CONN}" ] || { print_error "connection create failed"; exit 1; }
-[ "$(http_status "${API}/object-model/schemas?connectionId=${CONN}")" = "200" ] \
-    || { print_error "the connection does not work through the API, the engine and seal"; exit 1; }
+PG_TEST=$(curl -sS -X POST -H "Content-Type: application/json" \
+    -d "{\"input\": {\"sql\": \"SELECT 1 AS ok\"}, \"connectionId\": \"${CONN}\"}" \
+    "${API}/agents/postgres/capabilities/query/test")
+echo "${PG_TEST}" | jq -e '.success == true and .output.rows[0].ok == 1' >/dev/null \
+    || { print_error "the connection does not work through the API, the engine and seal: ${PG_TEST}"; exit 1; }
 [ "$(find "${SEAL_DIR}/keys" -name '*.json' | wc -l | tr -d ' ')" -ge 1 ] \
     || { print_error "seal holds no key for the tenant"; exit 1; }
 [ "$(psql_quiet -d "${TEST_DB_SERVER}" -c "SELECT count(*) FROM seal_wrapped_key")" = "0" ] \

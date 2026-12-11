@@ -241,7 +241,17 @@ refused_start() {
 
 server_sql() { psql_quiet -d "${TEST_DB_SERVER}" -c "$1"; }
 keys_in_database() { server_sql "SELECT count(*) FROM seal_wrapped_key"; }
-schemas_status() { curl -sS -o /dev/null -w '%{http_code}' "${API}/object-model/schemas?connectionId=$1"; }
+schemas_status() {
+    local resp
+    resp=$(curl -sS -X POST -H "Content-Type: application/json" \
+        -d "{\"input\": {\"sql\": \"SELECT 1 AS ok\"}, \"connectionId\": \"$1\"}" \
+        "${API}/agents/postgres/capabilities/query/test" 2>/dev/null || true)
+    if echo "${resp}" | jq -e '.success == true and .output.rows[0].ok == 1' >/dev/null 2>&1; then
+        echo "200"
+    else
+        echo "500"
+    fi
+}
 create_connection() {
     local resp id
     resp=$(connection_post "{\"title\": \"$1\", \"integrationId\": \"postgres\", \"connectionParameters\": {\"database_url\": \"$2\"}}")

@@ -1,23 +1,64 @@
 //! Native SQL boundary. Identity is supplied by the component host, never JSON.
 use std::sync::Arc;
 
-use crate::api::repositories::object_model::ObjectStoreManager;
 use runtara_component_host::DatabaseHost;
 use runtara_connections::ConnectionsFacade;
+use runtara_database::{DatabaseLimits, DatabasePoolManager, TenantDatabase};
 use runtara_database_contract::*;
-use runtara_object_store::{ObjectStore, database::DatabaseLimits};
 
 pub struct NativeDatabase {
-    pub manager: Arc<ObjectStoreManager>,
+    pub manager: Arc<DatabasePoolManager>,
     pub connections: Arc<ConnectionsFacade>,
 }
 
+enum ResolveUrlError {
+    Refused(String),
+    Unavailable,
+}
+
 impl NativeDatabase {
-    async fn store(
+    async fn resolve_postgres_url(
+        &self,
+        tenant: &str,
+        connection_id: &str,
+    ) -> Result<String, ResolveUrlError> {
+        let conn = self
+            .connections
+            .get_with_parameters(connection_id, tenant)
+            .await
+            .map_err(|_| ResolveUrlError::Unavailable)?
+            .ok_or(ResolveUrlError::Unavailable)?;
+
+        let integration_id = conn.integration_id.as_deref().unwrap_or("");
+        if integration_id != "postgres" {
+            return Err(ResolveUrlError::Unavailable);
+        }
+
+        let params = conn
+            .connection_parameters
+            .as_ref()
+            .ok_or(ResolveUrlError::Unavailable)?;
+
+        use runtara_connections::sealed::{is_sealed, policy::PG_URL_FIELD};
+        if !is_sealed(&params[PG_URL_FIELD]) {
+            return Err(ResolveUrlError::Unavailable);
+        }
+
+        let sealed = self.connections.sealed().clone();
+        super::database_guard::admit_sealed(sealed, tenant, &conn.id, params)
+            .await
+            .map_err(|reason| {
+                ResolveUrlError::Refused(format!(
+                    "Connection '{connection_id}' is refused: {reason}"
+                ))
+            })
+    }
+
+    async fn database(
         &self,
         tenant: &str,
         connection: &str,
-    ) -> Result<Arc<ObjectStore>, DatabaseError> {
+    ) -> Result<Arc<TenantDatabase>, DatabaseError> {
         authorize(tenant, connection)?;
         let unavailable = || DatabaseError {
             code: "DATABASE_CONNECTION_UNAVAILABLE".into(),
@@ -27,31 +68,22 @@ impl NativeDatabase {
             sqlstate: None,
             statement_index: None,
         };
-        // Recheck ownership/type on every call, then share the pool. Raw SQL
-        // must not create Object Model metadata as a side effect of connecting.
-        let url = super::object_model::resolve_database_url_uncached(
-            Some(&self.connections),
-            Some(connection),
-            tenant,
-        )
-        .await
-        .map_err(|error| match error {
-            // Refused by the address guard: say so, the connection never opened.
-            super::object_model::ServiceError::ValidationError(message)
-                if message.contains("is refused") =>
-            {
-                DatabaseError {
+        // Recheck ownership/type on every call, then share the pool.
+        let url = self
+            .resolve_postgres_url(tenant, connection)
+            .await
+            .map_err(|error| match error {
+                // Refused by the address guard: say so, the connection never opened.
+                ResolveUrlError::Refused(message) => DatabaseError {
                     code: "DATABASE_CONNECTION_REFUSED".into(),
                     message,
                     outcome: Outcome::NotStarted,
                     retryable: false,
                     sqlstate: None,
                     statement_index: None,
-                }
-            }
-            _ => unavailable(),
-        })?
-        .ok_or_else(unavailable)?;
+                },
+                ResolveUrlError::Unavailable => unavailable(),
+            })?;
         self.manager
             .get_database_by_url(tenant, &url)
             .await
@@ -108,7 +140,7 @@ impl DatabaseHost for NativeDatabase {
     ) -> Result<RowSet, DatabaseError> {
         let started = std::time::Instant::now();
         let result = async {
-            self.store(tenant, connection)
+            self.database(tenant, connection)
                 .await?
                 .database_query(request, Self::limits())
                 .await
@@ -125,7 +157,7 @@ impl DatabaseHost for NativeDatabase {
     ) -> Result<ExecutionResult, DatabaseError> {
         let started = std::time::Instant::now();
         let result = async {
-            self.store(tenant, connection)
+            self.database(tenant, connection)
                 .await?
                 .database_execute(request, Self::limits())
                 .await
@@ -142,7 +174,7 @@ impl DatabaseHost for NativeDatabase {
     ) -> Result<BatchResult, DatabaseError> {
         let started = std::time::Instant::now();
         let result = async {
-            self.store(tenant, connection)
+            self.database(tenant, connection)
                 .await?
                 .database_execute_batch(request, Self::limits())
                 .await

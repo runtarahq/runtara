@@ -9,7 +9,6 @@ pub mod dry_run;
 pub mod executions;
 pub mod live;
 pub mod metrics;
-pub mod object_model;
 pub mod onboarding;
 pub mod operators;
 pub mod people;
@@ -28,8 +27,6 @@ pub use common::*;
 pub use metrics::*;
 #[allow(unused_imports)]
 #[allow(ambiguous_glob_reexports)]
-pub use object_model::*;
-#[allow(unused_imports)]
 pub use trigger_event::*;
 #[allow(unused_imports)]
 pub use triggers::*;

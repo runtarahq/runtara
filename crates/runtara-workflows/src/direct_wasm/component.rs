@@ -177,7 +177,7 @@ mod tests {
     fn wac_name_respells_only_digit_led_words() {
         for name in [
             "runtara:agent-utils",
-            "runtara:agent-object-model",
+            "runtara:agent-postgres",
             "runtara:api-component",
             "agent-ai-tools",
         ] {

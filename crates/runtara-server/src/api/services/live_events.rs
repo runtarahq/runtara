@@ -577,24 +577,6 @@ pub(crate) async fn publish_table_changed(
     }
 }
 
-pub(crate) async fn publish_table_deleted(
-    pool: &PgPool,
-    engine: &dyn Engine,
-    bus: &LiveEventBus,
-    tenant_id: &str,
-    space_id: Option<&str>,
-    tags: &[String],
-) {
-    publish_rollups_for_placements(
-        pool,
-        engine,
-        bus,
-        tenant_id,
-        &[(space_id.unwrap_or_default().to_string(), tags.to_vec())],
-    )
-    .await;
-}
-
 pub(crate) async fn publish_start_received(
     bus: &LiveEventBus,
     tenant_id: &str,

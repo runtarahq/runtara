@@ -44,7 +44,7 @@ fn agents() -> Vec<(&'static str, AgentInfo)> {
         ("jira", runtara_agent_jira::agent_info()),
         ("magento", runtara_agent_magento::agent_info()),
         ("mcp", runtara_agent_mcp::agent_info()),
-        ("object-model", runtara_agent_object_model::agent_info()),
+        ("postgres", runtara_agent_postgres::agent_info()),
         ("openai", runtara_agent_openai::agent_info()),
         ("paypal", runtara_agent_paypal::agent_info()),
         ("pipedrive", runtara_agent_pipedrive::agent_info()),
