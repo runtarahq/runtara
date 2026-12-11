@@ -1430,6 +1430,11 @@ impl Runner for ProviderRunner {
     }
 
     async fn try_launch_detached(&self, options: &LaunchOptions) -> Result<RunnerHandle> {
+        // Placing a run nowhere would fail it as lost and spend one of its
+        // restarts; it waits in the queue for an executor instead.
+        if self.provider.none_here_for(&options.tenant_id) {
+            return Err(RunnerError::NowhereToRun);
+        }
         let permit: OwnedSemaphorePermit = self
             .slots
             .clone()
@@ -1585,6 +1590,10 @@ impl Runner for ProviderRunner {
             None => ContainerMetrics::default(),
         };
         (None, None, metrics)
+    }
+
+    fn nowhere_to_run(&self) -> bool {
+        self.provider.none_here()
     }
 
     /// Runs being placed: what the dispatcher may start more of.

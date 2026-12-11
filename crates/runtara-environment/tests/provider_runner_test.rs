@@ -20,7 +20,7 @@ use runtara_core::persistence::Persistence;
 use runtara_core::persistence::memory::InMemoryPersistence;
 use runtara_environment::runner::{
     HostServices, LaunchOptions, Provider, ProviderEnd, ProviderRunner, RunChannel, RunExitReport,
-    Runner, RunnerParts,
+    Runner, RunnerError, RunnerParts,
 };
 use runtara_workflow_api::Binding;
 use serde_json::{Value, json};
@@ -44,7 +44,12 @@ struct FakeProvider {
     /// Held by the fake runner until the test lets it go on.
     hold: Mutex<Option<oneshot::Receiver<()>>>,
     placed: Arc<Notify>,
+    /// The tenants an executor here serves: `None` for every tenant, an
+    /// empty list while no executor is here.
+    serves: Serves,
 }
+
+type Serves = Arc<Mutex<Option<Vec<&'static str>>>>;
 
 async fn call(router: &axum::Router, request: Request<Body>) -> (u16, Vec<u8>) {
     let response = router.clone().oneshot(request).await.unwrap();
@@ -60,6 +65,20 @@ async fn call(router: &axum::Router, request: Request<Body>) -> (u16, Vec<u8>) {
 impl Provider for FakeProvider {
     fn name(&self) -> &'static str {
         "fake"
+    }
+    fn none_here(&self) -> bool {
+        self.serves
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(Vec::is_empty)
+    }
+    fn none_here_for(&self, tenant: &str) -> bool {
+        self.serves
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|serves| !serves.contains(&tenant))
     }
     fn spec(&self, _options: &LaunchOptions, component_bytes: u64) -> Value {
         json!({"mode":"command","component_bytes":component_bytes})
@@ -136,6 +155,7 @@ struct Setup {
     runner: ProviderRunner,
     persistence: Arc<dyn Persistence>,
     workflow: runtara_artifact_store::Digest,
+    serves: Serves,
     _dir: tempfile::TempDir,
 }
 
@@ -171,7 +191,9 @@ async fn setup_on(
         changed: Arc::new(Notify::new()),
         hold: Mutex::new(hold),
         placed,
+        serves: Serves::default(),
     });
+    let serves = provider.serves.clone();
     let runner = ProviderRunner::new(
         provider,
         RunnerParts {
@@ -193,6 +215,7 @@ async fn setup_on(
         runner,
         persistence,
         workflow,
+        serves,
         _dir: dir,
     }
 }
@@ -288,6 +311,48 @@ async fn a_run_its_provider_loses_is_handed_to_recovery() {
         }
         other => panic!("expected a lost report, got {other:?}"),
     }
+}
+
+/// With no executor here, a launch is not placed nowhere (lost, a restart
+/// spent): the runner says there is nowhere to run, so the dispatcher
+/// claims nothing and leaves it queued. An executor that serves only other
+/// tenants is nowhere for this one; once one that serves it is here, the
+/// launch runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_launch_waits_for_an_executor_that_serves_its_tenant() {
+    let s = setup(Behaviour::Complete, None, Arc::new(Notify::new())).await;
+    register(&s.persistence, "inst-3").await;
+    let launch = options("inst-3", s.workflow.clone());
+
+    *s.serves.lock().unwrap() = Some(vec![]);
+    assert!(s.runner.nowhere_to_run());
+    assert!(matches!(
+        s.runner.try_launch_detached(&launch).await,
+        Err(RunnerError::NowhereToRun)
+    ));
+
+    *s.serves.lock().unwrap() = Some(vec!["tenant-other"]);
+    assert!(!s.runner.nowhere_to_run());
+    assert!(matches!(
+        s.runner.try_launch_detached(&launch).await,
+        Err(RunnerError::NowhereToRun)
+    ));
+    assert_eq!(
+        s.runner.occupancy().unwrap().held,
+        0,
+        "a launch with nowhere to run holds no slot"
+    );
+
+    *s.serves.lock().unwrap() = Some(vec!["tenant-p"]);
+    let handle = s.runner.try_launch_detached(&launch).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        s.runner.wait_for_exit(&handle, Duration::from_millis(20)),
+    )
+    .await
+    .expect("the run ends on its outcome");
+    let record = s.persistence.get_instance("inst-3").await.unwrap().unwrap();
+    assert_eq!(record.status, InstanceStatus::Completed, "{record:?}");
 }
 
 /// A run placed with a provider ends through the same Core completion as a

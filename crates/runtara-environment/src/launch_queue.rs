@@ -20,6 +20,9 @@ pub const LAUNCH_QUEUE_TIMEOUT: &str = "launch_queue_timeout";
 /// Stable detail recorded when a dispatcher found the runner full.
 pub const RUNNER_CAPACITY_UNAVAILABLE: &str = "runner_capacity_unavailable";
 
+/// Stable detail recorded when no runner was here for the launch's tenant.
+pub const NO_RUNNER_HERE: &str = "no_runner_here";
+
 /// Stable detail recorded when a launch's workflow artifact is not in the
 /// store: after a restore artifacts are rebuilt from their workflow versions
 /// (the artifact store is not backed up), so the launch waits for that.
@@ -2754,6 +2757,7 @@ impl LaunchRepository {
 fn requeue_reason(error: Option<&str>) -> &'static str {
     match error {
         Some(RUNNER_CAPACITY_UNAVAILABLE) => "run_capacity",
+        Some(NO_RUNNER_HERE) => "no_runner",
         Some(PREPARATION_CAPACITY_UNAVAILABLE) => "preparation_capacity",
         Some(PREPARATION_TIMEOUT) => "preparation_timeout",
         Some(WORKFLOW_ARTIFACT_MISSING) => "artifact_missing",
