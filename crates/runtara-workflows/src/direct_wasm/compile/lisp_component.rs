@@ -95,6 +95,9 @@ fn logic_world(
     resolve
         .push_str("wasi-cli-run.wit", runtara_wit::wasi::CLI_RUN_WIT)
         .map_err(component_error)?;
+    resolve
+        .push_str("wasi-clocks-p3.wit", &runtara_wit::wasi::p3_clocks_wit())
+        .map_err(component_error)?;
     let package = resolve
         .push_str("runtara-lisp-logic.wit", runtara_wit::lisp_logic::WIT)
         .map_err(component_error)?;

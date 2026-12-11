@@ -43,7 +43,7 @@ fn the_abi_and_the_runtime_module_s_epoch_are_the_lowering_tag() {
     assert_eq!(
         super::direct_lowering_tag(),
         format!(
-            "abi=invoke-v{},lisp-lowering=module-v9",
+            "abi=invoke-v{},lisp-lowering=module-v10",
             super::DIRECT_WORKFLOW_INVOKE_ABI_VERSION
         )
     );

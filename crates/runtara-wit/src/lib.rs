@@ -95,6 +95,20 @@ pub mod wasi {
     /// Entropy for `wf/rand*`, recorded by a Journal step.
     pub const RANDOM_WIT: &str = include_str!("../wit/deps/random/random.wit");
     pub const RANDOM: &str = "wasi:random/random@0.2.3";
+    /// `wasi:clocks@0.3.0`'s `types` and `monotonic-clock`, which the runtime
+    /// module of a Lisp workflow times its events by.
+    pub const P3_CLOCKS_TYPES_WIT: &str = include_str!("../wit-p3/deps/clocks/types.wit");
+    pub const P3_MONOTONIC_CLOCK_WIT: &str =
+        include_str!("../wit-p3/deps/clocks/monotonic-clock.wit");
+    /// The two as one package's text, for a resolve.
+    pub fn p3_clocks_wit() -> String {
+        let clock = P3_MONOTONIC_CLOCK_WIT
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("package "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{P3_CLOCKS_TYPES_WIT}\n{clock}\n")
+    }
     /// Minimal `wasi:cli/run@0.3.0` entry exported by compiled workflows.
     pub const CLI_RUN_WIT: &str = include_str!("../wit-p3/cli-run/run.wit");
 }
