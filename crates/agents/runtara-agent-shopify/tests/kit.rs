@@ -4,9 +4,6 @@
 //! How Shopify's GraphQL answers become a capability's result or error.
 #![allow(clippy::result_large_err)]
 
-use std::future::Future;
-use std::task::{Context, Poll, Waker};
-
 use runtara_agent_shopify::{CreateProductInput, GetProductInput, kit};
 use serde_json::{Value, json};
 
@@ -220,22 +217,8 @@ fn an_unreadable_answer_is_unknown_for_a_mutation() {
     }
 }
 
-/// What `send` reports when its request gets no response: outside the host, a
-/// request through a connection fails at once, so one poll finishes it.
 fn send_without_a_response(request: kit::Request) -> kit::AgentError {
-    let connection = kit::RawConnection {
-        connection_id: "connection".into(),
-        connection_subtype: None,
-        integration_id: "shopify_access_token".into(),
-        parameters: Value::Null,
-        metadata: None,
-        rate_limit_config: None,
-    };
-    let mut send = std::pin::pin!(request.send::<Value>(&connection, "SHOPIFY"));
-    match send.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(result) => result.unwrap_err(),
-        Poll::Pending => panic!("the request was left waiting"),
-    }
+    runtara_agent_kit::testing::send_without_a_response(request, "shopify_access_token", "SHOPIFY")
 }
 
 #[test]

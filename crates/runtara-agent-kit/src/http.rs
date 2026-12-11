@@ -902,11 +902,26 @@ impl<P: Protocol> Request<P> {
 /// Small helpers for agent unit/integration tests.
 pub mod testing {
     use std::collections::HashMap;
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
 
-    /// Constructs a synthetic [`runtara_http::HttpResponse`] for `decode` tests.
+    use serde_json::Value;
+
+    use crate::{AgentError, Protocol, RawConnection, Request};
+
+    /// Constructs a synthetic [`runtara_http::HttpResponse`] from a UTF-8 body.
     pub fn response(
         status: u16,
         body: &str,
+        headers: &[(&str, &str)],
+    ) -> runtara_http::HttpResponse {
+        response_bytes(status, body.as_bytes(), headers)
+    }
+
+    /// Constructs a synthetic [`runtara_http::HttpResponse`] from raw bytes.
+    pub fn response_bytes(
+        status: u16,
+        body: impl AsRef<[u8]>,
         headers: &[(&str, &str)],
     ) -> runtara_http::HttpResponse {
         let headers: HashMap<String, String> = headers
@@ -916,7 +931,115 @@ pub mod testing {
         runtara_http::HttpResponse {
             status,
             headers,
-            body: body.as_bytes().to_vec(),
+            body: body.as_ref().to_vec(),
+        }
+    }
+
+    /// What `Request::send` reports when its request gets no response: outside
+    /// the host, a request through a connection fails at once, so one poll
+    /// finishes it.
+    pub fn send_without_a_response<P: Protocol>(
+        request: Request<P>,
+        integration_id: &str,
+        prefix: &str,
+    ) -> AgentError {
+        let connection = RawConnection {
+            connection_id: "connection".into(),
+            connection_subtype: None,
+            integration_id: integration_id.into(),
+            parameters: Value::Null,
+            metadata: None,
+            rate_limit_config: None,
+        };
+        let mut send = std::pin::pin!(request.send::<Value>(&connection, prefix));
+        match send.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(result) => result.unwrap_err(),
+            Poll::Pending => panic!("the request was left waiting"),
+        }
+    }
+
+    /// Every way a request can end without a usable answer, as `Protocol::decode`,
+    /// `Protocol::network_error`, and `Request::send` report them.
+    pub fn unanswered<P: Protocol>(
+        method: &'static str,
+        path: &str,
+        integration_id: &str,
+        prefix: &str,
+    ) -> Vec<AgentError> {
+        let resendable = P::can_resend(method, path, &[], None);
+        let mut errors: Vec<_> = [500, 502, 503]
+            .into_iter()
+            .map(|status| {
+                P::decode::<Value>(
+                    &response(status, "busy", &[]),
+                    method,
+                    path,
+                    prefix,
+                    resendable,
+                )
+                .unwrap_err()
+            })
+            .collect();
+        errors.push(crate::network_error::<P>(
+            method,
+            path,
+            prefix,
+            "timed out",
+            resendable,
+        ));
+        errors.push(send_without_a_response(
+            Request::<P>::new(method, path.into()),
+            integration_id,
+            prefix,
+        ));
+        errors
+    }
+
+    /// Asserts that every unanswered outcome for `method path` is marked
+    /// permanent `<PREFIX>_OUTCOME_UNKNOWN` rather than retried.
+    pub fn assert_not_retried<P: Protocol>(
+        method: &'static str,
+        path: &str,
+        integration_id: &str,
+        prefix: &str,
+    ) {
+        let expected_code = format!("{prefix}_OUTCOME_UNKNOWN");
+        for err in unanswered::<P>(method, path, integration_id, prefix) {
+            assert_eq!(
+                (err.code.as_str(), err.category),
+                (expected_code.as_str(), "permanent"),
+                "{method} {path}: {}",
+                err.message
+            );
+            assert!(
+                err.message.contains("check before sending it again"),
+                "{}",
+                err.message
+            );
+        }
+    }
+
+    /// Asserts that every unanswered outcome for `method path` is retried as a
+    /// transient network or upstream error.
+    pub fn assert_retried<P: Protocol>(
+        method: &'static str,
+        path: &str,
+        integration_id: &str,
+        prefix: &str,
+    ) {
+        let net_code = format!("{prefix}_NETWORK_ERROR");
+        let up_code = format!("{prefix}_UPSTREAM_ERROR");
+        for err in unanswered::<P>(method, path, integration_id, prefix) {
+            assert_eq!(
+                err.category, "transient",
+                "{method} {path}: {}",
+                err.message
+            );
+            assert!(
+                err.code == net_code || err.code == up_code,
+                "{method} {path}: {}",
+                err.code
+            );
         }
     }
 }

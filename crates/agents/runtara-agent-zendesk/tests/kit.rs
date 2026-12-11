@@ -4,9 +4,6 @@
 //! The request builder and response decoding generated capabilities rely on.
 #![allow(clippy::result_large_err)]
 
-use std::future::Future;
-use std::task::{Context, Poll, Waker};
-
 use runtara_agent_zendesk::{TicketResponse, kit};
 use serde_json::Value;
 
@@ -18,69 +15,22 @@ fn decode<T: serde::de::DeserializeOwned>(
     kit::decode(&response, "GET", "/api/v2/tickets", "ZENDESK")
 }
 
-/// What `send` reports when its request gets no response: outside the host, a
-/// request through a connection fails at once, so one poll finishes it.
-fn send_without_a_response(method: &'static str, path: &str) -> kit::AgentError {
-    let connection = kit::RawConnection {
-        connection_id: "connection".into(),
-        connection_subtype: None,
-        integration_id: "zendesk_client_credentials".into(),
-        parameters: Value::Null,
-        metadata: None,
-        rate_limit_config: None,
-    };
-    let request = kit::Request::new(method, path.into());
-    let mut send = std::pin::pin!(request.send::<Value>(&connection, "ZENDESK"));
-    match send.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(result) => result.unwrap_err(),
-        Poll::Pending => panic!("{method} {path} was left waiting"),
-    }
-}
-
-/// Every way a request can end without a usable answer, as `decode` and `send`
-/// report them: the 502 is what the host answers when the vendor cannot be reached.
-fn unanswered(method: &'static str, path: &str) -> Vec<kit::AgentError> {
-    let mut errors: Vec<_> = [500, 502, 503]
-        .into_iter()
-        .map(|status| {
-            kit::decode::<Value>(&response(status, "busy", &[]), method, path, "ZENDESK")
-                .unwrap_err()
-        })
-        .collect();
-    errors.push(kit::network_error(method, path, "ZENDESK", "timed out"));
-    errors.push(send_without_a_response(method, path));
-    errors
-}
-
 fn assert_not_retried(method: &'static str, path: &str) {
-    for err in unanswered(method, path) {
-        assert_eq!(
-            (err.code.as_str(), err.category),
-            ("ZENDESK_OUTCOME_UNKNOWN", "permanent"),
-            "{method} {path}: {}",
-            err.message
-        );
-        assert!(
-            err.message.contains("check before sending it again"),
-            "{}",
-            err.message
-        );
-    }
+    runtara_agent_kit::testing::assert_not_retried::<kit::Zendesk>(
+        method,
+        path,
+        "zendesk_client_credentials",
+        "ZENDESK",
+    );
 }
 
 fn assert_retried(method: &'static str, path: &str) {
-    for err in unanswered(method, path) {
-        assert_eq!(
-            err.category, "transient",
-            "{method} {path}: {}",
-            err.message
-        );
-        assert!(
-            ["ZENDESK_NETWORK_ERROR", "ZENDESK_UPSTREAM_ERROR"].contains(&err.code.as_str()),
-            "{method} {path}: {}",
-            err.code
-        );
-    }
+    runtara_agent_kit::testing::assert_retried::<kit::Zendesk>(
+        method,
+        path,
+        "zendesk_client_credentials",
+        "ZENDESK",
+    );
 }
 
 #[test]
