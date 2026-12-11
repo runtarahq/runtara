@@ -5,9 +5,10 @@ Status: proposed. A plan for review before any code changes. Written against
 
 ## Goal
 
-`runtara-server` never runs a workflow, a compile, a validation or an agent
-test in its own process. Every guest runs on a runner, over runtara's
-executor protocol:
+`runtara-server` runs no WebAssembly in its own process: no workflow,
+compile, validation, agent test or expression. Every guest runs on a runner,
+over runtara's executor protocol, and pure expressions the console needs are
+evaluated in the browser:
 
 - **Locally and self-hosted:** the process runner, `runtara-executor` (one
   sandboxed `runtara-run` process per run). It is already in the bundle and
@@ -56,7 +57,7 @@ no runner to place work on refuses to start and says why.
 | Workflow-agent publishing | `compile_lisp_published_agent_in_process` (`compilation.rs:1445`) | none: always in process |
 | Save-time validation | `validation_sandbox.rs` (`RUNTARA_VALIDATOR_WASM`), else natively (:11); `api/services/workflows.rs:759-768` | `validation_placed` |
 | Agent tests | `ComponentDispatcherService` (`agent_testing.rs:165-184`, `server.rs:2944`) | `agent_test_placed` |
-| Expression evaluation, dry-run `fn` mocks | `runtara_component_host::expression` in wasmtime (`expression.rs:314-368`, `dry_run/mod.rs:231-271`) | none: always in process |
+| Expression evaluation (`POST /api/runtime/expressions/evaluate`: the console's form conditions and Studio previews, MCP's `evaluate_expression`) and dry-run `fn` mocks | `runtara_component_host::expression` in wasmtime (`expression.rs:314-368`, `dry_run/mod.rs:231-271`) | none: always in process |
 
 ### Surfaces that start a server with no runner
 
@@ -178,15 +179,31 @@ no runner to place work on refuses to start and says why.
 - With in-process execution gone, the crate is the server's workflow-API
   host; whether to rename it is left to the last step.
 
-### 5. Expression evaluation
+### 5. No expression evaluation in the server
 
-`evaluate_expression` and a dry run's `fn` mocks compile a pure expression
-against the plain runtime (`runtara_rt_plain.wasm`) and run it in wasmtime in
-the server. It is the one in-process guest left: no agent, no I/O, bounded
-fuel. Two options, see the open questions:
-- keep it, as evaluation of pure code that never reaches the workflow API;
-- place it on a runner like validation, at the cost of a round trip per
-  evaluation (a dry run with `fn` mocks makes one per mocked call).
+The server compiles and runs pure expressions in wasmtime for three callers.
+None of them needs it:
+
+- **Dry-run `fn` mocks go.** A mock is a fixed value
+  (`{"total": 3}`) or the agent's error (`{"error": {…}}`). A mock that is a
+  function of the call's input (`{"fn": "(fn [input] …)"}`) computed answers
+  from code the test supplied, which is not part of the workflow: a dry run
+  was never meant to run code of its own, only the published artifact. The
+  mock table's docs, the MCP tool's and REST schema's descriptions,
+  `DryRunHost`'s `fn` handling (`eval_fn_mock`, `BAD_MOCK` for a failing
+  function) and the tests that use `fn` mocks change to fixed values.
+- **MCP's `evaluate_expression` goes.** `eval_repl` already evaluates any
+  snippet, on a runner.
+- **The console evaluates pure expressions in the browser**: a schema
+  field's `:visible-when` and `:required-when` while a form is filled in, and
+  the Studio's previews (runtara-frontend `src/lib/studio/wasm.ts`
+  `evaluateLispExpression`). It uses runtara's own evaluator, the compiler
+  and the plain runtime module built to wasm beside `runtara-validation-wasm`,
+  so it gives what a run gives, with no call per keystroke.
+
+Then `POST /api/runtime/expressions/evaluate`, `expression_eval.rs`,
+`runtara_component_host::expression` and the server's direct wasmtime
+dependency go: no guest runs in the server at all.
 
 ### 6. Local runs: Docker Compose starts the runner
 
@@ -277,19 +294,21 @@ Each step is a pull request that keeps every test green.
    with their code into `runner/lifecycle.rs`.
 3. **Placed everything.** Workflow-agent publishing placed; agent metadata
    loading split from the dispatcher.
-4. **Remove the embedded path.** `RUNTARA_RUNNER` goes and the server
+4. **No expression evaluation in the server.** The evaluator built to wasm
+   for the browser, and the console's form conditions and previews on it
+   (runtara-frontend); dry-run `fn` mocks and MCP's `evaluate_expression`
+   removed; then the endpoint and `runtara_component_host::expression`.
+5. **Remove the embedded path.** `RUNTARA_RUNNER` goes and the server
    requires runners; the embedded runner, the prepare phase, the in-process
    compile and validation sandboxes and fallbacks, the dispatcher, the
    precompiler and its worker mode, and their settings, builds and tests;
    the admission default is fixed.
-5. **Shrink runtara-component-host** to the server's workflow-API host,
+6. **Shrink runtara-component-host** to the server's workflow-API host,
    and update the docs.
-6. **Runtara Cloud:** the operator stops setting `RUNTARA_RUNNER`.
+7. **Runtara Cloud:** the operator stops setting `RUNTARA_RUNNER`.
 
 ## Open questions
 
-- **Expression evaluation** (design 5): keep it in the server as pure code,
-  or place it on a runner?
 - **macOS from source:** the executor in Docker reaching the host's run
   channel (`host.docker.internal`) is proposed; or require Linux, or run the
   server in Docker too.
