@@ -241,7 +241,7 @@ impl utoipa::PartialSchema for MemoryTier {
 /// A workflow's memory when none is set, in MiB (the XL preset).
 pub const DEFAULT_MEMORY_MB: u32 = 256;
 /// The largest memory a workflow may ask for, in MiB. The runner's own
-/// ceiling (`RUNTARA_INSTANCE_MEMORY_MAX_BYTES`) still applies below it.
+/// ceiling still applies below it.
 pub const MAX_MEMORY_MB: u32 = 65_536;
 
 /// A workflow's memory setting from a request: `memoryMb`, or a tier preset

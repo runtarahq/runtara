@@ -5,20 +5,20 @@
 //! This module provides [`EnvironmentRuntime`] which allows embedding runtara-environment
 //! into an existing tokio application instead of running it as a standalone server.
 //!
-//! # Basic Example (External Core)
+//! # Basic Example
 //!
-//! When running with an external runtara-core server:
+//! The runner is built by its factory (`runtara-runner-executor` for the
+//! executors, or a host's own); no workflow runs in this process.
 //!
 //! ```rust,ignore
 //! use std::sync::Arc;
 //! use runtara_environment::runtime::EnvironmentRuntime;
-//! use runtara_environment::runner::build_runner;
 //!
 //! #[tokio::main]
 //! async fn main() -> anyhow::Result<()> {
 //!     let pool = sqlx::PgPool::connect("postgres://...").await?;
 //!     let artifacts = Arc::new(FilesystemArtifactStore::new(".data/artifacts"));
-//!     let runner = build_runner(persistence.clone(), None, artifacts.clone())?;
+//!     let runner = runner_factory(parts)?;
 //!
 //!     let runtime = EnvironmentRuntime::builder()
 //!         .pool(pool)

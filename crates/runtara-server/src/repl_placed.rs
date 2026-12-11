@@ -77,8 +77,8 @@ static RATE_LIMITER: OnceLock<Mutex<HashMap<String, VecDeque<Instant>>>> = OnceL
 /// Register the workflow runner and artifact store for ephemeral REPL execution.
 ///
 /// Called unconditionally from [`crate::embedded_runtara::EmbeddedRuntara::start`]
-/// so ephemeral REPL eval works identically on both `EmbeddedWasmRunner` and
-/// `ProviderRunner` (`runtara-executor` / `runtara-run`).
+/// so ephemeral REPL eval runs on the runner every run does (`ProviderRunner`:
+/// `runtara-executor` / `runtara-run`).
 pub fn runner_is_up(
     runner: Arc<dyn Runner>,
     artifacts: Arc<dyn runtara_artifact_store::ArtifactStore>,

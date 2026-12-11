@@ -24,11 +24,6 @@ name = "workflow_api_receipts_test"
 required-features = ["db-integration-tests"]
 
 [[test]]
-name = "embedded_runner_test"
-# The embedded runner's own tests; they go with it (docs/runner-only.md).
-required-features = ["composed-workflow-integration-tests"]
-
-[[test]]
 name = "runner_test"
 # Runs on a runner (runtara-test-runner): needs the workflow API probe and
 # `runtara-run` built.
@@ -56,9 +51,9 @@ runtara-core = { path = "../runtara-core", version = "0.0.0" }
 runtara-artifact-store = { path = "../runtara-artifact-store" }
 runtara-store-postgres = { path = "../runtara-store-postgres" }
 
-# Embedded wasmtime workflow execution (EmbeddedWasmRunner)
+# The server's side of the workflow API runs reach (api_launches, runtime host)
 runtara-component-host = { path = "../runtara-component-host", version = "0.0.0" }
-# The `/v1` router the embedded runner serves runs on the workflow API ABI from.
+# The `/v1` router served to runs on the workflow API ABI.
 runtara-workflow-api = { path = "../runtara-workflow-api", features = ["server"] }
 axum = "0.8"
 tower = { version = "0.5", features = ["util"] }

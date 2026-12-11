@@ -683,7 +683,7 @@ jobs:
             --config 'profile.dev.package.runtara-component-host.opt-level=3' \
             --test direct_wasm_execute
 
-      - name: Run the runner, WaitForInstances, dry run and embedded runner integration tests
+      - name: Run the runner, WaitForInstances and dry run integration tests
         env:
           TEST_ENVIRONMENT_DATABASE_URL: postgres://postgres@localhost:5432/composed_runner_test
           RUNTARA_AGENT_COMPONENTS_DIR: ${{ github.workspace }}/target/wasm32-wasip2/release
@@ -694,11 +694,11 @@ jobs:
         # that is how a wake-scheduler test came to lease its siblings' instances
         # thirty seconds into the future and race them for its own. The tests
         # take a few seconds each, so serializing costs little and removes the
-        # whole class. All but embedded_runner_test run on a runner: a real
+        # whole class. All run on a runner: a real
         # executor and a `runtara-run` process per run (runtara-test-runner).
         run: |
           cargo build -p runtara-run
-          cargo test -p runtara-environment --features composed-workflow-integration-tests --test runner_test --test wait_for_instances_runner_test --test dry_run_test --test embedded_runner_test -- --test-threads=1
+          cargo test -p runtara-environment --features composed-workflow-integration-tests --test runner_test --test wait_for_instances_runner_test --test dry_run_test -- --test-threads=1
 
   notify-result:
     # Posts success or failure once all build/test jobs finish.

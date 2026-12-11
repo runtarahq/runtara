@@ -149,7 +149,7 @@ impl Runner for MockRunner {
         };
 
         // A gated handoff has reserved a mock runner slot but has not begun
-        // guest work. This mirrors the embedded runner closely enough for the
+        // guest work. This mirrors a real runner closely enough for the
         // durable dispatcher tests to prove that Core is promoted before a
         // guest can observe execution.
         let start_gate = options.start_gate.clone();

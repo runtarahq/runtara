@@ -57,7 +57,6 @@ When deploying Runtara:
 
 ### Configuration
 
-- Never set `RUNTARA_SKIP_CERT_VERIFICATION=true` in production
 - Use separate database credentials for different environments
 
 ## Known Security Considerations

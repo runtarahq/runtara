@@ -152,19 +152,6 @@ impl PipelineMetrics {
         observe_pool(&self.meter, pool, permits, capacity);
     }
 
-    /// Observe the existing reaper count without keeping the owner alive.
-    pub fn observe_reaping(&self, count: &Arc<std::sync::atomic::AtomicU64>) {
-        let count = Arc::downgrade(count);
-        self.meter
-            .i64_observable_up_down_counter("runtara.precompile.children.reaping")
-            .with_callback(move |observer| {
-                if let Some(count) = count.upgrade() {
-                    observer.observe(count.load(std::sync::atomic::Ordering::Relaxed) as i64, &[]);
-                }
-            })
-            .build();
-    }
-
     /// Call only after the transition committed and only for rows it changed.
     pub fn transition(&self, state: LaunchState, reason: &'static str, tenant: &str) {
         let mut attributes = vec![
