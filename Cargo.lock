@@ -6292,6 +6292,7 @@ dependencies = [
  "runtara-compiler",
  "runtara-component-host",
  "runtara-core",
+ "runtara-database-contract",
  "runtara-dsl",
  "runtara-durable-keys",
  "runtara-lisp",

@@ -439,6 +439,14 @@ The spike's workflow list comes from the caller. The engine needs to answer
   (`save-memory` takes `expectedVersion`); list the agents that implement it
   before changing it.
 
+- **Done, differently** (in the template, Phase 3). #526 retired the object
+  model, which was the only implementation of `load-memory`/`save-memory`,
+  so there was no memory agent contract left to change. The template keeps
+  the conversation in an `ai_agent_memory` table of the tenant's own Postgres
+  through the `postgres` agent. It saves with `… WHERE version = $loaded`,
+  and on a conflict reloads and appends its own messages once. No platform
+  code was needed.
+
 ### 2.4 Timeouts of the agent itself
 
 - **Settings in the template:**
@@ -480,6 +488,10 @@ for compatibility.
 
 ---
 
+- **Done** in the template: `turnTimeoutMs` (default 5 minutes, plus 5 s of
+  grace on the step), `:max-lifetime "30d"`, and `toolActiveTimeoutMs`
+  through 2.2's `executionTimeoutMs`.
+
 ## Phase 3: The template in the docs
 
 `docs/ai-agent-workflow.md`: the agent workflow to copy, publish and call.
@@ -510,6 +522,24 @@ for compatibility.
 - **Kept as a tested file in this repository,** for example
   `docs/examples/ai-agent.rt`, compiled and run by a lisp-component test
   (the spike test, grown), so the documented source cannot rot.
+- **Done.** `docs/examples/ai-agent.rt` and `docs/ai-agent-workflow.md`.
+  `tests/lisp_component/ai_agent_template.rs` compiles and runs the file as
+  written, over the harness's fakes and an in-memory `DatabaseHost` behind
+  the real `postgres` agent. It covers:
+  - the tools offered, including a workflow the scope did not admit, which
+    is never started;
+  - parking on the started tools, with nothing repeated on relaunch;
+  - the tools' answers, a failed tool's included;
+  - a save conflict, where the run appends its messages once;
+  - a deadline, where the running tools are cancelled;
+  - a run with no tools at all.
+
+  The harness's `Children` answers `list-workflows`, and its wait host can
+  pass a wait's deadline (`OtherRuns::expire`). `spikes/` and the spike test
+  are removed.
+  - **Deviation: no per-toolset MCP allow/deny inputs.** An MCP connection
+    already has `tool_scope`, an allowlist checked on both search and
+    invoke; the template relies on it.
 
 ---
 

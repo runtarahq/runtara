@@ -7,8 +7,8 @@
 //!
 //! Needs the staged components (`scripts/build-agent-components.sh`), which
 //! include the runtime module such a workflow is linked with.
-// SPIKE (not for merge): the AI agent as an ordinary workflow.
-mod spike_ai_agent_workflow;
+// The AI agent template (`docs/examples/ai-agent.rt`), run as written.
+mod ai_agent_template;
 
 use super::lisp_compile::{LispCompileOptions, compile_lisp_workflow};
 use super::*;
@@ -173,6 +173,8 @@ struct OtherRuns {
     ended: Mutex<Vec<InstanceWaitOutcome>>,
     waits: Mutex<HashMap<String, InstanceWaitRequest>>,
     refused: Mutex<HashMap<String, InstanceWaitError>>,
+    /// Every wait's deadline has passed: an open wait resolves `deadline`.
+    expired: Mutex<bool>,
 }
 
 impl OtherRuns {
@@ -185,6 +187,11 @@ impl OtherRuns {
 
     fn admit(&self, instance_id: &str) {
         self.refused.lock().unwrap().remove(instance_id);
+    }
+
+    /// Every wait's deadline passes now.
+    fn expire(&self) {
+        *self.expired.lock().unwrap() = true;
     }
 
     fn forget_waits(&self) {
@@ -238,9 +245,16 @@ impl OtherRuns {
             InstanceWaitMode::All => remaining.is_empty(),
             InstanceWaitMode::Any => !finished.is_empty(),
         };
+        let expired = *self.expired.lock().unwrap() && request.deadline_ms.is_some();
         InstanceWaitPoll {
             mode: request.mode,
-            resolution: settled.then_some(InstanceWaitResolution::Satisfied),
+            resolution: if settled {
+                Some(InstanceWaitResolution::Satisfied)
+            } else if expired {
+                Some(InstanceWaitResolution::Deadline)
+            } else {
+                None
+            },
             finished,
             remaining,
             deadline_ms: request.deadline_ms,
@@ -2884,9 +2898,17 @@ struct Children {
     full_for: Mutex<u32>,
     /// The waits a parent registers on its children are told when one ends.
     waits: Arc<OtherRuns>,
+    /// What `list-workflows` answers, and the scopes it was asked with.
+    tools: Mutex<Value>,
+    scopes: Mutex<Vec<Value>>,
 }
 
 impl Children {
+    /// `list-workflows` answers `workflows`, whatever its scope.
+    fn offer(&self, workflows: Value) {
+        *self.tools.lock().unwrap() = workflows;
+    }
+
     fn started(&self) -> Vec<runtara_component_host::control_host::StartRequest> {
         self.started.lock().unwrap().clone()
     }
@@ -3019,6 +3041,22 @@ impl runtara_component_host::control_host::ControlHost for Children {
             },
             terminal,
         })
+    }
+
+    async fn list_workflows(
+        &self,
+        _: &runtara_component_host::control_host::ControlAuthority,
+        request: Value,
+    ) -> Result<Value, runtara_component_host::control_host::ControlError> {
+        self.scopes.lock().unwrap().push(request["scope"].clone());
+        let workflows = self.tools.lock().unwrap().clone();
+        let workflows = if workflows.is_null() {
+            json!([])
+        } else {
+            workflows
+        };
+        let total = workflows.as_array().map_or(0, Vec::len);
+        Ok(json!({"workflows": workflows, "total": total, "truncated": false}))
     }
 
     async fn cancel(
