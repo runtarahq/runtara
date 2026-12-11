@@ -14,7 +14,7 @@ use crate::api::dto::spaces::Space;
 use crate::api::dto::triggers::PendingStart;
 use crate::api::handlers::executions::dto_to_run_summary;
 use crate::api::handlers::step_summaries::{
-    ScopeAncestry, assemble_run_steps_from_parts_with_ancestry, build_scope_ancestry_from_events,
+    ScopeAncestry, assemble_run_steps_over, build_scope_ancestry_from_events,
 };
 use crate::api::repositories::spaces::SpaceRepository;
 use crate::api::services::spaces::{
@@ -797,7 +797,6 @@ pub(crate) async fn publish_run_lifecycle(
 async fn build_run_steps_with_runtime_client(
     client: &RuntimeClient,
     engine: Option<&dyn Engine>,
-    pool: &PgPool,
     tenant_id: &str,
     instance_id: &str,
 ) -> Result<Vec<serde_json::Value>, String> {
@@ -808,32 +807,15 @@ async fn build_run_steps_with_runtime_client(
     if instance_info.tenant_id != tenant_id {
         return Err("Instance not found".to_string());
     }
-    let (workflow_id, parsed_ver) =
-        crate::workers::runtara_dto::parse_image_id(&instance_info.image_name);
-    let wf_repo = crate::api::repositories::workflows::WorkflowRepository::new(pool.clone());
-    let version = if parsed_ver > 0 {
-        parsed_ver
-    } else if !workflow_id.is_empty() {
-        wf_repo
-            .get_latest_version(tenant_id, &workflow_id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let (def, lisp) = if version > 0 && !workflow_id.is_empty() {
-        wf_repo
-            .get_definition_with_lisp(tenant_id, &workflow_id, version)
-            .await
-            .ok()
-            .flatten()
-            .map(|(d, l)| (Some(d), l))
-            .unwrap_or((None, None))
-    } else {
-        (None, None)
-    };
+    let ordered = client
+        .get_image(&instance_info.image_id, tenant_id)
+        .await
+        .ok()
+        .flatten()
+        .as_ref()
+        .and_then(crate::api::services::lisp_module_steps::steps_of_image)
+        .map(|steps| crate::api::services::lisp_module_steps::ordered_module_steps(&steps))
+        .unwrap_or_default();
     const PAGE_SIZE: u32 = 1000;
     const MAX_PAGES: usize = 1000;
     let mut runtime_summaries = Vec::new();
@@ -899,12 +881,11 @@ async fn build_run_steps_with_runtime_client(
             .collect(),
         None => std::collections::HashMap::new(),
     };
-    Ok(assemble_run_steps_from_parts_with_ancestry(
+    Ok(assemble_run_steps_over(
         instance_info.status,
         instance_info.retried_at,
         instance_info.retried_from_step,
-        def.as_ref(),
-        lisp.as_deref(),
+        ordered,
         runtime_summaries,
         archived_attempts,
         &conn_titles,
@@ -913,7 +894,7 @@ async fn build_run_steps_with_runtime_client(
 }
 
 pub(crate) async fn publish_run_step(
-    pool: &PgPool,
+    _pool: &PgPool,
     runtime_client: Option<&RuntimeClient>,
     engine: Option<&dyn Engine>,
     bus: &LiveEventBus,
@@ -925,7 +906,7 @@ pub(crate) async fn publish_run_step(
         return;
     };
     let Ok(steps) =
-        build_run_steps_with_runtime_client(client, engine, pool, tenant_id, instance_id).await
+        build_run_steps_with_runtime_client(client, engine, tenant_id, instance_id).await
     else {
         return;
     };

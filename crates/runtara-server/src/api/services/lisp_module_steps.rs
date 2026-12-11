@@ -4,7 +4,7 @@
 //! (`docs/lisp-module.md`), as the server's views of a run name them.
 //!
 //! A run compiled the way in use reports its steps under the ids of that
-//! lowering, which [`super::spaces::ordered_workflow_steps`] mirrors from the
+//! lowering; every compiled workflow artifact embeds its own step description
 //! source. A run compiled to a module reports them under the Runtara Lisp
 //! compiler's ids, and nothing here mirrors that compiler: the artifact
 //! carries its description, which names every step the module has, in order,
@@ -297,7 +297,6 @@ pub(crate) fn ordered_module_steps(steps: &[LispModuleStep]) -> Vec<OrderedWorkf
                 connection_id: None,
                 root_step_id,
                 loop_path,
-                graph_scope: Vec::new(),
                 named: step.named,
                 continuation_of: step.continuation_of.clone(),
             }

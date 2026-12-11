@@ -1,5 +1,3 @@
-use crate::api::repositories::workflows::WorkflowRepository;
-use crate::api::services::spaces::ordered_workflow_steps;
 use crate::engine::Engine;
 use crate::runtime_types::{InstanceStatus, ListStepSummariesOptions, StepSortOrder, StepStatus};
 use axum::{
@@ -10,7 +8,6 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use utoipa::{IntoParams, ToSchema};
@@ -713,7 +710,6 @@ pub async fn get_step_summaries(
     Path((workflow_id, instance_id)): Path<(String, String)>,
     Query(query): Query<StepSummariesQuery>,
     State(client): State<Arc<dyn Engine>>,
-    State(pool): State<PgPool>,
 ) -> (StatusCode, Json<Value>) {
     if Uuid::parse_str(&workflow_id).is_err() {
         return (
@@ -911,30 +907,7 @@ pub async fn get_step_summaries(
         };
     }
 
-    // M4 RunStep projection (graph-ordered, includes `not_run` steps, ascending by default)
-    let wf_repo = WorkflowRepository::new(pool);
-    let (_, parsed_ver) = crate::workers::runtara_dto::parse_image_id(&instance_info.image_name);
-    let version = if parsed_ver > 0 {
-        parsed_ver
-    } else {
-        wf_repo
-            .get_latest_version(&tenant_id, &workflow_id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-    };
-    let (definition, lisp_source) = if version > 0 {
-        match wf_repo
-            .get_definition_with_lisp(&tenant_id, &workflow_id, version)
-            .await
-        {
-            Ok(Some((def, lisp))) => (Some(def), lisp),
-            _ => (None, None),
-        }
-    } else {
-        (None, None)
-    };
+    // M4 RunStep projection (ordered from the artifact's lispModule record, ascending by default)
 
     let runtime_summaries =
         match fetch_all_step_summaries(client.as_ref(), &tenant_id, &instance_id).await {
@@ -979,37 +952,24 @@ pub async fn get_step_summaries(
         .map(|c| (c.id, c.title))
         .collect();
 
-    // A run whose image the module lowering compiled names its steps as that
-    // module does: its image has them. Any other is named by the mirror of
-    // the way in use.
-    let module_steps = client
+    let ordered = client
         .lisp_module_steps(&tenant_id, &instance_id)
         .await
         .ok()
-        .flatten();
-    let mut all_steps = match module_steps {
-        Some(steps) => assemble_run_steps_over(
-            instance_info.status,
-            instance_info.retried_at,
-            instance_info.retried_from_step,
-            crate::api::services::lisp_module_steps::ordered_module_steps(&steps),
-            runtime_summaries,
-            archived_attempts,
-            &conn_titles,
-            ancestry.as_ref(),
-        ),
-        None => assemble_run_steps_from_parts_with_ancestry(
-            instance_info.status,
-            instance_info.retried_at,
-            instance_info.retried_from_step,
-            definition.as_ref(),
-            lisp_source.as_deref(),
-            runtime_summaries,
-            archived_attempts,
-            &conn_titles,
-            ancestry.as_ref(),
-        ),
-    };
+        .flatten()
+        .as_deref()
+        .map(crate::api::services::lisp_module_steps::ordered_module_steps)
+        .unwrap_or_default();
+    let mut all_steps = assemble_run_steps_over(
+        instance_info.status,
+        instance_info.retried_at,
+        instance_info.retried_from_step,
+        ordered,
+        runtime_summaries,
+        archived_attempts,
+        &conn_titles,
+        ancestry.as_ref(),
+    );
 
     if query
         .sort_order
@@ -1045,66 +1005,9 @@ pub async fn get_step_summaries(
     )
 }
 
-/// Assemble graph-ordered `RunStep` JSON objects from pre-fetched runtime parts.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble_run_steps_from_parts(
-    instance_status: crate::runtime_types::InstanceStatus,
-    retried_at: Option<chrono::DateTime<chrono::Utc>>,
-    retried_from_step: Option<i32>,
-    definition: Option<&Value>,
-    lisp_source: Option<&str>,
-    runtime_summaries: Vec<crate::runtime_types::StepSummary>,
-    archived_attempts: Vec<runtara_core::persistence::StepAttemptRecord>,
-    conn_titles: &HashMap<String, String>,
-) -> Vec<Value> {
-    assemble_run_steps_from_parts_with_ancestry(
-        instance_status,
-        retried_at,
-        retried_from_step,
-        definition,
-        lisp_source,
-        runtime_summaries,
-        archived_attempts,
-        conn_titles,
-        None,
-    )
-}
-
-/// Assemble graph-ordered `RunStep` JSON objects using optional `scope_enter`/`scope_exit` ancestry.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn assemble_run_steps_from_parts_with_ancestry(
-    instance_status: crate::runtime_types::InstanceStatus,
-    retried_at: Option<chrono::DateTime<chrono::Utc>>,
-    retried_from_step: Option<i32>,
-    definition: Option<&Value>,
-    lisp_source: Option<&str>,
-    runtime_summaries: Vec<crate::runtime_types::StepSummary>,
-    archived_attempts: Vec<runtara_core::persistence::StepAttemptRecord>,
-    conn_titles: &HashMap<String, String>,
-    ancestry: Option<&ScopeAncestry>,
-) -> Vec<Value> {
-    let ordered = if definition.is_some() || lisp_source.is_some() {
-        ordered_workflow_steps(definition, lisp_source)
-    } else {
-        Vec::new()
-    };
-    assemble_run_steps_over(
-        instance_status,
-        retried_at,
-        retried_from_step,
-        ordered,
-        runtime_summaries,
-        archived_attempts,
-        conn_titles,
-        ancestry,
-    )
-}
-
 /// Assemble `RunStep` JSON objects over `ordered`, the steps of the run's
-/// workflow as the run names them: the mirror of the way in use
-/// (`ordered_workflow_steps`), or the steps of the module the run's image was
-/// compiled to (`lisp_module_steps::ordered_module_steps`).
+/// workflow as its compiled module artifact describes them
+/// (`lisp_module_steps::ordered_module_steps`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_run_steps_over(
     instance_status: crate::runtime_types::InstanceStatus,
@@ -1346,15 +1249,48 @@ mod tests {
 
     /// A Log leaves only its `workflow_log` event; a finished run shows it as run, at the
     /// root and in each iteration of the loop it ran in.
+    fn ord_step(
+        number: i32,
+        step_id: &str,
+        step_name: &str,
+        step_type: &str,
+        loop_path: &[(&str, &str)],
+    ) -> crate::api::services::spaces::OrderedWorkflowStep {
+        let root_step_id = loop_path
+            .first()
+            .map(|(_, id)| (*id).to_string())
+            .unwrap_or_else(|| step_id.to_string());
+        crate::api::services::spaces::OrderedWorkflowStep {
+            step_id: step_id.into(),
+            number,
+            step_name: step_name.into(),
+            step_type: step_type.into(),
+            kind_label: step_type.into(),
+            connection_id: None,
+            root_step_id,
+            loop_path: loop_path
+                .iter()
+                .map(|(ty, id)| ((*ty).to_string(), (*id).to_string()))
+                .collect(),
+            named: true,
+            continuation_of: None,
+        }
+    }
+
     #[test]
     fn a_log_that_ran_is_completed_not_not_run() {
-        let src = r#"
-(ns wf.probe (:require [runtara.core :as wf]))
-(defn run [data]
-  (let [_ (wf/log :info "start")
-        rows (mapv (fn [item] (do (wf/log :info "row") (wf/set-state {:last item}) item)) (:items data))]
-    {:rows rows}))
-"#;
+        let ordered = vec![
+            ord_step(1, "log_1", "log_1", "Log", &[]),
+            ord_step(2, "rows", "rows", "Split", &[]),
+            ord_step(3, "log_1", "log_1", "Log", &[("Split", "rows")]),
+            ord_step(
+                4,
+                "set_state_2",
+                "set_state_2",
+                "SetState",
+                &[("Split", "rows")],
+            ),
+        ];
         let now = Utc::now();
         let summary = |step_id: &str, step_type: &str, scope: Option<&str>| {
             crate::runtime_types::StepSummary {
@@ -1407,15 +1343,15 @@ mod tests {
             ],
         );
         assert_eq!(summaries.len(), 6);
-        let steps = assemble_run_steps_from_parts(
+        let steps = assemble_run_steps_over(
             InstanceStatus::Completed,
             None,
             None,
-            None,
-            Some(src),
+            ordered,
             summaries,
             vec![],
             &HashMap::new(),
+            None,
         );
         let got: Vec<(&str, &str)> = steps
             .iter()
@@ -1727,13 +1663,11 @@ mod tests {
     #[test]
     fn duplicate_step_id_across_root_and_split_subgraph_scopes_separately() {
         let now = Utc::now();
-        let lisp_src = r#"
-(ns wf.dup (:require [runtara.core :as wf]))
-(defn run [data]
-  (let [_ (wf/set-state {:k 1} {:id "dup" :name "Root Dup"})]
-    ^{:id "split_1" :name "Loop"}
-    (mapv (fn [x] (wf/set-state {:k x} {:id "dup" :name "Loop Dup"})) (:items data))))
-"#;
+        let ordered = vec![
+            ord_step(1, "dup", "Root Dup", "SetState", &[]),
+            ord_step(2, "split_1", "Loop", "Split", &[]),
+            ord_step(3, "dup", "Loop Dup", "SetState", &[("Split", "split_1")]),
+        ];
 
         let summaries = vec![
             crate::runtime_types::StepSummary {
@@ -1802,15 +1736,15 @@ mod tests {
             },
         ];
 
-        let steps = assemble_run_steps_from_parts(
+        let steps = assemble_run_steps_over(
             InstanceStatus::Failed,
             None,
             None,
-            None,
-            Some(lisp_src),
+            ordered,
             summaries,
             vec![],
             &HashMap::new(),
+            None,
         );
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0]["stepId"], "dup");
@@ -1938,21 +1872,25 @@ mod tests {
             .expect("paginated fetch succeeds");
         assert_eq!(summaries.len(), 1005);
 
-        let lisp_src = r#"
-(ns wf.pag (:require [runtara.core :as wf]))
-(defn run [data]
-  ^{:id "split_1" :name "Split 1"}
-  (mapv (fn [x] (wf/set-state {:k x} {:id "loop_body" :name "Loop Body"})) (:items data)))
-"#;
-        let steps = assemble_run_steps_from_parts(
+        let ordered = vec![
+            ord_step(1, "split_1", "Split 1", "Split", &[]),
+            ord_step(
+                2,
+                "loop_body",
+                "Loop Body",
+                "SetState",
+                &[("Split", "split_1")],
+            ),
+        ];
+        let steps = assemble_run_steps_over(
             InstanceStatus::Failed,
             None,
             None,
-            None,
-            Some(lisp_src),
+            ordered,
             summaries,
             vec![],
             &HashMap::new(),
+            None,
         );
         let body_step = steps.iter().find(|s| s["stepId"] == "loop_body").unwrap();
         assert_eq!(body_step["status"], "failed");
@@ -1964,13 +1902,16 @@ mod tests {
 
     #[test]
     fn assemble_run_steps_surfaces_lisp_split_and_while_scoped_children_and_attempts() {
-        let lisp_src = r#"
-(ns wf.steps-probe
-  (:require [runtara.core :as wf]))
-
-(defn run [data]
-  ^{:id "my_split" :name "My Split"} (map-indexed (fn [idx item] (wf/set-state {:k item} {:id "inner_set" :name "Inner Set"})) (:items data)))
-"#;
+        let ordered = vec![
+            ord_step(1, "my_split", "My Split", "Split", &[]),
+            ord_step(
+                2,
+                "inner_set",
+                "Inner Set",
+                "SetState",
+                &[("Split", "my_split")],
+            ),
+        ];
         let now = chrono::Utc::now();
         let summaries = vec![
             crate::runtime_types::StepSummary {
@@ -2039,15 +1980,15 @@ mod tests {
             error: Some("earlier attempt".to_string()),
         }];
 
-        let steps = assemble_run_steps_from_parts(
+        let steps = assemble_run_steps_over(
             InstanceStatus::Failed,
             Some(now),
             Some(1),
-            None,
-            Some(lisp_src),
+            ordered,
             summaries,
             archived_attempts,
             &HashMap::new(),
+            None,
         );
         assert_eq!(steps.len(), 2, "expected container + inner step: {steps:?}");
         assert_eq!(steps[0]["stepId"], "my_split");
@@ -2066,20 +2007,19 @@ mod tests {
 
     #[test]
     fn assemble_run_steps_disambiguates_sc_a_1_b_0_via_scope_enter_ancestry() {
-        let lisp_src = r#"
-(ns wf.ambig (:require [runtara.core :as wf]))
-(defn run [data]
-  (let [_ ^{:id "a" :name "Split a"}
-          (mapv (fn [item]
-                  ^{:id "b" :name "While b"}
-                  (loop [prev nil i 0]
-                    (if (< i 2)
-                      (recur (wf/set-state {:k item} {:id "child" :name "Nested Child"}) (inc i))
-                      prev)))
-                (:items data))]
-    ^{:id "a_1_b" :name "Split a_1_b"}
-    (mapv (fn [item] (wf/set-state {:k item} {:id "child" :name "Flat Child"})) (:items data))))
-"#;
+        let ordered = vec![
+            ord_step(1, "a", "Split a", "Split", &[]),
+            ord_step(2, "b", "While b", "While", &[("Split", "a")]),
+            ord_step(
+                3,
+                "child",
+                "Nested Child",
+                "SetState",
+                &[("Split", "a"), ("While", "b")],
+            ),
+            ord_step(4, "a_1_b", "Split a_1_b", "Split", &[]),
+            ord_step(5, "child", "Flat Child", "SetState", &[("Split", "a_1_b")]),
+        ];
         let now = Utc::now();
         let events = vec![crate::runtime_types::EventSummary {
             id: 1,
@@ -2113,12 +2053,11 @@ mod tests {
             settled_at_ms: None,
         }];
 
-        let steps = assemble_run_steps_from_parts_with_ancestry(
+        let steps = assemble_run_steps_over(
             InstanceStatus::Failed,
             None,
             None,
-            None,
-            Some(lisp_src),
+            ordered,
             summaries,
             vec![],
             &HashMap::new(),
@@ -2209,319 +2148,5 @@ mod tests {
             ]
         );
         assert_eq!(steps[6]["error"]["code"], "BOOM", "{}", steps[6]);
-
-        // The mirror of the way in use knows this workflow's steps by other
-        // names, and would show the same run as not run.
-        let source = r#"(ns demo.views (:require [runtara.core :as wf]))
-(defn run [data]
-  (do
-    (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
-    (let [last (wf/rand-int (:bound data) {:id "last"})] {:last last})))"#;
-        let mirrored = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(source),
-            reported,
-            Vec::new(),
-            &HashMap::new(),
-        );
-        let seen: Vec<(&str, &str)> = mirrored
-            .iter()
-            .map(|step| {
-                (
-                    step["stepId"].as_str().unwrap(),
-                    step["status"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("cond_2", "not_run"),
-                ("log_3", "not_run"),
-                ("log_4", "not_run"),
-                ("last", "failed"),
-            ]
-        );
-    }
-
-    #[test]
-    fn assemble_run_steps_across_seven_lisp_patterns() {
-        let mk_summary = |step_id: &str, scope_id: Option<&str>, status: StepStatus| {
-            crate::runtime_types::StepSummary {
-                step_id: step_id.to_string(),
-                step_name: None,
-                step_type: "SetState".to_string(),
-                scope_id: scope_id.map(str::to_string),
-                parent_scope_id: None,
-                status,
-                started_at: Utc::now(),
-                completed_at: Some(Utc::now()),
-                duration_ms: Some(1),
-                inputs: None,
-                outputs: None,
-                error: (status == StepStatus::Failed).then(|| json!("boom")),
-                launched_at_ms: None,
-                settled_at_ms: None,
-            }
-        };
-        // 1. do_if
-        let do_if = r#"
-(ns wf.do-if (:require [runtara.core :as wf]))
-(defn run [data]
-  (do (if (:flag data) (wf/log :info "a") (wf/log :info "b"))
-      (wf/set-state {:x 1})))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(do_if),
-            vec![
-                mk_summary("cond_2", None, StepStatus::Completed),
-                mk_summary("log_3", None, StepStatus::Completed),
-                mk_summary("set_state_5", None, StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        let got: Vec<(&str, &str)> = steps
-            .iter()
-            .map(|s| (s["stepId"].as_str().unwrap(), s["status"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("cond_2", "completed"),
-                ("log_3", "completed"),
-                ("log_4", "not_run"),
-                ("set_state_5", "failed"),
-            ]
-        );
-
-        // 2. tail_if_pure_then
-        let tail_if_pure = r#"
-(ns wf.tail-if-pure (:require [runtara.core :as wf]))
-(defn run [data] (if (:flag data) {:ok true} (wf/set-state {:branch "else"})))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(tail_if_pure),
-            vec![
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("set_state_3", None, StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[0]["stepId"], "cond_1");
-        assert_eq!(steps[1]["stepId"], "set_state_3");
-        assert_eq!(steps[1]["status"], "failed");
-
-        // 3. tail_if_both
-        let tail_if_both = r#"
-(ns wf.tail-if-both (:require [runtara.core :as wf]))
-(defn run [data] (if (:flag data) (wf/log :info "then") (wf/set-state {:branch "else"})))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(tail_if_both),
-            vec![
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("set_state_4", None, StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[2]["stepId"], "set_state_4");
-        assert_eq!(steps[2]["status"], "failed");
-
-        // 4. cond_multi
-        let cond_multi = r#"
-(ns wf.cond-multi (:require [runtara.core :as wf]))
-(defn run [data]
-  (cond (= (:x data) 1) (wf/log :info "1")
-        (= (:x data) 2) (wf/log :info "2")
-        :else (wf/set-state {:branch "else"})))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(cond_multi),
-            vec![
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("cond_4", None, StepStatus::Completed),
-                mk_summary("set_state_7", None, StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[4]["stepId"], "set_state_7");
-        assert_eq!(steps[4]["status"], "failed");
-
-        // 5. case_multi
-        let case_multi = r#"
-(ns wf.case-multi (:require [runtara.core :as wf]))
-(defn run [data]
-  (case (:k data)
-    "a" (wf/log :info "a")
-    "b" (wf/log :info "b")
-    (wf/set-state {:branch "else"})))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(case_multi),
-            vec![
-                mk_summary("cond_1", None, StepStatus::Completed),
-                mk_summary("cond_4", None, StepStatus::Completed),
-                mk_summary("set_state_7", None, StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[4]["stepId"], "set_state_7");
-        assert_eq!(steps[4]["status"], "failed");
-
-        // 6. try_fail
-        let try_fail = r#"
-(ns wf.try-fail (:require [runtara.core :as wf]))
-(defn run [data]
-  (try (fn [] (wf/log :info "try")) (fn [err] (wf/log :error "caught"))))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(try_fail),
-            vec![
-                mk_summary("log_4", None, StepStatus::Completed),
-                mk_summary("log_2", None, StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[0]["stepId"], "log_4");
-        assert_eq!(steps[0]["status"], "completed");
-        assert_eq!(steps[1]["stepId"], "log_2");
-        assert_eq!(steps[1]["status"], "failed");
-
-        // 7. split_tail_if
-        let split_tail_if = r#"
-(ns wf.split-tail-if (:require [runtara.core :as wf]))
-(defn run [data]
-  ^{:id "sp"} (mapv (fn [item] (if (:ok item) (wf/log :info "ok") (wf/set-state {:bad item}))) (:items data)))
-"#;
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(split_tail_if),
-            vec![
-                mk_summary("sp", None, StepStatus::Failed),
-                mk_summary("cond_1", Some("sc_sp_0"), StepStatus::Completed),
-                mk_summary("set_state_4", Some("sc_sp_0"), StepStatus::Failed),
-            ],
-            vec![],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[0]["stepId"], "sp");
-        assert_eq!(steps[1]["stepId"], "cond_1");
-        assert_eq!(steps[3]["stepId"], "set_state_4");
-        assert_eq!(steps[3]["status"], "failed");
-    }
-
-    #[test]
-    fn assemble_run_steps_includes_do_try_catch_continuation_failure() {
-        let do_try = r#"
-(ns wf.do-try
-  (:require [runtara.core :as wf]))
-(defn run [data]
-  (do
-    (try
-      (fn [] (wf/log :info "try"))
-      (fn [err] (wf/log :error "catch")))
-    (wf/set-state {:after true})))
-"#;
-        let now = Utc::now();
-        let summaries = vec![
-            crate::runtime_types::StepSummary {
-                step_id: "log_5".to_string(),
-                step_name: None,
-                step_type: "Log".to_string(),
-                scope_id: None,
-                parent_scope_id: None,
-                status: StepStatus::Completed,
-                started_at: now,
-                completed_at: Some(now),
-                duration_ms: Some(1),
-                inputs: None,
-                outputs: Some(json!({"logged": true})),
-                error: None,
-                launched_at_ms: None,
-                settled_at_ms: None,
-            },
-            crate::runtime_types::StepSummary {
-                step_id: "set_state_6".to_string(),
-                step_name: None,
-                step_type: "SetState".to_string(),
-                scope_id: None,
-                parent_scope_id: None,
-                status: StepStatus::Failed,
-                started_at: now,
-                completed_at: Some(now),
-                duration_ms: Some(2),
-                inputs: None,
-                outputs: None,
-                error: Some(json!("catch continuation failed")),
-                launched_at_ms: None,
-                settled_at_ms: None,
-            },
-        ];
-
-        let steps = assemble_run_steps_from_parts(
-            InstanceStatus::Failed,
-            None,
-            None,
-            None,
-            Some(do_try),
-            summaries,
-            vec![],
-            &HashMap::new(),
-        );
-        let got: Vec<(i64, &str, &str)> = steps
-            .iter()
-            .map(|s| {
-                (
-                    s["number"].as_i64().unwrap(),
-                    s["stepId"].as_str().unwrap(),
-                    s["status"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                (1, "log_8", "not_run"),
-                (2, "log_5", "completed"),
-                (3, "set_state_6", "failed"),
-                (4, "set_state_2", "not_run"),
-            ]
-        );
     }
 }
