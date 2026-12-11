@@ -407,6 +407,19 @@ The spike's workflow list comes from the caller. The engine needs to answer
     does not cancel them) and answers the model as above.
   - What bounds a tool that parks for a long time is its own `:max-lifetime`,
     and the agent's (2.4).
+- **Done (platform part).** `control/start` takes `executionTimeoutMs`.
+  - It is validated (1 ms up to the server maximum) and carried on the
+    child's `TriggerEvent` (`executionTimeoutMs`, JSONB), so it needs no
+    migration.
+  - At launch the lower of it and the workflow's own limit applies, rounded
+    up to whole seconds.
+  - It is fingerprinted only when given, so existing starts replay
+    unchanged.
+  - Tests: `a_child_s_own_execution_limit_rides_its_request`
+    (`control_service.rs`), and unit tests for the launch rule and the
+    validation.
+  - The rest of 2.2 (scope check before a start, run labels, deadline and
+    cancelling, capacity, output size) is the template's (Phase 3).
 - **Capacity.** `control/start` with `:max-retries` raised (the spike uses
   5). After the retries are used up, the tool's answer to the model is the
   capacity error, not a failed run.

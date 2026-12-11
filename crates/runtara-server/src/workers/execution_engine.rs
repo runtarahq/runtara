@@ -634,6 +634,22 @@ pub struct ExecutionEngine {
 /// per tick.
 const CONCURRENCY_COUNT_TTL: Duration = Duration::from_millis(500);
 
+/// The execution limit a run launches with: the workflow's, or a child's own
+/// when its `control:start` named a lower one (rounded up to whole seconds).
+fn child_execution_timeout(
+    workflow: ExecutionTimeoutSeconds,
+    child_ms: Option<u64>,
+) -> ExecutionTimeoutSeconds {
+    let Some(ms) = child_ms else {
+        return workflow;
+    };
+    let seconds = u32::try_from(ms.div_ceil(1000)).unwrap_or(u32::MAX).max(1);
+    if seconds >= workflow.as_secs() {
+        return workflow;
+    }
+    ExecutionTimeoutSeconds::new(seconds).unwrap_or(workflow)
+}
+
 /// One verified compilation result, carried unchanged to `start_instance`.
 ///
 /// The image ID and timeout come from the same verified readiness read.
@@ -1578,6 +1594,8 @@ impl ExecutionEngine {
         let execution_timeout = runtime_client
             .resolve_execution_timeout(ready.execution_timeout)
             .map_err(|error| ExecutionError::ValidationError(error.to_string()))?;
+        let execution_timeout =
+            child_execution_timeout(execution_timeout, event.execution_timeout_ms);
         let image_id = ready.image_id;
         let label_policy = ready.label_policy;
 
@@ -3926,6 +3944,28 @@ fn validate_retry_from_step(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_child_launches_with_the_lower_of_its_own_limit_and_its_workflow_s() {
+        use super::{ExecutionTimeoutSeconds, child_execution_timeout};
+        let workflow = ExecutionTimeoutSeconds::new(3_600).unwrap();
+        assert_eq!(child_execution_timeout(workflow, None).as_secs(), 3_600);
+        assert_eq!(
+            child_execution_timeout(workflow, Some(60_000)).as_secs(),
+            60
+        );
+        assert_eq!(
+            child_execution_timeout(workflow, Some(1_500)).as_secs(),
+            2,
+            "rounded up"
+        );
+        assert_eq!(child_execution_timeout(workflow, Some(1)).as_secs(), 1);
+        assert_eq!(
+            child_execution_timeout(workflow, Some(7_200_000)).as_secs(),
+            3_600,
+            "never above the workflow's own"
+        );
+    }
 
     #[test]
     fn qualified_image_name_preserves_historical_workflow_identity() {

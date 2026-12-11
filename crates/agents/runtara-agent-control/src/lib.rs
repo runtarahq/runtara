@@ -747,6 +747,12 @@ pub struct StartInput {
         enum_type = "ParentClosePolicyNames"
     )]
     pub parent_close_policy: String,
+    #[field(
+        display_name = "Execution Timeout (ms)",
+        description = "The child's own execution limit, in milliseconds of active time (time parked waiting for a person, a signal or its children does not count): the lower of it and the workflow's own limit applies"
+    )]
+    #[serde(default)]
+    pub execution_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, CapabilityOutput, PartialEq)]
@@ -785,6 +791,9 @@ fn start_args(input: &StartInput) -> Result<StartArgs, String> {
     require_id("workflowId", &input.workflow_id)?;
     if input.version == Some(0) {
         return Err(invalid("version must be at least 1".into()));
+    }
+    if input.execution_timeout_ms == Some(0) {
+        return Err(invalid("executionTimeoutMs must be at least 1".into()));
     }
     if let Some(label) = &input.run_label {
         let max = runtara_control_contract::MAX_RUN_LABEL_BYTES;
@@ -1747,6 +1756,7 @@ mod host {
             "version": input.version,
             "input": start_input,
             "runLabel": input.run_label,
+            "executionTimeoutMs": input.execution_timeout_ms,
             "parentClosePolicy": match args.policy {
                 ParentClosePolicy::Cancel => "cancel",
                 ParentClosePolicy::LeaveRunning => "leaveRunning",

@@ -74,6 +74,16 @@ pub struct TriggerEvent {
         rename = "startedByUser"
     )]
     pub started_by_user: Option<String>,
+
+    /// A child's own execution limit, in milliseconds of active time, from
+    /// the `control:start` that admitted it: the lower of it and the
+    /// workflow's own limit applies at launch.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "executionTimeoutMs"
+    )]
+    pub execution_timeout_ms: Option<u64>,
 }
 
 /// Source/type of trigger that initiated the execution
@@ -163,6 +173,7 @@ impl TriggerEvent {
         Self {
             run_label: None,
             started_by_user: None,
+            execution_timeout_ms: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -194,6 +205,7 @@ impl TriggerEvent {
         Self {
             run_label: None,
             started_by_user: None,
+            execution_timeout_ms: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -259,6 +271,7 @@ impl TriggerEvent {
         Self {
             run_label: None,
             started_by_user: None,
+            execution_timeout_ms: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -327,6 +340,7 @@ impl TriggerEvent {
         Self {
             run_label,
             started_by_user: None,
+            execution_timeout_ms: None,
             parent_instance_id: Some(parent_instance_id),
             parent_close_policy: Some(parent_close_policy),
             request_id: None,
@@ -339,6 +353,12 @@ impl TriggerEvent {
             requested_at: admitted_at_ms,
             debug: false,
         }
+    }
+
+    /// The event with a child's own execution limit.
+    pub fn with_execution_timeout_ms(mut self, execution_timeout_ms: Option<u64>) -> Self {
+        self.execution_timeout_ms = execution_timeout_ms;
+        self
     }
 
     /// The parent link a `control:start` child launches with: its parent,
@@ -365,6 +385,7 @@ impl TriggerEvent {
         Self {
             run_label: None,
             started_by_user: None,
+            execution_timeout_ms: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,
@@ -393,6 +414,7 @@ impl TriggerEvent {
         Self {
             run_label: None,
             started_by_user: None,
+            execution_timeout_ms: None,
             parent_instance_id: None,
             parent_close_policy: None,
             request_id: None,

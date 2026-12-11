@@ -124,6 +124,7 @@ pub fn start_request(body: &Value) -> Result<StartRequest, Invalid> {
         ),
         run_label: opt_string(map, "runLabel")?,
         parent_close_policy: policy,
+        execution_timeout_ms: opt_u64(map, "executionTimeoutMs")?,
     })
 }
 

@@ -1834,6 +1834,7 @@ impl ControlHost for NativeControl {
             request.run_label.as_deref(),
             wit_policy(request.parent_close_policy),
         )
+        .and_then(|start| start.with_execution_timeout(request.execution_timeout_ms))
         .map_err(start_error)?;
         let result = match self.engine().await {
             Ok(engine) => engine
@@ -2627,6 +2628,7 @@ mod tests {
                 run_label,
                 parent_close_policy:
                     runtara_component_host::control_host::ParentClosePolicy::Cancel,
+                execution_timeout_ms: None,
             };
         let inputs = br#"{"data":{},"variables":{}}"#;
         let too_big = vec![b' '; contract::MAX_INPUT_BYTES + 1];

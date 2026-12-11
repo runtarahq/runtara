@@ -637,6 +637,7 @@ async fn identity_calls_need_a_run_and_the_service_binds_late() {
         input: b"{}".to_vec(),
         run_label: None,
         parent_close_policy: runtara_component_host::control_host::ParentClosePolicy::Cancel,
+        execution_timeout_ms: None,
     };
     assert_eq!(
         fx.control
@@ -1586,6 +1587,7 @@ fn start_request(workflow: &str, order: i64, label: Option<&str>) -> StartReques
         input: serde_json::to_vec(&json!({"data": {"order": order}, "variables": {}})).unwrap(),
         run_label: label.map(str::to_owned),
         parent_close_policy: ParentClosePolicy::Cancel,
+        execution_timeout_ms: None,
     }
 }
 
@@ -2870,5 +2872,74 @@ async fn list_workflows_answers_the_workflows_a_scope_admits() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ControlErrorCode::RequiresInstance);
+    cx.cleanup().await;
+}
+
+/// A child started with its own execution limit carries it to launch on its
+/// admitted request; a replay naming another limit is a conflict, and a
+/// limit of 0 is invalid.
+#[tokio::test]
+async fn a_child_s_own_execution_limit_rides_its_request() {
+    let cx = Children::new().await;
+    let tenant = cx.fx.tenant.clone();
+    let workflow = cx.child_workflow().await;
+    let parent = cx.fx.run("parent", &tenant).await;
+    let op = |n: &str| scoped(&tenant, &parent, n);
+    let limited = |ms: Option<u64>| StartRequest {
+        execution_timeout_ms: ms,
+        ..start_request(&workflow, 1, Some("tool-1"))
+    };
+
+    let child = cx
+        .control
+        .start(&op("1"), limited(Some(60_000)))
+        .await
+        .unwrap();
+    let carried: Option<i64> = sqlx::query_scalar(
+        "SELECT (trigger_event->>'executionTimeoutMs')::bigint FROM execution_requests \
+         WHERE tenant_id = $1 AND instance_id = $2",
+    )
+    .bind(&tenant)
+    .bind(&child.instance_id)
+    .fetch_one(&cx.server)
+    .await
+    .unwrap();
+    assert_eq!(carried, Some(60_000));
+
+    let replayed = cx
+        .control
+        .start(&op("1"), limited(Some(60_000)))
+        .await
+        .unwrap();
+    assert!(replayed.replayed);
+    let conflict = cx
+        .control
+        .start(&op("1"), limited(Some(5_000)))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, ControlErrorCode::ReplayConflict);
+    let invalid = cx
+        .control
+        .start(&op("2"), limited(Some(0)))
+        .await
+        .unwrap_err();
+    assert_eq!(invalid.code, ControlErrorCode::Invalid);
+
+    // A child started with none carries none.
+    let plain = cx
+        .control
+        .start(&op("3"), start_request(&workflow, 1, Some("tool-2")))
+        .await
+        .unwrap();
+    let carried: Option<i64> = sqlx::query_scalar(
+        "SELECT (trigger_event->>'executionTimeoutMs')::bigint FROM execution_requests \
+         WHERE tenant_id = $1 AND instance_id = $2",
+    )
+    .bind(&tenant)
+    .bind(&plain.instance_id)
+    .fetch_one(&cx.server)
+    .await
+    .unwrap();
+    assert_eq!(carried, None);
     cx.cleanup().await;
 }
