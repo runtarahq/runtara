@@ -2798,6 +2798,15 @@ async fn instance_waits_register_and_evaluate_through_the_host_trait() {
     cx.cleanup().await;
 }
 
+fn answer_names(answer: &Value) -> Vec<&str> {
+    answer["workflows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|workflow| workflow["name"].as_str().unwrap())
+        .collect()
+}
+
 /// `list-workflows` answers the tenant's workflows a scope rule admits, with
 /// what a tool is offered by, over real server tables and the tenant's space
 /// tree; deny wins, a malformed rule is invalid, and it needs a run.
@@ -2854,6 +2863,62 @@ async fn list_workflows_answers_the_workflows_a_scope_admits() {
     assert_eq!(first["description"], "The price tool");
     assert_eq!(first["version"], 1);
     assert_eq!(first["inputSchema"]["sku"]["type"], "string");
+
+    // A tag dimension with an `ai-tool` value: three workflows tagged, one
+    // not. Tags admit the tagged ones; deny still wins.
+    let untagged = cx.workflow(named("untagged")).await;
+    sqlx::query(
+        "INSERT INTO dimensions (id, org_id, key, name, noun, none_label, position, created_at) \
+         VALUES ($1, $2, 'use', 'Use', 'use', 'No use', 0, NOW())",
+    )
+    .bind(format!("dim-use-{tenant}"))
+    .bind(&tenant)
+    .execute(&cx.server)
+    .await
+    .unwrap();
+    let ai_tool = format!("ai-tool-{tenant}");
+    sqlx::query(
+        "INSERT INTO spaces (id, org_id, name, slug, parent_id, dimension_id, icon, created_at) \
+         VALUES ($1, $2, 'AI tool', 'ai-tool', $3, $4, NULL, NOW())",
+    )
+    .bind(&ai_tool)
+    .bind(&tenant)
+    .bind(&top)
+    .bind(format!("dim-use-{tenant}"))
+    .execute(&cx.server)
+    .await
+    .unwrap();
+    for tagged in [&price, &stock, &refund] {
+        sqlx::query("UPDATE workflows SET tags = $3 WHERE tenant_id = $1 AND workflow_id = $2")
+            .bind(&tenant)
+            .bind(tagged)
+            .bind(json!([ai_tool]))
+            .execute(&cx.server)
+            .await
+            .unwrap();
+    }
+    let ids = |answer: &Value| -> Vec<String> {
+        answer["workflows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|workflow| workflow["workflowId"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let tagged = list(json!({"allow": {"tags": [ai_tool]}})).await.unwrap();
+    assert_eq!(
+        answer_names(&tagged),
+        ["price", "refund", "stock"],
+        "{tagged}"
+    );
+    assert!(
+        !ids(&tagged).contains(&untagged),
+        "an untagged workflow is not offered"
+    );
+    let denied = list(json!({"allow": {"tags": [ai_tool]}, "deny": {"ids": [refund]}}))
+        .await
+        .unwrap();
+    assert_eq!(answer_names(&denied), ["price", "stock"], "{denied}");
 
     // Ids name exactly their workflows; an empty allow names none.
     let answer = list(json!({"allow": {"ids": [stock]}})).await.unwrap();

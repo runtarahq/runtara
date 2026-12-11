@@ -365,9 +365,12 @@ The spike's workflow list comes from the caller. The engine needs to answer
   - Tests: unit tests of the rule over a real `SpaceTree`; a dispatch test
     in component-host; `control_service.rs`
     `list_workflows_answers_the_workflows_a_scope_admits` against Postgres.
-  - The lisp-component part of the acceptance moved to Phase 3's template
-    test: the rule's logic is the server's, so a harness fake would only
-    test itself.
+  - The acceptance's "two tagged workflows found, an untagged one ignored, a
+    deny honoured" runs against the real engine and a real tag dimension in
+    `control_service.rs` rather than the lisp-component harness, whose
+    control host is a fake: there it would only test the fake. The template
+    test checks the agent's side, that it passes its scope and never starts
+    a workflow it was not offered.
 - **Acceptance:**
   - a component-host test for the new call;
   - a lisp-component test in which the agent discovers two tagged
