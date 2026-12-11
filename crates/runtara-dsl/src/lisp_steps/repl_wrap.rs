@@ -13,16 +13,16 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::flow_projection::tail_pure_expr;
+use super::flow_projection::tail_pure_spanned;
 use runtara_lisp::ast::{
-    CtxParam, DataParam, DataType, Expr, LetBinding, LetPattern, LispWorkflow, RequireKind,
+    CtxParam, DataParam, DataType, Expr, LetBinding, LetPattern, LispWorkflow, PureOp, RequireKind,
     RequireSpec,
 };
 use runtara_lisp::node_ids::NodeIdMap;
 use runtara_lisp::sexpr::{SExpr, parse_many_sexprs};
-use runtara_lisp::span::{Diagnostic, Span};
+use runtara_lisp::span::{Diagnostic, Span, Spanned};
 use runtara_lisp_analysis::dataflow::DataFlowKind;
-use runtara_lisp_analysis::format::{format_expr_in_workflow, format_workflow_helper};
+use runtara_lisp_analysis::format::{format_spanned_expr_in_workflow, format_workflow_helper};
 use runtara_lisp_analysis::parse_workflow;
 
 use super::read::{StepExpr, on_wait_of};
@@ -1158,13 +1158,13 @@ pub fn build_repl_step_context(
         };
         (expr_str, initial_scope)
     } else if node_id == "finish" {
-        let expr_str = tail_pure_expr(&wf.body.node)
-            .map(|e| format_expr_in_workflow(wf, e))
+        let expr_str = tail_pure_spanned(&wf.body, |e| !e.has_flow_nodes())
+            .map(|e| format_spanned_expr_in_workflow(wf, e))
             .unwrap_or_else(|| "nil".to_string());
         let tail_sc = tail_scope_in_expr(&wf.body.node, &ids, &initial_scope);
         (expr_str, tail_sc)
     } else {
-        find_step_context_in_expr(wf, &ids, &wf.body.node, node_id, &initial_scope)
+        find_step_context_in_expr(wf, &ids, &wf.body, node_id, &initial_scope)
             .ok_or_else(|| format!("target node `{node_id}` not found in workflow AST"))?
     };
 
@@ -1300,29 +1300,18 @@ fn tail_scope_in_expr(
 fn find_step_context_in_expr(
     wf: &LispWorkflow,
     ids: &NodeIdMap,
-    expr: &Expr,
+    spanned: &Spanned<Expr>,
     target_id: &str,
     scope: &BTreeMap<String, ReplScopeBinding>,
 ) -> Option<(String, BTreeMap<String, ReplScopeBinding>)> {
+    let expr = &spanned.node;
     match expr {
         Expr::Let { bindings, body } => {
             let mut child_scope = scope.clone();
             for b in bindings {
-                if b.value.node.is_effectful() {
-                    if let Some(found) =
-                        find_step_context_in_expr(wf, ids, &b.value.node, target_id, &child_scope)
-                    {
-                        return Some(found);
-                    }
-                    register_effectful_binding(b, ids, &mut child_scope);
-                } else {
-                    let b_id = ids
-                        .let_binding_ids
-                        .get(&(b as *const LetBinding))
-                        .cloned()
-                        .unwrap_or_else(|| "bind".to_string());
+                if let Some(b_id) = ids.let_binding_ids.get(&(b as *const LetBinding)) {
                     if b_id == target_id {
-                        return Some((format_expr_in_workflow(wf, &b.value.node), child_scope));
+                        return Some((format_spanned_expr_in_workflow(wf, &b.value), child_scope));
                     }
                     for name in b.pattern.bound_names() {
                         child_scope.insert(
@@ -1334,13 +1323,20 @@ fn find_step_context_in_expr(
                             },
                         );
                     }
+                } else {
+                    if let Some(found) =
+                        find_step_context_in_expr(wf, ids, &b.value, target_id, &child_scope)
+                    {
+                        return Some(found);
+                    }
+                    register_effectful_binding(b, ids, &mut child_scope);
                 }
             }
-            find_step_context_in_expr(wf, ids, &body.node, target_id, &child_scope)
+            find_step_context_in_expr(wf, ids, body, target_id, &child_scope)
         }
         Expr::Do(exprs) => exprs
             .iter()
-            .find_map(|e| find_step_context_in_expr(wf, ids, &e.node, target_id, scope)),
+            .find_map(|e| find_step_context_in_expr(wf, ids, e, target_id, scope)),
         Expr::Parallel { branches } => {
             if ids
                 .expr_node_ids
@@ -1348,11 +1344,11 @@ fn find_step_context_in_expr(
                 .map(String::as_str)
                 == Some(target_id)
             {
-                return Some((format_expr_in_workflow(wf, expr), scope.clone()));
+                return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             branches
                 .iter()
-                .find_map(|br| find_step_context_in_expr(wf, ids, &br.value.node, target_id, scope))
+                .find_map(|br| find_step_context_in_expr(wf, ids, &br.value, target_id, scope))
         }
         Expr::If {
             then_branch,
@@ -1365,12 +1361,12 @@ fn find_step_context_in_expr(
                 .map(String::as_str)
                 == Some(target_id)
             {
-                return Some((format_expr_in_workflow(wf, expr), scope.clone()));
+                return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
-            find_step_context_in_expr(wf, ids, &then_branch.node, target_id, scope).or_else(|| {
+            find_step_context_in_expr(wf, ids, then_branch, target_id, scope).or_else(|| {
                 else_branch
                     .as_deref()
-                    .and_then(|el| find_step_context_in_expr(wf, ids, &el.node, target_id, scope))
+                    .and_then(|el| find_step_context_in_expr(wf, ids, el, target_id, scope))
             })
         }
         Expr::Case {
@@ -1382,14 +1378,14 @@ fn find_step_context_in_expr(
                 .map(String::as_str)
                 == Some(target_id)
             {
-                return Some((format_expr_in_workflow(wf, expr), scope.clone()));
+                return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             arms.iter()
-                .find_map(|(_, a)| find_step_context_in_expr(wf, ids, &a.node, target_id, scope))
+                .find_map(|(_, a)| find_step_context_in_expr(wf, ids, a, target_id, scope))
                 .or_else(|| {
-                    else_branch.as_deref().and_then(|el| {
-                        find_step_context_in_expr(wf, ids, &el.node, target_id, scope)
-                    })
+                    else_branch
+                        .as_deref()
+                        .and_then(|el| find_step_context_in_expr(wf, ids, el, target_id, scope))
                 })
         }
         Expr::Cond { arms, else_branch } => {
@@ -1399,14 +1395,14 @@ fn find_step_context_in_expr(
                 .map(String::as_str)
                 == Some(target_id)
             {
-                return Some((format_expr_in_workflow(wf, expr), scope.clone()));
+                return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             arms.iter()
-                .find_map(|(_, a)| find_step_context_in_expr(wf, ids, &a.node, target_id, scope))
+                .find_map(|(_, a)| find_step_context_in_expr(wf, ids, a, target_id, scope))
                 .or_else(|| {
-                    else_branch.as_deref().and_then(|el| {
-                        find_step_context_in_expr(wf, ids, &el.node, target_id, scope)
-                    })
+                    else_branch
+                        .as_deref()
+                        .and_then(|el| find_step_context_in_expr(wf, ids, el, target_id, scope))
                 })
         }
         Expr::Try {
@@ -1421,9 +1417,9 @@ fn find_step_context_in_expr(
                 .cloned()
                 .unwrap_or_else(|| "try".to_string());
             if try_id == target_id {
-                return Some((format_expr_in_workflow(wf, expr), scope.clone()));
+                return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
-            if let Some(found) = find_step_context_in_expr(wf, ids, &body.node, target_id, scope) {
+            if let Some(found) = find_step_context_in_expr(wf, ids, body, target_id, scope) {
                 return Some(found);
             }
             let mut catch_scope = scope.clone();
@@ -1439,26 +1435,37 @@ fn find_step_context_in_expr(
             }
             catch_arms
                 .iter()
-                .find_map(|(_, h)| {
-                    find_step_context_in_expr(wf, ids, &h.node, target_id, &catch_scope)
-                })
+                .find_map(|(_, h)| find_step_context_in_expr(wf, ids, h, target_id, &catch_scope))
                 .or_else(|| {
                     else_branch.as_deref().and_then(|el| {
-                        find_step_context_in_expr(wf, ids, &el.node, target_id, &catch_scope)
+                        find_step_context_in_expr(wf, ids, el, target_id, &catch_scope)
                     })
                 })
         }
-        step if step.is_effect_step() => {
+        step if step.is_effect_step()
+            || matches!(
+                step,
+                Expr::PureCall {
+                    op: PureOp::Fail,
+                    ..
+                }
+            ) =>
+        {
             let step_id = ids
                 .expr_node_ids
                 .get(&(expr as *const Expr))
                 .cloned()
                 .unwrap_or_default();
             if step_id == target_id {
-                return Some((format_expr_in_workflow(wf, expr), scope.clone()));
+                return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
             }
             match step {
                 Expr::Split(s) => {
+                    if let Some(found) =
+                        find_step_context_in_expr(wf, ids, &s.collection, target_id, scope)
+                    {
+                        return Some(found);
+                    }
                     let mut body_scope = scope.clone();
                     if s.item_var.node != "_" {
                         body_scope.insert(
@@ -1482,9 +1489,16 @@ fn find_step_context_in_expr(
                             },
                         );
                     }
-                    find_step_context_in_expr(wf, ids, &s.body.node, target_id, &body_scope)
+                    find_step_context_in_expr(wf, ids, &s.body, target_id, &body_scope)
                 }
                 Expr::Loop(l) => {
+                    for b in &l.bindings {
+                        if let Some(found) =
+                            find_step_context_in_expr(wf, ids, &b.value, target_id, scope)
+                        {
+                            return Some(found);
+                        }
+                    }
                     let mut loop_scope = scope.clone();
                     for b in &l.bindings {
                         for name in b.pattern.bound_names() {
@@ -1500,12 +1514,19 @@ fn find_step_context_in_expr(
                             }
                         }
                     }
-                    find_step_context_in_expr(wf, ids, &l.body.node, target_id, &loop_scope)
+                    find_step_context_in_expr(wf, ids, &l.body, target_id, &loop_scope)
                 }
-                Expr::Call(call)
-                    if matches!(super::step_of(call).kind, super::StepKind::WaitForSignal) =>
-                {
-                    on_wait_of(call).and_then(|(signal_var, body)| {
+                Expr::Call(call) => {
+                    if let Some(found) = call
+                        .args
+                        .iter()
+                        .find_map(|a| find_step_context_in_expr(wf, ids, a, target_id, scope))
+                    {
+                        return Some(found);
+                    }
+                    if matches!(super::step_of(call).kind, super::StepKind::WaitForSignal)
+                        && let Some((signal_var, body)) = on_wait_of(call)
+                    {
                         let mut ow_scope = scope.clone();
                         if signal_var.node != "_" {
                             ow_scope.insert(
@@ -1517,11 +1538,68 @@ fn find_step_context_in_expr(
                                 },
                             );
                         }
-                        find_step_context_in_expr(wf, ids, &body.node, target_id, &ow_scope)
-                    })
+                        return find_step_context_in_expr(wf, ids, body, target_id, &ow_scope);
+                    }
+                    call.options
+                        .iter()
+                        .find_map(|(_, v)| find_step_context_in_expr(wf, ids, v, target_id, scope))
                 }
+                Expr::PureCall { args, .. } => args
+                    .iter()
+                    .find_map(|a| find_step_context_in_expr(wf, ids, a, target_id, scope)),
                 _ => None,
             }
+        }
+        Expr::Vector(items) | Expr::Set(items) | Expr::Recur(items) => items
+            .iter()
+            .find_map(|item| find_step_context_in_expr(wf, ids, item, target_id, scope)),
+        Expr::Map(entries) => entries
+            .iter()
+            .find_map(|(_, val)| find_step_context_in_expr(wf, ids, val, target_id, scope)),
+        Expr::KeywordLookup {
+            target, default, ..
+        } => find_step_context_in_expr(wf, ids, target, target_id, scope).or_else(|| {
+            default
+                .as_deref()
+                .and_then(|d| find_step_context_in_expr(wf, ids, d, target_id, scope))
+        }),
+        Expr::PureCall { args, .. } | Expr::HelperCall { args, .. } => args
+            .iter()
+            .find_map(|a| find_step_context_in_expr(wf, ids, a, target_id, scope)),
+        Expr::Coll {
+            params,
+            body,
+            collection,
+            init,
+            ..
+        } => {
+            if let Some(split_id) = ids.expr_node_ids.get(&(expr as *const Expr)) {
+                if split_id == target_id {
+                    return Some((format_spanned_expr_in_workflow(wf, spanned), scope.clone()));
+                }
+                if let Some(found) = init
+                    .as_deref()
+                    .and_then(|i| find_step_context_in_expr(wf, ids, i, target_id, scope))
+                    .or_else(|| find_step_context_in_expr(wf, ids, collection, target_id, scope))
+                {
+                    return Some(found);
+                }
+                let mut body_scope = scope.clone();
+                for p in params.iter().filter(|p| p.node != "_") {
+                    body_scope.insert(
+                        p.node.clone(),
+                        ReplScopeBinding {
+                            name: p.node.clone(),
+                            producer_node_id: split_id.clone(),
+                            kind: DataFlowKind::ScopeVar,
+                        },
+                    );
+                }
+                return find_step_context_in_expr(wf, ids, body, target_id, &body_scope);
+            }
+            init.as_deref()
+                .and_then(|i| find_step_context_in_expr(wf, ids, i, target_id, scope))
+                .or_else(|| find_step_context_in_expr(wf, ids, collection, target_id, scope))
         }
         _ => None,
     }
@@ -1637,5 +1715,34 @@ mod tests {
             find_ephemeral_disallowed_primitive(&wait_wf),
             Some("wf/wait-for-signal")
         );
+    }
+
+    #[test]
+    fn step_context_reaches_step_inside_assoc_and_preserves_macro_surface() {
+        let src = r#"(ns demo.nested-repl
+  (:require [runtara.core :as wf]
+            [conversation :as conv]))
+(defn- priority? [d] (> (:total d) 200))
+(defn run [data]
+  (let [docs (:docs data)
+        standard (remove priority? docs)
+        idx (zipmap (mapv :id standard) standard)
+        notices (mapv (fn [f]
+                        (try
+                          (fn [] (assoc (conv/reply {:text (:msg f)} {:id "erp-alert"})
+                                        :notified true))
+                          (fn [err] {:notified false})))
+                      standard)]
+    {:idx idx :notices notices}))"#;
+        let wf = parse_workflow(src).unwrap();
+        let ctx = build_repl_step_context(&wf, "erp-alert").expect("erp-alert step context");
+        assert!(ctx.expression.contains("conv/reply"), "{}", ctx.expression);
+        assert!(ctx.in_scope_bindings.iter().any(|b| b.name == "f"));
+        assert!(ctx.in_scope_bindings.iter().any(|b| b.name == "standard"));
+
+        let idx_ctx = build_repl_step_context(&wf, "idx").expect("idx step context");
+        assert_eq!(idx_ctx.expression, "(zipmap (mapv :id standard) standard)");
+        let std_ctx = build_repl_step_context(&wf, "standard").expect("standard step context");
+        assert_eq!(std_ctx.expression, "(remove priority? docs)");
     }
 }

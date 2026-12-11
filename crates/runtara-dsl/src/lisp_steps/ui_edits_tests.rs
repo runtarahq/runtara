@@ -958,11 +958,29 @@ fn ui_edits_wrap_unwrap_and_arm_branch_mutations_preserve_step_ids() {
     assert!(!in_try.contains("(cond)"), "{in_try}");
     assert!(check(&wf_try).is_empty());
 
-    // AddTryCatchArm + UnwrapContainer (Try is bound to `resp` in `let`)
+    // AddTryCatchArm + UnwrapContainer: inner step keeps its explicit `:id "resp"`,
+    // so the wrapping Try takes `"resp-2"`.
+    let try_graph = project_flow_graph(&wf_try, None);
+    let wrapped_http = try_graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == FlowNodeKind::Agent)
+        .expect("wrapped agent step");
+    assert_eq!(wrapped_http.id, "resp");
+    assert_eq!(wrapped_http.runtime_step_id.as_deref(), Some("resp"));
+    let try_node_id = try_graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == FlowNodeKind::Try)
+        .expect("try container")
+        .id
+        .clone();
+    assert_eq!(try_node_id, "resp-2");
+
     let with_catch = apply_ui_edit(
         &in_try,
         UiEdit::AddTryCatchArm {
-            node_id: "resp".into(),
+            node_id: try_node_id.clone(),
             cond_source: Some(r#"(= (:category err) "transient")"#.into()),
             handler_source: Some("{:retry true}".into()),
         },
@@ -973,7 +991,7 @@ fn ui_edits_wrap_unwrap_and_arm_branch_mutations_preserve_step_ids() {
     let unwrapped_try = apply_ui_edit(
         &with_catch,
         UiEdit::UnwrapContainer {
-            node_id: "resp".into(),
+            node_id: try_node_id,
             keep_slot: Some("body".into()),
         },
     )
@@ -1022,10 +1040,19 @@ fn ui_edits_wrap_unwrap_and_arm_branch_mutations_preserve_step_ids() {
     .unwrap();
     let wf_par = assert_round_trip_idempotent(&in_par);
     assert!(check(&wf_par).is_empty());
+    let par_graph = project_flow_graph(&wf_par, None);
+    let par_node_id = par_graph
+        .nodes
+        .iter()
+        .find(|n| n.kind == FlowNodeKind::Parallel)
+        .expect("parallel container")
+        .id
+        .clone();
+    assert_eq!(par_node_id, "resp-2");
     let added_br = apply_ui_edit(
         &in_par,
         UiEdit::AddParallelBranch {
-            node_id: "resp".into(),
+            node_id: par_node_id.clone(),
             branch_name: "extra".into(),
             expr_source: Some("42".into()),
         },
@@ -1035,7 +1062,7 @@ fn ui_edits_wrap_unwrap_and_arm_branch_mutations_preserve_step_ids() {
     let removed_br = apply_ui_edit(
         &added_br,
         UiEdit::RemoveParallelBranch {
-            node_id: "resp".into(),
+            node_id: par_node_id.clone(),
             branch_name: "extra".into(),
         },
     )
@@ -1044,7 +1071,7 @@ fn ui_edits_wrap_unwrap_and_arm_branch_mutations_preserve_step_ids() {
     let unwrapped_par = apply_ui_edit(
         &removed_br,
         UiEdit::UnwrapContainer {
-            node_id: "resp".into(),
+            node_id: par_node_id,
             keep_slot: Some("branch:primary".into()),
         },
     )
@@ -4026,4 +4053,56 @@ fn a_fail_that_stands_alone_is_a_node_an_edit_can_name() {
     assert!(edited.contains(r#":code "WORSE""#), "{edited}");
     assert!(!edited.contains(r#":code "BAD""#), "{edited}");
     parse_workflow(&edited).unwrap();
+}
+
+#[test]
+fn ui_edits_target_step_inside_assoc_wrapper_and_insert_via_split_join_anchor() {
+    let source = r#"(ns t.nested-assoc
+  (:require [runtara.core :as wf]
+            [conversation :as conv]))
+
+(defn run [data]
+  (let [notices (mapv (fn [f]
+                        (try
+                          (fn [] (assoc (conv/reply {:text (:msg f)} {:id "erp-alert"})
+                                        :notified true))
+                          (fn [err] {:notified false})))
+                      (:failures data))]
+    {:notices notices}))"#;
+
+    // Bug 1: UpdateAgentStep can target `erp-alert` inside `(assoc (conv/reply ...) :notified true)`.
+    let edit: UiEdit = serde_json::from_value(json!({
+        "op": "updateAgentStep",
+        "nodeId": "erp-alert",
+        "maxRetries": 2
+    }))
+    .unwrap();
+    let edited = apply_ui_edit(source, edit).unwrap();
+    assert!(edited.contains(":max-retries 2"), "{edited}");
+    assert!(edited.contains(":notified true"), "{edited}");
+
+    // Bug 3: the Split closing Join edge carries an `afterNode` insert anchor that inserts a step.
+    let wf = parse_workflow(&edited).unwrap();
+    let graph = project_flow_graph(&wf, None);
+    let join_edge = graph
+        .edges
+        .iter()
+        .find(|e| e.to == "notices" && e.kind == FlowEdgeKind::Join)
+        .expect("closing join edge on split");
+    let anchor = join_edge
+        .insert_anchor
+        .clone()
+        .expect("join edge insert anchor");
+    let inserted = apply_ui_edit(
+        &edited,
+        UiEdit::InsertAt {
+            anchor,
+            binding_name: Some("after_alert".into()),
+            expr_source: r#"(wf/log :info "sent")"#.into(),
+            ensure_requires: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(inserted.contains("after_alert"), "{inserted}");
+    parse_workflow(&inserted).unwrap();
 }

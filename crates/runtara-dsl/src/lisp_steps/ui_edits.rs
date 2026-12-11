@@ -1237,6 +1237,32 @@ enum AstHop {
     CallOption(usize),
     /// The body of a function given to a call.
     FnBody,
+    /// An item of a vector literal.
+    VectorItem(usize),
+    /// An item of a set literal.
+    SetItem(usize),
+    /// A value of a map literal.
+    MapValue(usize),
+    /// The target of a keyword lookup `(:k target)`.
+    KeywordLookupTarget,
+    /// The default of a keyword lookup `(:k target default)`.
+    KeywordLookupDefault,
+    /// An argument of a pure call `(assoc (conv/reply ...) :k v)`.
+    PureCallArg(usize),
+    /// An argument of a local helper call.
+    HelperCallArg(usize),
+    /// The initial value of a collection form (`reduce`).
+    CollInit,
+    /// The collection expression of a collection form.
+    CollCollection,
+    /// The body of a collection form (`mapv` / `map-indexed`).
+    CollBody,
+    /// The collection expression of a `Split`.
+    SplitCollection,
+    /// The timeout expression of a `Split`.
+    SplitTimeout,
+    /// The timeout expression of a `Loop`.
+    LoopTimeout,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1371,12 +1397,21 @@ fn find_ptr_path(expr: &Expr, target: TargetPtr, path: &mut Vec<AstHop>) -> bool
                     .as_ref()
                     .is_some_and(|el| under(AstHop::TryElse, &el.node, path))
         }
-        Expr::Split(s) => under(AstHop::SplitBody, &s.body.node, path),
+        Expr::Split(s) => {
+            under(AstHop::SplitCollection, &s.collection.node, path)
+                || s.timeout_ms
+                    .as_ref()
+                    .is_some_and(|t| under(AstHop::SplitTimeout, &t.node, path))
+                || under(AstHop::SplitBody, &s.body.node, path)
+        }
         Expr::Loop(w) => {
             w.bindings
                 .iter()
                 .enumerate()
                 .any(|(i, b)| under(AstHop::LoopBinding(i), &b.value.node, path))
+                || w.timeout_ms
+                    .as_ref()
+                    .is_some_and(|t| under(AstHop::LoopTimeout, &t.node, path))
                 || under(AstHop::WhileBody, &w.body.node, path)
         }
         Expr::Recur(args) => args
@@ -1395,6 +1430,45 @@ fn find_ptr_path(expr: &Expr, target: TargetPtr, path: &mut Vec<AstHop>) -> bool
                     .any(|(i, (_, v))| under(AstHop::CallOption(i), &v.node, path))
         }
         Expr::Fn { body, .. } => under(AstHop::FnBody, &body.node, path),
+        Expr::Vector(items) => items
+            .iter()
+            .enumerate()
+            .any(|(i, item)| under(AstHop::VectorItem(i), &item.node, path)),
+        Expr::Set(items) => items
+            .iter()
+            .enumerate()
+            .any(|(i, item)| under(AstHop::SetItem(i), &item.node, path)),
+        Expr::Map(entries) => entries
+            .iter()
+            .enumerate()
+            .any(|(i, (_, v))| under(AstHop::MapValue(i), &v.node, path)),
+        Expr::KeywordLookup {
+            target, default, ..
+        } => {
+            under(AstHop::KeywordLookupTarget, &target.node, path)
+                || default
+                    .as_ref()
+                    .is_some_and(|d| under(AstHop::KeywordLookupDefault, &d.node, path))
+        }
+        Expr::PureCall { args, .. } => args
+            .iter()
+            .enumerate()
+            .any(|(i, a)| under(AstHop::PureCallArg(i), &a.node, path)),
+        Expr::HelperCall { args, .. } => args
+            .iter()
+            .enumerate()
+            .any(|(i, a)| under(AstHop::HelperCallArg(i), &a.node, path)),
+        Expr::Coll {
+            init,
+            collection,
+            body,
+            ..
+        } => {
+            init.as_ref()
+                .is_some_and(|i| under(AstHop::CollInit, &i.node, path))
+                || under(AstHop::CollCollection, &collection.node, path)
+                || under(AstHop::CollBody, &body.node, path)
+        }
         _ => false,
     }
 }
@@ -1415,13 +1489,28 @@ fn hop_into(cur: &Expr, hop: AstHop) -> Option<&Spanned<Expr>> {
         (Expr::Try { body, .. }, AstHop::TryBody) => body,
         (Expr::Try { catch_arms, .. }, AstHop::TryCatch(i)) => &catch_arms.get(i)?.1,
         (Expr::Try { else_branch, .. }, AstHop::TryElse) => else_branch.as_deref()?,
+        (Expr::Split(s), AstHop::SplitCollection) => &s.collection,
+        (Expr::Split(s), AstHop::SplitTimeout) => s.timeout_ms.as_deref()?,
         (Expr::Split(s), AstHop::SplitBody) => &s.body,
         (Expr::Loop(w), AstHop::WhileBody) => &w.body,
+        (Expr::Loop(w), AstHop::LoopTimeout) => w.timeout_ms.as_deref()?,
         (Expr::Loop(w), AstHop::LoopBinding(i)) => &w.bindings.get(i)?.value,
         (Expr::Recur(args), AstHop::RecurArg(i)) => args.get(i)?,
         (Expr::Call(call), AstHop::CallArg(i)) => call.args.get(i)?,
         (Expr::Call(call), AstHop::CallOption(i)) => &call.options.get(i)?.1,
         (Expr::Fn { body, .. }, AstHop::FnBody) => body,
+        (Expr::Vector(items), AstHop::VectorItem(i)) => items.get(i)?,
+        (Expr::Set(items), AstHop::SetItem(i)) => items.get(i)?,
+        (Expr::Map(entries), AstHop::MapValue(i)) => &entries.get(i)?.1,
+        (Expr::KeywordLookup { target, .. }, AstHop::KeywordLookupTarget) => target,
+        (Expr::KeywordLookup { default, .. }, AstHop::KeywordLookupDefault) => {
+            default.as_deref()?
+        }
+        (Expr::PureCall { args, .. }, AstHop::PureCallArg(i)) => args.get(i)?,
+        (Expr::HelperCall { args, .. }, AstHop::HelperCallArg(i)) => args.get(i)?,
+        (Expr::Coll { init, .. }, AstHop::CollInit) => init.as_deref()?,
+        (Expr::Coll { collection, .. }, AstHop::CollCollection) => collection,
+        (Expr::Coll { body, .. }, AstHop::CollBody) => body,
         _ => return None,
     })
 }
@@ -1448,13 +1537,28 @@ fn expr_at_path_mut<'a>(
             (Expr::Try { body, .. }, AstHop::TryBody) => body.as_mut(),
             (Expr::Try { catch_arms, .. }, AstHop::TryCatch(i)) => &mut catch_arms.get_mut(i)?.1,
             (Expr::Try { else_branch, .. }, AstHop::TryElse) => else_branch.as_deref_mut()?,
+            (Expr::Split(s), AstHop::SplitCollection) => s.collection.as_mut(),
+            (Expr::Split(s), AstHop::SplitTimeout) => s.timeout_ms.as_deref_mut()?,
             (Expr::Split(s), AstHop::SplitBody) => s.body.as_mut(),
             (Expr::Loop(w), AstHop::WhileBody) => w.body.as_mut(),
+            (Expr::Loop(w), AstHop::LoopTimeout) => w.timeout_ms.as_deref_mut()?,
             (Expr::Loop(w), AstHop::LoopBinding(i)) => &mut w.bindings.get_mut(i)?.value,
             (Expr::Recur(args), AstHop::RecurArg(i)) => args.get_mut(i)?,
             (Expr::Call(call), AstHop::CallArg(i)) => call.args.get_mut(i)?,
             (Expr::Call(call), AstHop::CallOption(i)) => &mut call.options.get_mut(i)?.1,
             (Expr::Fn { body, .. }, AstHop::FnBody) => body.as_mut(),
+            (Expr::Vector(items), AstHop::VectorItem(i)) => items.get_mut(i)?,
+            (Expr::Set(items), AstHop::SetItem(i)) => items.get_mut(i)?,
+            (Expr::Map(entries), AstHop::MapValue(i)) => &mut entries.get_mut(i)?.1,
+            (Expr::KeywordLookup { target, .. }, AstHop::KeywordLookupTarget) => target.as_mut(),
+            (Expr::KeywordLookup { default, .. }, AstHop::KeywordLookupDefault) => {
+                default.as_deref_mut()?
+            }
+            (Expr::PureCall { args, .. }, AstHop::PureCallArg(i)) => args.get_mut(i)?,
+            (Expr::HelperCall { args, .. }, AstHop::HelperCallArg(i)) => args.get_mut(i)?,
+            (Expr::Coll { init, .. }, AstHop::CollInit) => init.as_deref_mut()?,
+            (Expr::Coll { collection, .. }, AstHop::CollCollection) => collection.as_mut(),
+            (Expr::Coll { body, .. }, AstHop::CollBody) => body.as_mut(),
             _ => return None,
         };
     }
