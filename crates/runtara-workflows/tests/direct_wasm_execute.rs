@@ -1,8 +1,10 @@
 //! Compiled workflows, run.
 //!
 //! Each test compiles a workflow in Runtara Lisp, composes its artifact and
-//! runs it in wasmtime over a host that stands in for the engine. It needs
-//! the staged components (`scripts/build-agent-components.sh`).
+//! runs it on a test runner (a real executor and `runtara-run`), its workflow
+//! API answered by a host that stands in for the engine. It needs the staged
+//! components (`scripts/build-agent-components.sh`) and `runtara-run`
+//! (`cargo build -p runtara-run`).
 
 use std::collections::HashMap;
 use std::fs;
@@ -22,6 +24,8 @@ mod direct_managed_inputs;
 #[path = "support/lisp_compile.rs"]
 mod lisp_compile;
 mod lisp_component;
+#[path = "support/on_runner.rs"]
+mod on_runner;
 #[path = "support/test_components.rs"]
 mod test_components;
 
@@ -109,22 +113,16 @@ fn direct_e2e_components_dir() -> PathBuf {
     shared_components_dir()
 }
 
-fn embedded_executor() -> &'static runtara_component_host::WorkflowExecutor {
-    static EXECUTOR: std::sync::OnceLock<runtara_component_host::WorkflowExecutor> =
-        std::sync::OnceLock::new();
-    EXECUTOR.get_or_init(|| {
-        let engine = runtara_component_host::build_engine(&runtara_component_host::EngineConfig {
-            incremental_cache: true,
-            ..Default::default()
-        })
-        .expect("build embedded engine");
-        runtara_component_host::spawn_epoch_ticker(Arc::clone(&engine));
-        let executor =
-            runtara_component_host::WorkflowExecutor::new(engine).expect("build workflow executor");
-        executor
+/// The runner these tests launch on, shared as the executor they ran in
+/// was: its runs reach the fixture outbound service.
+fn shared_runner() -> &'static on_runner::OnRunner {
+    static RUNNER: std::sync::OnceLock<on_runner::OnRunner> = std::sync::OnceLock::new();
+    RUNNER.get_or_init(|| {
+        let runner = on_runner::OnRunner::new("direct-wasm-execute");
+        runner
             .set_outbound_http(Arc::new(outbound_fixture::PublicHttp::default()))
             .expect("fixture outbound service");
-        executor
+        runner
     })
 }
 
@@ -133,9 +131,9 @@ fn embedded_executor() -> &'static runtara_component_host::WorkflowExecutor {
 const CHECKPOINTING_HOST_PAUSE: &str = "pause-on-write";
 
 /// Checkpoint-persisting runtime host: its checkpoint map survives across
-/// `execute_invoke` calls (share one `Arc`), so
-/// a store-freeing suspend that checkpoints its deadline on the first invoke
-/// HITS on the second — the in-process stand-in for the wake scheduler
+/// launches (share one `Arc`), so
+/// a store-freeing suspend that checkpoints its deadline on the first launch
+/// HITS on the second — the test's stand-in for the wake scheduler
 /// relaunching a parked instance. `sleeps` records blocking
 /// `durable-sleep-checkpoint` calls (never fired on the store-freeing path).
 struct CheckpointingRuntimeHost {
@@ -175,6 +173,9 @@ struct CheckpointingRuntimeHost {
     /// What each operation keeps for an agent that suspended, by the
     /// operation's hash and its attempt.
     operation_continuations: Mutex<HashMap<(String, u32), Vec<u8>>>,
+    /// The state service the run's published state is kept by: the
+    /// server's workflow API serves state from the runtime's own.
+    run_state: Mutex<Option<Arc<dyn runtara_component_host::RunStateHost>>>,
 }
 
 impl CheckpointingRuntimeHost {
@@ -196,6 +197,16 @@ impl CheckpointingRuntimeHost {
             pending_signal: std::sync::atomic::AtomicBool::new(false),
             debug_mode: std::sync::atomic::AtomicBool::new(false),
             operation_continuations: Mutex::new(HashMap::new()),
+            run_state: Mutex::new(None),
+        }
+    }
+
+    /// Keep the run's published state in `state`, unless it is kept
+    /// somewhere already.
+    fn keep_state_in(&self, state: Option<Arc<dyn runtara_component_host::RunStateHost>>) {
+        let mut kept = self.run_state.lock().unwrap();
+        if kept.is_none() {
+            *kept = state;
         }
     }
 
@@ -234,6 +245,9 @@ impl CheckpointingRuntimeHost {
 impl runtara_component_host::runtime_host::RuntimeHost for CheckpointingRuntimeHost {
     fn instance_id(&self) -> Result<String, String> {
         Ok("store-freeing-delay".to_string())
+    }
+    fn run_state_override(&self) -> Option<Arc<dyn runtara_component_host::RunStateHost>> {
+        self.run_state.lock().unwrap().clone()
     }
     async fn custom_event(&self, kind: String, payload: Vec<u8>) -> Result<(), String> {
         let delay = self.delay_on_step_end.lock().unwrap().clone();
@@ -449,41 +463,7 @@ fn run_invoke_once(
     host: Arc<dyn runtara_component_host::runtime_host::RuntimeHost>,
     input: Vec<u8>,
 ) -> runtara_component_host::InvokeExit {
-    run_invoke_once_with_env(wasm_path, host, input, HashMap::new())
-}
-
-fn run_invoke_once_with_env(
-    wasm_path: &Path,
-    host: Arc<dyn runtara_component_host::runtime_host::RuntimeHost>,
-    input: Vec<u8>,
-    env: HashMap<String, String>,
-) -> runtara_component_host::InvokeExit {
-    let executor = embedded_executor();
-    let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    runtime
-        .block_on(async {
-            let pre = executor
-                .load_instance_pre(wasm_path)
-                .await
-                .expect("load invoke-shaped artifact");
-            executor
-                .execute_invoke(
-                    &pre,
-                    runtara_component_host::WorkflowRunSpec {
-                        trusted_instance: None,
-                        trusted_tenant: Some("direct-wasm-execute".into()),
-                        env,
-                        stderr: None,
-                        timeout: Duration::from_secs(60),
-                        cancel: None,
-                        limits: runtara_component_host::WorkflowLimits::default(),
-                        runtime: Some(host),
-                    },
-                    input,
-                )
-                .await
-        })
-        .exit
+    shared_runner().run_path(wasm_path, host, input).exit
 }
 
 fn now_ms() -> u64 {
@@ -502,7 +482,7 @@ enum ParkLeg {
     Finished(runtara_component_host::InvokeExit),
 }
 
-/// In-process stand-in for the wake scheduler: relaunch a parked run until it
+/// The test's stand-in for the wake scheduler: relaunch a parked run until it
 /// reaches a terminal outcome, returning every leg in order.
 ///
 /// The harness previously invoked exactly once, which cannot be right once a

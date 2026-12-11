@@ -6319,6 +6319,7 @@ dependencies = [
  "runtara-lisp",
  "runtara-lisp-analysis",
  "runtara-lisp-forms",
+ "runtara-test-runner",
  "runtara-wit",
  "serde",
  "serde_json",
