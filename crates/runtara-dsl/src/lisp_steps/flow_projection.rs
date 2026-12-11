@@ -17,13 +17,13 @@ use super::model::*;
 use super::read::{on_wait_of, step_of_expr};
 use super::settings::read_settings;
 use super::{CORE_NAMESPACE, StepKind, WORKFLOW_NAMESPACE_PREFIX, step_of};
-use runtara_lisp::node_ids::NodeIdMap;
+use runtara_lisp::node_ids::{NodeIdMap, NodeIdOptions};
 use runtara_lisp::span::{Diagnostic, LineIndex, SourceSpanView, Span, Spanned};
 use runtara_lisp_analysis::dataflow::{
     DataFlowAnalysis, DataFlowEdge, DataFlowRead, StateAccess, StateEffects,
     analyze_dataflow_with_state, collect_helper_calls_in_expr, project_dataflow_edges,
 };
-use runtara_lisp_analysis::format::format_expr_in_workflow;
+use runtara_lisp_analysis::format::format_spanned_expr_in_workflow;
 
 fn default_true() -> bool {
     true
@@ -67,6 +67,10 @@ pub struct FlowProjectionOptions {
     /// Project top-level `defn-` helpers metadata (default: true).
     #[serde(default = "default_true")]
     pub include_helpers: bool,
+    /// Expand pure `(try ...)` and `(mapv ...)` / `(pmap ...)` / `(map-indexed ...)` forms
+    /// whose bodies call a `defn-` helper that can `(fail ...)` (default: false).
+    #[serde(default)]
+    pub expand_pure_control_flow: bool,
 }
 
 impl Default for FlowProjectionOptions {
@@ -74,6 +78,7 @@ impl Default for FlowProjectionOptions {
         Self {
             include_pure_bindings: true,
             include_helpers: true,
+            expand_pure_control_flow: false,
         }
     }
 }
@@ -374,6 +379,18 @@ pub enum FlowNodeDetail {
     Merge { branch_owner_id: String },
 }
 
+/// Pure return expression of a container or branch slot (e.g. a `try` catch fallback map).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SlotReturnView {
+    pub expr_source: String,
+    pub span: SourceSpanView,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<DataFlowRead>,
+}
+
 /// A renderable node in the UI structured-flow canvas.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
@@ -385,6 +402,8 @@ pub struct FlowNode {
     pub runtime_step_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alt_runtime_step_ids: Vec<String>,
+    /// Whether the author named this construct (`:id`, `:name`, or `let` binding name).
+    pub named: bool,
     pub kind: FlowNodeKind,
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -406,6 +425,9 @@ pub struct FlowNode {
     pub reads: Vec<DataFlowRead>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls_helpers: Vec<String>,
+    /// Pure non-`nil` return expressions for slots of this container or branch node.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub slot_returns: BTreeMap<String, SlotReturnView>,
     pub detail: FlowNodeDetail,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_snippet: Option<String>,
@@ -446,6 +468,9 @@ pub struct HelperSummary {
     pub source_snippet: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub called_by: Vec<String>,
+    /// True when calling this helper can raise an uncaught `(fail ...)` (directly or transitively).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_fail: bool,
     /// The comment above the helper's `(defn- …)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -564,7 +589,12 @@ fn project(
     sidecar: Option<&LayoutSidecar>,
     options: &FlowProjectionOptions,
 ) -> (FlowGraphView, HashMap<String, usize>) {
-    let id_map = NodeIdMap::build(wf);
+    let id_map = NodeIdMap::build_with_options(
+        wf,
+        NodeIdOptions {
+            expand_pure_control_flow: options.expand_pure_control_flow,
+        },
+    );
     let df = analyze_dataflow_with_state(wf, &id_map, &RunState);
     let line_index = source.map(LineIndex::new);
 
@@ -591,6 +621,7 @@ fn project(
         start_id.clone(),
         None,
         Vec::new(),
+        true,
         FlowNodeKind::Start,
         &wf.name,
         wf.namespace.clone(),
@@ -599,6 +630,7 @@ fn project(
         None,
         false,
         Vec::new(),
+        BTreeMap::new(),
         start_detail,
     );
 
@@ -612,14 +644,16 @@ fn project(
     let exits = builder.visit(&wf.body, None, &[initial_pred], None, None);
 
     let finish_id = "finish".to_string();
-    let finish_span = tail_pure_span(&wf.body).unwrap_or_default();
-    let return_expr = tail_pure_expr(&wf.body.node)
-        .map(|e| format_expr_in_workflow(wf, e))
+    let tail_pure = tail_pure_spanned(&wf.body, |e| !builder.is_expanded(e));
+    let finish_span = tail_pure.map(|s| s.span).unwrap_or_default();
+    let return_expr = tail_pure
+        .map(|e| format_spanned_expr_in_workflow(wf, e))
         .unwrap_or_else(|| "nil".to_string());
     builder.add_node(
         finish_id.clone(),
         None,
         Vec::new(),
+        false,
         FlowNodeKind::Finish,
         "Output",
         None,
@@ -628,6 +662,7 @@ fn project(
         None,
         false,
         Vec::new(),
+        BTreeMap::new(),
         FlowNodeDetail::Finish { return_expr },
     );
 
@@ -761,6 +796,38 @@ struct FlowBuilder<'a> {
 }
 
 impl<'a> FlowBuilder<'a> {
+    fn is_expanded(&self, expr: &Expr) -> bool {
+        if self.options.expand_pure_control_flow {
+            expr.has_expandable_control_flow()
+        } else {
+            expr.has_flow_nodes()
+        }
+    }
+
+    fn slot_return(
+        &self,
+        container_id: &str,
+        slot: &str,
+        expr: &Spanned<Expr>,
+    ) -> Option<SlotReturnView> {
+        let tail = tail_pure_spanned(expr, |e| !self.is_expanded(e))?;
+        if matches!(tail.node, Expr::Nil) {
+            return None;
+        }
+        let reads = self
+            .df
+            .slot_reads_by_node
+            .get(container_id)
+            .and_then(|m| m.get(slot))
+            .cloned()
+            .unwrap_or_default();
+        Some(SlotReturnView {
+            expr_source: format_spanned_expr_in_workflow(self.wf, tail),
+            span: self.span_view(tail.span),
+            reads,
+        })
+    }
+
     fn next_merge_id(&mut self) -> String {
         loop {
             self.merge_counter += 1;
@@ -792,6 +859,7 @@ impl<'a> FlowBuilder<'a> {
         id: String,
         runtime_step_id: Option<String>,
         alt_runtime_step_ids: Vec<String>,
+        named: bool,
         kind: FlowNodeKind,
         label: &str,
         subtitle: Option<String>,
@@ -800,6 +868,7 @@ impl<'a> FlowBuilder<'a> {
         slot: Option<String>,
         is_container: bool,
         children: Vec<String>,
+        slot_returns: BTreeMap<String, SlotReturnView>,
         detail: FlowNodeDetail,
     ) {
         let collapsed = self
@@ -838,6 +907,7 @@ impl<'a> FlowBuilder<'a> {
             id,
             runtime_step_id,
             alt_runtime_step_ids,
+            named,
             kind,
             label: label.to_string(),
             subtitle,
@@ -850,6 +920,7 @@ impl<'a> FlowBuilder<'a> {
             writes,
             reads,
             calls_helpers,
+            slot_returns,
             detail,
             source_snippet,
             note,
@@ -909,17 +980,13 @@ impl<'a> FlowBuilder<'a> {
                     let b_name = b.pattern.step_name();
                     self.binding_note_keys
                         .insert(b.value.span.start, b.note_key());
-                    if b.value.node.is_effectful() {
-                        cur_preds = self.visit(&b.value, b_name, &cur_preds, parent_id, slot);
-                    } else {
-                        let node_id = self
-                            .id_map
-                            .let_binding_ids
-                            .get(&(b as *const LetBinding))
-                            .cloned()
-                            .unwrap_or_else(|| "bind".to_string());
+                    if let Some(node_id) =
+                        self.id_map.let_binding_ids.get(&(b as *const LetBinding))
+                    {
+                        let node_id = node_id.clone();
+                        let named = self.id_map.is_named(&node_id);
                         let binding_span = let_binding_span(b);
-                        let expr_preview = format_expr_in_workflow(self.wf, &b.value.node);
+                        let expr_preview = format_spanned_expr_in_workflow(self.wf, &b.value);
                         if self.options.include_pure_bindings {
                             let label = format_let_pattern_str(&b.pattern);
                             let bound_names = b
@@ -938,6 +1005,7 @@ impl<'a> FlowBuilder<'a> {
                                 node_id.clone(),
                                 None,
                                 Vec::new(),
+                                named,
                                 FlowNodeKind::Binding,
                                 &label,
                                 Some(truncate_preview(&expr_preview, 48)),
@@ -946,6 +1014,7 @@ impl<'a> FlowBuilder<'a> {
                                 slot.map(str::to_string),
                                 false,
                                 Vec::new(),
+                                BTreeMap::new(),
                                 detail,
                             );
                             self.connect(&cur_preds, &node_id);
@@ -973,6 +1042,13 @@ impl<'a> FlowBuilder<'a> {
                             if let Some(first_pred) = cur_preds.first_mut() {
                                 first_pred.collapsed_bindings.push(summary);
                             }
+                        }
+                    } else {
+                        cur_preds = self.visit(&b.value, b_name, &cur_preds, parent_id, slot);
+                    }
+                    for def in b.pattern.default_exprs() {
+                        if def.node.is_effectful() {
+                            cur_preds = self.visit(def, None, &cur_preds, parent_id, slot);
                         }
                     }
                 }
@@ -1011,6 +1087,7 @@ impl<'a> FlowBuilder<'a> {
                     .unwrap_or_else(|| "parallel".to_string());
                 let before_idx = self.nodes.len();
                 let mut branch_summaries = Vec::with_capacity(branches.len());
+                let mut slot_returns = BTreeMap::new();
 
                 for br in branches {
                     branch_summaries.push(ParallelBranchSummary {
@@ -1018,6 +1095,9 @@ impl<'a> FlowBuilder<'a> {
                         is_pure: !br.value.node.is_effectful(),
                     });
                     let br_slot = format!("branch:{}", br.name.node);
+                    if let Some(ret) = self.slot_return(&par_id, &br_slot, &br.value) {
+                        slot_returns.insert(br_slot.clone(), ret);
+                    }
                     let br_pred = IncomingEdge {
                         from: par_id.clone(),
                         kind: FlowEdgeKind::Branch,
@@ -1059,9 +1139,10 @@ impl<'a> FlowBuilder<'a> {
                     .filter(|n| n.parent_id.as_deref() == Some(par_id.as_str()))
                     .map(|n| n.id.clone())
                     .collect();
+                let named = self.id_map.is_named(&par_id);
                 let label = binding_name
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("Parallel ({})", branches.len()));
+                    .unwrap_or_else(|| par_id.clone());
                 let detail = FlowNodeDetail::Parallel {
                     branches: branch_summaries,
                 };
@@ -1070,6 +1151,7 @@ impl<'a> FlowBuilder<'a> {
                     par_id.clone(),
                     None,
                     Vec::new(),
+                    named,
                     FlowNodeKind::Parallel,
                     &label,
                     Some(format!("{} branches", branches.len())),
@@ -1078,6 +1160,7 @@ impl<'a> FlowBuilder<'a> {
                     slot.map(str::to_string),
                     true,
                     children,
+                    slot_returns,
                     detail,
                 );
                 self.connect(preds, &par_id);
@@ -1104,15 +1187,26 @@ impl<'a> FlowBuilder<'a> {
                     .unwrap_or_else(|| "if".to_string());
                 // A conditional is no step of the run.
                 let (rt_id, alt_rt_ids) = (None, Vec::new());
-                let cond_str = format_expr_in_workflow(self.wf, &cond.node);
+                let named = self.id_map.is_named(&if_id);
+                let cond_str = format_spanned_expr_in_workflow(self.wf, cond);
                 let label = binding_name
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("If {}", truncate_preview(&cond_str, 32)));
+                    .unwrap_or_else(|| if_id.clone());
+                let mut slot_returns = BTreeMap::new();
+                if let Some(ret) = self.slot_return(&if_id, "then", then_branch) {
+                    slot_returns.insert("then".to_string(), ret);
+                }
+                if let Some(el) = else_branch
+                    && let Some(ret) = self.slot_return(&if_id, "else", el)
+                {
+                    slot_returns.insert("else".to_string(), ret);
+                }
                 let node_idx = self.nodes.len();
                 self.add_node(
                     if_id.clone(),
                     rt_id,
                     alt_rt_ids,
+                    named,
                     FlowNodeKind::If,
                     &label,
                     Some(truncate_preview(&cond_str, 48)),
@@ -1121,6 +1215,7 @@ impl<'a> FlowBuilder<'a> {
                     slot.map(str::to_string),
                     false,
                     Vec::new(),
+                    slot_returns,
                     FlowNodeDetail::If {
                         cond_expr: cond_str,
                         has_else: else_branch.is_some(),
@@ -1179,21 +1274,35 @@ impl<'a> FlowBuilder<'a> {
                     .unwrap_or_else(|| "case".to_string());
                 // A conditional is no step of the run.
                 let (rt_id, alt_rt_ids) = (None, Vec::new());
-                let scrut_str = format_expr_in_workflow(self.wf, &scrutinee.node);
+                let named = self.id_map.is_named(&case_id);
+                let scrut_str = format_spanned_expr_in_workflow(self.wf, scrutinee);
                 let label = binding_name
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("Case {}", truncate_preview(&scrut_str, 32)));
+                    .unwrap_or_else(|| case_id.clone());
                 let arm_summaries = arms
                     .iter()
                     .map(|(lit, _)| CaseArmSummary {
                         match_value: lit.node.to_json(),
                     })
                     .collect();
+                let mut slot_returns = BTreeMap::new();
+                for (idx, (_, arm)) in arms.iter().enumerate() {
+                    let arm_slot = format!("arm:{idx}");
+                    if let Some(ret) = self.slot_return(&case_id, &arm_slot, arm) {
+                        slot_returns.insert(arm_slot, ret);
+                    }
+                }
+                if let Some(el) = else_branch
+                    && let Some(ret) = self.slot_return(&case_id, "else", el)
+                {
+                    slot_returns.insert("else".to_string(), ret);
+                }
                 let node_idx = self.nodes.len();
                 self.add_node(
                     case_id.clone(),
                     rt_id,
                     alt_rt_ids,
+                    named,
                     FlowNodeKind::Case,
                     &label,
                     Some(truncate_preview(&scrut_str, 48)),
@@ -1202,6 +1311,7 @@ impl<'a> FlowBuilder<'a> {
                     slot.map(str::to_string),
                     false,
                     Vec::new(),
+                    slot_returns,
                     FlowNodeDetail::Case {
                         scrutinee_expr: scrut_str,
                         arms: arm_summaries,
@@ -1264,20 +1374,34 @@ impl<'a> FlowBuilder<'a> {
                     .unwrap_or_else(|| "cond".to_string());
                 // A conditional is no step of the run.
                 let (rt_id, alt_rt_ids) = (None, Vec::new());
+                let named = self.id_map.is_named(&cond_id);
                 let label = binding_name
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("Cond ({} arms)", arms.len()));
+                    .unwrap_or_else(|| cond_id.clone());
                 let arm_summaries = arms
                     .iter()
                     .map(|(t, _)| CondArmSummary {
-                        test_expr: format_expr_in_workflow(self.wf, &t.node),
+                        test_expr: format_spanned_expr_in_workflow(self.wf, t),
                     })
                     .collect();
+                let mut slot_returns = BTreeMap::new();
+                for (idx, (_, arm)) in arms.iter().enumerate() {
+                    let arm_slot = format!("arm:{idx}");
+                    if let Some(ret) = self.slot_return(&cond_id, &arm_slot, arm) {
+                        slot_returns.insert(arm_slot, ret);
+                    }
+                }
+                if let Some(el) = else_branch
+                    && let Some(ret) = self.slot_return(&cond_id, "else", el)
+                {
+                    slot_returns.insert("else".to_string(), ret);
+                }
                 let node_idx = self.nodes.len();
                 self.add_node(
                     cond_id.clone(),
                     rt_id,
                     alt_rt_ids,
+                    named,
                     FlowNodeKind::Cond,
                     &label,
                     None,
@@ -1286,6 +1410,7 @@ impl<'a> FlowBuilder<'a> {
                     slot.map(str::to_string),
                     false,
                     Vec::new(),
+                    slot_returns,
                     FlowNodeDetail::Cond {
                         arms: arm_summaries,
                         has_else: else_branch.is_some(),
@@ -1300,7 +1425,7 @@ impl<'a> FlowBuilder<'a> {
                         from: cond_id.clone(),
                         kind: FlowEdgeKind::Branch,
                         label: Some(truncate_preview(
-                            &format_expr_in_workflow(self.wf, &test_expr.node),
+                            &format_spanned_expr_in_workflow(self.wf, test_expr),
                             36,
                         )),
                         insert_anchor: Some(InsertAnchor::IntoSlot {
@@ -1353,6 +1478,10 @@ impl<'a> FlowBuilder<'a> {
                     .cloned()
                     .unwrap_or_else(|| "try".to_string());
                 let before_idx = self.nodes.len();
+                let mut slot_returns = BTreeMap::new();
+                if let Some(ret) = self.slot_return(&try_id, "body", body) {
+                    slot_returns.insert("body".to_string(), ret);
+                }
 
                 let body_pred = IncomingEdge {
                     from: try_id.clone(),
@@ -1387,7 +1516,10 @@ impl<'a> FlowBuilder<'a> {
                 let mut catch_survives = false;
                 for (idx, (cond_expr, handler)) in catch_arms.iter().enumerate() {
                     let c_slot = format!("catch:{idx}");
-                    let cond_str = format_expr_in_workflow(self.wf, &cond_expr.node);
+                    if let Some(ret) = self.slot_return(&try_id, &c_slot, handler) {
+                        slot_returns.insert(c_slot.clone(), ret);
+                    }
+                    let cond_str = format_spanned_expr_in_workflow(self.wf, cond_expr);
                     let c_pred = IncomingEdge {
                         from: try_id.clone(),
                         kind: FlowEdgeKind::OnError,
@@ -1422,6 +1554,9 @@ impl<'a> FlowBuilder<'a> {
                     }
                 }
                 if let Some(el) = else_branch {
+                    if let Some(ret) = self.slot_return(&try_id, "catch:else", el) {
+                        slot_returns.insert("catch:else".to_string(), ret);
+                    }
                     let el_pred = IncomingEdge {
                         from: try_id.clone(),
                         kind: FlowEdgeKind::OnError,
@@ -1464,17 +1599,19 @@ impl<'a> FlowBuilder<'a> {
                 let catch_summaries = catch_arms
                     .iter()
                     .map(|(c, _)| TryCatchArmSummary {
-                        cond_expr: format_expr_in_workflow(self.wf, &c.node),
+                        cond_expr: format_spanned_expr_in_workflow(self.wf, c),
                     })
                     .collect();
+                let named = self.id_map.is_named(&try_id);
                 let label = binding_name
                     .map(str::to_string)
-                    .unwrap_or_else(|| "Try / Catch".to_string());
+                    .unwrap_or_else(|| try_id.clone());
                 self.add_node_at(
                     before_idx,
                     try_id.clone(),
                     None,
                     Vec::new(),
+                    named,
                     FlowNodeKind::Try,
                     &label,
                     Some(format!("err: {}", error_var.node)),
@@ -1483,6 +1620,7 @@ impl<'a> FlowBuilder<'a> {
                     slot.map(str::to_string),
                     true,
                     children,
+                    slot_returns,
                     FlowNodeDetail::Try {
                         error_var: error_var.node.clone(),
                         catch_arms: catch_summaries,
@@ -1524,16 +1662,74 @@ impl<'a> FlowBuilder<'a> {
                 let rt_id = node_id.filter(|_| step.is_effect_step()).cloned();
                 let alt_rt_ids = Vec::new();
                 let id = node_id.cloned().unwrap_or_else(|| "step".to_string());
+                let explicit_fail_label = fail_label(spanned);
+                let named = self.id_map.is_named(&id)
+                    || step.step_name().is_some()
+                    || explicit_fail_label.is_some();
                 let label = match step.step_name() {
                     Some(name) => name.to_string(),
-                    None => fail_label(spanned).unwrap_or_else(|| id.clone()),
+                    None => explicit_fail_label.unwrap_or_else(|| id.clone()),
                 };
+
+                // Emit any nested effectful/flow arguments evaluated before this step runs.
+                let mut step_preds = preds.to_vec();
+                match step {
+                    Expr::Split(s) => {
+                        if self.is_expanded(&s.collection.node) {
+                            step_preds =
+                                self.visit(&s.collection, None, &step_preds, parent_id, slot);
+                        }
+                        if let Some(t) = &s.timeout_ms
+                            && self.is_expanded(&t.node)
+                        {
+                            step_preds = self.visit(t, None, &step_preds, parent_id, slot);
+                        }
+                    }
+                    Expr::Loop(w) => {
+                        for b in &w.bindings {
+                            if self.is_expanded(&b.value.node) {
+                                step_preds =
+                                    self.visit(&b.value, None, &step_preds, parent_id, slot);
+                            }
+                        }
+                        if let Some(t) = &w.timeout_ms
+                            && self.is_expanded(&t.node)
+                        {
+                            step_preds = self.visit(t, None, &step_preds, parent_id, slot);
+                        }
+                    }
+                    Expr::Call(call) => {
+                        for arg in &call.args {
+                            if self.is_expanded(&arg.node) {
+                                step_preds = self.visit(arg, None, &step_preds, parent_id, slot);
+                            }
+                        }
+                        for (_, val) in &call.options {
+                            if !matches!(val.node, Expr::Fn { .. }) && self.is_expanded(&val.node) {
+                                step_preds = self.visit(val, None, &step_preds, parent_id, slot);
+                            }
+                        }
+                    }
+                    Expr::PureCall { args, .. } => {
+                        for arg in args {
+                            if self.is_expanded(&arg.node) {
+                                step_preds = self.visit(arg, None, &step_preds, parent_id, slot);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
                 let (kind, subtitle, is_container, detail) =
                     build_effect_step_meta(self.wf, spanned, &id);
                 let before_idx = self.nodes.len();
+                let mut slot_returns = BTreeMap::new();
 
                 match step {
                     Expr::Split(s) => {
+                        if let Some(ret) = self.slot_return(&id, "body", &s.body) {
+                            slot_returns.insert("body".to_string(), ret);
+                        }
                         let sub_pred = IncomingEdge {
                             from: id.clone(),
                             kind: FlowEdgeKind::Next,
@@ -1547,7 +1743,7 @@ impl<'a> FlowBuilder<'a> {
                         let sub_exits =
                             self.visit(&s.body, None, &[sub_pred], Some(&id), Some("body"));
                         for exit in sub_exits {
-                            if !exit.collapsed_bindings.is_empty() {
+                            if exit.from != id || !exit.collapsed_bindings.is_empty() {
                                 let edge_kind = if exit.from == id {
                                     exit.kind
                                 } else {
@@ -1565,6 +1761,9 @@ impl<'a> FlowBuilder<'a> {
                         }
                     }
                     Expr::Loop(w) => {
+                        if let Some(ret) = self.slot_return(&id, "body", &w.body) {
+                            slot_returns.insert("body".to_string(), ret);
+                        }
                         let sub_pred = IncomingEdge {
                             from: id.clone(),
                             kind: FlowEdgeKind::Next,
@@ -1578,7 +1777,7 @@ impl<'a> FlowBuilder<'a> {
                         let sub_exits =
                             self.visit(&w.body, None, &[sub_pred], Some(&id), Some("body"));
                         for exit in sub_exits {
-                            if !exit.collapsed_bindings.is_empty() {
+                            if exit.from != id || !exit.collapsed_bindings.is_empty() {
                                 let edge_kind = if exit.from == id {
                                     exit.kind
                                 } else {
@@ -1597,6 +1796,9 @@ impl<'a> FlowBuilder<'a> {
                     }
                     Expr::Call(call) if matches!(step_of(call).kind, StepKind::WaitForSignal) => {
                         if let Some((signal_var, on_wait_body)) = on_wait_of(call) {
+                            if let Some(ret) = self.slot_return(&id, "on-wait", on_wait_body) {
+                                slot_returns.insert("on-wait".to_string(), ret);
+                            }
                             let ow_pred = IncomingEdge {
                                 from: id.clone(),
                                 kind: FlowEdgeKind::OnWait,
@@ -1615,7 +1817,7 @@ impl<'a> FlowBuilder<'a> {
                                 Some("on-wait"),
                             );
                             for exit in ow_exits {
-                                if !exit.collapsed_bindings.is_empty() {
+                                if exit.from != id || !exit.collapsed_bindings.is_empty() {
                                     let edge_kind = if exit.from == id {
                                         exit.kind
                                     } else {
@@ -1647,6 +1849,7 @@ impl<'a> FlowBuilder<'a> {
                     id.clone(),
                     rt_id,
                     alt_rt_ids,
+                    named,
                     kind,
                     &label,
                     subtitle,
@@ -1655,9 +1858,10 @@ impl<'a> FlowBuilder<'a> {
                     slot.map(str::to_string),
                     is_container,
                     children,
+                    slot_returns,
                     detail,
                 );
-                self.connect(preds, &id);
+                self.connect(&step_preds, &id);
 
                 if matches!(
                     step,
@@ -1677,6 +1881,205 @@ impl<'a> FlowBuilder<'a> {
                     }]
                 }
             }
+            // Non-durable `mapv` / `pmap` / `map-indexed` expanded for `(fail ...)` or
+            // `expand_pure_control_flow` (emitted as a visual `Split` with `runtime_step_id: None`).
+            Expr::Coll {
+                op,
+                params,
+                body,
+                collection,
+                init,
+            } if self
+                .id_map
+                .expr_node_ids
+                .contains_key(&(expr as *const Expr)) =>
+            {
+                let id = self.id_map.expr_node_ids[&(expr as *const Expr)].clone();
+                let named = self.id_map.is_named(&id);
+                let label = binding_name
+                    .map(str::to_string)
+                    .unwrap_or_else(|| id.clone());
+                let mut step_preds = preds.to_vec();
+                if let Some(i) = init
+                    && self.is_expanded(&i.node)
+                {
+                    step_preds = self.visit(i, None, &step_preds, parent_id, slot);
+                }
+                if self.is_expanded(&collection.node) {
+                    step_preds = self.visit(collection, None, &step_preds, parent_id, slot);
+                }
+
+                let (syntax, item_var, index_var) = match op {
+                    CollOp::MapIndexed { vector } => (
+                        if *vector {
+                            "vecMapIndexed"
+                        } else {
+                            "mapIndexed"
+                        }
+                        .to_string(),
+                        params
+                            .get(1)
+                            .map(|p| p.node.clone())
+                            .unwrap_or_else(|| "_".to_string()),
+                        params.first().map(|p| p.node.clone()),
+                    ),
+                    CollOp::Mapv { lazy } => (
+                        if *lazy { "pmap" } else { "mapv" }.to_string(),
+                        params
+                            .first()
+                            .map(|p| p.node.clone())
+                            .unwrap_or_else(|| "_".to_string()),
+                        None,
+                    ),
+                    _ => (
+                        "mapv".to_string(),
+                        params
+                            .first()
+                            .map(|p| p.node.clone())
+                            .unwrap_or_else(|| "_".to_string()),
+                        None,
+                    ),
+                };
+                let coll_str = format_spanned_expr_in_workflow(self.wf, collection);
+                let sub = format!("for {} in {}", item_var, truncate_preview(&coll_str, 30));
+                let detail = FlowNodeDetail::Split {
+                    syntax,
+                    item_var,
+                    index_var,
+                    collection_expr: coll_str,
+                    parallelism: None,
+                    max_retries: None,
+                    retry_delay_ms: None,
+                    timeout_ms: None,
+                    durable: None,
+                    breakpoint: false,
+                };
+
+                let before_idx = self.nodes.len();
+                let mut slot_returns = BTreeMap::new();
+                if let Some(ret) = self.slot_return(&id, "body", body) {
+                    slot_returns.insert("body".to_string(), ret);
+                }
+                let sub_pred = IncomingEdge {
+                    from: id.clone(),
+                    kind: FlowEdgeKind::Next,
+                    label: None,
+                    insert_anchor: Some(InsertAnchor::IntoSlot {
+                        container_node_id: id.clone(),
+                        slot: "body".to_string(),
+                    }),
+                    collapsed_bindings: Vec::new(),
+                };
+                let sub_exits = self.visit(body, None, &[sub_pred], Some(&id), Some("body"));
+                for exit in sub_exits {
+                    if exit.from != id || !exit.collapsed_bindings.is_empty() {
+                        let edge_kind = if exit.from == id {
+                            exit.kind
+                        } else {
+                            FlowEdgeKind::Join
+                        };
+                        self.push_edge(
+                            exit.from,
+                            id.clone(),
+                            edge_kind,
+                            exit.label,
+                            exit.collapsed_bindings,
+                            exit.insert_anchor,
+                        );
+                    }
+                }
+
+                let children: Vec<String> = self.nodes[before_idx..]
+                    .iter()
+                    .filter(|n| n.parent_id.as_deref() == Some(id.as_str()))
+                    .map(|n| n.id.clone())
+                    .collect();
+
+                self.add_node_at(
+                    before_idx,
+                    id.clone(),
+                    None,
+                    Vec::new(),
+                    named,
+                    FlowNodeKind::Split,
+                    &label,
+                    Some(sub),
+                    spanned.span,
+                    parent_id.map(str::to_string),
+                    slot.map(str::to_string),
+                    true,
+                    children,
+                    slot_returns,
+                    detail,
+                );
+                self.connect(&step_preds, &id);
+                vec![IncomingEdge {
+                    from: id.clone(),
+                    kind: FlowEdgeKind::Next,
+                    label: None,
+                    insert_anchor: Some(InsertAnchor::AfterNode { after_node_id: id }),
+                    collapsed_bindings: Vec::new(),
+                }]
+            }
+            // Descend into pure wrapper expressions in evaluation order so contained effectful
+            // calls / flow constructs are emitted in the enclosing container & slot.
+            Expr::Vector(items) | Expr::Set(items) if self.is_expanded(expr) => {
+                let mut cur_preds = preds.to_vec();
+                for item in items {
+                    if self.is_expanded(&item.node) {
+                        cur_preds = self.visit(item, None, &cur_preds, parent_id, slot);
+                    }
+                }
+                cur_preds
+            }
+            Expr::Map(entries) if self.is_expanded(expr) => {
+                let mut cur_preds = preds.to_vec();
+                for (_, val) in entries {
+                    if self.is_expanded(&val.node) {
+                        cur_preds = self.visit(val, None, &cur_preds, parent_id, slot);
+                    }
+                }
+                cur_preds
+            }
+            Expr::PureCall { args, .. } | Expr::HelperCall { args, .. }
+                if self.is_expanded(expr) =>
+            {
+                let mut cur_preds = preds.to_vec();
+                for arg in args {
+                    if self.is_expanded(&arg.node) {
+                        cur_preds = self.visit(arg, None, &cur_preds, parent_id, slot);
+                    }
+                }
+                cur_preds
+            }
+            Expr::KeywordLookup {
+                target, default, ..
+            } if self.is_expanded(expr) => {
+                let mut cur_preds = preds.to_vec();
+                if self.is_expanded(&target.node) {
+                    cur_preds = self.visit(target, None, &cur_preds, parent_id, slot);
+                }
+                if let Some(def) = default
+                    && self.is_expanded(&def.node)
+                {
+                    cur_preds = self.visit(def, None, &cur_preds, parent_id, slot);
+                }
+                cur_preds
+            }
+            Expr::Coll {
+                init, collection, ..
+            } if self.is_expanded(expr) => {
+                let mut cur_preds = preds.to_vec();
+                if let Some(i) = init
+                    && self.is_expanded(&i.node)
+                {
+                    cur_preds = self.visit(i, None, &cur_preds, parent_id, slot);
+                }
+                if self.is_expanded(&collection.node) {
+                    cur_preds = self.visit(collection, None, &cur_preds, parent_id, slot);
+                }
+                cur_preds
+            }
             _ => preds.to_vec(),
         }
     }
@@ -1688,6 +2091,7 @@ impl<'a> FlowBuilder<'a> {
         id: String,
         runtime_step_id: Option<String>,
         alt_runtime_step_ids: Vec<String>,
+        named: bool,
         kind: FlowNodeKind,
         label: &str,
         subtitle: Option<String>,
@@ -1696,12 +2100,14 @@ impl<'a> FlowBuilder<'a> {
         slot: Option<String>,
         is_container: bool,
         children: Vec<String>,
+        slot_returns: BTreeMap<String, SlotReturnView>,
         detail: FlowNodeDetail,
     ) {
         self.add_node(
             id,
             runtime_step_id,
             alt_runtime_step_ids,
+            named,
             kind,
             label,
             subtitle,
@@ -1710,6 +2116,7 @@ impl<'a> FlowBuilder<'a> {
             slot,
             is_container,
             children,
+            slot_returns,
             detail,
         );
         let node = self.nodes.pop().unwrap();
@@ -1729,14 +2136,16 @@ impl<'a> FlowBuilder<'a> {
                 merge_id.clone(),
                 None,
                 Vec::new(),
+                false,
                 FlowNodeKind::Merge,
-                "Merge",
+                &merge_id,
                 None,
                 Span::default(),
                 parent_id.map(str::to_string),
                 slot.map(str::to_string),
                 false,
                 Vec::new(),
+                BTreeMap::new(),
                 FlowNodeDetail::Merge {
                     branch_owner_id: owner_id,
                 },
@@ -1782,20 +2191,14 @@ fn fail_label(spanned: &Spanned<Expr>) -> Option<String> {
     error.name.filter(|name| !name.trim().is_empty())
 }
 
-pub(crate) fn tail_pure_expr(expr: &Expr) -> Option<&Expr> {
-    match expr {
-        Expr::Let { body, .. } => tail_pure_expr(&body.node),
-        Expr::Do(xs) => xs.last().and_then(|last| tail_pure_expr(&last.node)),
-        other if !other.is_effectful() => Some(other),
-        _ => None,
-    }
-}
-
-fn tail_pure_span(expr: &Spanned<Expr>) -> Option<Span> {
+pub(crate) fn tail_pure_spanned(
+    expr: &Spanned<Expr>,
+    is_pure: impl Fn(&Expr) -> bool + Copy,
+) -> Option<&Spanned<Expr>> {
     match &expr.node {
-        Expr::Let { body, .. } => tail_pure_span(body),
-        Expr::Do(xs) => xs.last().and_then(tail_pure_span),
-        other if !other.is_effectful() => Some(expr.span),
+        Expr::Let { body, .. } => tail_pure_spanned(body, is_pure),
+        Expr::Do(xs) => xs.last().and_then(|last| tail_pure_spanned(last, is_pure)),
+        other if is_pure(other) => Some(expr),
         _ => None,
     }
 }
@@ -1858,7 +2261,7 @@ fn format_expr_map(
     m: &BTreeMap<String, Spanned<Expr>>,
 ) -> BTreeMap<String, String> {
     m.iter()
-        .map(|(k, v)| (k.clone(), format_expr_in_workflow(wf, &v.node)))
+        .map(|(k, v)| (k.clone(), format_spanned_expr_in_workflow(wf, v)))
         .collect()
 }
 
@@ -1971,6 +2374,7 @@ fn build_helper_summaries(
                 called_by: called_by_map
                     .remove(h.name.node.as_str())
                     .unwrap_or_default(),
+                can_fail: h.can_fail(),
                 note: wf.note_at(h.span.start).map(str::to_string),
             }
         })
@@ -1995,7 +2399,7 @@ fn build_effect_step_meta(
                 SplitSyntax::VecMapIndexed => "vecMapIndexed",
             }
             .to_string();
-            let coll = format_expr_in_workflow(wf, &s.collection.node);
+            let coll = format_spanned_expr_in_workflow(wf, &s.collection);
             let parallelism = s.parallelism.map(|p| match p {
                 Parallelism::Bounded(n) => n.get().to_string(),
                 Parallelism::Unlimited => "unlimited".to_string(),
@@ -2013,7 +2417,7 @@ fn build_effect_step_meta(
                 timeout_ms: s
                     .timeout_ms
                     .as_deref()
-                    .map(|t| format_expr_in_workflow(wf, &t.node)),
+                    .map(|t| format_spanned_expr_in_workflow(wf, t)),
                 durable: None,
                 breakpoint: false,
             };
@@ -2025,7 +2429,7 @@ fn build_effect_step_meta(
                 .iter()
                 .map(|b| LoopBindingSummary {
                     pattern: format_let_pattern_str(&b.pattern),
-                    init_expr: format_expr_in_workflow(wf, &b.value.node),
+                    init_expr: format_spanned_expr_in_workflow(wf, &b.value),
                 })
                 .collect();
             let sub = format!(
@@ -2041,7 +2445,7 @@ fn build_effect_step_meta(
                 timeout_ms: l
                     .timeout_ms
                     .as_deref()
-                    .map(|t| format_expr_in_workflow(wf, &t.node)),
+                    .map(|t| format_spanned_expr_in_workflow(wf, t)),
                 durable: None,
                 breakpoint: false,
             };
@@ -2095,14 +2499,14 @@ fn step_meta(
                 connection: a
                     .connection
                     .as_deref()
-                    .map(|e| format_expr_in_workflow(wf, &e.node)),
+                    .map(|e| format_spanned_expr_in_workflow(wf, e)),
                 inputs: format_expr_map(wf, &a.input),
                 max_retries: a.max_retries,
                 retry_delay_ms: a.retry_delay_ms,
                 timeout_ms: a
                     .timeout_ms
                     .as_deref()
-                    .map(|e| format_expr_in_workflow(wf, &e.node)),
+                    .map(|e| format_spanned_expr_in_workflow(wf, e)),
                 durable: a.durable,
                 breakpoint: a.breakpoint.unwrap_or(false),
             };
@@ -2124,14 +2528,14 @@ fn step_meta(
                 timeout_ms: e
                     .timeout_ms
                     .as_deref()
-                    .map(|t| format_expr_in_workflow(wf, &t.node)),
+                    .map(|t| format_spanned_expr_in_workflow(wf, t)),
                 durable: e.durable,
                 breakpoint: e.breakpoint.unwrap_or(false),
             };
             (FlowNodeKind::EmbedWorkflow, Some(sub), false, detail)
         }
         StepNode::Await(Await::Delay(d)) => {
-            let dur = format_expr_in_workflow(wf, &d.duration_ms.node);
+            let dur = format_spanned_expr_in_workflow(wf, &d.duration_ms);
             let sub = format!("{dur} ms");
             let detail = FlowNodeDetail::Delay {
                 duration_ms: dur,
@@ -2150,7 +2554,7 @@ fn step_meta(
                 timeout_ms: w
                     .timeout_ms
                     .as_deref()
-                    .map(|t| format_expr_in_workflow(wf, &t.node)),
+                    .map(|t| format_spanned_expr_in_workflow(wf, t)),
                 response_schema: format_schema_map_values(&w.response_schema),
                 action_key: w.action.as_ref().and_then(|a| a.key.clone()),
                 action_correlation: w
@@ -2171,12 +2575,12 @@ fn step_meta(
         StepNode::Await(Await::WaitForInstances(w)) => {
             let mode = w.mode.as_str().to_string();
             let detail = FlowNodeDetail::WaitForInstances {
-                instance_ids: format_expr_in_workflow(wf, &w.instance_ids.node),
+                instance_ids: format_spanned_expr_in_workflow(wf, &w.instance_ids),
                 mode: mode.clone(),
                 deadline_ms: w
                     .deadline_ms
                     .as_deref()
-                    .map(|d| format_expr_in_workflow(wf, &d.node)),
+                    .map(|d| format_spanned_expr_in_workflow(wf, d)),
                 breakpoint: w.breakpoint.unwrap_or(false),
             };
             (FlowNodeKind::WaitForInstances, Some(mode), false, detail)
@@ -2203,7 +2607,7 @@ fn step_meta(
             },
         ),
         StepNode::Effect(Effect::Log(l)) => {
-            let msg = format_expr_in_workflow(wf, &l.message.node);
+            let msg = format_spanned_expr_in_workflow(wf, &l.message);
             let sub = Some(format!(
                 "[{}] {}",
                 l.level.as_str(),
@@ -2218,7 +2622,7 @@ fn step_meta(
             (FlowNodeKind::Log, sub, false, detail)
         }
         StepNode::Effect(Effect::Fail(e)) => {
-            let msg = format_expr_in_workflow(wf, &e.message.node);
+            let msg = format_spanned_expr_in_workflow(wf, &e.message);
             let detail = FlowNodeDetail::Error {
                 category: e.category,
                 code: e.code.clone(),
@@ -2348,5 +2752,268 @@ mod tests {
                 ("first", "read", "stage"),
             ]
         );
+    }
+
+    #[test]
+    fn webshop_erp_sync_projects_all_improvements() {
+        let src = r#"(ns workflow.webshop-erp-sync
+  (:require [runtara.core :as wf]
+            [conversation :as conv]))
+
+(def config
+  {:name "Webshop to ERP demo"
+   :inputs {}
+   :outputs {:processed {:type :integer}
+             :synced {:type :integer}
+             :failed {:type :integer}
+             :priority {:type :integer}
+             :totalValue {:type :number}
+             :erpUpdates {:type :array}
+             :failures {:type :array}}
+   :state {:erp {:type :object}
+           :failures {:type :object}}})
+
+(defn- mock-webshop-orders []
+  [{:orderId "WS-1001" :customer "ACME Corp"
+    :items [{:sku "SKU-A" :qty 2 :price 25.5}]}])
+
+(defn- order-total [order]
+  (reduce + 0 (mapv (fn [it] (* (:qty it) (:price it))) (:items order))))
+
+(defn- mock-erp-update [doc]
+  (let [lines (:lines doc)]
+    (when (empty? lines)
+      (fail {:category :permanent :code "EMPTY_DOC" :message (str "Order " (:sourceId doc) " has no lines")}))
+    {:erpId (str "ERP-" (:sourceId doc))
+     :customer (:customer doc)
+     :status "synced"
+     :lines (count lines)
+     :total (:total doc)}))
+
+(defn- priority? [doc]
+  (> (:total doc) 200))
+
+(defn run [data]
+  (let [fetch-log (wf/log :info "Fetching pending orders" {:id "fetch-orders"})
+        orders (mock-webshop-orders)
+        docs (mapv (fn [o]
+                     {:sourceId (:orderId o)
+                      :customer (:customer o)
+                      :lines (:items o)
+                      :total (order-total o)})
+                   orders)
+        priority-docs (filter priority? docs)
+        standard-docs (remove priority? docs)
+        priority-log (wf/log :info (str (count priority-docs) "/" (count standard-docs)) {:id "branch"})
+        results (mapv (fn [doc]
+                        (try
+                          (fn [] (assoc (mock-erp-update doc)
+                                        :orderId (:sourceId doc)
+                                        :lane (if (priority? doc) "priority" "standard")
+                                        :outcome "synced"))
+                          (fn [err] {:orderId (:sourceId doc)
+                                     :lane (if (priority? doc) "priority" "standard")
+                                     :outcome "failed"
+                                     :error (get err :message "unknown error")})))
+                      docs)
+        synced (filter (fn [r] (= (:outcome r) "synced")) results)
+        failures (filter (fn [r] (= (:outcome r) "failed")) results)
+        total-value (reduce + 0 (mapv :total docs))
+        fail-notices (mapv (fn [f]
+                            (try
+                              (fn [] (assoc (conv/reply {:text (str "ALERT: " (:orderId f))
+                                                         :replyId (str "alert-" (:orderId f))}
+                                                        {:id "erp-alert"})
+                                    :notified true))
+                              (fn [err] {:orderId (:orderId f) :notified false :reason (get err :code "no-conversation")})))
+                          failures)
+        summary (try
+                  (fn [] (assoc (conv/reply {:text (str "Synced " (count synced))
+                                             :replyId "sync-summary"}
+                                            {:id "summary"})
+                        :notified true))
+                  (fn [err] {:notified false :reason (get err :code "no-conversation")}))
+        _ (wf/log :info (str "Notified " (count fail-notices) " " (:notified summary)) {:id "notify-status"})
+        erp-index (zipmap (mapv :erpId synced) synced)]
+    (wf/set-state {:erp erp-index
+                   :failures (zipmap (mapv :orderId failures) failures)} {:id "save-erp"})
+    {:processed (count orders)
+     :synced (count synced)
+     :failed (count failures)
+     :priority (count priority-docs)
+     :totalValue total-value
+     :erpUpdates synced
+     :failures failures}))
+"#;
+        let wf = parse_workflow(src).unwrap();
+        let view = project_flow_graph_with_options(
+            &wf,
+            None,
+            None,
+            &FlowProjectionOptions {
+                include_pure_bindings: true,
+                expand_pure_control_flow: false,
+                ..FlowProjectionOptions::default()
+            },
+        );
+
+        let by_id = |id: &str| {
+            view.nodes
+                .iter()
+                .find(|n| n.id == id)
+                .unwrap_or_else(|| panic!("missing node `{id}`"))
+        };
+
+        // Bug 1: steps nested inside (assoc (conv/reply ...) :notified true) are projected.
+        let erp_alert = by_id("erp-alert");
+        assert_eq!(erp_alert.kind, FlowNodeKind::Agent);
+        assert_eq!(erp_alert.runtime_step_id.as_deref(), Some("erp-alert"));
+        assert_eq!(erp_alert.parent_id.as_deref(), Some("try-1"));
+        assert_eq!(erp_alert.slot.as_deref(), Some("body"));
+
+        // Bug 2: explicit `:id "summary"` belongs to the conv/reply step, not the outer Try.
+        let summary_step = by_id("summary");
+        assert_eq!(summary_step.kind, FlowNodeKind::Agent);
+        assert_eq!(summary_step.runtime_step_id.as_deref(), Some("summary"));
+        let summary_try_id = summary_step.parent_id.as_deref().expect("summary parent");
+        let summary_try = by_id(summary_try_id);
+        assert_eq!(summary_try.kind, FlowNodeKind::Try);
+        assert_eq!(summary_try.runtime_step_id, None);
+        assert_ne!(summary_try.id, "summary");
+
+        // Bug 3: Split `fail-notices` emits a closing Join edge from `try-1` back to `fail-notices`.
+        assert!(
+            view.edges.iter().any(|e| {
+                e.from == "try-1" && e.to == "fail-notices" && e.kind == FlowEdgeKind::Join
+            }),
+            "missing closing join edge on fail-notices: {:?}",
+            view.edges
+        );
+
+        // Bug 4 + dataflow integrity: no inverted `try-1 -> fail-notices` dataflow edge,
+        // no leaked `err`/`f` reads on `fail-notices`, and every dataflow edge endpoint exists.
+        let node_ids: std::collections::HashSet<&str> =
+            view.nodes.iter().map(|n| n.id.as_str()).collect();
+        for edge in &view.data_flow_edges {
+            assert!(
+                node_ids.contains(edge.from_node_id.as_str()),
+                "dangling dataflow from `{}`",
+                edge.from_node_id
+            );
+            assert!(
+                node_ids.contains(edge.to_node_id.as_str()),
+                "dangling dataflow to `{}`",
+                edge.to_node_id
+            );
+            assert!(
+                !(edge.from_node_id == "try-1" && edge.to_node_id == "fail-notices"),
+                "unexpected inverted try-1 -> fail-notices dataflow edge: {edge:?}"
+            );
+        }
+        let fail_notices = by_id("fail-notices");
+        assert!(
+            !fail_notices
+                .reads
+                .iter()
+                .any(|r| r.binding == "err" || r.binding == "f"),
+            "fail-notices leaked inner reads: {:?}",
+            fail_notices.reads
+        );
+
+        // Bug 5: synthetic unnamed Try `try-1` has `named == false` and label == id.
+        let try_1 = by_id("try-1");
+        assert!(!try_1.named);
+        assert_eq!(try_1.label, "try-1");
+
+        // Feature 6: pure fallback maps are exposed in `slot_returns`.
+        let try_1_else = try_1
+            .slot_returns
+            .get("catch:else")
+            .expect("try-1 catch:else return");
+        assert!(
+            try_1_else.expr_source.contains(":notified false"),
+            "{}",
+            try_1_else.expr_source
+        );
+        assert!(
+            try_1_else.reads.iter().any(|r| r.binding == "err"),
+            "try-1 catch:else reads: {:?}",
+            try_1_else.reads
+        );
+        let summary_else = summary_try
+            .slot_returns
+            .get("catch:else")
+            .expect("summary try catch:else return");
+        assert!(summary_else.expr_source.contains(":notified false"));
+
+        // Feature 7a: `mock-erp-update` has `can_fail == true`, `priority?` has `can_fail == false`.
+        let helper_can_fail = |name: &str| {
+            view.helpers
+                .iter()
+                .find(|h| h.name == name)
+                .unwrap_or_else(|| panic!("missing helper `{name}`"))
+                .can_fail
+        };
+        assert!(helper_can_fail("mock-erp-update"));
+        assert!(!helper_can_fail("priority?"));
+        assert!(!helper_can_fail("order-total"));
+
+        // With `expand_pure_control_flow: true`, `results` expands into a visual Split (no runtimeStepId)
+        // containing a Try container.
+        let expanded = project_flow_graph_with_options(
+            &wf,
+            None,
+            None,
+            &FlowProjectionOptions {
+                include_pure_bindings: true,
+                expand_pure_control_flow: true,
+                ..FlowProjectionOptions::default()
+            },
+        );
+        let results_split = expanded
+            .nodes
+            .iter()
+            .find(|n| n.id == "results")
+            .expect("expanded results node");
+        assert_eq!(results_split.kind, FlowNodeKind::Split);
+        assert_eq!(results_split.runtime_step_id, None);
+        let inner_try = expanded
+            .nodes
+            .iter()
+            .find(|n| n.parent_id.as_deref() == Some("results") && n.kind == FlowNodeKind::Try)
+            .expect("try inside expanded results");
+        assert!(inner_try.slot_returns.contains_key("body"));
+        assert!(inner_try.slot_returns.contains_key("catch:else"));
+
+        // Feature 7b: surface syntax preserved for `zipmap` and `remove`.
+        let standard_docs = by_id("standard-docs");
+        let FlowNodeDetail::Binding { expr_source, .. } = &standard_docs.detail else {
+            panic!("expected binding for standard-docs");
+        };
+        assert!(
+            expr_source.contains("(remove priority? docs)"),
+            "{expr_source}"
+        );
+
+        let erp_index = by_id("erp-index");
+        let FlowNodeDetail::Binding { expr_source, .. } = &erp_index.detail else {
+            panic!("expected binding for erp-index");
+        };
+        assert!(
+            expr_source.contains("(zipmap (mapv :erpId synced) synced)"),
+            "{expr_source}"
+        );
+        assert!(!expr_source.contains("_s_zip_"), "{expr_source}");
+
+        let save_erp = by_id("save-erp");
+        let FlowNodeDetail::SetState { values, .. } = &save_erp.detail else {
+            panic!("expected setState for save-erp");
+        };
+        let failures_val = values.get("failures").expect("failures state value");
+        assert!(
+            failures_val.contains("(zipmap (mapv :orderId failures) failures)"),
+            "{failures_val}"
+        );
+        assert!(!failures_val.contains("_s_zip_"), "{failures_val}");
     }
 }

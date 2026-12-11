@@ -3316,8 +3316,9 @@ const STEP_NAME_CHARS: usize = 40;
 fn flow_step_name(node: &runtara_dsl::lisp_steps::flow_projection::FlowNode) -> String {
     use runtara_dsl::lisp_steps::flow_projection::{FlowNodeDetail, FlowNodeKind as K};
     let label = node.label.trim();
-    // A binding's node is named after it; any other node's id is no name.
-    let internal = label.is_empty()
+    // A binding's node is named after it; any unnamed or id-only node is worded by its kind.
+    let internal = !node.named
+        || label.is_empty()
         || (!matches!(node.kind, K::Binding) && label == node.id)
         || node.runtime_step_id.as_deref() == Some(label)
         || label
@@ -3342,6 +3343,10 @@ fn flow_step_name(node: &runtara_dsl::lisp_steps::flow_projection::FlowNode) -> 
             (K::Loop, _) => "Repeat".to_string(),
             (K::Parallel, _) => "Do these at once".to_string(),
             (K::Try, _) => "Try, and handle a failure".to_string(),
+            (K::If, FlowNodeDetail::If { cond_expr, .. }) if !cond_expr.trim().is_empty() => {
+                format!("If {}", cond_expr.trim())
+            }
+            (K::If, _) => "Branch".to_string(),
             _ => node
                 .subtitle
                 .as_deref()

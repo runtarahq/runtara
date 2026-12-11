@@ -685,18 +685,25 @@ mod tests {
         let named_loop = lowered_step_ids(cases[5].1, &children).unwrap();
         assert_eq!(named_loop, ["call-1", "while-2", "call-4"]);
 
-        // A call written inside a literal is a step with no node of its own:
-        // the construct ids do not reach inside a literal, so the canvas
-        // draws none and the compiler numbers the call apart.
+        // Calls inside pure wrapper expressions (literals, assoc, etc.) are
+        // projected as canvas steps matching the compiler's lowered step ids.
         let nested = r#"(ns wf.nested (:require [runtara.core :as wf]))
 (defn run [data]
   (let [at (wf/now)]
     {:at at :id (wf/random-uuid)}))"#;
-        assert_eq!(
-            lowered_step_ids(nested, &children).unwrap(),
-            ["at", "call-1"]
+        assert_same_steps("nested_in_map_literal", nested, &children);
+
+        let wrapped_in_assoc = r#"(ns wf.assoc (:require [runtara.core :as wf] [http :as http]))
+(defn run [data]
+  (let [summary (try
+                  (fn [] (assoc (http/http-request {:url (:url data)} {:id "summary"}) :ok true))
+                  (fn [err] {:ok false}))]
+    {:summary summary}))"#;
+        assert_same_steps(
+            "wrapped_in_assoc_with_same_binding_id",
+            wrapped_in_assoc,
+            &children,
         );
-        assert_eq!(canvas_step_ids(nested), ["at".to_string()].into());
     }
 
     /// The workflows this repository gives as examples and runs end to end.
