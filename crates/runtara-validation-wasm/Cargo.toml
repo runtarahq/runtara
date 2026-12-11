@@ -24,7 +24,11 @@ runtara-dsl = { path = "../runtara-dsl", version = "0.0.0", default-features = f
 # The Runtara Lisp language: its tree, its evaluator and its formatter.
 runtara-lisp = { workspace = true }
 runtara-lisp-analysis = { workspace = true }
+runtara-compiler = { workspace = true }
 runtara-workflows = { path = "../runtara-workflows", version = "0.0.0", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen = "0.2"
+
+[dev-dependencies]
+wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "cranelift"] }

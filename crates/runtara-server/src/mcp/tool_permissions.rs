@@ -58,9 +58,7 @@ pub(crate) fn tool_authz(tool: &str) -> ToolAuthz {
         | "diff_versions"
         | "list_workflow_folders"
         | "get_signal_schema"
-        | "preflight_compile"
-        // One pure expression, which reaches nothing of the tenant's.
-        | "evaluate_expression" => ToolAuthz::Needs(WorkflowRead),
+        | "preflight_compile" => ToolAuthz::Needs(WorkflowRead),
 
         // ── Workflow create ─────────────────────────────────────────────────────────────
         "create_workflow" => ToolAuthz::Needs(WorkflowCreate),
@@ -240,7 +238,6 @@ mod tests {
         "diff_versions",
         "dry_run_prepare",
         "dry_run",
-        "evaluate_expression",
         "inspect_step",
         "list_agents",
         "list_connections",

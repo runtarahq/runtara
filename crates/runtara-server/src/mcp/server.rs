@@ -308,16 +308,6 @@ impl SmoMcpServer {
     }
 
     #[tool(
-        description = "Evaluate one pure Runtara Lisp expression on the server: compiled with no effects and run in a sandbox with limits on its time and memory. Give `data`, `variables`, `run` and `bindings` (locals) to read, or `form` to evaluate a schema field's `:visible-when` / `:required-when` against a form's values. Cheaper than eval_repl, which compiles a whole workflow."
-    )]
-    async fn evaluate_expression(
-        &self,
-        params: Parameters<tools::repl::EvaluateExpressionParams>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        tools::repl::evaluate_expression(self, params.0).await
-    }
-
-    #[tool(
         description = "Save an old version's source as the latest (a new version, or over the latest draft), through the same validation and `base` check as write_source. Edits start from the latest version, failed drafts included: restore the last good version before editing again. The draft stays in the history."
     )]
     async fn restore_version(
@@ -950,7 +940,7 @@ impl ServerHandler for SmoMcpServer {
                 ## Tool Groups\n\n\
                 **Source**: read_source, edit_source, write_source, search_source (which workflows call an agent, embed a child, use a connection), diff_versions, restore_version (save an old version's source as the latest)\n\
                 **Workflows**: get_workflow_authoring_schema, list_workflows, get_workflow, create_workflow, compile_workflow, deploy_latest, preflight_compile, set_current_version, set_workflow_slug, move_workflow, delete_workflow, list_workflow_folders, publish_workflow_agent, unpublish_workflow_agent\n\
-                **Trying**: evaluate_expression (one pure expression), eval_repl, dry_run_prepare, dry_run\n\
+                **Trying**: eval_repl (an expression or a helper, evaluated on a runner), dry_run_prepare, dry_run\n\
                 **Execution**: execute_workflow, execute_workflow_sync, execute_workflow_wait, list_executions, get_execution, query_runs (runs as records: filter, group, aggregate by state paths; describe_run_state first), remove_records (forget records by run label; their runs run on), get_step_summaries (supports compact mode), get_step_events, stop_execution, pause_execution, resume_execution\n\
                 **Debugging**: why_execution_failed (one-call failure diagnosis), inspect_step (one-call step debugger)\n\
                 **Agents**: list_agents (paged summaries; `q` filters), search_capabilities (find a capability across agents, grouped by agent), get_agent, get_capability (one capability's schema), test_capability\n\
@@ -1275,7 +1265,6 @@ mod tests {
             "search_source",
             "diff_versions",
             "eval_repl",
-            "evaluate_expression",
         ] {
             assert!(router.get(name).is_some(), "{name} is registered");
         }

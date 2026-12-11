@@ -39,8 +39,8 @@ pub fn language_reference() -> String {
         "# Runtara workflows\n\n\
          A workflow is one source file in Runtara Lisp. Read it with read_source, change it \
          with edit_source (exact text replacement) or write_source, check it with check_only, \
-         evaluate one pure expression with evaluate_expression, try a workflow's expressions \
-         and helpers with eval_repl, run it without effects with dry_run, deploy it with \
+         try an expression or a workflow's helpers with eval_repl, run it without effects with \
+         dry_run, deploy it with \
          deploy_latest.\n\n\
          ## Settings\n\n\
          Beside the language's own keys, `(def config {...})` takes: `:execution-timeout-ms` \

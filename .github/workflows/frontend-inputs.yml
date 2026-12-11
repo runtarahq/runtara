@@ -74,6 +74,11 @@ jobs:
           # wasm-pack writes a `*` .gitignore into the package; drop it so
           # nothing reads it as a packing rule.
           rm -f "$out/pkg/.gitignore"
+          # The plain runtime module the console compiles expressions with
+          # (compileExpression): it evaluates them itself, the server none.
+          cargo build --profile lisp-module --target wasm32-unknown-unknown -p runtara-rt-plain
+          cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/lisp-module/runtara_rt_plain.wasm" "$out/pkg/"
+          (cd "$out/pkg" && npm pkg set 'files[]=runtara_rt_plain.wasm')
           if [ -n "$PKG_VERSION" ]; then
               (cd "$out/pkg" && npm pkg set version="${PKG_VERSION}")
           fi
