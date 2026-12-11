@@ -2374,8 +2374,13 @@ fn structured_response(text: &str, schema: &Value) -> Result<Value, AgentError> 
 
 /// A failed LLM call as an agent error. A provider throttle becomes
 /// `AI_RATE_LIMITED`, which the workflow runtime retries within the
-/// workflow's rate-limit budget; any other failure keeps `code`.
+/// workflow's rate-limit budget; a request the provider refused (bad
+/// credentials, an unknown model) is permanent; any other failure is
+/// transient. Both keep `code`.
 fn completion_error(code: &str, failure: runtara_ai::CompletionFailure) -> AgentError {
+    if failure.permanent {
+        return AgentError::permanent(code, failure.message);
+    }
     let Some(status) = failure.rate_limited_status else {
         return AgentError::transient(code, failure.message);
     };
@@ -3007,6 +3012,7 @@ mod tests {
                 message: "LLM call failed: RateLimited: slow down".into(),
                 rate_limited_status: Some(429),
                 retry_after_ms: Some(1500),
+                permanent: false,
             },
         );
         assert_eq!(throttled.code, "AI_RATE_LIMITED");
@@ -3019,7 +3025,18 @@ mod tests {
             runtara_ai::CompletionFailure::from("LLM call failed: boom".to_string()),
         );
         assert_eq!(failed.code, "AI_TURN_COMPLETION_FAILED");
+        assert_eq!(failed.category, "transient");
         assert_eq!(failed.retry_after_ms, None);
+
+        let refused = completion_error(
+            "AI_TURN_COMPLETION_FAILED",
+            runtara_ai::CompletionFailure::from(runtara_ai::CompletionError::Rejected {
+                message: "OpenAI API returned 401: bad key".into(),
+                status: 401,
+            }),
+        );
+        assert_eq!(refused.code, "AI_TURN_COMPLETION_FAILED");
+        assert_eq!(refused.category, "permanent");
     }
 
     fn fake_connection(integration_id: &str) -> RawConnection {

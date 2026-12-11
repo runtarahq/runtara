@@ -69,6 +69,9 @@ pub struct CompletionFailure {
     /// exception status) when it rate-limited the call.
     pub rate_limited_status: Option<u16>,
     pub retry_after_ms: Option<u64>,
+    /// The provider refused the request as made; repeating it fails the same
+    /// way.
+    pub permanent: bool,
 }
 
 impl std::fmt::Display for CompletionFailure {
@@ -83,6 +86,7 @@ impl From<String> for CompletionFailure {
             message,
             rate_limited_status: None,
             retry_after_ms: None,
+            permanent: false,
         }
     }
 }
@@ -98,10 +102,12 @@ impl From<crate::CompletionError> for CompletionFailure {
             } => (Some(*status), *retry_after_ms),
             _ => (None, None),
         };
+        let permanent = matches!(error, crate::CompletionError::Rejected { .. });
         Self {
             message: format!("LLM call failed: {error}"),
             rate_limited_status,
             retry_after_ms,
+            permanent,
         }
     }
 }

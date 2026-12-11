@@ -243,7 +243,7 @@ impl GeminiCompletionModel {
         req
     }
 
-    fn finish_http_response(
+    pub(crate) fn finish_http_response(
         &self,
         response: runtara_http::HttpResponse,
     ) -> Result<CompletionResponse, CompletionError> {
@@ -277,7 +277,10 @@ impl GeminiCompletionModel {
     /// Build the `generateContent` body. `request.temperature` is deliberately
     /// not sent: Gemini ignores it from 3.6 on, and Google has announced an
     /// error for it in later model generations.
-    fn build_request_body(&self, request: CompletionRequest) -> Result<Value, CompletionError> {
+    pub(crate) fn build_request_body(
+        &self,
+        request: CompletionRequest,
+    ) -> Result<Value, CompletionError> {
         let contents = messages_to_contents(request.chat_history.iter().chain([&request.prompt]));
         if contents.is_empty() {
             return Err(CompletionError::RequestError(
@@ -335,7 +338,10 @@ impl GeminiCompletionModel {
         Ok(body)
     }
 
-    fn parse_response(&self, resp: Value) -> Result<CompletionResponse, CompletionError> {
+    pub(crate) fn parse_response(
+        &self,
+        resp: Value,
+    ) -> Result<CompletionResponse, CompletionError> {
         let parts = answer_parts(&resp).map_err(CompletionError::ResponseError)?;
 
         let mut contents: Vec<AssistantContent> = Vec::new();

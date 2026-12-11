@@ -34,9 +34,16 @@ pub enum CompletionError {
     #[error("ResponseError: {0}")]
     ResponseError(String),
 
-    /// Error returned by the provider (e.g. auth, bad request, outage).
+    /// The provider failed to answer (an outage, a 5xx, a timeout of its
+    /// own): another attempt may succeed.
     #[error("ProviderError: {0}")]
     ProviderError(String),
+
+    /// The provider refused the request as made: bad credentials, a model it
+    /// does not offer, a malformed request (an HTTP 4xx other than 408, 409
+    /// and 429). Another attempt of the same request fails the same way.
+    #[error("Rejected: {message}")]
+    Rejected { message: String, status: u16 },
 
     /// The provider throttled the call: HTTP 429, or a Bedrock throttling
     /// exception. Callers should back off, for `retry_after_ms` when given.
@@ -69,7 +76,12 @@ impl CompletionError {
             || header("x-amzn-errortype")
                 .is_some_and(|kind| kind.starts_with("ThrottlingException"));
         if !throttled {
-            return Self::ProviderError(message);
+            let refused = (400..500).contains(&status) && !matches!(status, 408 | 409);
+            return if refused {
+                Self::Rejected { message, status }
+            } else {
+                Self::ProviderError(message)
+            };
         }
         let retry_after_ms = header("retry-after-ms")
             .and_then(|value| value.parse::<u64>().ok())
@@ -190,6 +202,7 @@ pub struct CompletionRequest {
 }
 
 /// Response from a completion call.
+#[derive(Debug)]
 pub struct CompletionResponse {
     /// The model's output (one or more text / tool-call items).
     pub choice: OneOrMany<AssistantContent>,
@@ -345,5 +358,21 @@ mod tests {
             classify(500, &[("retry-after", "1")]),
             CompletionError::ProviderError(message) if message == "Test API returned 500: body"
         ));
+    }
+
+    #[test]
+    fn a_request_the_provider_refuses_is_rejected_and_an_outage_is_not() {
+        for status in [400, 401, 403, 404, 422] {
+            assert!(
+                matches!(classify(status, &[]), CompletionError::Rejected { status: got, .. } if got == status),
+                "{status}"
+            );
+        }
+        for status in [408, 409, 500, 502, 503, 529] {
+            assert!(
+                matches!(classify(status, &[]), CompletionError::ProviderError(_)),
+                "{status}"
+            );
+        }
     }
 }

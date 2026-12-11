@@ -111,6 +111,21 @@ it and the existing three show where they already differ.
 | Timeout | The turn's `timeout_ms` honoured; error is `AI_TIMEOUT` |
 | Unsupported feature | `AI_TOOLS_UNSUPPORTED_FEATURE` with `provider` and `feature` attributes (1.4) |
 
+- **Done** (`runtara-ai/src/conformance.rs`, 13 cases × every provider).
+  It found and fixed two differences:
+  - An OpenAI-compatible answer whose tool call had no id failed to parse.
+    Such a call now gets `call_<n>`.
+  - Every non-throttle error was retryable. A 4xx other than 408, 409 and 429
+    is now `CompletionError::Rejected`, and `ai-tools` makes it a permanent
+    agent error.
+
+  Deviations:
+  - **No normalized `finish_reason`.** `CompletionResponse` carries no stop
+    reason, and adding one is not needed by any caller yet; the case is left
+    out.
+  - **Turn timeouts are not checked here.** They are enforced by the
+    outbound proxy (`set_timeout` → the request's `timeout_ms`), which is not
+    in this crate.
 - **Acceptance:** `cargo test -p runtara-ai` runs the suite for `openai`,
   `bedrock` and `gemini`. Each current difference is either fixed or written
   down as an expected skip that points to the feature matrix (1.4).
