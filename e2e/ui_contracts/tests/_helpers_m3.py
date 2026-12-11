@@ -157,12 +157,6 @@ def safe_delete_connection(client: ApiClient, conn_id: str) -> None:
         pass
 
 
-def safe_delete_schema(client: ApiClient, schema_id: str) -> None:
-    try:
-        client.delete(client.runtime_path(f"/object-model/schemas/{schema_id}"))
-    except Exception:  # noqa: BLE001
-        pass
-
 
 def safe_delete_workflow(client: ApiClient, workflow_id: str) -> None:
     try:
@@ -253,127 +247,6 @@ def create_sealed_http_bearer_connection(
         ctx.add_cleanup(lambda cid=conn_id: safe_delete_connection(ctx.client, cid))
     return conn_id, req
 
-
-def resolve_object_model_connection_id(client: ApiClient) -> str:
-    """Resolve the tenant's active `postgres` connection ID for `object_model` steps."""
-
-    def _extract_items(body: Any) -> list[dict[str, Any]]:
-        if not isinstance(body, dict):
-            return []
-        if isinstance(body.get("connections"), list):
-            return [c for c in body["connections"] if isinstance(c, dict)]
-        data = body.get("data")
-        if isinstance(data, dict) and isinstance(data.get("content"), list):
-            return [c for c in data["content"] if isinstance(c, dict)]
-        if isinstance(body.get("content"), list):
-            return [c for c in body["content"] if isinstance(c, dict)]
-        return []
-
-    def _pick_postgres_conn(items: list[dict[str, Any]], *, allow_implicit: bool) -> str | None:
-        candidates: list[dict[str, Any]] = []
-        for item in items:
-            if not item.get("id"):
-                continue
-            status = str(item.get("status") or "").upper()
-            if status and status != "ACTIVE":
-                continue
-            integ = str(item.get("integrationId") or "").lower()
-            app = str(item.get("app") or "").lower()
-            title = str(item.get("title") or "")
-            if (
-                integ == "postgres"
-                or app in ("postgres", "postgresql")
-                or title == "Object Model Database"
-                or (allow_implicit and not integ and not app)
-            ):
-                candidates.append(item)
-        if not candidates:
-            return None
-        for item in candidates:
-            if item.get("title") == "Object Model Database":
-                return str(item["id"])
-        return str(candidates[0]["id"])
-
-    legacy_res = client.get(
-        client.runtime_path("/connections"),
-        query={"integrationId": "postgres"},
-    )
-    if legacy_res.status == 200:
-        found = _pick_postgres_conn(_extract_items(legacy_res.json_body), allow_implicit=True)
-        if found:
-            return found
-
-    summary_res = client.get(
-        client.runtime_path("/connections"),
-        query={"view": "summary", "size": 200},
-    )
-    if summary_res.status == 200:
-        found = _pick_postgres_conn(_extract_items(summary_res.json_body), allow_implicit=False)
-        if found:
-            return found
-
-    raise AssertionError(
-        "Expected an ACTIVE postgres connection (e.g. 'Object Model Database') for object_model steps; "
-        f"legacy=({legacy_res.status}) {legacy_res.text[:250]} | "
-        f"summary=({summary_res.status}) {summary_res.text[:250]}"
-    )
-
-
-def create_obm_schema(
-    ctx: TestContext,
-    client: ApiClient,
-    *,
-    name: str | None = None,
-    space_id: str | None = None,
-    tags: list[str] | None = None,
-    register_cleanup: bool = True,
-) -> tuple[str, str]:
-    """Create an object-model schema and return `(schema_id, schema_name)`."""
-    schema_name = name or f"tbl_{uid()}"
-    body: dict[str, Any] = {
-        "name": schema_name,
-        "description": "E2E contract test schema",
-        "tableName": schema_name,
-        "columns": [
-            {"name": "sku", "type": "string", "nullable": False, "unique": True},
-            {"name": "total", "type": "integer", "nullable": True, "unique": False},
-        ],
-    }
-    if space_id is not None:
-        body["spaceId"] = space_id
-    if tags is not None:
-        body["tags"] = tags
-    res = client.post(client.runtime_path("/object-model/schemas"), json_body=body)
-    res.assert_status((200, 201))
-    assert isinstance(res.json_body, dict) and res.json_body.get("success") is True, (
-        f"Expected schema create success, got {res.status} {res.text[:300]}"
-    )
-    schema_id = str(res.json_body["schemaId"])
-    if register_cleanup:
-        ctx.add_cleanup(lambda sid=schema_id: safe_delete_schema(client, sid))
-    return schema_id, schema_name
-
-
-def create_obm_row(
-    client: ApiClient,
-    schema_id: str,
-    *,
-    sku: str | None = None,
-    total: int = 42,
-) -> str:
-    """Insert a row into an object-model schema and return `instanceId`."""
-    res = client.post(
-        client.runtime_path("/object-model/instances"),
-        json_body={
-            "schemaId": schema_id,
-            "properties": {"sku": sku or f"SKU-{uid()}", "total": total},
-        },
-    )
-    res.assert_status((200, 201))
-    assert isinstance(res.json_body, dict) and res.json_body.get("success") is True, (
-        f"Expected instance create success, got {res.status} {res.text[:300]}"
-    )
-    return str(res.json_body["instanceId"])
 
 
 # ---------------------------------------------------------------------------
@@ -516,46 +389,6 @@ def build_template_d2_form_decision_source(
         response_schema=FORM_DECISION_RESPONSE_SCHEMA,
     )
 
-
-def build_obm_rw_source(
-    name: str,
-    schema_name: str,
-    connection_id: str,
-    *,
-    fail_after_write: bool = False,
-    sku_from_input: bool = False,
-) -> WorkflowSource:
-    """Workflow writing (`write_row`) and reading (`read_rows`) an object-model schema, or, with
-    `fail_after_write`, writing then failing unless `:succeed` is true. With `sku_from_input` the
-    row's `sku` is the `:sku` input, so runs of one compiled version insert distinct rows."""
-    assert connection_id and str(connection_id).strip(), "connection_id is required for object_model steps"
-    sku = "(:sku data)" if sku_from_input else edn(f"SKU-{uid()}")
-    conn = edn(str(connection_id))
-    write = (
-        f"(om/create-instance {{:schema_name {edn(schema_name)} :data {{:sku {sku} :total 10}}}}\n"
-        f"                                      {{:connection {conn} :name \"Write Table Row\"}})"
-    )
-    inputs: list[str] = []
-    if sku_from_input:
-        inputs.append(":sku {:type :string :required true}")
-    if fail_after_write:
-        inputs.append(":succeed {:type :boolean :required false}")
-        body = f"""(let [write_row {write}]
-    (if (= (:succeed data) true)
-      {{:ok true}}
-      (fail {{:id "fail" :name "Fail" :code "OBM_WRITER_FAIL"
-                :message "Simulated failure after write" :category :transient :severity :warning}})))"""
-    else:
-        body = f"""(let [write_row {write}
-        read_rows (om/query-instances {{:schema_name {edn(schema_name)}}}
-                                      {{:connection {conn} :name "Read Table Rows"}})]
-    {{:ok true}})"""
-    return workflow_source(
-        name,
-        body,
-        config=(":inputs {" + "\n            ".join(inputs) + "}") if inputs else "",
-        requires=("object_model :as om",),
-    )
 
 
 def build_http_conn_source(name: str, connection_id: str) -> WorkflowSource:
