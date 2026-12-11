@@ -496,6 +496,17 @@ Small and independent; each can be its own change.
 | WIT says a task "is cancelled and reaped when the launch ends", and lists embedded child workflows as tasks; neither is so | `runtara-wit/wit-p3/api/runtara-api.wit:357-359` |
 | `query-workflow-runs` and `get-latest-run` read any workflow's records without the `InvocationHistoryRead` check `docs/workflow-records.md:81` describes | decide: document that runs read across the tenant, or check it |
 
+**Status of the in-repository fixes:**
+
+- **Done:** the publishing note and `usableAsAiTool`; the harness wait host
+  (`end_as`); the WIT `tasks` comment.
+- **Decided, documented:** a run's cross-workflow reads need no
+  `InvocationHistoryRead`. A run carries no user whose permission could be
+  checked, so `docs/workflow-records.md` now says so and points to the
+  run-permissions note (Phase 5).
+- **Not here:** the hosted dry run, a deployment outside this repository
+  (see Follow-ups).
+
 Related behaviour, to decide on rather than fix blindly:
 
 - **Capacity retries poll.** A child run refused for capacity re-suspends on
