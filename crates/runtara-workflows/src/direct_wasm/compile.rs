@@ -195,8 +195,8 @@ fn compose_workflow_component_in_process(
 pub fn direct_lowering_tag() -> String {
     // `v2`: the artifact's description says what each step's path counts,
     // and an image keeps its module's steps, which the views of a run read.
-    // `v3`: a module compiled under `track_events` carries the setting and
-    // reports its steps on every run.
+    // `v3`: a module compiled to report its steps carries the setting and
+    // reports them on every run.
     // `v4`: the description says which step a step is inside, and an image
     // keeps the module's effect sites: what a retry from a step names the
     // run's records by.

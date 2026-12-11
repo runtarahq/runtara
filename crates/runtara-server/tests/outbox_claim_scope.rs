@@ -30,7 +30,6 @@ fn event(tenant_id: &str) -> TriggerEvent {
         "outbox-workflow".to_string(),
         Some(1),
         serde_json::json!({"data": {}, "variables": {}}),
-        false,
         None,
         false,
     )

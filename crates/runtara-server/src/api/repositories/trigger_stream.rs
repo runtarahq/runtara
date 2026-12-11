@@ -204,7 +204,6 @@ mod tests {
             "workflow-1".to_string(),
             Some(1),
             json!({"input": "value"}),
-            false,
             None,
             false,
         );

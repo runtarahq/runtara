@@ -225,7 +225,6 @@ pub async fn dry_run(
         workflow_id: DRY_RUN_WORKFLOW_ID.to_owned(),
         version: 1,
         lisp_source: source.clone(),
-        track_events: true,
         child_workflows: loaded_children
             .into_iter()
             .map(|c| runtara_workflows::compile_request::RequestLispChild {
@@ -335,7 +334,6 @@ pub async fn dry_run(
             memory_bytes: crate::repl_placed::repl_memory_bytes(),
             timeout: crate::repl_placed::repl_timeout(request.timeout_secs),
             initial_state,
-            track_events: true,
             dry_run: Some(setup),
         })
         .await

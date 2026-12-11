@@ -246,7 +246,6 @@ COMPOSEEOF
     echo "  The tenant has no object model database yet. To give it one (the URL is"
     echo "  read from standard input and stored sealed):"
     echo "    docker compose -f ${dir}/docker-compose.yml exec -T runtara \\"
-    echo "        runtara-server object-model set --tenant-id ${tenant_id} < database-url.txt"
     echo ""
     exit 0
 fi

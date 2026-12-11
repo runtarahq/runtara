@@ -1,0 +1,29 @@
+[package]
+name = "runtara-agent-postgres"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PostgreSQL query and execute agent — WebAssembly Component"
+keywords = ["wasm", "component", "agent", "postgres", "sql"]
+categories = ["wasm", "database"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+runtara-database-contract = { path = "../../runtara-database-contract" }
+wit-bindgen = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+runtara-agent-macro = { workspace = true }
+runtara-dsl = { workspace = true }
+runtara-agent-kit = { workspace = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+runtara-workflow-sdk = { path = "../../runtara-workflow-sdk" }
+runtara-workflow-api = { path = "../../runtara-workflow-api" }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

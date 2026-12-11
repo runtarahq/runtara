@@ -42,7 +42,6 @@ struct WorkflowVersionRow {
     version: i32,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
-    track_events: bool,
     compiled_at: Option<DateTime<Utc>>,
     current_version: Option<i32>,
     latest_version: Option<i32>,
@@ -55,7 +54,6 @@ struct WorkflowVersionRow {
     error_message: Option<String>,
     registered_image_id: Option<String>,
     source_checksum: Option<String>,
-    compiled_track_events: Option<bool>,
     compiled_template_major: Option<String>,
     compiled_lowering_mode: Option<String>,
     compiled_component_release: Option<String>,
@@ -250,11 +248,6 @@ pub struct CompilationSuccessRecord<'a> {
     pub source_checksum: &'a str,
     /// Stable compiler-mode metadata value stored with the compilation row.
     pub compiler_mode: &'a str,
-    /// Whether the compiled artifact emits step-debug events.
-    ///
-    /// This is part of the artifact identity: changing it changes generated
-    /// code even when the workflow definition itself has not changed.
-    pub track_events: bool,
     /// Linear memory the artifact allocates when instantiated, if known.
     pub memory_floor_bytes: Option<i64>,
 }
@@ -272,7 +265,6 @@ pub struct RegisteredImageRecord<'a> {
     pub definition: &'a Value,
     pub source_checksum: &'a str,
     pub compiler_mode: Option<&'a str>,
-    pub track_events: bool,
 }
 
 /// Outcome of [`WorkflowRepository::delete_workflow`].
@@ -310,8 +302,8 @@ impl CompilationWriteGuard<'_> {
         sqlx::query(
             r#"
             INSERT INTO workflow_compilations
-                (tenant_id, workflow_id, version, compiled_at, translated_path, compilation_status, wasm_size, wasm_checksum, runtara_version, source_checksum, package_size, compiler_mode, track_events, template_major, lowering_mode, memory_floor_bytes, component_release)
-            VALUES ($1, $2, $3, NOW(), $4, 'success', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                (tenant_id, workflow_id, version, compiled_at, translated_path, compilation_status, wasm_size, wasm_checksum, runtara_version, source_checksum, package_size, compiler_mode, template_major, lowering_mode, memory_floor_bytes, component_release)
+            VALUES ($1, $2, $3, NOW(), $4, 'success', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
             ON CONFLICT (tenant_id, workflow_id, version)
             DO UPDATE SET
                 compiled_at = NOW(),
@@ -329,11 +321,10 @@ impl CompilationWriteGuard<'_> {
                 source_checksum = $8,
                 package_size = $9,
                 compiler_mode = $10,
-                track_events = $11,
-                template_major = $12,
-                lowering_mode = $13,
-                memory_floor_bytes = $14,
-                component_release = $15
+                template_major = $11,
+                lowering_mode = $12,
+                memory_floor_bytes = $13,
+                component_release = $14
             "#,
         )
         .bind(record.tenant_id)
@@ -346,7 +337,6 @@ impl CompilationWriteGuard<'_> {
         .bind(record.source_checksum)
         .bind(record.package_size)
         .bind(record.compiler_mode)
-        .bind(record.track_events)
         .bind(runtara_workflows::TEMPLATE_MAJOR_VERSION)
         .bind(&lowering_mode)
         .bind(record.memory_floor_bytes)
@@ -365,8 +355,8 @@ impl CompilationWriteGuard<'_> {
         sqlx::query(
             r#"
             INSERT INTO workflow_compilations
-                (tenant_id, workflow_id, version, compiled_at, translated_path, compilation_status, registered_image_id, runtara_version, source_checksum, compiler_mode, track_events, template_major, lowering_mode, component_release)
-            VALUES ($1, $2, $3, NOW(), '', 'success', $4, $5, $6, $7, $8, $9, $10, $11)
+                (tenant_id, workflow_id, version, compiled_at, translated_path, compilation_status, registered_image_id, runtara_version, source_checksum, compiler_mode, template_major, lowering_mode, component_release)
+            VALUES ($1, $2, $3, NOW(), '', 'success', $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT (tenant_id, workflow_id, version)
             DO UPDATE SET
                 registered_image_id = $4,
@@ -375,10 +365,9 @@ impl CompilationWriteGuard<'_> {
                 runtara_version = $5,
                 source_checksum = $6,
                 compiler_mode = COALESCE($7, workflow_compilations.compiler_mode),
-                track_events = $8,
-                template_major = $9,
-                lowering_mode = $10,
-                component_release = $11
+                template_major = $8,
+                lowering_mode = $9,
+                component_release = $10
             "#,
         )
         .bind(record.tenant_id)
@@ -388,7 +377,6 @@ impl CompilationWriteGuard<'_> {
         .bind(env!("BUILD_VERSION"))
         .bind(record.source_checksum)
         .bind(record.compiler_mode)
-        .bind(record.track_events)
         .bind(runtara_workflows::TEMPLATE_MAJOR_VERSION)
         .bind(&lowering_mode)
         .bind(current_component_release())
@@ -406,14 +394,13 @@ impl CompilationWriteGuard<'_> {
         version: i32,
         error_message: &str,
         source_checksum: &str,
-        track_events: bool,
     ) -> Result<bool, sqlx::Error> {
         let lowering_mode = crate::config::workflow_lowering_tag();
         let result = sqlx::query(
             r#"
             INSERT INTO workflow_compilations
-                (tenant_id, workflow_id, version, compilation_status, translated_path, compiled_at, error_message, runtara_version, source_checksum, track_events, template_major, lowering_mode, compiler_build, component_release)
-            VALUES ($1, $2, $3, 'failed', '', NOW(), $4, $5, $6, $7, $8, $9, $10, $11)
+                (tenant_id, workflow_id, version, compilation_status, translated_path, compiled_at, error_message, runtara_version, source_checksum, template_major, lowering_mode, compiler_build, component_release)
+            VALUES ($1, $2, $3, 'failed', '', NOW(), $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT (tenant_id, workflow_id, version)
             DO UPDATE SET
                 compilation_status = 'failed',
@@ -423,11 +410,10 @@ impl CompilationWriteGuard<'_> {
                 runtara_version = $5,
                 source_checksum = $6,
                 compiler_mode = NULL,
-                track_events = $7,
-                template_major = $8,
-                lowering_mode = $9,
-                compiler_build = $10,
-                component_release = $11,
+                template_major = $7,
+                lowering_mode = $8,
+                compiler_build = $9,
+                component_release = $10,
                 -- A failed row never attests that a previously registered
                 -- image remains executable.
                 registered_image_id = NULL,
@@ -435,7 +421,7 @@ impl CompilationWriteGuard<'_> {
                 wasm_checksum = NULL,
                 package_size = NULL
             -- Keep a still-valid successful artifact when a forced rebuild of
-            -- the same current source and event-tracking mode fails. A
+            -- the same current source fails. A
             -- success written before registration has no usable image,
             -- though, and must become the failure that registration just
             -- reported. Likewise, an old registered artifact whose
@@ -445,8 +431,6 @@ impl CompilationWriteGuard<'_> {
                OR workflow_compilations.registered_image_id IS NULL
                OR workflow_compilations.source_checksum
                     IS DISTINCT FROM EXCLUDED.source_checksum
-               OR workflow_compilations.track_events
-                    IS DISTINCT FROM EXCLUDED.track_events
                OR workflow_compilations.template_major
                     IS DISTINCT FROM EXCLUDED.template_major
                OR workflow_compilations.lowering_mode
@@ -461,7 +445,6 @@ impl CompilationWriteGuard<'_> {
         .bind(error_message)
         .bind(env!("BUILD_VERSION"))
         .bind(source_checksum)
-        .bind(track_events)
         .bind(runtara_workflows::TEMPLATE_MAJOR_VERSION)
         .bind(&lowering_mode)
         .bind(compiler_build_id())
@@ -677,7 +660,6 @@ impl WorkflowRepository {
         name: &str,
         description: &str,
         memory_mb: u32,
-        track_events: bool,
     ) -> Result<(), sqlx::Error> {
         let initial_definition = serde_json::json!({
             "name": name,
@@ -691,8 +673,8 @@ impl WorkflowRepository {
 
         sqlx::query(
             r#"
-            INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, memory_mb, track_events)
-            VALUES ($1, $2, 1, $3, $4, $5, $6)
+            INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, memory_mb)
+            VALUES ($1, $2, 1, $3, $4, $5)
             "#,
         )
         .bind(tenant_id)
@@ -700,7 +682,6 @@ impl WorkflowRepository {
         .bind(initial_definition)
         .bind(file_size as i32)
         .bind(memory_mb as i32)
-        .bind(track_events)
         .execute(&self.pool)
         .await?;
 
@@ -941,7 +922,7 @@ impl WorkflowRepository {
         let main_query = format!(
             r#"
             SELECT s.workflow_id, s.latest_version, {current} AS current_version, s.created_at, s.updated_at,
-                   sd.memory_mb, sd.track_events,
+                   sd.memory_mb,
                    sd.definition,
                    s.path, s.slug,
                    s.space_id, COALESCE(s.tags, '[]'::jsonb)
@@ -975,7 +956,6 @@ impl WorkflowRepository {
             DateTime<Utc>,  // created_at
             DateTime<Utc>,  // updated_at
             Option<i32>,    // memory_mb
-            Option<bool>,   // track_events
             Option<Value>,  // definition (execution_graph)
             String,         // path
             Option<String>, // slug
@@ -996,7 +976,7 @@ impl WorkflowRepository {
                 let current_version = row.2.unwrap_or_else(|| row.1.unwrap_or(0));
 
                 // Extract name, description, schemas, variables, and execution_timeout from execution_graph
-                let execution_graph = row.7.clone().unwrap_or(serde_json::json!({}));
+                let execution_graph = row.6.clone().unwrap_or(serde_json::json!({}));
                 let name = execution_graph
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -1045,12 +1025,11 @@ impl WorkflowRepository {
                     current_version_number: current_version,
                     last_version_number: row.1.unwrap_or(0),
                     memory_mb,
-                    track_events: row.6.unwrap_or(false),
                     notes: Vec::new(), // Empty for list view (no execution graph loaded)
-                    path: row.8.clone(),
-                    slug: row.9.clone(),
-                    space_id: row.10.clone(),
-                    tags: serde_json::from_value(row.11.clone()).unwrap_or_default(),
+                    path: row.7.clone(),
+                    slug: row.8.clone(),
+                    space_id: row.9.clone(),
+                    tags: serde_json::from_value(row.10.clone()).unwrap_or_default(),
                 }
             })
             .collect();
@@ -1090,7 +1069,6 @@ impl WorkflowRepository {
             DateTime<Utc>,  // created_at
             DateTime<Utc>,  // updated_at
             i32,            // memory_mb
-            bool,           // track_events
             Option<i32>,    // latest_version
             Option<i32>,    // current_version
             String,         // path
@@ -1101,7 +1079,7 @@ impl WorkflowRepository {
             Value,          // tags
         )> = sqlx::query_as(&format!(
             r#"
-            SELECT sd.definition, sd.created_at, sd.updated_at, sd.memory_mb, sd.track_events,
+            SELECT sd.definition, sd.created_at, sd.updated_at, sd.memory_mb,
                    s.latest_version, {} AS current_version, s.path, s.slug,
                    sd.lisp_source, sd.layout_sidecar,
                    s.space_id, COALESCE(s.tags, '[]'::jsonb)
@@ -1120,7 +1098,7 @@ impl WorkflowRepository {
 
         Ok(row.map(|r| {
             let memory_mb = r.3 as u32;
-            let current_version = r.6.unwrap_or_else(|| r.5.unwrap_or(0));
+            let current_version = r.5.unwrap_or_else(|| r.4.unwrap_or(0));
 
             // Extract name, description, schemas, variables, and execution_timeout from the definition (which is the execution_graph)
             let execution_graph = &r.0;
@@ -1163,21 +1141,20 @@ impl WorkflowRepository {
                 name,
                 description,
                 execution_graph: r.0.clone(),
-                lisp_source: r.9.clone(),
-                layout_sidecar: r.10.clone(),
+                lisp_source: r.8.clone(),
+                layout_sidecar: r.9.clone(),
                 input_schema,
                 output_schema,
                 state_schema,
                 variables,
                 current_version_number: current_version,
-                last_version_number: r.5.unwrap_or(0),
+                last_version_number: r.4.unwrap_or(0),
                 memory_mb,
-                track_events: r.4,
                 notes: Note::extract_from_execution_graph(&r.0),
-                path: r.7.clone(),
-                slug: r.8.clone(),
-                space_id: r.11.clone(),
-                tags: serde_json::from_value(r.12.clone()).unwrap_or_default(),
+                path: r.6.clone(),
+                slug: r.7.clone(),
+                space_id: r.10.clone(),
+                tags: serde_json::from_value(r.11.clone()).unwrap_or_default(),
             }
         }))
     }
@@ -1186,16 +1163,16 @@ impl WorkflowRepository {
     // Workflow Definition (Version) Operations
     // ============================================================================
 
-    /// Get workflow definition JSON, optional native Lisp source, memory (MiB), and track-events.
+    /// Get workflow definition JSON, optional native Lisp source, and memory (MiB).
     pub async fn get_definition_with_lisp_and_memory(
         &self,
         tenant_id: &str,
         workflow_id: &str,
         version: i32,
-    ) -> Result<Option<(Value, Option<String>, u32, bool)>, sqlx::Error> {
-        let row: Option<(Value, Option<String>, i32, bool)> = sqlx::query_as(
+    ) -> Result<Option<(Value, Option<String>, u32)>, sqlx::Error> {
+        let row: Option<(Value, Option<String>, i32)> = sqlx::query_as(
             r#"
-            SELECT definition, lisp_source, memory_mb, track_events
+            SELECT definition, lisp_source, memory_mb
             FROM workflow_definitions
             WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
             "#,
@@ -1206,7 +1183,7 @@ impl WorkflowRepository {
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| (r.0, r.1, r.2 as u32, r.3)))
+        Ok(row.map(|r| (r.0, r.1, r.2 as u32)))
     }
 
     /// Get workflow definition JSON and optional native Lisp source.
@@ -1266,15 +1243,14 @@ impl WorkflowRepository {
         // the raw status + error_message so the frontend can distinguish.
         // `compilation_status` remains raw diagnostic state. `compiled`, on
         // the other hand, is an execution-facing promise and must only be set
-        // for an image whose source and instrumentation mode still match the
-        // definition shown on this row.
+        // for an image whose source still matches the definition shown on
+        // this row.
         let rows: Vec<WorkflowVersionRow> = sqlx::query_as(&format!(
             r#"
             SELECT
                 sd.version,
                 sd.created_at,
                 sd.updated_at,
-                sd.track_events,
                 sc.compiled_at,
                 {current} AS current_version,
                 s.latest_version,
@@ -1284,7 +1260,6 @@ impl WorkflowRepository {
                 sc.error_message,
                 sc.registered_image_id,
                 sc.source_checksum,
-                sc.track_events AS compiled_track_events,
                 sc.template_major AS compiled_template_major,
                 sc.lowering_mode AS compiled_lowering_mode,
                 sc.component_release AS compiled_component_release,
@@ -1326,7 +1301,6 @@ impl WorkflowRepository {
                 let is_compiled = compilation_status.as_deref() == Some("success")
                     && row.registered_image_id.is_some()
                     && row.source_checksum.as_deref() == Some(current_checksum.as_str())
-                    && row.compiled_track_events == Some(row.track_events)
                     && compiler_provenance_matches(
                         row.compiled_template_major.as_deref(),
                         row.compiled_lowering_mode.as_deref(),
@@ -1339,7 +1313,6 @@ impl WorkflowRepository {
                     version_number: row.version,
                     created_at: row.created_at.to_rfc3339(),
                     updated_at: row.updated_at.to_rfc3339(),
-                    track_events: row.track_events,
                     is_active,
                     compiled: is_compiled,
                     // compiled_at is also stamped on failure, so only emit
@@ -1566,7 +1539,6 @@ impl WorkflowRepository {
         workflow_id: &str,
         version: i32,
         definition: &Value,
-        track_events: bool,
     ) -> Result<Option<CompilationWriteGuard<'_>>, sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
         let current: Option<i32> = sqlx::query_scalar(
@@ -1578,7 +1550,6 @@ impl WorkflowRepository {
               AND version = $3
               AND deleted_at IS NULL
               AND definition = $4
-              AND track_events = $5
             FOR UPDATE
             "#,
         )
@@ -1586,7 +1557,6 @@ impl WorkflowRepository {
         .bind(workflow_id)
         .bind(version)
         .bind(definition)
-        .bind(track_events)
         .fetch_optional(&mut *transaction)
         .await?;
 
@@ -1613,7 +1583,6 @@ impl WorkflowRepository {
                 record.workflow_id,
                 record.version,
                 record.definition,
-                record.track_events,
             )
             .await?
         else {
@@ -1640,7 +1609,6 @@ impl WorkflowRepository {
                 record.workflow_id,
                 record.version,
                 record.definition,
-                record.track_events,
             )
             .await?
         else {
@@ -1652,8 +1620,8 @@ impl WorkflowRepository {
         Ok(true)
     }
 
-    /// Persist a compile failure only if the definition and instrumentation
-    /// mode that failed are still current. Returns `false` for a superseded
+    /// Persist a compile failure only if the definition that failed is still
+    /// current. Returns `false` for a superseded
     /// attempt or when a valid registered success is intentionally retained.
     #[allow(clippy::too_many_arguments)]
     pub async fn record_compilation_failure(
@@ -1663,17 +1631,10 @@ impl WorkflowRepository {
         version: i32,
         definition: &Value,
         source_checksum: &str,
-        track_events: bool,
         error_message: &str,
     ) -> Result<bool, sqlx::Error> {
         let Some(mut guard) = self
-            .lock_current_compilation_source(
-                tenant_id,
-                workflow_id,
-                version,
-                definition,
-                track_events,
-            )
+            .lock_current_compilation_source(tenant_id, workflow_id, version, definition)
             .await?
         else {
             return Ok(false);
@@ -1686,7 +1647,6 @@ impl WorkflowRepository {
                 version,
                 error_message,
                 source_checksum,
-                track_events,
             )
             .await?;
         guard.commit().await?;
@@ -1729,13 +1689,11 @@ impl WorkflowRepository {
             r#"
             SELECT sc.registered_image_id,
                    sc.source_checksum,
-                   sc.track_events AS compiled_track_events,
                    sc.template_major AS compiled_template_major,
                    sc.lowering_mode AS compiled_lowering_mode,
                    sc.component_release AS compiled_component_release,
                    wd.definition,
-                   wd.lisp_source,
-                   wd.track_events AS definition_track_events
+                   wd.lisp_source
             FROM workflow_definitions wd
             LEFT JOIN workflow_compilations sc
               ON sc.tenant_id = wd.tenant_id
@@ -1760,20 +1718,17 @@ impl WorkflowRepository {
 
         let image_id: Option<String> = row.try_get("registered_image_id")?;
         let stored_checksum: Option<String> = row.try_get("source_checksum")?;
-        let compiled_track_events: Option<bool> = row.try_get("compiled_track_events")?;
         let compiled_template_major: Option<String> = row.try_get("compiled_template_major")?;
         let compiled_lowering_mode: Option<String> = row.try_get("compiled_lowering_mode")?;
         let compiled_component_release: Option<String> =
             row.try_get("compiled_component_release")?;
         let definition: Value = row.try_get("definition")?;
         let lisp_source: Option<String> = row.try_get("lisp_source")?;
-        let definition_track_events: bool = row.try_get("definition_track_events")?;
         let current_checksum = workflow_source_checksum(&definition, lisp_source.as_deref());
 
-        Ok(match (image_id, stored_checksum, compiled_track_events) {
-            (Some(image_id), Some(stored), Some(compiled_track_events))
+        Ok(match (image_id, stored_checksum) {
+            (Some(image_id), Some(stored))
                 if stored == current_checksum
-                    && compiled_track_events == definition_track_events
                     && compiler_provenance_matches(
                         compiled_template_major.as_deref(),
                         compiled_lowering_mode.as_deref(),
@@ -1792,20 +1747,17 @@ impl WorkflowRepository {
         workflow_id: &str,
         version: i32,
         compiler_mode: &str,
-        track_events: bool,
     ) -> Result<Option<String>, sqlx::Error> {
         let row = sqlx::query(
             r#"
             SELECT sc.registered_image_id,
                    sc.source_checksum,
                    sc.compiler_mode,
-                   sc.track_events AS compiled_track_events,
                    sc.template_major AS compiled_template_major,
                    sc.lowering_mode AS compiled_lowering_mode,
                    sc.component_release AS compiled_component_release,
                    wd.definition,
-                   wd.lisp_source,
-                   wd.track_events AS definition_track_events
+                   wd.lisp_source
             FROM workflow_definitions wd
             LEFT JOIN workflow_compilations sc
               ON sc.tenant_id = wd.tenant_id
@@ -1831,43 +1783,28 @@ impl WorkflowRepository {
         let image_id: Option<String> = row.try_get("registered_image_id")?;
         let stored_checksum: Option<String> = row.try_get("source_checksum")?;
         let stored_compiler_mode: Option<String> = row.try_get("compiler_mode")?;
-        let compiled_track_events: Option<bool> = row.try_get("compiled_track_events")?;
         let compiled_template_major: Option<String> = row.try_get("compiled_template_major")?;
         let compiled_lowering_mode: Option<String> = row.try_get("compiled_lowering_mode")?;
         let compiled_component_release: Option<String> =
             row.try_get("compiled_component_release")?;
         let definition: Value = row.try_get("definition")?;
         let lisp_source: Option<String> = row.try_get("lisp_source")?;
-        let definition_track_events: bool = row.try_get("definition_track_events")?;
         let current_checksum = workflow_source_checksum(&definition, lisp_source.as_deref());
 
-        Ok(
-            match (
-                image_id,
-                stored_checksum,
-                stored_compiler_mode,
-                compiled_track_events,
-            ) {
-                (
-                    Some(image_id),
-                    Some(stored_checksum),
-                    Some(stored_compiler_mode),
-                    Some(compiled_track_events),
-                ) if stored_checksum == current_checksum
+        Ok(match (image_id, stored_checksum, stored_compiler_mode) {
+            (Some(image_id), Some(stored_checksum), Some(stored_compiler_mode))
+                if stored_checksum == current_checksum
                     && stored_compiler_mode == compiler_mode
-                    && compiled_track_events == definition_track_events
-                    && compiled_track_events == track_events
                     && compiler_provenance_matches(
                         compiled_template_major.as_deref(),
                         compiled_lowering_mode.as_deref(),
                         compiled_component_release.as_deref(),
                     ) =>
-                {
-                    Some(image_id)
-                }
-                _ => None,
-            },
-        )
+            {
+                Some(image_id)
+            }
+            _ => None,
+        })
     }
 
     /// Update workflow by creating a new version
@@ -1881,21 +1818,17 @@ impl WorkflowRepository {
         workflow_id: &str,
         definition: &Value,
         memory_mb: Option<u32>,
-        track_events: Option<bool>,
     ) -> Result<i32, sqlx::Error> {
         let definition_bytes = serde_json::to_vec(definition).unwrap_or_default();
         let file_size = definition_bytes.len() as i32;
 
-        // Get the next version number, current memory, and track-events value if not provided
-        let current: (i32, Option<i32>, Option<bool>) = sqlx::query_as(
+        // Get the next version number and current memory if not provided
+        let current: (i32, Option<i32>) = sqlx::query_as(
             r#"
             SELECT (COALESCE(MAX(version), 0) + 1)::INT as next_version,
                    (SELECT memory_mb FROM workflow_definitions
                     WHERE tenant_id = $1 AND workflow_id = $2
-                    ORDER BY version DESC LIMIT 1) as current_memory_mb,
-                   (SELECT track_events FROM workflow_definitions
-                    WHERE tenant_id = $1 AND workflow_id = $2
-                    ORDER BY version DESC LIMIT 1) as current_track_events
+                    ORDER BY version DESC LIMIT 1) as current_memory_mb
             FROM workflow_definitions
             WHERE tenant_id = $1 AND workflow_id = $2
             "#,
@@ -1911,14 +1844,11 @@ impl WorkflowRepository {
             .or(current.1.map(|mb| mb as u32))
             .unwrap_or(DEFAULT_MEMORY_MB);
 
-        // Use provided track_events or fall back to current value or default (true)
-        let track_events_value = track_events.or(current.2).unwrap_or(true);
-
         // Insert new version
         sqlx::query(
             r#"
-            INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, memory_mb, track_events)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO workflow_definitions (tenant_id, workflow_id, version, definition, file_size, memory_mb)
+            VALUES ($1, $2, $3, $4, $5, $6)
             "#,
         )
         .bind(tenant_id)
@@ -1927,7 +1857,6 @@ impl WorkflowRepository {
         .bind(definition)
         .bind(file_size)
         .bind(memory_mb as i32)
-        .bind(track_events_value)
         .execute(&self.pool)
         .await?;
 
@@ -1969,7 +1898,6 @@ impl WorkflowRepository {
         lisp_source: &str,
         layout_sidecar: Option<&Value>,
         memory_mb: Option<u32>,
-        track_events: Option<bool>,
     ) -> Result<LispSaveOutcome, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         let query = format!(
@@ -2051,8 +1979,8 @@ impl WorkflowRepository {
                 (version, false)
             }
             None => {
-                let previous: Option<(Option<i32>, Option<bool>)> = sqlx::query_as(
-                    "SELECT memory_mb, track_events FROM workflow_definitions \
+                let prev_memory: Option<Option<i32>> = sqlx::query_scalar(
+                    "SELECT memory_mb FROM workflow_definitions \
                      WHERE tenant_id = $1 AND workflow_id = $2 ORDER BY version DESC LIMIT 1",
                 )
                 .bind(tenant_id)
@@ -2067,16 +1995,14 @@ impl WorkflowRepository {
                 .bind(workflow_id)
                 .fetch_one(&mut *tx)
                 .await?;
-                let (prev_memory, prev_track) = previous.unwrap_or((None, None));
                 let memory_mb = memory_mb
-                    .or(prev_memory.map(|mb| mb as u32))
+                    .or(prev_memory.flatten().map(|mb| mb as u32))
                     .unwrap_or(DEFAULT_MEMORY_MB);
-                let track_events = track_events.or(prev_track).unwrap_or(true);
                 sqlx::query(
                     r#"
                     INSERT INTO workflow_definitions
-                        (tenant_id, workflow_id, version, definition, lisp_source, layout_sidecar, file_size, memory_mb, track_events)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                        (tenant_id, workflow_id, version, definition, lisp_source, layout_sidecar, file_size, memory_mb)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                     "#,
                 )
                 .bind(tenant_id)
@@ -2087,7 +2013,6 @@ impl WorkflowRepository {
                 .bind(layout_sidecar)
                 .bind(file_size)
                 .bind(memory_mb as i32)
-                .bind(track_events)
                 .execute(&mut *tx)
                 .await?;
                 sqlx::query(
@@ -2206,46 +2131,6 @@ impl WorkflowRepository {
                 }
             },
         ))
-    }
-
-    /// Update track-events mode for a specific workflow version.
-    /// Uses the legacy `track_events` column for compatibility.
-    /// Compilation is only invalidated if the value actually changed.
-    pub async fn update_track_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-        track_events: bool,
-    ) -> Result<bool, sqlx::Error> {
-        // The definition update and its invalidation form one state change.
-        // Readers must never observe the new compilation input alongside a
-        // still-ready record from the old artifact, even though the readiness
-        // provenance check would reject that combination defensively.
-        let mut transaction = self.pool.begin().await?;
-        let update = sqlx::query(
-            r#"
-            UPDATE workflow_definitions
-            SET track_events = $4, updated_at = NOW()
-            WHERE tenant_id = $1
-              AND workflow_id = $2
-              AND version = $3
-              AND deleted_at IS NULL
-              AND track_events IS DISTINCT FROM $4
-            "#,
-        )
-        .bind(tenant_id)
-        .bind(workflow_id)
-        .bind(version)
-        .bind(track_events)
-        .execute(&mut *transaction)
-        .await?;
-
-        transaction.commit().await?;
-        // Whether it changed: calling this with the same value (e.g. from UI
-        // post-compile refresh) must not have the freshly compiled record
-        // forgotten.
-        Ok(update.rows_affected() > 0)
     }
 
     /// Update a version's execution graph in-place (no new version created).
@@ -2399,9 +2284,9 @@ impl WorkflowRepository {
         };
 
         // Fetch the version definition to clone
-        let source_version: Option<(Value, i32, i32, bool)> = sqlx::query_as(
+        let source_version: Option<(Value, i32, i32)> = sqlx::query_as(
             r#"
-            SELECT definition, file_size, memory_mb, track_events
+            SELECT definition, file_size, memory_mb
             FROM workflow_definitions
             WHERE tenant_id = $1 AND workflow_id = $2 AND version = $3 AND deleted_at IS NULL
             "#,
@@ -2450,9 +2335,9 @@ impl WorkflowRepository {
         sqlx::query(
             r#"
             INSERT INTO workflow_definitions (
-                tenant_id, workflow_id, version, definition, file_size, memory_mb, track_events, created_at
+                tenant_id, workflow_id, version, definition, file_size, memory_mb, created_at
             )
-            VALUES ($1, $2, 1, $3, $4, $5, $6, NOW())
+            VALUES ($1, $2, 1, $3, $4, $5, NOW())
             "#,
         )
         .bind(tenant_id)
@@ -2460,7 +2345,6 @@ impl WorkflowRepository {
         .bind(&cloned_definition)
         .bind(cloned_size)
         .bind(source_version.2)
-        .bind(source_version.3)
         .execute(&mut *tx)
         .await?;
 
@@ -2822,14 +2706,12 @@ impl WorkflowRepository {
                    sc.registered_image_id,
                    sc.error_message,
                    sc.source_checksum,
-                   sc.track_events AS compiled_track_events,
                    sc.template_major AS compiled_template_major,
                    sc.lowering_mode AS compiled_lowering_mode,
                    sc.compiler_build AS compiled_build,
                    sc.component_release AS compiled_component_release,
                    wd.definition,
                    wd.lisp_source,
-                   wd.track_events AS definition_track_events,
                    wd.version AS resolved_version
             FROM workflow_definitions wd
             LEFT JOIN workflow_compilations sc
@@ -2868,8 +2750,6 @@ impl WorkflowRepository {
                 let registered_image_id: Option<String> = record.try_get("registered_image_id")?;
                 let error_message: Option<String> = record.try_get("error_message")?;
                 let source_checksum: Option<String> = record.try_get("source_checksum")?;
-                let compiled_track_events: Option<bool> =
-                    record.try_get("compiled_track_events")?;
                 let compiled_template_major: Option<String> =
                     record.try_get("compiled_template_major")?;
                 let compiled_lowering_mode: Option<String> =
@@ -2879,7 +2759,6 @@ impl WorkflowRepository {
                     record.try_get("compiled_component_release")?;
                 let definition: Value = record.try_get("definition")?;
                 let lisp_source: Option<String> = record.try_get("lisp_source")?;
-                let definition_track_events: bool = record.try_get("definition_track_events")?;
                 let execution_timeout = match execution_timeout_from_definition(&definition) {
                     Ok(timeout) => timeout,
                     Err(error) => {
@@ -2913,14 +2792,10 @@ impl WorkflowRepository {
                     compiled_lowering_mode.as_deref(),
                     compiled_component_release.as_deref(),
                 );
-                let artifact_matches_tracking_mode = compiled_track_events
-                    == Some(definition_track_events)
-                    && artifact_matches_current_compiler;
-
                 if compilation_status.as_deref() == Some("success")
                     && registered_image_id.is_some()
                     && source_checksum.as_deref() == Some(current_checksum.as_str())
-                    && artifact_matches_tracking_mode
+                    && artifact_matches_current_compiler
                 {
                     return Ok((
                         resolved_version,
@@ -2928,7 +2803,6 @@ impl WorkflowRepository {
                             translated_path: translated_path.unwrap_or_default(),
                             registered_image_id: registered_image_id.unwrap_or_default(),
                             execution_timeout,
-                            track_events: definition_track_events,
                             label_policy,
                         },
                     ));
@@ -2938,11 +2812,9 @@ impl WorkflowRepository {
                     let error_msg =
                         error_message.unwrap_or_else(|| "Unknown compilation error".to_string());
 
-                    // The failure was recorded against the definition and
-                    // instrumentation mode still stored, so recompiling it
-                    // would fail identically. Keep the record and report the
-                    // failure as terminal; a changed mode may emit different
-                    // guest code, so it must retry just like a changed graph.
+                    // The failure was recorded against the definition still
+                    // stored, so recompiling it would fail identically. Keep
+                    // the record and report the failure as terminal.
                     //
                     // It must also have come from the compiler now running.
                     // Which graphs compile is a property of the binary, and
@@ -2951,7 +2823,7 @@ impl WorkflowRepository {
                     // widens what the compiler accepts would keep replaying
                     // the stored error and never run the new compiler at all.
                     if source_checksum.as_deref() == Some(current_checksum.as_str())
-                        && artifact_matches_tracking_mode
+                        && artifact_matches_current_compiler
                         && failure_build_is_current(compiled_build.as_deref())
                     {
                         let authoring = is_workflow_authoring_error(&error_msg);
@@ -3010,18 +2882,16 @@ impl WorkflowRepository {
                               AND version = $3
                               AND compilation_status = 'failed'
                               AND source_checksum IS NOT DISTINCT FROM $4
-                              AND track_events IS NOT DISTINCT FROM $5
-                              AND template_major IS NOT DISTINCT FROM $6
-                              AND lowering_mode IS NOT DISTINCT FROM $7
-                              AND compiler_build IS NOT DISTINCT FROM $8
-                              AND component_release IS NOT DISTINCT FROM $9
+                              AND template_major IS NOT DISTINCT FROM $5
+                              AND lowering_mode IS NOT DISTINCT FROM $6
+                              AND compiler_build IS NOT DISTINCT FROM $7
+                              AND component_release IS NOT DISTINCT FROM $8
                             "#,
                         )
                         .bind(tenant_id)
                         .bind(workflow_id)
                         .bind(resolved_version)
                         .bind(source_checksum.as_deref())
-                        .bind(compiled_track_events)
                         .bind(compiled_template_major.as_deref())
                         .bind(compiled_lowering_mode.as_deref())
                         .bind(compiled_build.as_deref())
@@ -3150,11 +3020,6 @@ pub enum CompilationStatus {
         /// read, so a launch does not fetch the same definition again just to
         /// look at one field. `None` when the graph does not set one.
         execution_timeout: Option<ExecutionTimeoutSeconds>,
-        /// Whether this ready artifact emits step-debug events. Changing this
-        /// setting invalidates the compilation, so this is the tracking mode
-        /// of the artifact about to be launched rather than a stale request
-        /// flag from the trigger queue.
-        track_events: bool,
         /// `labelConcurrency` and `labelRequired` from the same definition,
         /// which the engine approved: what a start does with its run label.
         label_policy: LabelPolicy,

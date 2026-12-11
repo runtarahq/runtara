@@ -11,7 +11,6 @@ pub mod events;
 pub mod executions;
 pub mod live;
 pub mod metrics;
-pub mod object_model;
 pub mod oidc_discovery;
 pub mod onboarding;
 pub mod operators;

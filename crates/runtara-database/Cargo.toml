@@ -1,0 +1,37 @@
+[package]
+name = "runtara-database"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Host PostgreSQL SQL executor and bounded per-tenant pool manager for runtara"
+license.workspace = true
+repository.workspace = true
+keywords = ["postgresql", "sql", "database", "pool"]
+categories = ["database"]
+publish = false
+
+[features]
+db-integration-tests = []
+
+[[test]]
+name = "native_database"
+path = "tests/native_database.rs"
+required-features = ["db-integration-tests"]
+
+[dependencies]
+tokio = { version = "1", features = ["time"] }
+runtara-database-contract = { path = "../runtara-database-contract" }
+sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "chrono", "json", "rust_decimal", "bigdecimal", "uuid", "tls-rustls"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { workspace = true }
+chrono = { version = "0.4", features = ["serde"] }
+thiserror = "2.0"
+uuid = { version = "1", features = ["v4"] }
+rust_decimal = { version = "1", features = ["db-postgres"] }
+pgvector = { version = "0.4", features = ["sqlx"] }
+moka = { version = "0.12", features = ["future"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }

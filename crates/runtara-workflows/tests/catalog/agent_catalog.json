@@ -1,5 +1,575 @@
 [
   {
+    "id": "http",
+    "name": "HTTP",
+    "description": "Generic HTTP client.",
+    "hasSideEffects": true,
+    "supportsConnections": true,
+    "integrationIds": [],
+    "capabilities": [
+      {
+        "id": "http-request",
+        "name": "http_request",
+        "displayName": "HTTP Request",
+        "description": "Execute an HTTP request with the specified method, URL, headers, and body. When a connection is configured, credentials are injected server-side by the runtara HTTP proxy; otherwise the request is sent directly to the URL.",
+        "inputType": "HttpRequestInput",
+        "inputs": [
+          {
+            "name": "method",
+            "displayName": "Method",
+            "description": "HTTP verb for the request",
+            "type": "string",
+            "required": false,
+            "example": "GET",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH",
+              "HEAD",
+              "OPTIONS"
+            ]
+          },
+          {
+            "name": "url",
+            "displayName": "URL",
+            "description": "Full URL to send the request to",
+            "type": "string",
+            "required": true,
+            "example": "https://api.example.com/v1/users"
+          },
+          {
+            "name": "connection_endpoint",
+            "displayName": "Connection Endpoint",
+            "description": "Name of an alternate endpoint declared by the connection type, for providers that split one credential across several API hosts (e.g. \"graphql\" on a QuickBooks Online connection). Leave empty to use the connection's default base URL. Ignored without a connection.",
+            "type": "string",
+            "required": false,
+            "example": "graphql"
+          },
+          {
+            "name": "headers",
+            "displayName": "Headers",
+            "description": "Custom HTTP headers",
+            "type": "object",
+            "required": false,
+            "default": {},
+            "example": "{\"Authorization\": \"Bearer token123\"}"
+          },
+          {
+            "name": "query_parameters",
+            "displayName": "Query Parameters",
+            "description": "URL query parameters",
+            "type": "object",
+            "required": false,
+            "default": {},
+            "example": "{\"page\": \"1\", \"limit\": \"100\"}"
+          },
+          {
+            "name": "body",
+            "displayName": "Body",
+            "description": "Request payload (any JSON value, or string for non-JSON bodies)",
+            "type": "any",
+            "required": false,
+            "default": null,
+            "example": "{\"name\": \"John Doe\", \"email\": \"john@example.com\"}"
+          },
+          {
+            "name": "body_type",
+            "displayName": "Body Type",
+            "description": "How to encode the request body",
+            "type": "string",
+            "required": false,
+            "example": "json",
+            "enum": [
+              "json",
+              "text",
+              "binary",
+              "multipart"
+            ]
+          },
+          {
+            "name": "response_type",
+            "displayName": "Response Type",
+            "description": "Expected response format",
+            "type": "string",
+            "required": false,
+            "example": "json",
+            "enum": [
+              "json",
+              "text",
+              "binary"
+            ]
+          },
+          {
+            "name": "timeout_ms",
+            "displayName": "Timeout (ms)",
+            "description": "Maximum time to wait for response",
+            "type": "integer",
+            "required": false,
+            "default": 30000,
+            "example": "5000"
+          },
+          {
+            "name": "fail_on_error",
+            "displayName": "Fail on Error",
+            "description": "If true (default), non-2xx responses will fail the step. If false, non-2xx responses are returned normally.",
+            "type": "boolean",
+            "required": false,
+            "default": true,
+            "example": "true"
+          }
+        ],
+        "output": {
+          "type": "object",
+          "displayName": "HTTP Response",
+          "description": "Response from an HTTP request",
+          "fields": [
+            {
+              "name": "status_code",
+              "displayName": "Status Code",
+              "description": "HTTP status code (e.g., 200, 404, 500)",
+              "type": "integer",
+              "example": "200"
+            },
+            {
+              "name": "headers",
+              "displayName": "Headers",
+              "description": "Response headers as key-value pairs",
+              "type": "object"
+            },
+            {
+              "name": "body",
+              "displayName": "Body",
+              "description": "Response body (JSON object, text string, or {\"base64\": \"...\"} for binary depending on response_type)",
+              "type": "any"
+            },
+            {
+              "name": "success",
+              "displayName": "Success",
+              "description": "True if the status code is in the 2xx range",
+              "type": "boolean",
+              "example": "true"
+            }
+          ]
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      }
+    ]
+  },
+  {
+    "id": "postgres",
+    "name": "PostgreSQL",
+    "description": "Execute parameterized read-only queries, write statements, and transactional SQL batches against a PostgreSQL connection.",
+    "hasSideEffects": true,
+    "supportsConnections": true,
+    "integrationIds": [
+      "postgres"
+    ],
+    "capabilities": [
+      {
+        "id": "query",
+        "name": "query",
+        "displayName": "Query",
+        "description": "Run one read-only parameterized SQL query against a PostgreSQL connection. Enforces a READ ONLY transaction, statement timeout, and row/byte caps.",
+        "inputType": "QueryInput",
+        "inputs": [
+          {
+            "name": "sql",
+            "displayName": "SQL",
+            "description": "One read-only PostgreSQL SELECT statement with positional parameters ($1..$n). Executed in a READ ONLY transaction with server-enforced statement timeout, row cap, and response byte cap.",
+            "type": "string",
+            "required": true,
+            "example": "SELECT id, email FROM users WHERE active = $1 ORDER BY created_at DESC LIMIT 50"
+          },
+          {
+            "name": "params",
+            "displayName": "Parameters",
+            "description": "Positional parameters bound in order ($1 = first). Plain JSON values bind automatically; use {\"type\":\"uuid|timestamptz|date|time|decimal|integer|text|boolean|json|vector\",\"value\":...} when an explicit PostgreSQL type is needed.",
+            "type": "array",
+            "items": {
+              "type": "any"
+            },
+            "required": false,
+            "example": "[true]"
+          }
+        ],
+        "output": {
+          "type": "object",
+          "displayName": "Query Output",
+          "description": "Rows returned by the read-only SQL query.",
+          "fields": [
+            {
+              "name": "rows",
+              "displayName": "Rows",
+              "description": "Result rows as JSON objects keyed by column name",
+              "type": "array",
+              "items": {
+                "type": "any"
+              }
+            },
+            {
+              "name": "row_count",
+              "displayName": "Row Count",
+              "description": "Number of rows returned",
+              "type": "integer"
+            },
+            {
+              "name": "columns",
+              "displayName": "Columns",
+              "description": "Column names in result order",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "knownErrors": [
+          {
+            "code": "POSTGRES_REQUEST_FAILED",
+            "description": "SQL failed deterministically: syntax error, permission denied, invalid parameter, or statement timeout",
+            "kind": "permanent"
+          },
+          {
+            "code": "POSTGRES_UPSTREAM_ERROR",
+            "description": "Transient database connection or serialization failure safe to retry",
+            "kind": "transient"
+          },
+          {
+            "code": "POSTGRES_PAYLOAD_TOO_LARGE",
+            "description": "Query result or request exceeded the configured row or byte limit",
+            "kind": "permanent"
+          }
+        ]
+      },
+      {
+        "id": "execute",
+        "name": "execute",
+        "displayName": "Execute",
+        "description": "Run one parameterized SQL write statement (INSERT, UPDATE, DELETE, DDL) against a PostgreSQL connection. Retries transient errors only when the host confirms the write did not commit; unknown outcomes fail permanently.",
+        "inputType": "ExecuteInput",
+        "inputs": [
+          {
+            "name": "sql",
+            "displayName": "SQL",
+            "description": "One parameterized PostgreSQL write statement (INSERT, UPDATE, DELETE, TRUNCATE, or DDL) with positional placeholders ($1..$n). Write idempotent SQL (e.g. ON CONFLICT) for at-least-once safety.",
+            "type": "string",
+            "required": true,
+            "example": "INSERT INTO orders (external_id, total) VALUES ($1, $2) ON CONFLICT (external_id) DO UPDATE SET total = EXCLUDED.total RETURNING id"
+          },
+          {
+            "name": "params",
+            "displayName": "Parameters",
+            "description": "Positional parameters bound in order ($1 = first). Plain JSON values bind automatically; use {\"type\":\"...\",\"value\":...} for explicit PostgreSQL types.",
+            "type": "array",
+            "items": {
+              "type": "any"
+            },
+            "required": false,
+            "example": "[\"ord_123\", {\"type\": \"decimal\", \"value\": \"49.99\"}]"
+          },
+          {
+            "name": "returning",
+            "displayName": "Returning",
+            "description": "Set true when the statement includes a RETURNING clause and you want the returned rows.",
+            "type": "boolean",
+            "required": false,
+            "default": false
+          }
+        ],
+        "output": {
+          "type": "object",
+          "displayName": "Execute Output",
+          "description": "Rows affected and optional RETURNING rows from the write statement.",
+          "fields": [
+            {
+              "name": "rows_affected",
+              "displayName": "Rows Affected",
+              "description": "Number of rows affected (0 for DDL/TRUNCATE)",
+              "type": "integer"
+            },
+            {
+              "name": "rows",
+              "displayName": "Rows",
+              "description": "Rows returned when returning=true",
+              "type": "array",
+              "items": {
+                "type": "any"
+              }
+            }
+          ]
+        },
+        "hasSideEffects": true,
+        "isIdempotent": false,
+        "rateLimited": false,
+        "knownErrors": [
+          {
+            "code": "POSTGRES_REQUEST_FAILED",
+            "description": "SQL failed deterministically: syntax, constraint violation, insufficient privilege, or statement timeout",
+            "kind": "permanent"
+          },
+          {
+            "code": "POSTGRES_UPSTREAM_ERROR",
+            "description": "Transient database failure with a confirmed not-started or rolled-back outcome",
+            "kind": "transient"
+          },
+          {
+            "code": "POSTGRES_OUTCOME_UNKNOWN",
+            "description": "Database write outcome is unknown (e.g. deadline exceeded); never auto-retried",
+            "kind": "permanent"
+          },
+          {
+            "code": "POSTGRES_PAYLOAD_TOO_LARGE",
+            "description": "Request or RETURNING payload exceeded the configured byte limit",
+            "kind": "permanent"
+          }
+        ]
+      },
+      {
+        "id": "execute-batch",
+        "name": "execute_batch",
+        "displayName": "Execute Batch",
+        "description": "Run a batch of parameterized SQL statements against a PostgreSQL connection (atomically in one transaction by default).",
+        "inputType": "ExecuteBatchInput",
+        "inputs": [
+          {
+            "name": "statements",
+            "displayName": "Statements",
+            "description": "Array of SQL statement objects ({sql, params?, returning?}) executed in order (max 1,000 statements).",
+            "type": "array",
+            "items": {
+              "type": "any"
+            },
+            "required": true,
+            "example": "[{\"sql\": \"UPDATE accounts SET balance = balance - $1 WHERE id = $2\", \"params\": [100, 1]}, {\"sql\": \"UPDATE accounts SET balance = balance + $1 WHERE id = $2\", \"params\": [100, 2]}]"
+          },
+          {
+            "name": "atomic",
+            "displayName": "Atomic",
+            "description": "When true (default), all statements run inside a single transaction and roll back together on any failure. When false, each statement runs independently.",
+            "type": "boolean",
+            "required": false,
+            "default": true
+          }
+        ],
+        "output": {
+          "type": "object",
+          "displayName": "Execute Batch Output",
+          "description": "Per-statement execution outcomes for the batch.",
+          "fields": [
+            {
+              "name": "results",
+              "displayName": "Results",
+              "description": "Per-statement results ({index, rows_affected, rows, error?})",
+              "type": "array",
+              "items": {
+                "type": "any"
+              }
+            },
+            {
+              "name": "statement_count",
+              "displayName": "Statement Count",
+              "description": "Number of statement results returned",
+              "type": "integer"
+            }
+          ]
+        },
+        "hasSideEffects": true,
+        "isIdempotent": false,
+        "rateLimited": false,
+        "knownErrors": [
+          {
+            "code": "POSTGRES_REQUEST_FAILED",
+            "description": "Batch failed deterministically: syntax, constraint violation, insufficient privilege, or invalid statement",
+            "kind": "permanent"
+          },
+          {
+            "code": "POSTGRES_UPSTREAM_ERROR",
+            "description": "Transient database failure with a confirmed not-started or rolled-back outcome",
+            "kind": "transient"
+          },
+          {
+            "code": "POSTGRES_OUTCOME_UNKNOWN",
+            "description": "Batch outcome is unknown; never auto-retried",
+            "kind": "permanent"
+          },
+          {
+            "code": "POSTGRES_PAYLOAD_TOO_LARGE",
+            "description": "Batch request or RETURNING payload exceeded configured limits",
+            "kind": "permanent"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "testkit",
+    "name": "Testkit",
+    "description": "Test-only capabilities for exercising agent dispatch (never shipped).",
+    "hasSideEffects": false,
+    "supportsConnections": false,
+    "integrationIds": [],
+    "capabilities": [
+      {
+        "id": "random-double",
+        "name": "random_double",
+        "displayName": "Random Double",
+        "description": "Generate a random double between 0 and 1",
+        "inputType": "RandomDoubleInput",
+        "inputs": [],
+        "output": {
+          "type": "number",
+          "format": "double"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      },
+      {
+        "id": "return-input-string",
+        "name": "return_input_string",
+        "displayName": "Return String",
+        "description": "Returns the input string value",
+        "inputType": "ReturnStringInput",
+        "inputs": [
+          {
+            "name": "value",
+            "displayName": "Value",
+            "description": "The string value to return as output",
+            "type": "string",
+            "required": true,
+            "example": "Hello World"
+          }
+        ],
+        "output": {
+          "type": "string"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      },
+      {
+        "id": "return-input",
+        "name": "return_input",
+        "displayName": "Return Input",
+        "description": "Returns the input JSON value",
+        "inputType": "ReturnInputData",
+        "inputs": [
+          {
+            "name": "value",
+            "displayName": "Value",
+            "description": "The JSON value to return as output",
+            "type": "any",
+            "required": true
+          }
+        ],
+        "output": {
+          "type": "any"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      },
+      {
+        "id": "delay-in-ms",
+        "name": "delay_in_ms",
+        "displayName": "Delay",
+        "description": "Delays execution for the specified number of milliseconds. For durable delays that survive crashes, use the Delay step type instead.",
+        "inputType": "DelayInMsInput",
+        "inputs": [
+          {
+            "name": "delay_value",
+            "displayName": "Delay (milliseconds)",
+            "description": "The amount of time to pause execution in milliseconds",
+            "type": "integer",
+            "required": true,
+            "example": "1000"
+          }
+        ],
+        "output": {
+          "type": "integer"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      },
+      {
+        "id": "calculate",
+        "name": "calculate",
+        "displayName": "Calculate",
+        "description": "Evaluate a mathematical expression with variables",
+        "inputType": "CalculateInput",
+        "inputs": [
+          {
+            "name": "expression",
+            "displayName": "Expression",
+            "description": "Mathematical expression with variables and operators (+, -, *, /, %, parentheses)",
+            "type": "string",
+            "required": true,
+            "example": "(x + y) * 2"
+          },
+          {
+            "name": "variables",
+            "displayName": "Variables",
+            "description": "Map of variable names to their numeric values (supports numbers and string numbers)",
+            "type": "object",
+            "required": true
+          },
+          {
+            "name": "enable_rounding",
+            "displayName": "Enable Rounding",
+            "description": "Round the result to the specified number of decimal places",
+            "type": "boolean",
+            "required": false,
+            "default": false
+          },
+          {
+            "name": "decimal_places",
+            "displayName": "Decimal Places",
+            "description": "Number of decimal places to round to (maximum 15)",
+            "type": "integer",
+            "required": false,
+            "example": "2"
+          }
+        ],
+        "output": {
+          "type": "number",
+          "format": "double"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      },
+      {
+        "id": "get-current-iso-datetime",
+        "name": "get_current_iso_datetime",
+        "displayName": "Current ISO Datetime",
+        "description": "Get the current date/time in ISO format",
+        "inputType": "GetCurrentIsoDatetimeInput",
+        "inputs": [],
+        "output": {
+          "type": "string"
+        },
+        "hasSideEffects": false,
+        "isIdempotent": true,
+        "rateLimited": false,
+        "trusted": false
+      }
+    ]
+  },
+  {
     "id": "transform",
     "name": "Transform",
     "description": "Transform capabilities for data manipulation, filtering, sorting, and JSON operations",
@@ -831,1284 +1401,6 @@
     ]
   },
   {
-    "id": "http",
-    "name": "HTTP",
-    "description": "Generic HTTP client.",
-    "hasSideEffects": true,
-    "supportsConnections": true,
-    "integrationIds": [],
-    "capabilities": [
-      {
-        "id": "http-request",
-        "name": "http_request",
-        "displayName": "HTTP Request",
-        "description": "Execute an HTTP request with the specified method, URL, headers, and body. When a connection is configured, credentials are injected server-side by the runtara HTTP proxy; otherwise the request is sent directly to the URL.",
-        "inputType": "HttpRequestInput",
-        "inputs": [
-          {
-            "name": "method",
-            "displayName": "Method",
-            "description": "HTTP verb for the request",
-            "type": "string",
-            "required": false,
-            "example": "GET",
-            "enum": [
-              "GET",
-              "POST",
-              "PUT",
-              "DELETE",
-              "PATCH",
-              "HEAD",
-              "OPTIONS"
-            ]
-          },
-          {
-            "name": "url",
-            "displayName": "URL",
-            "description": "Full URL to send the request to",
-            "type": "string",
-            "required": true,
-            "example": "https://api.example.com/v1/users"
-          },
-          {
-            "name": "connection_endpoint",
-            "displayName": "Connection Endpoint",
-            "description": "Name of an alternate endpoint declared by the connection type, for providers that split one credential across several API hosts (e.g. \"graphql\" on a QuickBooks Online connection). Leave empty to use the connection's default base URL. Ignored without a connection.",
-            "type": "string",
-            "required": false,
-            "example": "graphql"
-          },
-          {
-            "name": "headers",
-            "displayName": "Headers",
-            "description": "Custom HTTP headers",
-            "type": "object",
-            "required": false,
-            "default": {},
-            "example": "{\"Authorization\": \"Bearer token123\"}"
-          },
-          {
-            "name": "query_parameters",
-            "displayName": "Query Parameters",
-            "description": "URL query parameters",
-            "type": "object",
-            "required": false,
-            "default": {},
-            "example": "{\"page\": \"1\", \"limit\": \"100\"}"
-          },
-          {
-            "name": "body",
-            "displayName": "Body",
-            "description": "Request payload (any JSON value, or string for non-JSON bodies)",
-            "type": "any",
-            "required": false,
-            "default": null,
-            "example": "{\"name\": \"John Doe\", \"email\": \"john@example.com\"}"
-          },
-          {
-            "name": "body_type",
-            "displayName": "Body Type",
-            "description": "How to encode the request body",
-            "type": "string",
-            "required": false,
-            "example": "json",
-            "enum": [
-              "json",
-              "text",
-              "binary",
-              "multipart"
-            ]
-          },
-          {
-            "name": "response_type",
-            "displayName": "Response Type",
-            "description": "Expected response format",
-            "type": "string",
-            "required": false,
-            "example": "json",
-            "enum": [
-              "json",
-              "text",
-              "binary"
-            ]
-          },
-          {
-            "name": "timeout_ms",
-            "displayName": "Timeout (ms)",
-            "description": "Maximum time to wait for response",
-            "type": "integer",
-            "required": false,
-            "default": 30000,
-            "example": "5000"
-          },
-          {
-            "name": "fail_on_error",
-            "displayName": "Fail on Error",
-            "description": "If true (default), non-2xx responses will fail the step. If false, non-2xx responses are returned normally.",
-            "type": "boolean",
-            "required": false,
-            "default": true,
-            "example": "true"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "HTTP Response",
-          "description": "Response from an HTTP request",
-          "fields": [
-            {
-              "name": "status_code",
-              "displayName": "Status Code",
-              "description": "HTTP status code (e.g., 200, 404, 500)",
-              "type": "integer",
-              "example": "200"
-            },
-            {
-              "name": "headers",
-              "displayName": "Headers",
-              "description": "Response headers as key-value pairs",
-              "type": "object"
-            },
-            {
-              "name": "body",
-              "displayName": "Body",
-              "description": "Response body (JSON object, text string, or {\"base64\": \"...\"} for binary depending on response_type)",
-              "type": "any"
-            },
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "True if the status code is in the 2xx range",
-              "type": "boolean",
-              "example": "true"
-            }
-          ]
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      }
-    ]
-  },
-  {
-    "id": "object-model",
-    "name": "Object Model",
-    "description": "CRUD operations over the runtara object model (list schemas, create/query/update/delete instances, bulk operations, aggregates, and conversation memory).",
-    "hasSideEffects": true,
-    "supportsConnections": true,
-    "integrationIds": [
-      "postgres"
-    ],
-    "capabilities": [
-      {
-        "id": "create-instance",
-        "name": "create_instance",
-        "displayName": "Create Instance",
-        "description": "Create a new instance in an object model schema",
-        "inputType": "CreateInstanceInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema to create an instance in",
-            "type": "string",
-            "required": true,
-            "example": "ImportedFile"
-          },
-          {
-            "name": "data",
-            "displayName": "Data",
-            "description": "The field values to store in the new instance",
-            "type": "any",
-            "required": true,
-            "example": "{\"name\": \"file.txt\", \"source\": \"sftp\"}"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Create Instance Output",
-          "description": "Result of creating an instance in the object model",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean",
-              "example": "true"
-            },
-            {
-              "name": "instance_id",
-              "displayName": "Instance ID",
-              "description": "The ID of the created instance",
-              "type": "string",
-              "nullable": true
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "query-instances",
-        "name": "query_instances",
-        "displayName": "Query Instances",
-        "description": "Query instances from an object model schema with optional filters",
-        "inputType": "QueryInstancesInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema to query",
-            "type": "string",
-            "required": true,
-            "example": "ImportedFile"
-          },
-          {
-            "name": "filters",
-            "displayName": "Filters",
-            "description": "Key-value pairs to filter instances by (simple AND logic)",
-            "type": "object",
-            "required": false,
-            "example": "{\"source\": \"sftp\"}"
-          },
-          {
-            "name": "condition",
-            "displayName": "Condition",
-            "description": "Advanced filtering condition with operators like Or, And, Eq, IsDefined. Uses same ConditionExpression as Conditional and Filter steps.",
-            "type": "any",
-            "required": false
-          },
-          {
-            "name": "score_expression",
-            "displayName": "Score Expression",
-            "description": "Optional computed score column passed as an object, not an escaped JSON string. For vector nearest-neighbor search, order by the alias ascending.",
-            "type": "any",
-            "required": false
-          },
-          {
-            "name": "order_by",
-            "displayName": "Order By",
-            "description": "Optional structured ordering. For vector nearest-neighbor search, order by the score expression alias ascending.",
-            "type": "any",
-            "required": false
-          },
-          {
-            "name": "limit",
-            "displayName": "Limit",
-            "description": "Maximum number of instances to return",
-            "type": "integer",
-            "required": false,
-            "example": "100"
-          },
-          {
-            "name": "offset",
-            "displayName": "Offset",
-            "description": "Number of instances to skip",
-            "type": "integer",
-            "required": false,
-            "example": "0"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Query Instances Output",
-          "description": "Result of querying instances from the object model",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean",
-              "example": "true"
-            },
-            {
-              "name": "instances",
-              "displayName": "Instances",
-              "description": "The matching instances",
-              "type": "array",
-              "items": {
-                "type": "any"
-              }
-            },
-            {
-              "name": "total_count",
-              "displayName": "Total Count",
-              "description": "Total count of matching instances",
-              "type": "integer",
-              "example": "42"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "check-instance-exists",
-        "name": "check_instance_exists",
-        "displayName": "Check Instance Exists",
-        "description": "Check if an instance matching the given filters exists",
-        "inputType": "CheckInstanceExistsInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema to check",
-            "type": "string",
-            "required": true,
-            "example": "ImportedFile"
-          },
-          {
-            "name": "filters",
-            "displayName": "Filters",
-            "description": "Key-value pairs to match against existing instances",
-            "type": "object",
-            "required": true,
-            "example": "{\"source\": \"sftp\"}"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Check Instance Exists Output",
-          "description": "Result of checking if an instance exists in the object model",
-          "fields": [
-            {
-              "name": "exists",
-              "displayName": "Exists",
-              "description": "Whether a matching instance exists",
-              "type": "boolean",
-              "example": "true"
-            },
-            {
-              "name": "instance_id",
-              "displayName": "Instance ID",
-              "description": "The ID of the matching instance (if exists)",
-              "type": "string",
-              "nullable": true
-            },
-            {
-              "name": "instance",
-              "displayName": "Instance",
-              "description": "The full instance data (if exists)",
-              "type": "any",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "create-if-not-exists",
-        "name": "create_if_not_exists",
-        "displayName": "Create If Not Exists",
-        "description": "Create an instance only if no matching instance exists (idempotent insert)",
-        "inputType": "CreateIfNotExistsInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema",
-            "type": "string",
-            "required": true,
-            "example": "ImportedFile"
-          },
-          {
-            "name": "match_filters",
-            "displayName": "Match Filters",
-            "description": "Conditions to check if record already exists",
-            "type": "object",
-            "required": true,
-            "example": "{\"source\": \"sftp\"}"
-          },
-          {
-            "name": "data",
-            "displayName": "Data",
-            "description": "The field values to store in the new instance (if created)",
-            "type": "any",
-            "required": true,
-            "example": "{\"name\": \"file.txt\"}"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Create If Not Exists Output",
-          "description": "Result of create-if-not-exists (upsert) operation",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean",
-              "example": "true"
-            },
-            {
-              "name": "created",
-              "displayName": "Created",
-              "description": "Whether a new instance was created",
-              "type": "boolean",
-              "example": "true"
-            },
-            {
-              "name": "already_existed",
-              "displayName": "Already Existed",
-              "description": "Whether the instance already existed",
-              "type": "boolean",
-              "example": "false"
-            },
-            {
-              "name": "instance_id",
-              "displayName": "Instance ID",
-              "description": "The instance ID (whether new or existing)",
-              "type": "string",
-              "nullable": true
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "update-instance",
-        "name": "update_instance",
-        "displayName": "Update Instance",
-        "description": "Update an existing instance in an object model schema",
-        "inputType": "UpdateInstanceInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema",
-            "type": "string",
-            "required": true,
-            "example": "Product"
-          },
-          {
-            "name": "instance_id",
-            "displayName": "Instance ID",
-            "description": "The ID of the instance to update",
-            "type": "string",
-            "required": true,
-            "example": "550e8400-e29b-41d4-a716-446655440000"
-          },
-          {
-            "name": "data",
-            "displayName": "Data",
-            "description": "The field values to update in the instance",
-            "type": "object",
-            "required": true,
-            "example": "{\"quantity\": 100}"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Update Instance Output",
-          "description": "Result of updating an instance in the object model",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean",
-              "example": "true"
-            },
-            {
-              "name": "instance_id",
-              "displayName": "Instance ID",
-              "description": "The ID of the updated instance",
-              "type": "string",
-              "nullable": true
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "delete-instance",
-        "name": "delete_instance",
-        "displayName": "Delete Instance",
-        "description": "Delete a single instance from an object model schema",
-        "inputType": "DeleteInstanceInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema",
-            "type": "string",
-            "required": true,
-            "example": "Product"
-          },
-          {
-            "name": "instance_id",
-            "displayName": "Instance ID",
-            "description": "The ID of the instance to delete",
-            "type": "string",
-            "required": true,
-            "example": "550e8400-e29b-41d4-a716-446655440000"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Delete Instance Output",
-          "description": "Result of deleting an instance",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "bulk-create-instances",
-        "name": "bulk_create_instances",
-        "displayName": "Bulk Create Instances",
-        "description": "Insert many instances in a single transaction",
-        "inputType": "BulkCreateInstancesInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema",
-            "type": "string",
-            "required": true,
-            "example": "Product"
-          },
-          {
-            "name": "instances",
-            "displayName": "Instances",
-            "description": "Array of property objects, one per record to insert (object form)",
-            "type": "array",
-            "items": {
-              "type": "object"
-            },
-            "required": false,
-            "example": "[{\"sku\": \"A\", \"quantity\": 1}]"
-          },
-          {
-            "name": "columns",
-            "displayName": "Columns",
-            "description": "Column names for columnar form; paired with `rows`",
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "required": false,
-            "example": "[\"sku\", \"quantity\"]"
-          },
-          {
-            "name": "rows",
-            "displayName": "Rows",
-            "description": "Rows in columnar form — each inner array has the same length as `columns`",
-            "type": "array",
-            "items": {
-              "type": "array"
-            },
-            "required": false,
-            "example": "[[\"A\", 1], [\"B\", 2]]"
-          },
-          {
-            "name": "constants",
-            "displayName": "Constants",
-            "description": "Column values merged into every columnar row as defaults; row cells override on overlap",
-            "type": "object",
-            "required": false,
-            "example": "{\"snapshot_date\": \"2026-04-18\"}"
-          },
-          {
-            "name": "nullify_empty_strings",
-            "displayName": "Nullify Empty Strings",
-            "description": "When true, \"\" in non-string columns becomes null before type validation",
-            "type": "boolean",
-            "required": false,
-            "example": "false"
-          },
-          {
-            "name": "on_conflict",
-            "displayName": "On Conflict",
-            "description": "Conflict handling mode: 'error' (default) aborts, 'skip' silently skips existing rows, 'upsert' updates them",
-            "type": "string",
-            "required": false,
-            "example": "\"skip\""
-          },
-          {
-            "name": "conflict_columns",
-            "displayName": "Conflict Columns",
-            "description": "Columns that uniquely identify a row for conflict detection. Required with on_conflict=skip|upsert",
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "required": false,
-            "example": "[\"sku\"]"
-          },
-          {
-            "name": "on_error",
-            "displayName": "On Error",
-            "description": "Validation-failure handling: 'stop' (default) aborts on first failure, 'skip' records the row in errors and continues",
-            "type": "string",
-            "required": false,
-            "example": "\"skip\""
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Bulk Create Instances Output",
-          "description": "Result of a bulk insert",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "created_count",
-              "displayName": "Created Count",
-              "description": "Number of rows inserted (or updated, in upsert mode)",
-              "type": "integer"
-            },
-            {
-              "name": "skipped_count",
-              "displayName": "Skipped Count",
-              "description": "Number of rows skipped (validation failure or ON CONFLICT DO NOTHING)",
-              "type": "integer"
-            },
-            {
-              "name": "errors",
-              "displayName": "Errors",
-              "description": "Per-row errors when on_error='skip'",
-              "type": "array",
-              "items": {
-                "type": "any"
-              }
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "bulk-update-instances",
-        "name": "bulk_update_instances",
-        "displayName": "Bulk Update Instances",
-        "description": "Update many instances in one transaction, by condition or by per-row values",
-        "inputType": "BulkUpdateInstancesInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema",
-            "type": "string",
-            "required": true,
-            "example": "Product"
-          },
-          {
-            "name": "condition",
-            "displayName": "Condition",
-            "description": "Optional DSL condition; when set, `properties` is applied to every matching row",
-            "type": "any",
-            "required": false
-          },
-          {
-            "name": "properties",
-            "displayName": "Properties",
-            "description": "Property values applied to rows matching `condition`",
-            "type": "object",
-            "required": false,
-            "example": "{\"status\": \"archived\"}"
-          },
-          {
-            "name": "updates",
-            "displayName": "Updates",
-            "description": "Per-row updates: list of {id, properties}",
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "required": false,
-            "example": "[{\"id\": \"...\", \"properties\": {\"quantity\": 5}}]"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Bulk Update Instances Output",
-          "description": "Result of a bulk update",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "updated_count",
-              "displayName": "Updated Count",
-              "description": "Number of rows updated",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "bulk-delete-instances",
-        "name": "bulk_delete_instances",
-        "displayName": "Bulk Delete Instances",
-        "description": "Delete many instances in one transaction, by IDs or by condition",
-        "inputType": "BulkDeleteInstancesInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema",
-            "type": "string",
-            "required": true,
-            "example": "Product"
-          },
-          {
-            "name": "ids",
-            "displayName": "IDs",
-            "description": "List of instance IDs to delete (mutually exclusive with `condition`)",
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "required": false
-          },
-          {
-            "name": "condition",
-            "displayName": "Condition",
-            "description": "DSL condition to select rows to delete (mutually exclusive with `ids`)",
-            "type": "any",
-            "required": false
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Bulk Delete Instances Output",
-          "description": "Result of a bulk delete",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "deleted_count",
-              "displayName": "Deleted Count",
-              "description": "Number of rows deleted",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "query-aggregate",
-        "name": "query_aggregate",
-        "displayName": "Query Aggregate",
-        "description": "Group and aggregate object model instances (COUNT, SUM, MIN, MAX, FIRST_VALUE, LAST_VALUE). Returns a columnar {columns, rows, group_count} result.",
-        "inputType": "QueryAggregateInput",
-        "inputs": [
-          {
-            "name": "schema_name",
-            "displayName": "Schema Name",
-            "description": "The name of the object model schema to aggregate over",
-            "type": "string",
-            "required": true,
-            "example": "StockSnapshot"
-          },
-          {
-            "name": "condition",
-            "displayName": "Condition",
-            "description": "Optional filter condition (same DSL as Query Instances). Applied before GROUP BY.",
-            "type": "any",
-            "required": false
-          },
-          {
-            "name": "group_by",
-            "displayName": "Group By",
-            "description": "Columns to group by. Empty list → one row over the whole filtered set.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "required": false,
-            "example": "[\"sku\"]"
-          },
-          {
-            "name": "aggregates",
-            "displayName": "Aggregates",
-            "description": "Aggregate expressions: [{alias, fn, column?, distinct?, order_by?, expression?}]. fn is one of COUNT, SUM, MIN, MAX, FIRST_VALUE, LAST_VALUE, EXPR.",
-            "type": "array",
-            "items": {
-              "type": "any"
-            },
-            "required": true,
-            "example": "[{\"alias\":\"first_qty\",\"fn\":\"FIRST_VALUE\",\"column\":\"qty\",\"order_by\":[{\"column\":\"snapshot_date\",\"direction\":\"ASC\"}]}]"
-          },
-          {
-            "name": "order_by",
-            "displayName": "Order By",
-            "description": "Top-level sort — targets group_by columns or aggregate aliases.",
-            "type": "array",
-            "items": {
-              "type": "any"
-            },
-            "required": false,
-            "example": "[{\"column\":\"last_qty\",\"direction\":\"DESC\"}]"
-          },
-          {
-            "name": "limit",
-            "displayName": "Limit",
-            "description": "Max result rows, subject to the configured database row and byte limits.",
-            "type": "integer",
-            "required": false,
-            "example": "200"
-          },
-          {
-            "name": "offset",
-            "displayName": "Offset",
-            "description": "Pagination offset",
-            "type": "integer",
-            "required": false,
-            "example": "0"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Query Aggregate Output",
-          "description": "Columnar aggregate result: ordered column names, rows aligned to those columns, and the total number of groups matched.",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "columns",
-              "displayName": "Columns",
-              "description": "Output column names — group_by columns first, then aggregate aliases.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "rows",
-              "displayName": "Rows",
-              "description": "Result rows, each aligned to the `columns` list.",
-              "type": "array",
-              "items": {
-                "type": "array"
-              }
-            },
-            {
-              "name": "group_count",
-              "displayName": "Group Count",
-              "description": "Total number of groups matched by the condition (before limit/offset). 1 when there is no group_by.",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "query-sql",
-        "name": "query_sql",
-        "displayName": "Query SQL",
-        "description": "Run one read-only SQL statement against the tenant object-model database — full Postgres SELECT power (FILTER aggregates, window functions, CROSS JOIN (VALUES ...), array_agg subscripts). Read-only is enforced by the database (READ ONLY transaction), bounded by a statement timeout and row/byte caps that error rather than truncate. For results that may exceed the cap, page with LIMIT/OFFSET params in a While loop. Bypasses per-schema authorization and soft-delete filtering — rows are raw table rows.",
-        "inputType": "QuerySqlInput",
-        "inputs": [
-          {
-            "name": "sql",
-            "displayName": "SQL",
-            "description": "One read statement with Postgres positional placeholders ($1..$n). Runs in a READ ONLY transaction — any write or DDL is rejected by Postgres. The result is capped server-side (rows and bytes) and errors rather than truncates: include LIMIT/OFFSET or aggregate. The full JSON result must fit workflow memory and is persisted into the step checkpoint when the step is durable.",
-            "type": "string",
-            "required": true,
-            "example": "SELECT sku, SUM(qty) FILTER (WHERE qty > 0) AS in_stock FROM stock WHERE snapshot_date >= $1 GROUP BY sku"
-          },
-          {
-            "name": "params",
-            "displayName": "Parameters",
-            "description": "Typed positional parameters bound in array order ($1 = first). Item shape: {\"type\":\"string|integer|decimal|boolean|timestamp|json|enum|vector\",\"value\":...} (decimal also takes precision/scale, enum takes values, vector takes dimension). A JSON null value binds SQL NULL.",
-            "type": "array",
-            "items": {
-              "type": "any"
-            },
-            "required": false,
-            "example": "[{\"type\":\"timestamp\",\"value\":\"2026-06-27T00:00:00Z\"},{\"type\":\"integer\",\"value\":7}]"
-          },
-          {
-            "name": "result_schema",
-            "displayName": "Result Schema",
-            "description": "Optional typed decoding schema: [{name, type, nullable?}]. Omit for generic decoding of common column types; required for columns generic decoding rejects (arrays, bytea, custom enums).",
-            "type": "array",
-            "items": {
-              "type": "any"
-            },
-            "required": false,
-            "example": "[{\"name\":\"sku\",\"type\":\"string\",\"nullable\":false},{\"name\":\"in_stock\",\"type\":\"integer\"}]"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Query SQL Output",
-          "description": "Result rows decoded to JSON objects (column name → value) plus the row count.",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the query succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "rows",
-              "displayName": "Rows",
-              "description": "Result rows as JSON objects keyed by column name",
-              "type": "array",
-              "items": {
-                "type": "any"
-              }
-            },
-            {
-              "name": "row_count",
-              "displayName": "Row Count",
-              "description": "Number of rows returned",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the query failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false,
-        "knownErrors": [
-          {
-            "code": "OBJECT_MODEL_REQUEST_FAILED",
-            "description": "SQL failed deterministically: syntax, unknown table/column, read-only violation, statement timeout, or row/byte cap",
-            "kind": "permanent"
-          },
-          {
-            "code": "OBJECT_MODEL_UPSTREAM_ERROR",
-            "description": "Retryable native database failure; reads may be retried",
-            "kind": "transient"
-          },
-          {
-            "code": "OBJECT_MODEL_HOST_ERROR",
-            "description": "Native database deadline exceeded; reads may be retried",
-            "kind": "transient"
-          },
-          {
-            "code": "OBJECT_MODEL_PAYLOAD_TOO_LARGE",
-            "description": "Request exceeds the native database size limit",
-            "kind": "permanent"
-          }
-        ]
-      },
-      {
-        "id": "execute-sql",
-        "name": "execute_sql",
-        "displayName": "Execute SQL",
-        "description": "Run one SQL write statement against the tenant object-model database with a server-side statement timeout. The workhorse for derived-table rebuilds: computed-expression UPDATEs, TRUNCATE, INSERT...SELECT...GROUP BY write-back. Retries transient errors only when the host confirms the write never committed. Unknown commit outcomes are never retried. Bypasses per-schema authorization, validation, and soft-delete — use the row-shaped capabilities when their safety net fits.",
-        "inputType": "ExecuteSqlInput",
-        "inputs": [
-          {
-            "name": "sql",
-            "displayName": "SQL",
-            "description": "Exactly ONE statement (prepared-statement protocol — multi-statement strings fail) with Postgres positional placeholders ($1..$n): INSERT/UPDATE/DELETE, TRUNCATE, INSERT...SELECT...GROUP BY, or DDL if the connection role has the privilege. EXECUTES AT LEAST ONCE: server errors are never auto-retried, but a crash between the database commit and the checkpoint save replays the step — write idempotent SQL (ON CONFLICT, WHERE guards) or use the atomic full-replace pattern. Full-replace ordering rule: data-modifying CTEs run unordered unless referenced — end the DELETE with RETURNING 1 and reference it from the INSERT's WHERE ((SELECT count(*) FROM del) >= 0), or the primary-key check races the delete and fails with 23505 on every non-empty rebuild. If runs can overlap (manual + scheduled), serialize with pg_advisory_xact_lock inside the statement. TRUNCATE requires the TRUNCATE privilege and DDL requires ownership (privilege errors are permanent). Statements that cannot run in a transaction (CREATE INDEX CONCURRENTLY, VACUUM) are unsupported.",
-            "type": "string",
-            "required": true,
-            "example": "WITH del AS (DELETE FROM sku_velocity RETURNING 1) INSERT INTO sku_velocity SELECT sku, SUM(qty) FROM stock WHERE (SELECT count(*) FROM del) >= 0 GROUP BY sku"
-          },
-          {
-            "name": "params",
-            "displayName": "Parameters",
-            "description": "Typed positional parameters bound in array order ($1 = first). Item shape: {\"type\":\"string|integer|decimal|boolean|timestamp|json|enum|vector\",\"value\":...}. A JSON null value binds SQL NULL.",
-            "type": "array",
-            "items": {
-              "type": "any"
-            },
-            "required": false,
-            "example": "[{\"type\":\"string\",\"value\":\"2026-07-03\"}]"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Execute SQL Output",
-          "description": "Rows affected by the statement (0 for DDL and TRUNCATE).",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the statement succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "rows_affected",
-              "displayName": "Rows Affected",
-              "description": "Rows affected by the statement. 0 for DDL/TRUNCATE — that is Postgres semantics, not a failure.",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the statement failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false,
-        "knownErrors": [
-          {
-            "code": "OBJECT_MODEL_REQUEST_FAILED",
-            "description": "SQL failed deterministically: syntax, constraint violation, insufficient privilege, or statement timeout",
-            "kind": "permanent"
-          },
-          {
-            "code": "OBJECT_MODEL_UPSTREAM_ERROR",
-            "description": "Transient native database failure with a confirmed not-started or rolled-back outcome",
-            "kind": "transient"
-          },
-          {
-            "code": "OBJECT_MODEL_HOST_ERROR",
-            "description": "Native database deadline exceeded; an unknown commit outcome is never retried",
-            "kind": "permanent"
-          },
-          {
-            "code": "OBJECT_MODEL_PAYLOAD_TOO_LARGE",
-            "description": "Request exceeds the native database size limit",
-            "kind": "permanent"
-          }
-        ]
-      },
-      {
-        "id": "load-memory",
-        "name": "load_memory",
-        "displayName": "Load Memory",
-        "description": "Load conversation memory for an AI agent by conversation ID",
-        "inputType": "LoadMemoryInput",
-        "inputs": [
-          {
-            "name": "conversation_id",
-            "displayName": "Conversation ID",
-            "description": "Unique identifier for the conversation to load",
-            "type": "string",
-            "required": true,
-            "example": "session_abc123"
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Load Memory Output",
-          "description": "Previously stored conversation messages",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "messages",
-              "displayName": "Messages",
-              "description": "Array of conversation messages in rig message format",
-              "type": "array",
-              "items": {
-                "type": "any"
-              }
-            },
-            {
-              "name": "message_count",
-              "displayName": "Message Count",
-              "description": "Number of messages in the conversation",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false,
-        "tags": [
-          "memory:read"
-        ]
-      },
-      {
-        "id": "save-memory",
-        "name": "save_memory",
-        "displayName": "Save Memory",
-        "description": "Save conversation memory for an AI agent, creating or updating by conversation ID",
-        "inputType": "SaveMemoryInput",
-        "inputs": [
-          {
-            "name": "conversation_id",
-            "displayName": "Conversation ID",
-            "description": "Unique identifier for the conversation to save",
-            "type": "string",
-            "required": true,
-            "example": "session_abc123"
-          },
-          {
-            "name": "messages",
-            "displayName": "Messages",
-            "description": "Array of conversation messages in rig message format",
-            "type": "array",
-            "items": {
-              "type": "any"
-            },
-            "required": true
-          }
-        ],
-        "output": {
-          "type": "object",
-          "displayName": "Save Memory Output",
-          "description": "Result of saving conversation memory",
-          "fields": [
-            {
-              "name": "success",
-              "displayName": "Success",
-              "description": "Whether the operation succeeded",
-              "type": "boolean"
-            },
-            {
-              "name": "message_count",
-              "displayName": "Message Count",
-              "description": "Number of messages saved",
-              "type": "integer"
-            },
-            {
-              "name": "error",
-              "displayName": "Error",
-              "description": "Error message if the operation failed",
-              "type": "string",
-              "nullable": true
-            }
-          ]
-        },
-        "hasSideEffects": true,
-        "isIdempotent": false,
-        "rateLimited": false,
-        "trusted": false,
-        "tags": [
-          "memory:write"
-        ]
-      }
-    ]
-  },
-  {
     "id": "utils",
     "name": "Utils",
     "description": "Utility operations: country codes.",
@@ -2140,166 +1432,6 @@
             "example": "alpha2"
           }
         ],
-        "output": {
-          "type": "string"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      }
-    ]
-  },
-  {
-    "id": "testkit",
-    "name": "Testkit",
-    "description": "Test-only capabilities for exercising agent dispatch (never shipped).",
-    "hasSideEffects": false,
-    "supportsConnections": false,
-    "integrationIds": [],
-    "capabilities": [
-      {
-        "id": "random-double",
-        "name": "random_double",
-        "displayName": "Random Double",
-        "description": "Generate a random double between 0 and 1",
-        "inputType": "RandomDoubleInput",
-        "inputs": [],
-        "output": {
-          "type": "number",
-          "format": "double"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "return-input-string",
-        "name": "return_input_string",
-        "displayName": "Return String",
-        "description": "Returns the input string value",
-        "inputType": "ReturnStringInput",
-        "inputs": [
-          {
-            "name": "value",
-            "displayName": "Value",
-            "description": "The string value to return as output",
-            "type": "string",
-            "required": true,
-            "example": "Hello World"
-          }
-        ],
-        "output": {
-          "type": "string"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "return-input",
-        "name": "return_input",
-        "displayName": "Return Input",
-        "description": "Returns the input JSON value",
-        "inputType": "ReturnInputData",
-        "inputs": [
-          {
-            "name": "value",
-            "displayName": "Value",
-            "description": "The JSON value to return as output",
-            "type": "any",
-            "required": true
-          }
-        ],
-        "output": {
-          "type": "any"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "delay-in-ms",
-        "name": "delay_in_ms",
-        "displayName": "Delay",
-        "description": "Delays execution for the specified number of milliseconds. For durable delays that survive crashes, use the Delay step type instead.",
-        "inputType": "DelayInMsInput",
-        "inputs": [
-          {
-            "name": "delay_value",
-            "displayName": "Delay (milliseconds)",
-            "description": "The amount of time to pause execution in milliseconds",
-            "type": "integer",
-            "required": true,
-            "example": "1000"
-          }
-        ],
-        "output": {
-          "type": "integer"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "calculate",
-        "name": "calculate",
-        "displayName": "Calculate",
-        "description": "Evaluate a mathematical expression with variables",
-        "inputType": "CalculateInput",
-        "inputs": [
-          {
-            "name": "expression",
-            "displayName": "Expression",
-            "description": "Mathematical expression with variables and operators (+, -, *, /, %, parentheses)",
-            "type": "string",
-            "required": true,
-            "example": "(x + y) * 2"
-          },
-          {
-            "name": "variables",
-            "displayName": "Variables",
-            "description": "Map of variable names to their numeric values (supports numbers and string numbers)",
-            "type": "object",
-            "required": true
-          },
-          {
-            "name": "enable_rounding",
-            "displayName": "Enable Rounding",
-            "description": "Round the result to the specified number of decimal places",
-            "type": "boolean",
-            "required": false,
-            "default": false
-          },
-          {
-            "name": "decimal_places",
-            "displayName": "Decimal Places",
-            "description": "Number of decimal places to round to (maximum 15)",
-            "type": "integer",
-            "required": false,
-            "example": "2"
-          }
-        ],
-        "output": {
-          "type": "number",
-          "format": "double"
-        },
-        "hasSideEffects": false,
-        "isIdempotent": true,
-        "rateLimited": false,
-        "trusted": false
-      },
-      {
-        "id": "get-current-iso-datetime",
-        "name": "get_current_iso_datetime",
-        "displayName": "Current ISO Datetime",
-        "description": "Get the current date/time in ISO format",
-        "inputType": "GetCurrentIsoDatetimeInput",
-        "inputs": [],
         "output": {
           "type": "string"
         },

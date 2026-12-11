@@ -108,15 +108,6 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
         None => None,
     };
 
-    let object_model = match crate::object_model::parse_args(std::env::args_os()) {
-        Some(Ok(args)) => Some(args),
-        Some(Err(msg)) => {
-            eprintln!("{msg}");
-            std::process::exit(2);
-        }
-        None => None,
-    };
-
     // Seating people as the platform, if that is what was asked.
     let members_command = match crate::members_command::parse_args(std::env::args_os()) {
         Some(Ok(command)) => Some(command),
@@ -156,7 +147,7 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
          export RUNTARA_SERVER_DATABASE_URL=postgres://runtara:password@localhost/runtara",
     );
 
-    let max_connections: u32 = std::env::var("OBJECT_MODEL_MAX_CONNECTIONS")
+    let max_connections: u32 = std::env::var("DATABASE_MAX_CONNECTIONS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(10);
@@ -231,14 +222,6 @@ async fn run_as_platform(options: ServerOptions) -> Result<(), Box<dyn std::erro
     // Maintenance commands that write to this build's schema run once it is
     // in place, so that one can be run against a new database before the
     // server is first started.
-    if let Some(args) = object_model {
-        crate::observability::init_cli_logging();
-        if let Err(msg) = crate::object_model::run(pool, args).await {
-            eprintln!("❌ {msg}");
-            std::process::exit(1);
-        }
-        return Ok(());
-    }
     if let Some(command) = members_command {
         crate::observability::init_cli_logging();
         if let Err(msg) = crate::members_command::run(pool, command).await {

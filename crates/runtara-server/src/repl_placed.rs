@@ -384,7 +384,6 @@ pub async fn eval_lisp_repl(
         workflow_id: "__repl__".to_owned(),
         version: 1,
         lisp_source: wrapped.lisp_source.clone(),
-        track_events: req.trace,
         child_workflows: compile_children,
         agent_catalog: Some(catalog),
         agent_slug: None,
@@ -463,7 +462,6 @@ pub async fn eval_lisp_repl(
             memory_bytes: repl_memory_bytes(),
             timeout: repl_timeout(req.timeout_secs),
             initial_state,
-            track_events: req.trace,
             dry_run: None,
         })
         .await
@@ -491,8 +489,10 @@ pub async fn eval_lisp_repl(
             let binding = outcome
                 .binding
                 .map(|(name, value)| ReplBindingUpdate { name, value });
+            // Every eval reports its steps; they are returned when asked for.
             let trace = events
                 .into_iter()
+                .filter(|_| req.trace)
                 .map(|(kind, bytes)| {
                     let payload = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                         Value::String(String::from_utf8_lossy(&bytes).into_owned())

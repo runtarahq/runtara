@@ -102,7 +102,6 @@ def server(disabled=False):
     base = f"postgresql://{ENV['PGUSER']}@{ENV['PGHOST']}:{ENV['PGPORT']}"
     environment.update({
         "RUNTARA_SERVER_DATABASE_URL": f"{base}/{TAG}_server",
-        "OBJECT_MODEL_DATABASE_URL": f"{base}/{TAG}_server",
         "RUNTARA_DATABASE_URL": f"{base}/{TAG}_runtime",
         "TENANT_ID": TAG, "AUTH_PROVIDER": "local", "ENABLE_OPENAPI_DOCS": "true", "SERVER_HOST": "127.0.0.1",
         "SERVER_PORT": str(PUBLIC),
@@ -126,8 +125,8 @@ def server(disabled=False):
     return process
 
 
-def workflow(tracked):
-    created = http("/workflows/create", {"name": f"otel-{'tracked' if tracked else 'untracked'}", "description": "OTLP pipeline test"})
+def workflow():
+    created = http("/workflows/create", {"name": "otel-probe", "description": "OTLP pipeline test"})
     workflow_id = created["data"]["id"]
     source = """(ns workflow.otel-probe
   (:require [runtara.core :as wf]))
@@ -139,7 +138,7 @@ def workflow(tracked):
 (defn run [data]
   {:ok true})
 """
-    assert http(f"/workflows/{workflow_id}/update", {"lispSource": source, "trackEvents": tracked})["success"]
+    assert http(f"/workflows/{workflow_id}/update", {"lispSource": source})["success"]
     versions = http(f"/workflows/{workflow_id}/versions")["data"]
     version = max(v["versionNumber"] for v in versions)
     assert http(f"/workflows/{workflow_id}/versions/{version}/compile", {}, timeout=900)["success"]
@@ -205,12 +204,10 @@ def main():
             raise AssertionError("Retired pipeline route still responds")
         except urllib.error.HTTPError as error:
             assert error.code == 404
-    untracked = workflow(False)
-    execute(untracked)
+    # Every run reports its steps.
+    probe = workflow()
+    execute(probe)
     wait_for(lambda: positive("runtara.runner.runs"), "physical runner metrics")
-    assert not positive("runtara.workflow.steps.started"), "Untracked workflows must not fabricate step progress"
-    tracked = workflow(True)
-    execute(tracked)
     required = ["runtara.admission.requests", "runtara.admission.duration", "runtara.trigger.events.total",
                 "runtara.trigger.processing.duration", "runtara.launch.transitions", "runtara.launch.queue.duration",
                 "runtara.pipeline.pool.hold.duration", "runtara.workflow.steps.started"]
@@ -232,14 +229,14 @@ def main():
     assert len(identities) == 1, "One process must retain one resource identity"
     stop(collector)
     shutil.copyfile(METRICS, ARTIFACTS / "metrics-enabled.jsonl")
-    execute(tracked)
+    execute(probe)
     before = time.monotonic()
     stop(app)
     assert time.monotonic() - before < 20
     print("PASS: exporter outage does not prevent workflow completion or bounded shutdown", flush=True)
     collector = receiver()  # truncates capture
     app = server(disabled=True)
-    execute(tracked)
+    execute(probe)
     time.sleep(1.5)
     assert not metric_rows(), "Disabled telemetry must not export"
     stop(app)

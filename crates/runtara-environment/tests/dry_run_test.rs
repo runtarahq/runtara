@@ -83,7 +83,6 @@ impl Harness {
                 workflow_id: "dry".into(),
                 version: 1,
                 lisp_source: source.to_owned(),
-                track_events: false,
                 child_workflows: Vec::new(),
                 agent_catalog: Some(Arc::new(catalog)),
                 agent_slug: None,
@@ -123,7 +122,6 @@ impl Harness {
                 memory_bytes: 256 * 1024 * 1024,
                 timeout: Duration::from_secs(60),
                 initial_state: None,
-                track_events: false,
                 dry_run: setup,
             })
             .await

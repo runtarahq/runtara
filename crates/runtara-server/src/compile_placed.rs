@@ -355,7 +355,6 @@ mod tests {
             workflow_id: "wf".into(),
             version: 1,
             lisp_source: "(ns placed)\n(defn run [_] {:answer 42})\n".into(),
-            track_events: false,
             child_workflows: vec![],
             agent_catalog: None,
             agent_slug: None,

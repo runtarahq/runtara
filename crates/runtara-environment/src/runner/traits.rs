@@ -478,8 +478,6 @@ pub struct TestElsewhere {
     pub timeout: Duration,
     /// Optional initial in-memory workflow state map (`wf/get-state` / `wf/set-state`).
     pub initial_state: Option<serde_json::Map<String, serde_json::Value>>,
-    /// Whether to capture `debug_start` / `debug_end` custom events from the guest.
-    pub track_events: bool,
     /// Run it as a dry run ([`DryRunSetup`]): `artifact` is the artifact a
     /// real run runs, and its host says it is a dry run. Its agent calls,
     /// signals and actions are answered from the mocks, its waits end at once
@@ -511,7 +509,8 @@ pub enum TestedElsewhere {
         output: Vec<u8>,
         /// Updated in-memory workflow state snapshot if the guest modified or carried state.
         state: Option<serde_json::Map<String, serde_json::Value>>,
-        /// Captured custom events `(event_type, payload)` when `track_events` was enabled.
+        /// The custom events `(event_type, payload)` it reported: each step's
+        /// `step_debug_start` / `step_debug_end`, among others.
         events: Vec<(String, Vec<u8>)>,
         /// What a dry run answered or passed, in order; empty otherwise.
         dry_run_trace: Vec<DryRunTraceEntry>,

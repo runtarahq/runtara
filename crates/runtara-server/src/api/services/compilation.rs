@@ -92,20 +92,6 @@ fn image_compiler_mode(image: &ImageSummary) -> Option<&str> {
         .and_then(|v| v.as_str())
 }
 
-/// Whether the image was built with step-event instrumentation enabled.
-///
-/// This is deliberately a required cache-key field rather than a display
-/// detail. `trackEvents` changes the generated workflow component, so an image
-/// built with the opposite value cannot attest that it can (or cannot) report
-/// steps for a deployment.
-fn image_track_events(image: &ImageSummary) -> Option<bool> {
-    image
-        .metadata
-        .as_ref()
-        .and_then(|m| m.pointer("/workflow/trackEvents"))
-        .and_then(|v| v.as_bool())
-}
-
 /// The memory setting an image was registered with, in bytes. A launch
 /// enforces it; an image without one runs under the runner's ceiling only.
 fn image_memory_limit_bytes(image: &ImageSummary) -> Option<u64> {
@@ -144,7 +130,7 @@ fn image_binary_checksum(image: &ImageSummary) -> Option<&str> {
 }
 
 /// Whether `image` is a cache hit for the current source, compiler major,
-/// compiler mode, lowering options, and step-event instrumentation. Older
+/// compiler mode, and lowering options. Older
 /// images that lack a provenance field miss once and are refreshed through the
 /// selected compile path.
 ///
@@ -153,12 +139,11 @@ fn image_binary_checksum(image: &ImageSummary) -> Option<&str> {
 /// turned on would otherwise keep serving its blocking-sleep artifact forever,
 /// since nothing else about it changed. The component release belongs there
 /// for the same reason: new agent or stdlib bytes compose a different artifact.
-fn image_cache_hits(image: &ImageSummary, source_checksum: &str, track_events: bool) -> bool {
+fn image_cache_hits(image: &ImageSummary, source_checksum: &str) -> bool {
     image_source_checksum(image) == Some(source_checksum)
         && image_template_major(image) == Some(runtara_workflows::TEMPLATE_MAJOR_VERSION)
         && image_compiler_mode(image) == Some(COMPILER_MODE)
         && image_lowering_mode(image) == Some(crate::config::workflow_lowering_tag().as_str())
-        && image_track_events(image) == Some(track_events)
         && image_component_release(image)
             == crate::config::compile_component_release().map(|release| release.index.as_str())
 }
@@ -172,15 +157,14 @@ fn image_cache_hits(image: &ImageSummary, source_checksum: &str, track_events: b
 fn image_matches_compiled_artifact(
     image: &ImageSummary,
     source_checksum: &str,
-    track_events: bool,
     binary_checksum: &str,
 ) -> bool {
-    image_cache_hits(image, source_checksum, track_events)
+    image_cache_hits(image, source_checksum)
         && image_binary_checksum(image) == Some(binary_checksum)
 }
 
 /// Fingerprint the declared compilation provenance used for cache identity.
-fn workflow_compilation_fingerprint(source_checksum: &str, track_events: bool) -> String {
+fn workflow_compilation_fingerprint(source_checksum: &str) -> String {
     let lowering_mode = crate::config::workflow_lowering_tag();
     let mut fingerprint = Sha256::new();
 
@@ -197,7 +181,6 @@ fn workflow_compilation_fingerprint(source_checksum: &str, track_events: bool) -
         fingerprint.update(field.as_bytes());
         fingerprint.update([0]);
     }
-    fingerprint.update([u8::from(track_events)]);
 
     hex::encode(fingerprint.finalize())
 }
@@ -217,12 +200,11 @@ fn workflow_image_name(
     workflow_id: &str,
     version: u32,
     source_checksum: &str,
-    track_events: bool,
     binary_checksum: &str,
 ) -> String {
     format!(
         "{workflow_id}:{version}@{}-{binary_checksum}",
-        workflow_compilation_fingerprint(source_checksum, track_events)
+        workflow_compilation_fingerprint(source_checksum)
     )
 }
 
@@ -231,7 +213,6 @@ fn workflow_image_metadata(
     workflow_id: &str,
     version: u32,
     source_checksum: &str,
-    track_events: bool,
     direct_artifact: Option<&DirectArtifactMetadata>,
 ) -> serde_json::Value {
     let mut workflow = serde_json::json!({
@@ -244,9 +225,6 @@ fn workflow_image_metadata(
         "compilerMode": COMPILER_MODE,
         // Part of cache identity: see `image_cache_hits`.
         "loweringMode": crate::config::workflow_lowering_tag(),
-        // Part of cache identity: step-debug instrumentation changes the
-        // generated workflow component.
-        "trackEvents": track_events,
         // Immutable registration identity includes the exact composed bytes.
         "binaryChecksum": compilation_result.binary_checksum,
         "directWasm": {
@@ -366,7 +344,6 @@ struct WorkflowImageRegistration<'a> {
     workflow_id: &'a str,
     version: u32,
     source_checksum: &'a str,
-    track_events: bool,
     /// The version's memory setting, recorded on the image for its launches.
     memory_limit_bytes: u64,
 }
@@ -374,14 +351,13 @@ struct WorkflowImageRegistration<'a> {
 /// The exact workflow source a compilation attempt consumes.
 ///
 /// A failed attempt needs this provenance just as much as a successful one:
-/// rereading a definition after a toggle can stamp a failure with a mode the
+/// rereading a definition after an edit can stamp a failure with a source the
 /// compiler never saw and incorrectly make it terminal.
 #[derive(Debug, Clone)]
 pub(crate) struct CompilationSource {
     pub(crate) definition: serde_json::Value,
     pub(crate) lisp_source: Option<String>,
     pub(crate) source_checksum: String,
-    pub(crate) track_events: bool,
     /// The version's memory, in MiB.
     pub(crate) memory_mb: u32,
 }
@@ -413,7 +389,6 @@ async fn only_as_the_engine_compiled(
     workflow_id: &str,
     version: i32,
     source_checksum: &str,
-    track_events: bool,
     image: Option<String>,
 ) -> Option<String> {
     let image = image?;
@@ -423,7 +398,6 @@ async fn only_as_the_engine_compiled(
     match approvals.approval(tenant_id, workflow_id, version).await {
         Ok(Some(approval))
             if approval.source.checksum == source_checksum
-                && approval.source.track_events == track_events
                 && approval.image_id.as_deref() != Some(image.as_str()) =>
         {
             None
@@ -603,7 +577,7 @@ impl CompilationService {
         self
     }
 
-    /// Load the source and instrumentation mode for one compilation attempt.
+    /// Load the source for one compilation attempt.
     ///
     /// Kept separate so the queue worker can persist a failure against the
     /// exact input handed to the compiler rather than rereading a possibly
@@ -614,7 +588,7 @@ impl CompilationService {
         workflow_id: &str,
         version: i32,
     ) -> Result<CompilationSource, ServiceError> {
-        let (definition, lisp_source, memory_mb, track_events) = self
+        let (definition, lisp_source, memory_mb) = self
             .repository
             .get_definition_with_lisp_and_memory(tenant_id, workflow_id, version)
             .await
@@ -629,7 +603,6 @@ impl CompilationService {
             source_checksum: workflow_source_checksum(&definition, lisp_source.as_deref()),
             definition,
             lisp_source,
-            track_events,
             memory_mb,
         })
     }
@@ -666,7 +639,7 @@ impl CompilationService {
     /// Compile a workflow from an already captured source snapshot.
     ///
     /// The queue worker uses this form so a recorded failure carries the same
-    /// source checksum and tracking mode that were actually compiled.
+    /// source checksum that was actually compiled.
     pub(crate) async fn compile_workflow_from_source(
         &self,
         tenant_id: &str,
@@ -701,7 +674,6 @@ impl CompilationService {
             definition,
             lisp_source,
             source_checksum,
-            track_events,
             memory_mb,
         } = source;
         let memory_limit_bytes = u64::from(memory_mb) * 1024 * 1024;
@@ -776,7 +748,6 @@ impl CompilationService {
                     workflow_id: workflow_id.to_string(),
                     version: version_u32,
                     lisp_source: src,
-                    track_events,
                     child_workflows: req_children,
                     agent_catalog,
                     agent_slug: None,
@@ -805,7 +776,6 @@ impl CompilationService {
                     workflow_id,
                     version,
                     COMPILER_MODE,
-                    track_events,
                 )
                 .await
                 .map_err(|e| {
@@ -824,7 +794,6 @@ impl CompilationService {
             workflow_id,
             version,
             &source_checksum,
-            track_events,
             existing_image_id,
         )
         .await;
@@ -878,7 +847,6 @@ impl CompilationService {
                     workflow_id,
                     version,
                     COMPILER_MODE,
-                    track_events,
                 )
                 .await
                 .map_err(|e| {
@@ -892,7 +860,6 @@ impl CompilationService {
                 workflow_id,
                 version,
                 &source_checksum,
-                track_events,
                 existing_image_id,
             )
             .await;
@@ -997,13 +964,7 @@ impl CompilationService {
         debug!("compile: step 7 - locking current compilation source");
         let Some(mut completion) = self
             .repository
-            .lock_current_compilation_source(
-                tenant_id,
-                workflow_id,
-                version,
-                &definition,
-                track_events,
-            )
+            .lock_current_compilation_source(tenant_id, workflow_id, version, &definition)
             .await
             .map_err(|e| {
                 ServiceError::DatabaseError(format!("Failed to lock compilation source: {e}"))
@@ -1028,7 +989,6 @@ impl CompilationService {
                 definition: &definition,
                 source_checksum: &source_checksum,
                 compiler_mode: COMPILER_MODE,
-                track_events,
                 memory_floor_bytes,
             })
             .await
@@ -1060,14 +1020,12 @@ impl CompilationService {
             workflow_id,
             version: version_u32,
             source_checksum: &source_checksum,
-            track_events,
             memory_limit_bytes,
         };
         let image_name = workflow_image_name(
             registration.workflow_id,
             registration.version,
             registration.source_checksum,
-            registration.track_events,
             &result.binary_checksum,
         );
         let image_id = match client
@@ -1084,7 +1042,6 @@ impl CompilationService {
                 if image_matches_compiled_artifact(
                     &existing_image,
                     &source_checksum,
-                    track_events,
                     &result.binary_checksum,
                 ) && image_memory_limit_bytes(&existing_image) == Some(memory_limit_bytes)
                     && self
@@ -1101,7 +1058,6 @@ impl CompilationService {
                 if image_matches_compiled_artifact(
                     &existing_image,
                     &source_checksum,
-                    track_events,
                     &result.binary_checksum,
                 ) =>
             {
@@ -1153,7 +1109,6 @@ impl CompilationService {
             definition: &definition,
             source_checksum: &source_checksum,
             compiler_mode: Some(COMPILER_MODE),
-            track_events,
         };
         completion
             .record_registered_image_id(&registered_image)
@@ -1178,7 +1133,6 @@ impl CompilationService {
                     version,
                     &crate::engine::approvals::Source {
                         checksum: source_checksum.clone(),
-                        track_events,
                     },
                     &image_id,
                 )
@@ -1374,8 +1328,6 @@ impl CompilationService {
     /// (validation sees it through the catalog overlay; composition finds the
     /// `.wasm` through the extra search dir).
     ///
-    /// The agent artifact is compiled with `track_events: false` — a child's
-    /// step-debug events inside a parent's instance would misattribute.
     pub async fn publish_workflow_agent(
         &self,
         tenant_id: &str,
@@ -1384,7 +1336,7 @@ impl CompilationService {
         slug: String,
     ) -> Result<serde_json::Value, ServiceError> {
         // 1. Load the definition + optional Lisp source (same assembly as compile).
-        let (definition, lisp_source, _memory_mb, _track_events) = self
+        let (definition, lisp_source, _memory_mb) = self
             .repository
             .get_definition_with_lisp_and_memory(tenant_id, workflow_id, version)
             .await
@@ -1470,7 +1422,6 @@ impl CompilationService {
                 workflow_id: workflow_id.to_string(),
                 version: version as u32,
                 lisp_source: src,
-                track_events: false,
                 child_workflows: req_children,
                 agent_catalog,
                 agent_slug: Some(slug.clone()),
@@ -1636,7 +1587,6 @@ impl CompilationService {
                         registration.workflow_id,
                         registration.version,
                         registration.source_checksum,
-                        registration.track_events,
                         direct_artifact.as_ref(),
                     );
                     metadata["workflow"]["memoryLimitBytes"] =
@@ -1803,24 +1753,19 @@ mod tests {
     }
 
     #[test]
-    fn image_cache_hit_requires_matching_compiler_and_tracking_modes() {
+    fn image_cache_hit_requires_matching_source_and_compiler_mode() {
         let metadata = serde_json::json!({
             "workflow": {
                 "sourceChecksum": "source-sha256",
                 "templateMajor": runtara_workflows::TEMPLATE_MAJOR_VERSION,
                 "compilerMode": "direct-wasm",
-                "loweringMode": crate::config::workflow_lowering_tag(),
-                "trackEvents": true
+                "loweringMode": crate::config::workflow_lowering_tag()
             }
         });
         let image = image_summary_with_metadata(metadata);
 
-        assert!(image_cache_hits(&image, "source-sha256", true));
-        assert!(!image_cache_hits(&image, "other-source", true));
-        assert!(
-            !image_cache_hits(&image, "source-sha256", false),
-            "step instrumentation changes the artifact and must miss the cache"
-        );
+        assert!(image_cache_hits(&image, "source-sha256"));
+        assert!(!image_cache_hits(&image, "other-source"));
 
         let missing_mode = image_summary_with_metadata(serde_json::json!({
             "workflow": {
@@ -1828,39 +1773,28 @@ mod tests {
                 "templateMajor": runtara_workflows::TEMPLATE_MAJOR_VERSION
             }
         }));
-        assert!(!image_cache_hits(&missing_mode, "source-sha256", true));
+        assert!(!image_cache_hits(&missing_mode, "source-sha256"));
     }
 
     #[test]
     fn workflow_image_name_is_specific_to_the_compilation_identity() {
         let source = "source-sha256";
-        let current = workflow_image_name("workflow-a", 7, source, true, "binary-sha256-a");
+        let current = workflow_image_name("workflow-a", 7, source, "binary-sha256-a");
 
         assert!(current.starts_with("workflow-a:7@"));
         assert_eq!(
             current,
-            workflow_image_name("workflow-a", 7, source, true, "binary-sha256-a"),
+            workflow_image_name("workflow-a", 7, source, "binary-sha256-a"),
             "the same compiled bytes must recover the same orphaned image"
         );
         assert_ne!(
             current,
-            workflow_image_name(
-                "workflow-a",
-                7,
-                "other-source-sha256",
-                true,
-                "binary-sha256-a",
-            ),
+            workflow_image_name("workflow-a", 7, "other-source-sha256", "binary-sha256-a",),
             "a changed definition must receive a distinct Environment image"
         );
         assert_ne!(
             current,
-            workflow_image_name("workflow-a", 7, source, false, "binary-sha256-a"),
-            "opposite step instrumentation must never overwrite this image"
-        );
-        assert_ne!(
-            current,
-            workflow_image_name("workflow-a", 7, source, true, "binary-sha256-b"),
+            workflow_image_name("workflow-a", 7, source, "binary-sha256-b"),
             "different composed bytes must never share an Environment image"
         );
     }
@@ -1879,12 +1813,11 @@ mod tests {
                 "sourceChecksum": "source-sha256",
                 "templateMajor": runtara_workflows::TEMPLATE_MAJOR_VERSION,
                 "compilerMode": "direct-wasm",
-                "loweringMode": "store_freeing_sleep=false,omit_runtime=false",
-                "trackEvents": true
+                "loweringMode": "store_freeing_sleep=false,omit_runtime=false"
             }
         }));
         assert!(
-            !image_cache_hits(&stale, "source-sha256", true)
+            !image_cache_hits(&stale, "source-sha256")
                 || crate::config::workflow_lowering_tag()
                     == "store_freeing_sleep=false,omit_runtime=false",
             "an image built with other lowering must not be reused"
@@ -1895,12 +1828,11 @@ mod tests {
                 "sourceChecksum": "source-sha256",
                 "templateMajor": runtara_workflows::TEMPLATE_MAJOR_VERSION,
                 "compilerMode": "direct-wasm",
-                "loweringMode": crate::config::workflow_lowering_tag(),
-                "trackEvents": true
+                "loweringMode": crate::config::workflow_lowering_tag()
             }
         }));
         assert!(
-            image_cache_hits(&current, "source-sha256", true),
+            image_cache_hits(&current, "source-sha256"),
             "an image built with the current lowering must be reused"
         );
     }
@@ -1916,7 +1848,7 @@ mod tests {
                 "compilerMode": "direct-wasm"
             }
         }));
-        assert!(!image_cache_hits(&legacy, "source-sha256", true));
+        assert!(!image_cache_hits(&legacy, "source-sha256"));
     }
 
     #[test]
@@ -1944,8 +1876,7 @@ mod tests {
             child_dependencies: vec![],
             default_variables: serde_json::json!({}),
         };
-        let metadata =
-            workflow_image_metadata(&result, "workflow-a", 7, "source-sha256", true, None);
+        let metadata = workflow_image_metadata(&result, "workflow-a", 7, "source-sha256", None);
         assert_eq!(
             metadata["workflow"]["loweringMode"],
             serde_json::json!(crate::config::workflow_lowering_tag()),
@@ -1965,8 +1896,7 @@ mod tests {
             default_variables: serde_json::json!({ "limit": 5 }),
         };
 
-        let metadata =
-            workflow_image_metadata(&result, "workflow-a", 7, "source-sha256", true, None);
+        let metadata = workflow_image_metadata(&result, "workflow-a", 7, "source-sha256", None);
 
         assert_eq!(metadata["variables"], serde_json::json!({ "limit": 5 }));
         assert_eq!(metadata["variablesFormat"], "values");
@@ -1978,7 +1908,6 @@ mod tests {
             runtara_workflows::TEMPLATE_MAJOR_VERSION
         );
         assert_eq!(metadata["workflow"]["compilerMode"], "direct-wasm");
-        assert_eq!(metadata["workflow"]["trackEvents"], true);
         assert_eq!(metadata["workflow"]["binaryChecksum"], "abc");
         assert_eq!(metadata["workflow"]["directWasm"]["enabled"], true);
         assert_eq!(metadata["workflow"]["directWasm"]["outcome"], "success");
@@ -1990,14 +1919,8 @@ mod tests {
         let result = native_result("/tmp/build".into());
         let artifact = direct_artifact_metadata_fixture();
 
-        let metadata = workflow_image_metadata(
-            &result,
-            "workflow-a",
-            7,
-            "source-sha256",
-            true,
-            Some(&artifact),
-        );
+        let metadata =
+            workflow_image_metadata(&result, "workflow-a", 7, "source-sha256", Some(&artifact));
 
         let direct_artifact = &metadata["workflow"]["directArtifact"];
         assert_eq!(

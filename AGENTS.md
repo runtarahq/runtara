@@ -86,7 +86,7 @@ scoped README files, examples.
   requests it sends, and nothing else reads them. seal runs in the server
   or as a process of its own (`RUNTARA_SEAL_MODE`); code
   reaches it through `SealedCredentials` either way, never through the keys.
-- `crates/runtara-object-store` owns schema-driven tenant object storage.
+- `crates/runtara-database` owns bounded per-tenant PostgreSQL connection pooling and hardened parameterized SQL execution behind `/v1/database` (called by `crates/agents/runtara-agent-postgres`).
 - The console (React/Vite) lives in
   [runtarahq/runtara-frontend](https://github.com/runtarahq/runtara-frontend)
   and is deployed on its own (its image `ghcr.io/runtarahq/runtara-frontend`,
@@ -139,13 +139,12 @@ scoped README files, examples.
   derive the same policies from the same request (`prepare_create`,
   `prepare_update` in `service/connections.rs`): what one checks or changes,
   the other must. Do not add a route that takes a secret readable, or a check
-  at save that needs to read one. Only a command of the server's own
-  (`oauth-apps put`, `object-model set`) seals what it is given
+  at save that needs to read one. Only a command of the server's own (`oauth-apps put`) seals what it is given
   (`seal_parameters`).
-- The platform supplies no object model database. A tenant's is a `postgres`
-  connection of the tenant's, entered with `runtara-server object-model set`
-  and sealed; do not add a database URL to the server's configuration for
-  tenants' data.
+- The platform supplies no tenant data database. Workflows access external
+  PostgreSQL databases through tenant-owned sealed `postgres` connections and
+  `runtara-agent-postgres` over `/v1/database`; do not add a database URL to
+  the server's configuration for tenants' data.
 - Work that reaches the server or runtime database runs in a scope
   (`runtara-tenant-scope`): a tenant's (`scoped`), or the platform's own
   across tenants (`system`), and only what is no one tenant's is the

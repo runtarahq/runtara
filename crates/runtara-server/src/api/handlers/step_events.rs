@@ -89,8 +89,8 @@ pub struct StepEventResponse {
 ///
 /// GET /api/runtime/workflows/{workflow_id}/instances/{instance_id}/step-events
 ///
-/// Retrieves debug step events from runtara-environment. The workflow must be
-/// compiled with track_events enabled for events to be recorded.
+/// Retrieves debug step events from runtara-environment. Every run reports
+/// its steps.
 #[utoipa::path(
     get,
     path = "/api/runtime/workflows/{workflowId}/instances/{instanceId}/step-events",

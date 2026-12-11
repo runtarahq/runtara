@@ -71,8 +71,8 @@ impl Changes {
 }
 
 const COLUMNS: &str = "id, max_concurrent_executions, api_requests_per_minute, \
-     compilations_per_hour, workflow_calls_per_minute, object_model_bulk_request_limit, \
-     max_workflows, max_object_schemas, max_api_keys, oauth_apps";
+     compilations_per_hour, workflow_calls_per_minute, \
+     max_workflows, max_api_keys, oauth_apps";
 
 fn limits_of(row: &sqlx::postgres::PgRow) -> Result<TenantLimits, sqlx::Error> {
     let mut limits = TenantLimits {

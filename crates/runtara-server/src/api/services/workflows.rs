@@ -281,7 +281,6 @@ impl WorkflowService {
         name: String,
         description: String,
         memory_mb: Option<u32>,
-        track_events: Option<bool>,
         created_by: &str,
         requested_slug: Option<String>,
         path: Option<String>,
@@ -359,19 +358,9 @@ impl WorkflowService {
 
         let memory_mb = memory_mb.unwrap_or(DEFAULT_MEMORY_MB);
 
-        // Use provided track_events or default to true
-        let track_events = track_events.unwrap_or(true);
-
         // Create initial empty version (version 1) with name/description embedded in execution graph
         self.repository
-            .create_initial_version(
-                tenant_id,
-                &workflow_id,
-                &name,
-                &description,
-                memory_mb,
-                track_events,
-            )
+            .create_initial_version(tenant_id, &workflow_id, &name, &description, memory_mb)
             .await
             .map_err(|e| ServiceError::DatabaseError(e.to_string()))?;
 
@@ -384,7 +373,6 @@ impl WorkflowService {
                 &validated.metadata_def,
                 &source,
                 layout_sidecar.as_ref(),
-                None,
                 None,
             )
             .await?;
@@ -420,7 +408,6 @@ impl WorkflowService {
             current_version_number: 1,
             last_version_number: 1,
             memory_mb,
-            track_events,
             notes: Vec::new(), // Empty notes for new workflow
             path,
             slug: Some(slug),
@@ -900,7 +887,6 @@ impl WorkflowService {
         lisp_source: String,
         layout_sidecar: Option<Value>,
         memory_mb: Option<u32>,
-        track_events: Option<bool>,
         base: Option<SourceBase>,
     ) -> Result<(i32, Vec<String>), ServiceError> {
         validate_memory_mb(memory_mb)?;
@@ -923,7 +909,6 @@ impl WorkflowService {
                 &lisp_source,
                 layout_sidecar.as_ref(),
                 memory_mb,
-                track_events,
             )
             .await?;
         Ok((saved.version, validated.warnings))
@@ -957,7 +942,6 @@ impl WorkflowService {
             &validated.metadata_def,
             &lisp_source,
             layout_sidecar.as_ref(),
-            None,
             None,
         )
         .await?;
@@ -1059,7 +1043,6 @@ impl WorkflowService {
                 &lisp_source,
                 layout_sidecar.as_ref(),
                 None,
-                None,
             )
             .await?;
         if !saved.created {
@@ -1105,7 +1088,6 @@ impl WorkflowService {
         lisp_source: &str,
         layout_sidecar: Option<&Value>,
         memory_mb: Option<u32>,
-        track_events: Option<bool>,
     ) -> Result<SavedLisp, ServiceError> {
         let outcome = self
             .repository
@@ -1118,7 +1100,6 @@ impl WorkflowService {
                 lisp_source,
                 layout_sidecar,
                 memory_mb,
-                track_events,
             )
             .await
             .map_err(|e| ServiceError::DatabaseError(format!("Failed to save workflow: {e}")))?;
@@ -1148,57 +1129,6 @@ impl WorkflowService {
                 _ => format!("Workflow '{workflow_id}' not found"),
             })),
         }
-    }
-
-    /// Toggle track-events mode for a specific workflow version.
-    /// When toggled, the compiled binary is invalidated to force recompilation.
-    pub async fn toggle_track_events(
-        &self,
-        tenant_id: &str,
-        workflow_id: &str,
-        version: i32,
-        track_events: bool,
-    ) -> Result<WorkflowDto, ServiceError> {
-        // Validate workflow ID format
-        if !is_valid_identifier(workflow_id) {
-            return Err(ServiceError::ValidationError(
-                "Workflow ID must contain only alphanumeric characters, hyphens, and underscores. It cannot start or end with a hyphen or underscore.".to_string()
-            ));
-        }
-
-        // Check if version exists
-        let exists = self
-            .repository
-            .version_exists(tenant_id, workflow_id, version)
-            .await
-            .map_err(|e| ServiceError::DatabaseError(format!("Failed to query version: {}", e)))?;
-
-        if !exists {
-            return Err(ServiceError::NotFound(format!(
-                "Workflow version not found: '{}' version {}",
-                workflow_id, version
-            )));
-        }
-
-        // Update track-events mode and invalidate compilation
-        let changed = self
-            .repository
-            .update_track_events(tenant_id, workflow_id, version, track_events)
-            .await
-            .map_err(|e| {
-                ServiceError::DatabaseError(format!("Failed to update track events: {}", e))
-            })?;
-        if changed {
-            self.forget_compiled(tenant_id, workflow_id, version)
-                .await?;
-        }
-
-        // Fetch and return updated workflow
-        self.repository
-            .get_by_id(tenant_id, workflow_id, Some(version))
-            .await
-            .map_err(|e| ServiceError::DatabaseError(format!("Failed to fetch workflow: {}", e)))?
-            .ok_or_else(|| ServiceError::NotFound(format!("Workflow not found: '{}'", workflow_id)))
     }
 
     /// Delete a workflow (soft delete)

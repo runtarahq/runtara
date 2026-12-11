@@ -43,7 +43,8 @@ pub struct ReplEvalRequest {
     #[serde(default)]
     #[schema(value_type = BTreeMap<String, String>)]
     pub state_schema: BTreeMap<String, DataType>,
-    /// When true, captures `debug_start` / `debug_end` step events from compiled WASM.
+    /// When true, returns the step events the eval reported
+    /// (`step_debug_start` / `step_debug_end`) as `trace`.
     #[serde(default)]
     pub trace: bool,
     /// Optional timeout override in seconds (clamped to server REPL ceiling).
@@ -59,7 +60,7 @@ pub struct ReplBindingUpdate {
     pub value: Value,
 }
 
-/// A captured step-level trace event emitted by the compiled WASM guest (`track_events: true`).
+/// A step-level trace event the compiled WASM guest reported (returned when `trace` is set).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplTraceEvent {

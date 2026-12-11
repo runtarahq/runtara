@@ -39,8 +39,8 @@ const USAGE: &str = "usage:\n  \
     runtara-server tenants remove TENANT\n\
     a SETTING is --LIMIT VALUE, or --LIMIT null for the server's default, where LIMIT is one of\n  \
     max-concurrent-executions, api-requests-per-minute, compilations-per-hour,\n  \
-    workflow-calls-per-minute, object-model-bulk-request-limit, max-workflows,\n  \
-    max-object-schemas, max-api-keys\n\
+    workflow-calls-per-minute, max-workflows,\n  \
+    max-api-keys\n\
     or --oauth-apps APP,APP (none: '', every one: '*' or null)";
 
 #[derive(Debug, PartialEq, Eq)]

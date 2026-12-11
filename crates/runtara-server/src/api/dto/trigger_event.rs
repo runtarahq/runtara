@@ -62,9 +62,6 @@ pub struct TriggerEvent {
     /// Unix timestamp in milliseconds when the trigger was requested
     pub requested_at: i64,
 
-    /// Whether step-event tracking is enabled for this execution
-    pub track_events: bool,
-
     /// Whether debug mode is enabled (pause at breakpoints)
     #[serde(default)]
     pub debug: bool,
@@ -160,7 +157,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
-        track_events: bool,
         correlation_id: Option<String>,
         debug: bool,
     ) -> Self {
@@ -177,7 +173,6 @@ impl TriggerEvent {
             inputs,
             trigger: TriggerSource::HttpApi { correlation_id },
             requested_at: chrono::Utc::now().timestamp_millis(),
-            track_events,
             debug,
         }
     }
@@ -190,7 +185,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
-        track_events: bool,
         trigger_id: String,
         action: String,
         method: String,
@@ -215,7 +209,6 @@ impl TriggerEvent {
                 headers,
             },
             requested_at: chrono::Utc::now().timestamp_millis(),
-            track_events,
             debug,
         }
     }
@@ -228,7 +221,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
-        track_events: bool,
         trigger_id: String,
         schedule: String,
         debug: bool,
@@ -240,7 +232,6 @@ impl TriggerEvent {
             workflow_id,
             version,
             inputs,
-            track_events,
             trigger_id,
             schedule,
             debug,
@@ -260,7 +251,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
-        track_events: bool,
         trigger_id: String,
         schedule: String,
         debug: bool,
@@ -283,7 +273,6 @@ impl TriggerEvent {
                 scheduled_at,
             },
             requested_at: scheduled_at,
-            track_events,
             debug,
         }
     }
@@ -329,7 +318,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: i32,
         inputs: Value,
-        track_events: bool,
         parent_instance_id: String,
         parent_close_policy: String,
         operation: String,
@@ -349,7 +337,6 @@ impl TriggerEvent {
             inputs,
             trigger: TriggerSource::Control { operation },
             requested_at: admitted_at_ms,
-            track_events,
             debug: false,
         }
     }
@@ -373,7 +360,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
-        track_events: bool,
         checkpoint_count: u64,
     ) -> Self {
         Self {
@@ -389,7 +375,6 @@ impl TriggerEvent {
             inputs,
             trigger: TriggerSource::Recovery { checkpoint_count },
             requested_at: chrono::Utc::now().timestamp_millis(),
-            track_events,
             debug: false,
         }
     }
@@ -402,7 +387,6 @@ impl TriggerEvent {
         workflow_id: String,
         version: Option<i32>,
         inputs: Value,
-        track_events: bool,
         original_instance_id: String,
         debug: bool,
     ) -> Self {
@@ -421,7 +405,6 @@ impl TriggerEvent {
                 original_instance_id,
             },
             requested_at: chrono::Utc::now().timestamp_millis(),
-            track_events,
             debug,
         }
     }
@@ -440,7 +423,6 @@ mod tests {
             "test-workflow".to_string(),
             Some(1),
             json!({"key": "value"}),
-            false,
             Some("correlation-123".to_string()),
             false,
         );
@@ -476,7 +458,6 @@ mod tests {
             "test-workflow".to_string(),
             Some(3),
             json!({"data": {"key": "value"}, "variables": {}}),
-            true,
             "original-instance-id".to_string(),
             false,
         );

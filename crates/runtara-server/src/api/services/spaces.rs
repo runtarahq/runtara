@@ -2099,30 +2099,6 @@ impl SpaceService {
         Ok((resolved_space, resolved_tags))
     }
 
-    pub(crate) async fn upsert_table_placement(
-        &self,
-        tenant_id: &str,
-        schema_id: &str,
-        space_id: Option<&str>,
-        tags: &[String],
-    ) -> Result<(), SpaceError> {
-        self.repo
-            .upsert_object_schema_placement(tenant_id, schema_id, space_id, tags)
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn delete_table_placement(
-        &self,
-        tenant_id: &str,
-        schema_id: &str,
-    ) -> Result<(), SpaceError> {
-        self.repo
-            .delete_object_schema_placement(tenant_id, schema_id)
-            .await?;
-        Ok(())
-    }
-
     pub(crate) async fn connection_used_by(
         &self,
         tenant_id: &str,
@@ -2244,121 +2220,6 @@ impl SpaceService {
         Ok(Some(ConnectionOverviewData {
             connection,
             used_by,
-        }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn list_table_summaries(
-        &self,
-        tenant_id: &str,
-        engine: &dyn Engine,
-        space_id: Option<&str>,
-        cut: Option<&str>,
-        deep: Option<bool>,
-        q: Option<&str>,
-        flag: Option<&str>,
-        sort: Option<&str>,
-        page: Option<u32>,
-        size: Option<u32>,
-    ) -> Result<Page<TableSummary>, SpaceError> {
-        let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
-        let deep_flag = deep.unwrap_or(space_id.is_none());
-        let resolved_space = space_id.unwrap_or(&ws.top_space_id).to_string();
-        let data = self
-            .load_telemetry_context(tenant_id, engine, &resolved_space, cut)
-            .await?;
-        let scope = Scope {
-            space_id: resolved_space.clone(),
-            cut: cut.map(str::to_string),
-        };
-        let q_lower = q
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_lowercase);
-        let unused_only = flag == Some("unused");
-
-        let mut items: Vec<TableSummary> = data
-            .tables
-            .iter()
-            .filter(|t| {
-                item_matches_scope(
-                    &data.tree,
-                    &t.effective_space_id,
-                    &t.tags,
-                    &scope,
-                    deep_flag,
-                )
-            })
-            .map(|t| build_table_summary(&data, t, &scope))
-            .filter(|summary| {
-                if let Some(ref ql) = q_lower
-                    && !summary.name.to_lowercase().contains(ql)
-                {
-                    return false;
-                }
-                if unused_only && !summary.unused {
-                    return false;
-                }
-                true
-            })
-            .collect();
-
-        match sort {
-            Some("lastWritten") => items.sort_by(|a, b| {
-                b.last_written_at
-                    .cmp(&a.last_written_at)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                    .then_with(|| a.id.cmp(&b.id))
-            }),
-            _ => items.sort_by(|a, b| {
-                a.name
-                    .to_lowercase()
-                    .cmp(&b.name.to_lowercase())
-                    .then_with(|| a.id.cmp(&b.id))
-            }),
-        }
-
-        Ok(Page::paginate(items, page, size))
-    }
-
-    pub(crate) async fn table_detail_usage(
-        &self,
-        tenant_id: &str,
-        engine: &dyn Engine,
-        table_id_or_name: &str,
-    ) -> Result<Option<TableOverviewData>, SpaceError> {
-        let ws = self.repo.ensure_workspace_and_top_space(tenant_id).await?;
-        let data = self
-            .load_telemetry_context(tenant_id, engine, &ws.top_space_id, None)
-            .await?;
-        let Some(table) = data
-            .tables
-            .iter()
-            .find(|t| table_matches_ref(t, table_id_or_name))
-        else {
-            return Ok(None);
-        };
-        let scope = Scope {
-            space_id: ws.top_space_id.clone(),
-            cut: None,
-        };
-        let summary = build_table_summary(&data, table, &scope);
-        let written_by: Vec<WorkflowSummary> = data
-            .workflows
-            .iter()
-            .filter(|w| w.writes_tables.iter().any(|r| table_matches_ref(table, r)))
-            .map(|w| build_workflow_summary(&data, w, &ws.top_space_id))
-            .collect();
-        let read_by: Vec<WorkflowSummary> = data
-            .workflows
-            .iter()
-            .filter(|w| w.reads_tables.iter().any(|r| table_matches_ref(table, r)))
-            .map(|w| build_workflow_summary(&data, w, &ws.top_space_id))
-            .collect();
-        Ok(Some(TableOverviewData {
-            table: summary,
-            written_by,
-            read_by,
         }))
     }
 
@@ -3886,76 +3747,6 @@ fn push_unique(vec: &mut Vec<String>, seen: &mut HashSet<String>, value: &str) {
     }
 }
 
-fn classify_object_model_op(op: &str) -> (bool, bool) {
-    let lower = op.trim().to_ascii_lowercase().replace('-', "_");
-    let is_write = matches!(
-        lower.as_str(),
-        "create_instance"
-            | "create_if_not_exists"
-            | "upsert_instance"
-            | "upsert_if_not_exists"
-            | "update_instance"
-            | "delete_instance"
-            | "bulk_create_instances"
-            | "bulk_update_instances"
-            | "bulk_delete_instances"
-            | "save_memory"
-            | "execute_sql"
-            | "write"
-            | "create"
-            | "update"
-            | "upsert"
-            | "delete"
-            | "insert"
-            | "bulk_create"
-            | "bulk_update"
-            | "bulk_delete"
-    );
-    let is_read = matches!(
-        lower.as_str(),
-        "query_instances"
-            | "check_instance_exists"
-            | "query_aggregate"
-            | "get_instance"
-            | "load_memory"
-            | "query_sql"
-            | "read"
-            | "get"
-            | "query"
-            | "list"
-            | "select"
-            | "aggregate"
-    );
-    (is_read, is_write)
-}
-
-fn extract_schema_ref_lisp(
-    input: &BTreeMap<String, runtara_lisp::Spanned<runtara_lisp::ast::Expr>>,
-) -> Option<String> {
-    let keys = [
-        "schema_name",
-        "schema-name",
-        "schemaName",
-        "schema_id",
-        "schema-id",
-        "schemaId",
-        "table_name",
-        "table-name",
-        "tableName",
-        "table",
-        "schema",
-    ];
-    for key in keys {
-        if let Some(expr) = input.get(key)
-            && let runtara_lisp::ast::Expr::Str(s) = &expr.node
-            && !s.trim().is_empty()
-        {
-            return Some(s.trim().to_string());
-        }
-    }
-    None
-}
-
 /// A workflow's steps as its flow graph draws them: every step of its source, pure ones
 /// included, in order; not only those that leave a runtime record.
 fn flow_steps(src: &str) -> Option<Vec<WorkflowStepSummary>> {
@@ -4042,8 +3833,6 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
     let wf = runtara_lisp::parse_workflow(src).ok()?;
     let mut out = InspectedWorkflow::default();
     let mut seen_conns = HashSet::new();
-    let mut seen_reads = HashSet::new();
-    let mut seen_writes = HashSet::new();
     let mut seen_handoffs = HashSet::new();
 
     for c in runtara_dsl::lisp_steps::summary::collect_static_connections(&wf) {
@@ -4062,12 +3851,7 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
         );
     }
 
-    fn walk_expr(
-        expr: &Expr,
-        out: &mut InspectedWorkflow,
-        seen_reads: &mut HashSet<String>,
-        seen_writes: &mut HashSet<String>,
-    ) {
+    fn walk_expr(expr: &Expr, out: &mut InspectedWorkflow) {
         // A call, or `fail`: the step Runtara makes of it.
         if let Some(node) = runtara_dsl::lisp_steps::read::step_of_node(expr) {
             use runtara_dsl::lisp_steps::model::{Await, Effect, StepNode};
@@ -4086,19 +3870,8 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                         name,
                         kind_label: format_connection_display_name(&canonical),
                     });
-                    if canonical == "object-model"
-                        && let Some(schema_ref) = extract_schema_ref_lisp(&a.input)
-                    {
-                        let (is_read, is_write) = classify_object_model_op(&a.capability_id);
-                        if is_read {
-                            push_unique(&mut out.reads, seen_reads, &schema_ref);
-                        }
-                        if is_write {
-                            push_unique(&mut out.writes, seen_writes, &schema_ref);
-                        }
-                    }
                     for v in a.input.values() {
-                        walk_expr(&v.node, out, seen_reads, seen_writes);
+                        walk_expr(&v.node, out);
                     }
                 }
                 StepNode::Effect(Effect::AiAgent(ai)) => {
@@ -4113,26 +3886,6 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                             .unwrap_or_else(|| "AI Agent".to_string()),
                         kind_label: "AI Agent".to_string(),
                     });
-                    for tool in ai.tools.values() {
-                        if let runtara_dsl::lisp_steps::model::LispAiTool::Agent {
-                            agent_id,
-                            capability_id,
-                            fixed_inputs,
-                            ..
-                        } = tool
-                            && runtara_dsl::agent_meta::canonical_agent_id(agent_id)
-                                == "object-model"
-                            && let Some(schema_ref) = extract_schema_ref_lisp(fixed_inputs)
-                        {
-                            let (is_read, is_write) = classify_object_model_op(capability_id);
-                            if is_read {
-                                push_unique(&mut out.reads, seen_reads, &schema_ref);
-                            }
-                            if is_write {
-                                push_unique(&mut out.writes, seen_writes, &schema_ref);
-                            }
-                        }
-                    }
                 }
                 StepNode::Effect(Effect::EmbedWorkflow(ew)) => {
                     out.step_count += 1;
@@ -4147,7 +3900,7 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                         kind_label: "Workflow".to_string(),
                     });
                     for v in ew.input.values() {
-                        walk_expr(&v.node, out, seen_reads, seen_writes);
+                        walk_expr(&v.node, out);
                     }
                 }
                 StepNode::Await(Await::WaitForSignal(w)) => {
@@ -4163,7 +3916,7 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                         kind_label: "Decision".to_string(),
                     });
                     if let Some(ow) = &w.on_wait {
-                        walk_expr(&ow.body.node, out, seen_reads, seen_writes);
+                        walk_expr(&ow.body.node, out);
                     }
                 }
                 StepNode::Await(Await::Delay(d)) => {
@@ -4192,7 +3945,7 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                         kind_label: "SetState".to_string(),
                     });
                     for v in s.values.values() {
-                        walk_expr(&v.node, out, seen_reads, seen_writes);
+                        walk_expr(&v.node, out);
                     }
                 }
                 StepNode::Effect(Effect::GetState(g)) => {
@@ -4276,8 +4029,8 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                         .unwrap_or_else(|| "Split".to_string()),
                     kind_label: "Split".to_string(),
                 });
-                walk_expr(&s.collection.node, out, seen_reads, seen_writes);
-                walk_expr(&s.body.node, out, seen_reads, seen_writes);
+                walk_expr(&s.collection.node, out);
+                walk_expr(&s.body.node, out);
             }
             Expr::Loop(l) => {
                 out.step_count += 1;
@@ -4292,29 +4045,29 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                     kind_label: "Loop".to_string(),
                 });
                 for b in &l.bindings {
-                    walk_expr(&b.value.node, out, seen_reads, seen_writes);
+                    walk_expr(&b.value.node, out);
                 }
-                walk_expr(&l.body.node, out, seen_reads, seen_writes);
+                walk_expr(&l.body.node, out);
             }
             Expr::Recur(args) => {
                 for a in args {
-                    walk_expr(&a.node, out, seen_reads, seen_writes);
+                    walk_expr(&a.node, out);
                 }
             }
             Expr::Let { bindings, body } => {
                 for b in bindings {
-                    walk_expr(&b.value.node, out, seen_reads, seen_writes);
+                    walk_expr(&b.value.node, out);
                 }
-                walk_expr(&body.node, out, seen_reads, seen_writes);
+                walk_expr(&body.node, out);
             }
             Expr::Do(xs) => {
                 for x in xs {
-                    walk_expr(&x.node, out, seen_reads, seen_writes);
+                    walk_expr(&x.node, out);
                 }
             }
             Expr::Parallel { branches } => {
                 for br in branches {
-                    walk_expr(&br.value.node, out, seen_reads, seen_writes);
+                    walk_expr(&br.value.node, out);
                 }
             }
             Expr::If {
@@ -4322,27 +4075,27 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                 else_branch,
                 ..
             } => {
-                walk_expr(&then_branch.node, out, seen_reads, seen_writes);
+                walk_expr(&then_branch.node, out);
                 if let Some(el) = else_branch {
-                    walk_expr(&el.node, out, seen_reads, seen_writes);
+                    walk_expr(&el.node, out);
                 }
             }
             Expr::Case {
                 arms, else_branch, ..
             } => {
                 for (_, b) in arms {
-                    walk_expr(&b.node, out, seen_reads, seen_writes);
+                    walk_expr(&b.node, out);
                 }
                 if let Some(el) = else_branch {
-                    walk_expr(&el.node, out, seen_reads, seen_writes);
+                    walk_expr(&el.node, out);
                 }
             }
             Expr::Cond { arms, else_branch } => {
                 for (_, b) in arms {
-                    walk_expr(&b.node, out, seen_reads, seen_writes);
+                    walk_expr(&b.node, out);
                 }
                 if let Some(el) = else_branch {
-                    walk_expr(&el.node, out, seen_reads, seen_writes);
+                    walk_expr(&el.node, out);
                 }
             }
             Expr::Try {
@@ -4351,19 +4104,19 @@ fn inspect_lisp_workflow(src: &str) -> Option<InspectedWorkflow> {
                 else_branch,
                 ..
             } => {
-                walk_expr(&body.node, out, seen_reads, seen_writes);
+                walk_expr(&body.node, out);
                 for (_, h) in catch_arms {
-                    walk_expr(&h.node, out, seen_reads, seen_writes);
+                    walk_expr(&h.node, out);
                 }
                 if let Some(el) = else_branch {
-                    walk_expr(&el.node, out, seen_reads, seen_writes);
+                    walk_expr(&el.node, out);
                 }
             }
             _ => {}
         }
     }
 
-    walk_expr(&wf.body.node, &mut out, &mut seen_reads, &mut seen_writes);
+    walk_expr(&wf.body.node, &mut out);
     Some(out)
 }
 
@@ -5318,23 +5071,20 @@ mod tests {
     }
 
     #[test]
-    fn inspect_workflow_full_extracts_object_model_reads_writes_and_handoffs_from_json_and_lisp() {
+    fn inspect_workflow_full_extracts_steps_and_handoffs_from_lisp() {
         let lisp = r#"
             (ns test.orders
               (:require [runtara.core :as wf]
-                        [object-model :as om]
+                        [postgres :as pg]
                         [workflow.wf_followup :as followup]))
 
             (def config {:name "Orders Flow"})
 
             (defn run [data]
-              (let [c (om/get-instance {:schema "customers"})
-                    _ (om/upsert-instance {:schemaName "ledger"})]
-                (followup/run {:id (:id c)})))
+              (let [c (pg/query {:sql "SELECT 1 AS id"})]
+                (followup/run {:id (:rows c)})))
         "#;
         let lisp_inspected = inspect_workflow_full(None, Some(lisp));
-        assert_eq!(lisp_inspected.reads, vec!["customers"]);
-        assert_eq!(lisp_inspected.writes, vec!["ledger"]);
         assert_eq!(lisp_inspected.hands_work_to, vec!["wf_followup"]);
         assert!(!lisp_inspected.steps.is_empty());
     }

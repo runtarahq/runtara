@@ -111,12 +111,6 @@ start_server() {
     # The tenant's object model database, entered as an operator enters one:
     # once, on standard input, and stored sealed. It is this test's own
     # Postgres, on a private address and reached with no TLS.
-    printf '%s' "${SERVER_DB_URL}?sslmode=disable" | \
-        RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" TENANT_ID="${TENANT}" \
-        RUNTARA_MCP_SESSION_STORE=local RUNTARA_DATABASE_CONNECTION_GUARD=off RUNTARA_SEAL_PRIVATE_CIDRS="${RUNTARA_SEAL_PRIVATE_CIDRS:-127.0.0.0/8,::1/128}" \
-        RUNTARA_PROXY_ALLOW_HTTP_HOSTS="${POSTGRES_HOST}" \
-        "${RUNTARA_SERVER_BIN}" object-model set --tenant-id "${TENANT}" --if-unset >/dev/null
-
     RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
     RUNTARA_DATABASE_CONNECTION_GUARD=off RUNTARA_SEAL_PRIVATE_CIDRS="${RUNTARA_SEAL_PRIVATE_CIDRS:-127.0.0.0/8,::1/128}" \
     RUNTARA_PROXY_ALLOW_HTTP_HOSTS="${POSTGRES_HOST}" \
@@ -180,7 +174,7 @@ echo "E2E: Environment-restart recovery  (MODE=${MODE}, N=${N_ITEMS})"
 echo "==============================================================="
 
 [ -x "${RUNTARA_SERVER_BIN}" ] || { print_error "Missing server bin ${RUNTARA_SERVER_BIN} (cargo build -p runtara-server --bin runtara-server)"; exit 1; }
-for f in runtara_agent_object_model.wasm runtara_agent_testkit.wasm runtara_lisp_component.wasm; do
+for f in runtara_agent_postgres.wasm runtara_agent_testkit.wasm runtara_lisp_component.wasm; do
     [ -f "${COMPONENTS_DIR}/${f}" ] || { print_error "Missing component ${COMPONENTS_DIR}/${f} — run scripts/build-agent-components.sh"; exit 1; }
 done
 psql_quiet -d postgres -c "SELECT 1" >/dev/null 2>&1 || { print_error "Cannot reach Postgres"; exit 1; }
@@ -198,18 +192,10 @@ print_step "Starting runtara-server (boot 1) on :${TEST_PORT_PUBLIC}..."
 start_server
 echo "  Server up (PID ${SERVER_PID})"
 
-print_step "Creating object schema RecoveryItem..."
-RESP=$(api_post /object-model/schemas '{
-  "name": "RecoveryItem",
-  "tableName": "recovery_item_e2e",
-  "columns": [{"name": "idx", "type": "integer"}]
-}')
-SCHEMA_ID=$(echo "${RESP}" | jq -r '.schemaId // empty')
-[ -n "${SCHEMA_ID}" ] || { print_error "Schema create failed: ${RESP}"; exit 1; }
-# Discover the physical table name (robust against any prefixing).
-ROW_TABLE=$(psql_quiet -d "${TEST_DB_SERVER}" -c "SELECT tablename FROM pg_tables WHERE tablename = 'recovery_item_e2e' LIMIT 1" | tr -d '[:space:]')
-[ -n "${ROW_TABLE}" ] || { print_error "Physical table recovery_item_e2e not found after schema create"; psql_quiet -d "${TEST_DB_SERVER}" -c "\dt" ; exit 1; }
-echo "  Schema ${SCHEMA_ID}, table ${ROW_TABLE} ✓"
+print_step "Creating recovery_item_e2e table..."
+ROW_TABLE="recovery_item_e2e"
+psql_quiet -d "${TEST_DB_SERVER}" -c "CREATE TABLE IF NOT EXISTS recovery_item_e2e (idx INT PRIMARY KEY)" >/dev/null
+echo "  Table ${ROW_TABLE} ✓"
 
 print_step "Creating postgres connection..."
 RESP=$(connection_post "{\"title\": \"rec-e2e store\", \"integrationId\": \"postgres\", \"connectionParameters\": {\"database_url\": \"${SERVER_DB_URL}?sslmode=disable\"}}")
@@ -227,7 +213,7 @@ print_step "Pushing workflow source (split -> [create-instance, delay] x N)..."
 SOURCE=$(cat <<LISP
 (ns workflow.recovery-harness
   (:require [runtara.core :as wf]
-            [object-model :as om]
+            [postgres :as pg]
             [testkit :as testkit]))
 
 (def config
@@ -235,11 +221,12 @@ SOURCE=$(cat <<LISP
    :inputs {:items {:type :array :description "items to create"}}})
 
 (defn run [data]
-  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [createRow (om/create-if-not-exists
-                                    {:schema_name "RecoveryItem" :match_filters item :data item}
+  (let [split ^{:parallelism 1} (map-indexed (fn [idx item] (let [createRow (pg/execute
+                                    {:sql "INSERT INTO recovery_item_e2e (idx) VALUES (\$1) ON CONFLICT (idx) DO NOTHING"
+                                     :params [(:idx item)]}
                                     {:connection "${CONN_ID}"})
                         pace (testkit/delay-in-ms {:delay_value ${DELAY_MS}})]
-                    {:created (:instance_id createRow)})) (:items data))]
+                    {:created (:rows_affected createRow)})) (:items data))]
     {:results split}))
 LISP
 )

@@ -330,7 +330,6 @@ impl ExecutionEngine {
             start.workflow_id.clone(),
             version,
             inputs,
-            workflow.track_events,
             parent.to_owned(),
             start.parent_close_policy.clone(),
             operation.to_owned(),

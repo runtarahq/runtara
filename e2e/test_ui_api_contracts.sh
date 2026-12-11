@@ -401,30 +401,6 @@ RUNTIME_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/run
 OBM_PRIMARY_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/runtara_obm_primary?sslmode=disable"
 OBM_SECONDARY_DB_URL="postgresql://runtara_app:${DB_PASSWORD}@127.0.0.1:${PG_PORT}/runtara_obm_secondary?sslmode=disable"
 
-set_object_model_db() {
-    local tenant_id="$1"
-    local obm_db_url="$2"
-    local skip_migrations="$3"
-    (
-        cd "${TEST_DATA_DIR}"
-        exec env -i \
-            PATH="${PATH}" \
-            HOME="${HOME}" \
-            TENANT_ID="${TENANT}" \
-            RUNTARA_SERVER_DATABASE_URL="${SERVER_DB_URL}" \
-            RUNTARA_REQUIRE_ROW_SECURITY="true" \
-            RUNTARA_SEAL_WRAPPING_KEY="${RUNTARA_SEAL_WRAPPING_KEY}" \
-            RUNTARA_MCP_SESSION_STORE="local" \
-            RUNTARA_DATABASE_CONNECTION_GUARD="off" \
-            RUNTARA_PROXY_ALLOW_HTTP_HOSTS="127.0.0.1" \
-            RUNTARA_PROXY_ALLOWED_HOSTS="127.0.0.1" \
-            RUNTARA_CONNECTION_ALLOW_HTTP_HOSTS="127.0.0.1" \
-            RUNTARA_SEAL_PRIVATE_CIDRS="127.0.0.0/8,::1/128" \
-            SQLX_OFFLINE="true" \
-            SKIP_MIGRATIONS="${skip_migrations}" \
-            "${RUNTARA_SERVER_BIN}" object-model set --tenant-id "${tenant_id}" --if-unset
-    ) <<<"${obm_db_url}" >>"${TEST_LOG}" 2>&1
-}
 
 print_step "Adding tenants ${TENANT} and ${SECOND_TENANT} to the server's..."
 for tenant in "${TENANT}" "${SECOND_TENANT}"; do
@@ -436,9 +412,6 @@ for tenant in "${TENANT}" "${SECOND_TENANT}"; do
     ) >>"${TEST_LOG}" 2>&1
 done
 
-print_step "Provisioning per-tenant object-model databases for ${TENANT} and ${SECOND_TENANT}..."
-set_object_model_db "${TENANT}" "${OBM_PRIMARY_DB_URL}" "false"
-set_object_model_db "${SECOND_TENANT}" "${OBM_SECONDARY_DB_URL}" "true"
 
 print_step "Starting isolated runtara-server on 127.0.0.1:${SERVER_PORT}..."
 (

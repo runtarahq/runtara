@@ -582,12 +582,11 @@ def create_workflow(
     space_id: str | None = None,
     tags: list[str] | None = None,
     description: str | None = None,
-    track_events: bool = True,
     register_cleanup: bool = True,
 ) -> dict[str, Any]:
     """Create a workflow via `POST /workflows/create` and return its DTO dict."""
     wf_name = name or f"wf-{uid()}"
-    body: dict[str, Any] = {"name": wf_name, "trackEvents": track_events}
+    body: dict[str, Any] = {"name": wf_name}
     if description is not None:
         body["description"] = description
     if space_id is not None:
@@ -607,13 +606,11 @@ def update_and_compile_workflow(
     client: ApiClient,
     wf_id: str,
     source: str,
-    *,
-    track_events: bool = True,
 ) -> int:
     """Save Lisp workflow source (`lispSource`) and compile the resulting version, returning version int."""
     upd_res = client.post(
         client.runtime_path(f"/workflows/{wf_id}/update"),
-        json_body={"lispSource": source, "trackEvents": track_events},
+        json_body={"lispSource": source},
     )
     upd_res.assert_status(200)
     upd_json = upd_res.json_body or {}
@@ -673,7 +670,6 @@ def create_compile_execute_workflow(
     tags: list[str] | None = None,
     inputs_data: dict[str, Any] | None = None,
     run_label: str | None = None,
-    track_events: bool = True,
     wait_for_status: str | tuple[str, ...] | None = None,
     timeout_s: float = 20.0,
 ) -> tuple[str, int, str, dict[str, Any] | None]:
@@ -690,10 +686,9 @@ def create_compile_execute_workflow(
         name=source.name,
         space_id=space_id,
         tags=tags,
-        track_events=track_events,
     )
     wf_id = str(wf_dto["id"])
-    version = update_and_compile_workflow(client, wf_id, source, track_events=track_events)
+    version = update_and_compile_workflow(client, wf_id, source)
     run_id, _ = execute_workflow(
         ctx,
         client,

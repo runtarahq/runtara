@@ -1109,16 +1109,11 @@ impl ExecutionEngine {
             validate_workflow_start_inputs(req.inputs.clone(), &workflow.input_schema)
                 .map_err(|e| ExecutionError::ValidationError(e.message))?;
 
-        // 4. Carry the workflow's tracking mode into the queued event. The
-        // launch path rereads it from the ready artifact, because a queued
-        // request is not itself evidence that a run ever started.
-        let track_events = workflow.track_events;
-
-        // 5. Generate instance ID. It is also the durable idempotency identity
+        // 4. Generate instance ID. It is also the durable idempotency identity
         // for retries that originate from this queue request.
         let instance_id = req.instance_id.unwrap_or_else(Uuid::new_v4);
 
-        // 6. Build TriggerEvent appropriate to the source.
+        // 5. Build TriggerEvent appropriate to the source.
         //
         // Sessions, webhooks, and cron-originated requests that go
         // through the engine share the `http_api` factory. Replay keeps its
@@ -1140,7 +1135,6 @@ impl ExecutionEngine {
                 req.workflow_id.to_string(),
                 Some(version),
                 validated_inputs,
-                track_events,
                 req.correlation_id,
                 req.debug,
             ),
@@ -1152,7 +1146,6 @@ impl ExecutionEngine {
                 req.workflow_id.to_string(),
                 Some(version),
                 validated_inputs,
-                track_events,
                 original_instance_id,
                 req.debug,
             ),
@@ -1161,7 +1154,7 @@ impl ExecutionEngine {
         event.run_label = run_label;
         event.started_by_user = crate::engine::approvals::asker();
 
-        // 7. Atomically reserve admission + record the source request + write
+        // 6. Atomically reserve admission + record the source request + write
         // its relay outbox row. A Valkey outage now leaves a durable pending
         // request instead of losing an already-accepted execution.
         let idempotency_key = req
@@ -1219,7 +1212,7 @@ impl ExecutionEngine {
             ));
         }
 
-        // 1. Resolve + 2. validate + cache workflow for track_events / schema
+        // 1. Resolve + 2. validate + cache workflow for its schema
         let version = self
             .resolve_version(req.tenant_id, req.workflow_id, req.version)
             .await?;
@@ -1576,7 +1569,7 @@ impl ExecutionEngine {
         // server database and hang off the same workflow, so an unversioned
         // event costs one statement rather than a read of `workflows` followed
         // by a read of its definition. The readiness check reads that
-        // definition anyway, so the image, timeout, and tracking mode ride
+        // definition anyway, so the image, timeout, and label policy ride
         // along as one verified artifact snapshot.
         let (version, ready) = self
             .ensure_compiled(&event.tenant_id, &event.workflow_id, event.version)
@@ -3467,8 +3460,8 @@ impl ExecutionEngine {
     /// Ensure the workflow is compiled (non-blocking: queues compilation if
     /// needed and returns `NotCompiled` for the caller to retry).
     ///
-    /// Returns the ready artifact's ID, `executionTimeoutSeconds`, and tracking
-    /// mode together so the launch cannot mix fields from different reads.
+    /// Returns the ready artifact's ID, `executionTimeoutSeconds`, and label
+    /// policy together so the launch cannot mix fields from different reads.
     async fn ensure_compiled(
         &self,
         tenant_id: &str,

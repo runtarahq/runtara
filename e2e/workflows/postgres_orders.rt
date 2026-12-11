@@ -1,0 +1,22 @@
+;; Example workflow exercising parameterized PostgreSQL queries and writes
+;; inside a per-item loop via runtara-agent-postgres.
+(ns workflow.postgres-orders
+  (:require [runtara.core :as wf]
+            [postgres :as pg]))
+
+(def config
+  {:name "PostgreSQL Orders Sync"
+   :inputs {:items {:type :array :description "Orders to record"}}})
+
+(defn run [data]
+  (let [written (mapv (fn [item]
+                       (pg/execute
+                         {:sql "INSERT INTO orders (sku, qty) VALUES ($1, $2) ON CONFLICT (sku) DO UPDATE SET qty = EXCLUDED.qty"
+                          :params [(:sku item) (:qty item)]}
+                         {:connection "orders_db"}))
+                     (:items data))
+        summary (pg/query
+                  {:sql "SELECT COUNT(*)::int AS total_orders, COALESCE(SUM(qty), 0)::bigint AS total_qty FROM orders"}
+                  {:connection "orders_db"})]
+    {:processed (count written)
+     :summary (:rows summary)}))

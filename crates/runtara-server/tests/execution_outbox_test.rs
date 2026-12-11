@@ -57,7 +57,6 @@ fn event(tenant_id: &str, instance_id: Uuid) -> TriggerEvent {
         "outbox-workflow".to_string(),
         Some(1),
         serde_json::json!({"data": {}, "variables": {}}),
-        false,
         None,
         false,
     )
@@ -721,7 +720,6 @@ fn child_event(tenant_id: &str, parent: &str, label: Option<&str>) -> TriggerEve
         "child-workflow".to_string(),
         1,
         serde_json::json!({"data": {}, "variables": {}}),
-        false,
         parent.to_string(),
         "cancel".to_string(),
         "op".to_string(),
