@@ -210,27 +210,10 @@ pub fn direct_lowering_tag() -> String {
     // `v8`: the runtime module checks and keeps state, waits in the launch
     // for a workflow that is not durable, and records each step's inside
     // where the store drops it.
-    format!("abi=invoke-v{DIRECT_WORKFLOW_INVOKE_ABI_VERSION},lisp-lowering=module-v8")
+    // `v9`: the runtime module reports every step, and in a dry run asks its
+    // host for each agent call's answer.
+    format!("abi=invoke-v{DIRECT_WORKFLOW_INVOKE_ABI_VERSION},lisp-lowering=module-v9")
 }
-
-/// A build for a dry run: the workflow compiled as deploy compiles it, but
-/// with every agent not in [`Self::real_agents`] composed as the mock agent
-/// (`runtara_dry_run_mock.wasm` in the components directory, copied per agent
-/// with the agent's id written into it). The mock agent imports
-/// `runtara:dry-run/mocks`, which only a dry run's host links, so a dry-run
-/// artifact does not run as a normal run.
-///
-/// The build also reports step events and makes the calls of parallel bodies
-/// in order: a dry run keys each mock by the step that started last.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DryRunCompile {
-    /// Agents (canonical component ids, e.g. `http`) composed for real.
-    #[serde(default)]
-    pub real_agents: std::collections::BTreeSet<String>,
-}
-
-/// The mock agent's file in the components directory.
-pub const DRY_RUN_MOCK_WASM: &str = "runtara_dry_run_mock.wasm";
 
 fn append_component_custom_section(bytes: &mut Vec<u8>, name: &str, data: &[u8]) {
     let section = CustomSection {

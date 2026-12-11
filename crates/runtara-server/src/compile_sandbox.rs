@@ -284,7 +284,6 @@ mod tests {
                 child_workflows: vec![],
                 agent_catalog: None,
                 agent_slug: None,
-                dry_run: None,
             }
         }
 

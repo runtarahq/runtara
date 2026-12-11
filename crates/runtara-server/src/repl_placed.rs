@@ -388,7 +388,6 @@ pub async fn eval_lisp_repl(
         child_workflows: compile_children,
         agent_catalog: Some(catalog),
         agent_slug: None,
-        dry_run: None,
     };
     let options = runtara_workflows::DirectWorkflowCompileOptions {
         output_dir: output_dir.clone(),

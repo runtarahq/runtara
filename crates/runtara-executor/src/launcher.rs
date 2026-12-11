@@ -164,15 +164,11 @@ impl Guest for Process {
 /// What `runtara-run run` is told on its standard input for `spec`: the
 /// guest's limits, and nothing of where its calls go or as whom.
 pub fn told(spec: &RunSpec) -> Value {
-    let mut told = json!({
+    json!({
         "wasm_memory_bytes": spec.wasm_memory_bytes,
         "lifetime_seconds": spec.lifetime_seconds,
         "env": spec.env,
-    });
-    if let Some(dry_run) = spec.dry_run {
-        told["dry_run"] = json!({ "seed": dry_run.seed });
-    }
-    told
+    })
 }
 
 /// How a `runtara-run run` ended, from its exit `status`, the `report` it

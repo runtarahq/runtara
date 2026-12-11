@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The host of a dry run.
 //!
-//! A dry run runs a workflow compiled as deploy compiles it, with each agent
-//! it does not keep real replaced by the mock agent (`runtara-dry-run-mock`).
-//! The mock agent asks `runtara:dry-run/mocks.answer` for every call; the
-//! dry-run host links that import ([`add_mocks_to_linker`]) and forwards each
-//! call to the workflow API (`POST /v1/dry-run/answer`), where the run's
-//! [`DryRunHost`] answers it. On an executor the run's process forwards the
-//! same request over its socket, so the mocks never leave this process.
+//! A dry run runs the artifact a real run runs. Its host, [`DryRunHost`],
+//! says it is a dry run (`GET /v1/run`), and the workflow's runtime then asks
+//! it, before each agent call, for the call's answer (`POST
+//! /v1/dry-run/answer`, naming the call's step): the mock's output, the
+//! agent's error, or "call it for real". On an executor the run's process
+//! relays the request as any workflow API call, so the mocks never leave
+//! this process.
 //!
 //! [`DryRunHost`] is the run's runtime: it keeps nothing past the run (its
 //! checkpoints and state are in memory), answers each agent call from the
@@ -21,9 +21,9 @@
 //!
 //! The key of an effect is the runtime step id the lowering gave the step
 //! making it, as its step events carry it; inside an embedded child it is
-//! `<child-workflow-id>/<step-id>` (nested children join theirs with `/`). A
-//! dry-run build always emits step events and runs Split bodies one item at
-//! a time, so the step that started last is the one calling.
+//! `<child-workflow-id>/<step-id>` (nested children join theirs with `/`).
+//! Each call names its step, so calls started together are answered each
+//! under its own key.
 
 pub mod schema;
 
@@ -49,8 +49,8 @@ pub enum UnmockedMode {
     /// Answer with the capability's example output, or a value made from its
     /// output schema (a signal's from its response schema), and record it.
     Synthesize,
-    /// Run the agent for real: the dry-run compile keeps the agents it is
-    /// told to keep real, so a mocked agent never reaches this.
+    /// Run the agent for real where it has no side effects; fail the run at
+    /// any other.
     Real,
 }
 
@@ -82,8 +82,6 @@ pub struct DryRunSetup {
     pub mocks: Map<String, Value>,
     /// Where the virtual clock starts: what `wf/now` answers before any wait.
     pub clock_ms: u64,
-    /// What `wf/rand`, `wf/rand-int` and `wf/random-uuid` draw from.
-    pub seed: u64,
     #[serde(default)]
     pub unmocked: UnmockedMode,
     /// Schemas and side-effect flags by `"agent/capability"`.
@@ -319,50 +317,6 @@ fn loop_iteration(payload: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 
-/// A SplitMix64 generator: what a dry run's `wasi:random` draws from.
-pub struct SeededRandom(u64);
-
-impl SeededRandom {
-    pub fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    pub fn draw(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
-
-impl rand_core::TryRng for SeededRandom {
-    type Error = std::convert::Infallible;
-
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Ok((self.draw() >> 32) as u32)
-    }
-
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Ok(self.draw())
-    }
-
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        for chunk in dst.chunks_mut(8) {
-            let bytes = self.draw().to_le_bytes();
-            chunk.copy_from_slice(&bytes[..chunk.len()]);
-        }
-        Ok(())
-    }
-}
-
-/// The seed of the `round`th invocation of a dry run seeded `seed`: each
-/// invocation (a run resumes after each wait) draws afresh, the same way
-/// every time.
-pub fn round_seed(seed: u64, round: u64) -> u64 {
-    SeededRandom::new(seed ^ round.wrapping_mul(0xD1B5_4A32_D192_ED03)).draw()
-}
-
 impl DryRunHost {
     /// The runtime of one dry run: `initial_state` is the run's published
     /// state, `track_events` keeps the step events for
@@ -550,20 +504,55 @@ impl DryRunHost {
         }
     }
 
-    /// Answer one agent call of the mock agent.
+    /// The key of `step_id` on the pass `scope`: prefixed with every
+    /// embedded child the pass is inside.
+    fn key_in_scope(&self, state: &State, step_id: &str, scope: Option<&str>) -> String {
+        let mut key = String::new();
+        for embed in &state.embeds {
+            let inside = scope.is_some_and(|scope| {
+                scope == embed.scope
+                    || runtara_durable_keys::inside(&embed.scope)
+                        .iter()
+                        .any(|range| range.contains(scope))
+            });
+            if !inside {
+                break;
+            }
+            let child = self
+                .setup
+                .child_workflows
+                .get(&embed.step_id)
+                .unwrap_or(&embed.step_id);
+            key.push_str(child);
+            key.push('/');
+        }
+        key.push_str(step_id);
+        key
+    }
+
+    /// Answer one agent call: under the step the call names, or, for a call
+    /// that names none, the step that started last.
     fn answer(&self, request: AnswerRequest) -> Result<Answer, String> {
         let mut state = self.lock();
-        let (key, iteration, kind) = match &state.current {
-            Some(current) => (
+        let ai = |step_type: &str| {
+            if step_type == "AiAgent" {
+                "ai-agent"
+            } else {
+                "agent"
+            }
+        };
+        let (key, iteration, kind) = match (&request.step, &state.current) {
+            (Some(step), _) => (
+                self.key_in_scope(&state, &step.step_id, step.scope_id.as_deref()),
+                step.loop_indices.last().map(|index| u64::from(*index)),
+                ai(&step.step_type),
+            ),
+            (None, Some(current)) => (
                 current.key.clone(),
                 current.iteration,
-                if current.step_type == "AiAgent" {
-                    "ai-agent"
-                } else {
-                    "agent"
-                },
+                ai(&current.step_type),
             ),
-            None => (String::new(), None, "agent"),
+            (None, None) => (String::new(), None, "agent"),
         };
         let capability_key = format!("{}/{}", request.agent_id, request.capability_id);
         let capability = self.setup.capabilities.get(&capability_key);
@@ -596,6 +585,22 @@ impl DryRunHost {
                         .unwrap_or(Value::Null);
                     (Answer::Output(value), "synthesized")
                 }
+                // An agent without side effects is called for real.
+                UnmockedMode::Real
+                    if capability.is_some_and(|capability| !capability.has_side_effects) =>
+                {
+                    state.trace.push(DryRunTraceEntry {
+                        key,
+                        kind: kind.into(),
+                        iteration,
+                        input,
+                        input_check,
+                        output: None,
+                        output_check: Vec::new(),
+                        mocked: "real".into(),
+                    });
+                    return Ok(Answer::Real(true));
+                }
                 UnmockedMode::Error | UnmockedMode::Real => {
                     return Err(Self::fail(
                         &mut state,
@@ -603,7 +608,7 @@ impl DryRunHost {
                         format!(
                             "effect `{key}` ({capability_key}) has no mock{}",
                             if self.setup.unmocked == UnmockedMode::Real {
-                                ", and its agent was not kept real"
+                                ", and it may have side effects"
                             } else {
                                 ""
                             }
@@ -624,6 +629,7 @@ impl DryRunHost {
                 Some(json!({ "error": serde_json::to_value(error).unwrap_or(Value::Null) })),
                 Vec::new(),
             ),
+            Answer::Real(_) => (None, Vec::new()),
         };
         state.trace.push(DryRunTraceEntry {
             key,
@@ -879,13 +885,12 @@ impl RuntimeHost for DryRunHost {
     fn now_ms(&self) -> Result<u64, String> {
         Ok(self.lock().clock_ms)
     }
-    fn random_seed(&self) -> Option<u64> {
-        let state = self.lock();
-        Some(round_seed(self.setup.seed, state.round))
-    }
     fn virtual_sleep(&self, ms: u64) -> bool {
         let mut state = self.lock();
         state.clock_ms = state.clock_ms.saturating_add(ms);
+        true
+    }
+    fn is_dry_run(&self) -> bool {
         true
     }
     async fn dry_run_answer(&self, request: AnswerRequest) -> Result<Answer, String> {
@@ -1095,68 +1100,6 @@ impl DryRunHost {
     }
 }
 
-/// Link `runtara:dry-run/mocks` into `linker`: each `answer` is sent to the
-/// workflow API of the run's launch (`POST /v1/dry-run/answer`), whose
-/// runtime ([`DryRunHost`]) answers it. Only a dry run's linker has it, so
-/// an artifact with a mock agent links nowhere else. A refused call (no
-/// mock, a failing mock) traps: the dry run fails at that effect.
-pub(crate) fn add_mocks_to_linker(
-    linker: &mut wasmtime::component::Linker<crate::workflow::WorkflowState>,
-) -> anyhow::Result<()> {
-    use http_body_util::BodyExt;
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let mut instance = linker.instance(runtara_wit::dry_run::MOCKS)?;
-    instance.func_wrap_async(
-        runtara_wit::dry_run::ANSWER,
-        |store, (agent_id, capability_id, input): (String, String, Vec<u8>)| {
-            let route = store.data().api_route();
-            Box::new(async move {
-                let (transport, binding) = route.ok_or_else(|| {
-                    wasmtime::format_err!("a dry run's mocks need the run's workflow API")
-                })?;
-                let body =
-                    runtara_workflow_api::dry_run::request_body(&agent_id, &capability_id, &input)
-                        .map_err(wasmtime::Error::msg)?;
-                let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let mut request = http::Request::builder()
-                    .method(http::Method::POST)
-                    .uri(runtara_workflow_api::dry_run::ANSWER_PATH)
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .header(
-                        runtara_workflow_api::headers::IDEMPOTENCY_KEY,
-                        format!("dry-run-answer-{call}"),
-                    )
-                    .body(bytes::Bytes::from(body))
-                    .map_err(|error| wasmtime::format_err!("dry-run call: {error}"))?;
-                request.extensions_mut().insert(binding);
-                let response = transport.call(request).await;
-                let status = response.status().as_u16();
-                let body = response
-                    .into_body()
-                    .collect()
-                    .await
-                    .map_err(|error| wasmtime::format_err!("dry-run answer: {error:?}"))?
-                    .to_bytes();
-                let answer = runtara_workflow_api::dry_run::read_answer(status, &body)
-                    .map_err(wasmtime::Error::msg)?;
-                Ok(
-                    (answer.map_err(|error| crate::lifecycle::WorkflowErrorInfo {
-                        code: error.code,
-                        message: error.message,
-                        category: error.category,
-                        severity: error.severity,
-                        retryable: error.retryable,
-                        retry_after_ms: error.retry_after_ms,
-                        attributes: error.attributes.map(|attributes| attributes.to_string()),
-                        details: None,
-                    }),),
-                )
-            })
-        },
-    )?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1182,7 +1125,6 @@ mod tests {
             DryRunSetup {
                 mocks: mocks.as_object().cloned().unwrap_or_default(),
                 clock_ms: 1_000,
-                seed: 7,
                 unmocked,
                 capabilities,
                 child_workflows: BTreeMap::from([("embed".into(), "child-wf".into())]),
@@ -1209,7 +1151,63 @@ mod tests {
             agent_id: "shop".into(),
             capability_id: "get-order".into(),
             input,
+            step: None,
         }
+    }
+
+    /// A call that names its step, as the runtime makes one.
+    fn call_in(step: &str, scope: Option<&str>, indices: &[u32], input: Value) -> AnswerRequest {
+        AnswerRequest {
+            step: Some(runtara_workflow_api::dry_run::AnswerStep {
+                step_id: step.into(),
+                step_type: "Agent".into(),
+                scope_id: scope.map(str::to_owned),
+                loop_indices: indices.to_vec(),
+            }),
+            ..call(input)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_is_keyed_by_the_step_it_names() {
+        let host = host(
+            json!({"a": {"total": 1}, "b": {"total": 2}, "child-wf/c": {"total": 3}}),
+            UnmockedMode::Error,
+        );
+        // Started together: both steps have started before either call.
+        start(&host, "a", "Agent", Value::Null, json!([])).await;
+        start(&host, "b", "Agent", Value::Null, json!([])).await;
+        let b = host.dry_run_answer(call_in("b", None, &[], json!({"id": "x"})));
+        let a = host.dry_run_answer(call_in("a", None, &[], json!({"id": "x"})));
+        assert_eq!(b.await.unwrap(), Answer::Output(json!({"total": 2})));
+        assert_eq!(a.await.unwrap(), Answer::Output(json!({"total": 1})));
+        // Inside an embedded child, by the call's pass.
+        start(&host, "embed", "EmbedWorkflow", Value::Null, json!([])).await;
+        start(&host, "c", "Agent", json!("embed~2"), json!([2])).await;
+        let c = host
+            .dry_run_answer(call_in("c", Some("embed~2"), &[2], json!({"id": "x"})))
+            .await
+            .unwrap();
+        assert_eq!(c, Answer::Output(json!({"total": 3})));
+        let trace = host.trace();
+        assert_eq!(
+            trace.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["b", "a", "child-wf/c"]
+        );
+        assert_eq!(trace[2].iteration, Some(2));
+    }
+
+    #[tokio::test]
+    async fn an_unmocked_call_without_side_effects_runs_for_real() {
+        let host = host(json!({}), UnmockedMode::Real);
+        start(&host, "fetch", "Agent", Value::Null, json!([])).await;
+        let answer = host
+            .dry_run_answer(call_in("fetch", None, &[], json!({"id": "x"})))
+            .await
+            .unwrap();
+        assert_eq!(answer, Answer::Real(true));
+        assert_eq!(host.trace()[0].mocked, "real");
+        assert!(host.is_dry_run());
     }
 
     #[tokio::test]
@@ -1323,13 +1321,6 @@ mod tests {
         assert_eq!(host.now_ms().unwrap(), 1_500);
         host.advance_clock_to(1_200);
         assert_eq!(host.now_ms().unwrap(), 1_500);
-    }
-
-    #[test]
-    fn the_same_seed_draws_the_same() {
-        assert_eq!(round_seed(7, 0), round_seed(7, 0));
-        assert_ne!(round_seed(7, 0), round_seed(7, 1));
-        assert_ne!(round_seed(7, 0), round_seed(8, 0));
     }
 
     #[test]

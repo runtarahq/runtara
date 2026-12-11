@@ -467,6 +467,19 @@ pub async fn run_info() -> Result<RunInfo, Error> {
         .map_err(|error| Error::Transport(format!("run info: {error}")))
 }
 
+/// `POST /v1/dry-run/answer`: in a dry run, the answer of one agent call.
+/// `call` and the answer are JSON ([`runtara_workflow_api::dry_run`]).
+pub async fn dry_run_answer(call_json: Vec<u8>) -> Result<Vec<u8>, Error> {
+    call(
+        "POST",
+        runtara_workflow_api::dry_run::ANSWER_PATH,
+        &[("content-type", "application/json")],
+        Some(call_json),
+    )
+    .await
+    .map(|response| response.body)
+}
+
 /// `GET /v1/run/input`: the raw `{data, variables}` input envelope. A fresh
 /// launch is told with it that its run has no checkpoint.
 pub async fn input() -> Result<Vec<u8>, Error> {

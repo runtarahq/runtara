@@ -359,7 +359,6 @@ mod tests {
             child_workflows: vec![],
             agent_catalog: None,
             agent_slug: None,
-            dry_run: None,
         };
         let options = runtara_workflows::DirectWorkflowCompileOptions {
             output_dir: nowhere.path().to_path_buf(),

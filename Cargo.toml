@@ -40,8 +40,6 @@ members = [
     "crates/runtara-workflow-api-probe",
     # Test-only agent component (never staged into the release bundle)
     "crates/runtara-agent-testkit",
-    # The mock agent a dry run composes in place of an agent
-    "crates/runtara-dry-run-mock",
     # The workflow compiler as a WASI command, for a VM with no filesystem
     "crates/runtara-compile-guest",
     # Runtara's runtime module for a workflow compiled by the Runtara Lisp

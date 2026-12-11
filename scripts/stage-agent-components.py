@@ -29,8 +29,6 @@ def component_names(workspace: Path) -> list[str]:
     return agents + [
         # Composed around workflow logic for the workflow API ABI.
         "runtara_api_component",
-        # Composed in place of an agent by a dry-run compile.
-        "runtara_dry_run_mock",
         # The runtime module the Runtara Lisp compiler links into a workflow
         # that becomes a component. It has metadata so that it is published
         # in the server's component release, which a compile reads it from.

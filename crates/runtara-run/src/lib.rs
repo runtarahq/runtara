@@ -28,7 +28,6 @@
 //! goes to standard error. Exit 2 is a refusal before the guest started (a
 //! bad spec, no sandbox); 3, that the launcher closed the socket.
 
-pub mod dry_run;
 pub mod guest;
 pub mod sandbox;
 
@@ -71,18 +70,6 @@ pub struct Spec {
     /// The guest's environment.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Set for a dry run: the guest links `runtara:dry-run/mocks`, answered
-    /// over the API socket, and draws its randomness from the seed.
-    #[serde(default)]
-    pub dry_run: Option<DryRunSpec>,
-}
-
-/// What a dry run's process is told of it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DryRunSpec {
-    /// The seed its `wasi:random` draws from.
-    pub seed: u64,
 }
 
 fn default_table_elements() -> u64 {
@@ -114,7 +101,6 @@ impl Spec {
             table_elements: usize::try_from(self.table_elements).unwrap_or(usize::MAX),
             lifetime: Duration::from_secs(self.lifetime_seconds),
             env: self.env,
-            dry_run_seed: self.dry_run.map(|dry_run| dry_run.seed),
         }
     }
 }
@@ -308,21 +294,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dry_run_spec_names_its_seed() {
-        let plain = Spec::parse(br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30}"#)
-            .expect("plain spec parses");
-        assert!(plain.limits().dry_run_seed.is_none());
-        let dry = Spec::parse(
-            br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30,"dry_run":{"seed":7}}"#,
-        )
-        .expect("dry-run spec parses");
-        assert_eq!(dry.limits().dry_run_seed, Some(7));
+    fn a_spec_names_no_dry_run() {
+        assert!(Spec::parse(br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30}"#).is_ok());
+        // A dry run runs as any run: its host answers it over the API.
         assert!(
             Spec::parse(
-                br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30,"dry_run":{"seed":7,"mocks":{}}}"#
+                br#"{"wasm_memory_bytes":134217728,"lifetime_seconds":30,"dry_run":{"seed":7}}"#
             )
-            .is_err(),
-            "the mocks never reach the run's process"
+            .is_err()
         );
     }
 }

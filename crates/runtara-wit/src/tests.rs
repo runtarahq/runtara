@@ -33,11 +33,7 @@ fn every_name_constant_names_a_real_interface() {
             names.insert(name);
         }
     }
-    for name in [
-        crate::agent::TYPES,
-        crate::agent::CAPABILITIES,
-        crate::dry_run::MOCKS,
-    ] {
+    for name in [crate::agent::TYPES, crate::agent::CAPABILITIES] {
         assert!(names.contains(name), "{name} is not a runtara interface");
         assert!(name.ends_with(&format!("@{}", crate::VERSION)));
     }
@@ -50,9 +46,13 @@ fn every_name_constant_names_a_real_interface() {
         .collect();
     assert_eq!(packages.len(), PACKAGES.len());
     assert!(names.contains(crate::wasi::MONOTONIC_CLOCK));
-    for name in [crate::agent::PACKAGE, crate::dry_run::PACKAGE] {
-        assert!(packages.iter().any(|package| package == name), "{name}");
-    }
+    assert!(
+        packages
+            .iter()
+            .any(|package| package == crate::agent::PACKAGE),
+        "{}",
+        crate::agent::PACKAGE
+    );
 }
 
 /// The generated per-agent package resolves for every shape, and declares
@@ -192,55 +192,4 @@ fn error_info_appends_details_without_moving_a_field() {
         .map(|(offset, _)| offset.size_wasm32())
         .collect();
     assert_eq!(offsets, [0, 8, 16, 24, 32, 40, 56, 68]);
-}
-
-/// The mock agent world imports the mocks and exports the reference
-/// capabilities shape, and nothing else.
-#[test]
-fn the_mock_agent_world_imports_only_the_mocks() {
-    let resolve = resolve();
-    let package = package(&resolve, crate::dry_run::PACKAGE);
-    let mocks = interface(&resolve, package, "mocks");
-    assert!(mocks.functions.contains_key(crate::dry_run::ANSWER));
-    let world = &resolve.worlds[package.worlds["mock-agent"]];
-    let imports: Vec<String> = world
-        .imports
-        .keys()
-        .map(|key| resolve.name_world_key(key))
-        .filter(|name| name != crate::agent::TYPES)
-        .collect();
-    assert_eq!(imports, [crate::dry_run::MOCKS]);
-    let exports: Vec<String> = world
-        .exports
-        .keys()
-        .map(|key| resolve.name_world_key(key))
-        .collect();
-    assert_eq!(exports, [crate::dry_run::MOCK_AGENT_EXPORT]);
-}
-
-#[test]
-fn a_mock_agent_takes_its_id_in_place() {
-    let placeholder = crate::dry_run::mock_agent_id_placeholder();
-    let mut component = b"prefix".to_vec();
-    component.extend_from_slice(&placeholder);
-    component.extend_from_slice(b"suffix");
-    assert_eq!(crate::dry_run::placeholder_agent_id(&placeholder), None);
-
-    let filled = crate::dry_run::with_agent_id(&component, "shopify").expect("fits");
-    assert_eq!(filled.len(), component.len());
-    let at = 6;
-    assert_eq!(
-        crate::dry_run::placeholder_agent_id(
-            &filled[at..at + crate::dry_run::MOCK_AGENT_ID_PLACEHOLDER]
-        ),
-        Some("shopify")
-    );
-    // Filled once only, and never past the placeholder.
-    assert!(crate::dry_run::with_agent_id(&filled, "http").is_err());
-    let long = "a".repeat(crate::dry_run::MOCK_AGENT_ID_CAPACITY + 1);
-    assert!(crate::dry_run::with_agent_id(&component, &long).is_err());
-    assert!(crate::dry_run::with_agent_id(b"no placeholder", "http").is_err());
-    let mut twice = component.clone();
-    twice.extend_from_slice(&placeholder);
-    assert!(crate::dry_run::with_agent_id(&twice, "http").is_err());
 }

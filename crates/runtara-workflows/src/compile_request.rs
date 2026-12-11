@@ -83,14 +83,7 @@ pub struct LispCompilationInput {
     pub agent_catalog: Option<Arc<AgentCatalog>>,
     /// Workflow slug for `PublishedAgent` role.
     pub agent_slug: Option<String>,
-    /// Build it for a dry run: every agent not in
-    /// [`DryRunCompile::real_agents`] is composed as the mock agent. The
-    /// artifact imports `runtara:dry-run/mocks`, which only a dry run links,
-    /// so it never runs as a normal run. `None` for every other compile.
-    pub dry_run: Option<DryRunCompile>,
 }
-
-pub use crate::direct_wasm::DryRunCompile;
 
 /// A compile, for a compiler elsewhere.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,9 +127,6 @@ pub struct CompileRequest {
     /// rather than carry it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub files_in_artifact: bool,
-    /// A dry-run build of a Lisp workflow ([`LispCompilationInput::dry_run`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dry_run: Option<DryRunCompile>,
 }
 
 /// A child dependency the compile recorded.
@@ -306,7 +296,6 @@ pub fn request_lisp(
             extra_components,
             agent_catalog_sha256: None,
             files_in_artifact: false,
-            dry_run: input.dry_run.clone(),
         },
         paths,
     ))
@@ -341,7 +330,6 @@ pub fn request_lisp_published_agent(
             extra_components,
             agent_catalog_sha256: None,
             files_in_artifact: false,
-            dry_run: None,
         },
         paths,
     ))
@@ -354,10 +342,7 @@ pub fn request_lisp_published_agent(
 ///
 /// What cannot be compiled is refused ([`io::ErrorKind::Unsupported`],
 /// `docs/lisp-module.md`). Under `track_events` a run reports its steps as
-/// events: the module carries the setting to the runtime module. A dry-run
-/// build ([`LispCompilationInput::dry_run`]) always reports them, makes the
-/// calls of parallel bodies in order, and has the mock agent composed in
-/// place of every agent not kept real.
+/// events. A dry run runs this artifact as it is.
 pub fn compile_lisp_workflow_direct(
     input: LispCompilationInput,
     options: DirectWorkflowCompileOptions,
@@ -438,7 +423,6 @@ fn compile_lisp_workflow_as_component_here(
         crate::lisp_component::ComponentSettings {
             track_events: input.track_events,
         },
-        input.dry_run.as_ref(),
     )
     .map_err(|error| {
         let kind = match error.starts_with(NOT_YET) {
@@ -482,7 +466,6 @@ fn compile_lisp_workflow_as_component_here(
         agents: &component.agents,
         workflow_agents: &component.workflow_agents,
         extra_component_dirs: &options.extra_component_dirs,
-        mocked: &component.mocked,
         suspends_at: &component.suspends_at,
         child_workflows: &child_workflows,
     })
@@ -519,7 +502,6 @@ pub fn compile_lisp_published_agent_as_component(
     options: DirectWorkflowCompileOptions,
 ) -> io::Result<PublishedAgent> {
     input.track_events = false;
-    input.dry_run = None;
     let compiled = compile_lisp_workflow_as_component(input, options)?;
     let metadata = crate::compile_fs::read(
         compiled
@@ -632,7 +614,6 @@ fn compile_in_mode(
             child_workflows: request.lisp_child_workflows,
             agent_catalog: request.agent_catalog.map(Arc::new),
             agent_slug: request.agent_slug,
-            dry_run: request.dry_run.filter(|_| !published),
         };
         let options = DirectWorkflowCompileOptions {
             output_dir: PathBuf::from(BUILD),
@@ -1035,7 +1016,6 @@ mod digest_tests {
             }],
             agent_catalog: Some(Arc::new(AgentCatalog::default())),
             agent_slug: Some("parent-agent".to_string()),
-            dry_run: None,
         };
         let opts = DirectWorkflowCompileOptions {
             output_dir: out_dir.path().to_path_buf(),
@@ -1066,77 +1046,5 @@ mod digest_tests {
         .expect("sandboxed Lisp PublishedAgent compile should succeed");
         assert!(!pub_wasm.is_empty());
         assert_eq!(pub_outcome.binary_size, pub_wasm.len());
-    }
-
-    /// A dry-run build crosses to a compiler elsewhere with its request, and
-    /// what it composes imports the dry run's mocks in place of the mocked
-    /// agent: it links only where a dry run links them.
-    #[test]
-    fn a_sandboxed_dry_run_build_composes_the_mock_agent() {
-        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        let components_dir = workspace_root.join("target/wasm32-wasip2/release");
-        if !components_dir
-            .join(crate::direct_wasm::DRY_RUN_MOCK_WASM)
-            .exists()
-            || !components_dir
-                .join("runtara_agent_crypto.meta.json")
-                .exists()
-        {
-            return;
-        }
-        let catalog = AgentCatalog::from_meta_dir(&components_dir).expect("catalog");
-        let out_dir = tempfile::tempdir().unwrap();
-        let input = LispCompilationInput {
-            tenant_id: "t1".to_string(),
-            workflow_id: "dry".to_string(),
-            version: 1,
-            lisp_source: r#"(ns dry.sandboxed (:require [crypto :as crypto]))
-(defn run [data]
-  (let [digest (crypto/hash {:data "x" :algorithm "sha256"})] (:hash digest)))"#
-                .to_string(),
-            track_events: false,
-            child_workflows: Vec::new(),
-            agent_catalog: Some(Arc::new(catalog)),
-            agent_slug: None,
-            dry_run: Some(DryRunCompile::default()),
-        };
-        let opts = DirectWorkflowCompileOptions {
-            output_dir: out_dir.path().to_path_buf(),
-            components_dir: components_dir.clone(),
-            extra_component_dirs: Vec::new(),
-            source_checksum: None,
-        };
-        let (req, by_digest) = request_lisp(&input, &opts).unwrap();
-        let wire: CompileRequest =
-            serde_json::from_slice(&serde_json::to_vec(&req).unwrap()).unwrap();
-        assert_eq!(wire.dry_run, Some(DryRunCompile::default()));
-        let (_, wasm) = compile(wire, move |digest| {
-            let path = by_digest
-                .get(digest)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, digest.to_owned()))?;
-            std::fs::read(path)
-        })
-        .expect("a sandboxed dry-run compile succeeds");
-        let mocks = runtara_wit::dry_run::MOCKS.as_bytes();
-        assert!(
-            wasm.windows(mocks.len()).any(|window| window == mocks),
-            "the dry-run build imports the mocks"
-        );
-        // The crypto agent's own code is not in it: its copy of the mock is.
-        let marker = runtara_wit::dry_run::MOCK_AGENT_ID_MAGIC;
-        let at = wasm
-            .windows(marker.len())
-            .position(|window| window == marker)
-            .expect("the mock agent's placeholder");
-        assert_eq!(
-            runtara_wit::dry_run::placeholder_agent_id(
-                &wasm[at..at + runtara_wit::dry_run::MOCK_AGENT_ID_PLACEHOLDER]
-            ),
-            Some("crypto")
-        );
     }
 }

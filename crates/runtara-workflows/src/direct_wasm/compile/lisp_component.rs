@@ -24,7 +24,7 @@ use super::{
     sha256_hex,
 };
 use crate::direct_wasm::component::{
-    RUNTARA_API_COMPONENT_REQUIREMENT, agent_component, dry_run_mock_package, workflow_wac,
+    RUNTARA_API_COMPONENT_REQUIREMENT, agent_component, workflow_wac,
 };
 
 /// The custom section the logic component carries the compiler's description
@@ -57,10 +57,6 @@ pub struct LispComponentInput<'a> {
     pub workflow_agents: &'a [String],
     /// Where a published workflow's artifact is staged, searched in order.
     pub extra_component_dirs: &'a [PathBuf],
-    /// For a dry run, those of `agents` the mock agent is composed in place
-    /// of. The artifact then imports `runtara:dry-run/mocks`, which only a
-    /// dry run's host links, so it never runs as a normal run.
-    pub mocked: &'a std::collections::BTreeSet<String>,
     /// The steps at which the run may suspend, each by its id and its kind.
     pub suspends_at: &'a [(String, String)],
     /// The workflows compiled into the module, for the metadata: what the
@@ -179,18 +175,16 @@ pub fn compose_lisp_component(
     // Each agent's component wired to the logic's import of it, the
     // `runtara:api` component serving the logic, and the run shim turning
     // its entry into `wasi:cli/run`.
-    let wac_source = workflow_wac(input.agents, input.mocked);
+    let wac_source = workflow_wac(input.agents);
     crate::compile_fs::write(build_dir.join("workflow.wac"), &wac_source)?;
 
     let requirements = [RUNTARA_API_COMPONENT_REQUIREMENT];
     let shared = resolve_shared_component_dependencies(input.components_dir, &requirements)?;
     // An agent composed in is one of the bundle's. A workflow published as
     // an agent is called as a child run, and is not composed in.
-    // In a dry run only the agents kept real are composed as themselves.
     let agent_requirements: Vec<_> = input
         .agents
         .iter()
-        .filter(|agent| !input.mocked.contains(*agent))
         .map(|agent| agent_component(agent))
         .collect();
     let agents = resolve_agent_component_dependencies(input.components_dir, &agent_requirements)?;
@@ -198,24 +192,6 @@ pub fn compose_lisp_component(
     overrides.insert("runtara:workflow-logic".to_string(), logic_path);
     for component in shared.iter().chain(&agents) {
         overrides.insert(component.package.clone(), component.wasm_path.clone());
-    }
-    // Each mocked agent is a copy of the mock agent that knows whose calls
-    // it answers.
-    if !input.mocked.is_empty() {
-        let mock_path = input.components_dir.join(super::DRY_RUN_MOCK_WASM);
-        let mock = crate::compile_fs::read(&mock_path).map_err(|error| {
-            component_error(format!(
-                "a dry run needs the mock agent at {}: {error}",
-                mock_path.display()
-            ))
-        })?;
-        for agent in input.mocked {
-            let copy =
-                runtara_wit::dry_run::with_agent_id(&mock, agent).map_err(component_error)?;
-            let path = build_dir.join(format!("dry-run-mock-{agent}.wasm"));
-            crate::compile_fs::write(&path, &copy)?;
-            overrides.insert(dry_run_mock_package(agent), path);
-        }
     }
     let composed = compose_workflow_component_in_process(&wac_source, build_dir, overrides)?;
     let wasm_path = build_dir.join("workflow.wasm");

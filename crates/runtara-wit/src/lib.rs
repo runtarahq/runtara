@@ -5,8 +5,7 @@
 //! Components reach the platform through `runtara:api`, the workflow API as a
 //! component interface (`wit-p3/api`). The packages here:
 //!
-//! - `runtara:agent`: the shared vocabulary and the agent export shape;
-//! - `runtara:dry-run`: the mocks a dry run's mock agent asks the host for.
+//! - `runtara:agent`: the shared vocabulary and the agent export shape.
 //!
 //! The host ABI components imported before the workflow API was removed:
 //! such artifacts must be recompiled.
@@ -69,92 +68,6 @@ pub mod workflow {
     pub const ENTRY_CAPABILITY: &str = "run";
 }
 
-/// `runtara:dry-run`: what a dry run's mock agent imports. Only the mock
-/// agent imports it and only the dry-run host links it, so an artifact built
-/// for a dry run does not run anywhere else.
-pub mod dry_run {
-    pub const PACKAGE: &str = concat!("runtara:dry-run@", v!());
-    /// `answer`: the mock of one agent call.
-    pub const MOCKS: &str = concat!("runtara:dry-run/mocks@", v!());
-    /// The function of [`MOCKS`] the host defines.
-    pub const ANSWER: &str = "answer";
-    /// The world the mock agent is built for.
-    pub const MOCK_AGENT_WORLD: &str = "runtara:dry-run/mock-agent";
-    /// What the mock agent exports: the reference capabilities shape, which
-    /// composition wires to a mocked agent's `runtara:agent-<id>` import.
-    pub const MOCK_AGENT_EXPORT: &str = super::agent::CAPABILITIES;
-    pub const WIT: &str = include_str!("../wit/dry-run/runtara-dry-run.wit");
-
-    /// The bytes that open the mock agent's agent-id placeholder: a static
-    /// of [`MOCK_AGENT_ID_MAGIC`] followed by [`MOCK_AGENT_ID_CAPACITY`]
-    /// bytes, which the dry-run compile fills, per mocked agent, with the
-    /// agent's id (NUL-padded) in a copy of the one prebuilt mock
-    /// ([`with_agent_id`]).
-    pub const MOCK_AGENT_ID_MAGIC: &[u8] = b"runtara:dry-run/mock-agent-id:";
-    /// The longest agent id the placeholder holds.
-    pub const MOCK_AGENT_ID_CAPACITY: usize = 224;
-    /// Size of the whole placeholder.
-    pub const MOCK_AGENT_ID_PLACEHOLDER: usize = MOCK_AGENT_ID_MAGIC.len() + MOCK_AGENT_ID_CAPACITY;
-
-    /// The placeholder as the prebuilt mock carries it: the magic, then
-    /// zeroes (no agent id).
-    pub const fn mock_agent_id_placeholder() -> [u8; MOCK_AGENT_ID_PLACEHOLDER] {
-        let mut out = [0u8; MOCK_AGENT_ID_PLACEHOLDER];
-        let mut i = 0;
-        while i < MOCK_AGENT_ID_MAGIC.len() {
-            out[i] = MOCK_AGENT_ID_MAGIC[i];
-            i += 1;
-        }
-        out
-    }
-
-    /// The agent id a placeholder holds (the bytes after the magic, up to
-    /// the first NUL); `None` when it is not a placeholder or holds none.
-    pub fn placeholder_agent_id(placeholder: &[u8]) -> Option<&str> {
-        let id = placeholder.strip_prefix(MOCK_AGENT_ID_MAGIC)?;
-        let end = id.iter().position(|b| *b == 0).unwrap_or(id.len());
-        std::str::from_utf8(&id[..end])
-            .ok()
-            .filter(|id| !id.is_empty())
-    }
-
-    /// A copy of the prebuilt mock agent `component` that answers as
-    /// `agent_id`: its one placeholder filled in place, so no section of
-    /// the component changes size. Refuses a component without exactly one
-    /// placeholder, or one that already holds an id, and an id that is
-    /// empty, too long or holds a NUL.
-    pub fn with_agent_id(component: &[u8], agent_id: &str) -> Result<Vec<u8>, String> {
-        let id = agent_id.as_bytes();
-        if id.is_empty() || id.len() > MOCK_AGENT_ID_CAPACITY || id.contains(&0) {
-            return Err(format!(
-                "agent id {agent_id:?} does not fit the mock agent's placeholder"
-            ));
-        }
-        let mut found = component
-            .windows(MOCK_AGENT_ID_MAGIC.len())
-            .enumerate()
-            .filter(|(_, window)| *window == MOCK_AGENT_ID_MAGIC)
-            .map(|(at, _)| at);
-        let at = match (found.next(), found.next()) {
-            (Some(at), None) => at,
-            (None, _) => return Err("the mock agent carries no agent-id placeholder".into()),
-            (Some(_), Some(_)) => {
-                return Err("the mock agent carries more than one agent-id placeholder".into());
-            }
-        };
-        let slot = at + MOCK_AGENT_ID_MAGIC.len()..at + MOCK_AGENT_ID_PLACEHOLDER;
-        let empty = component
-            .get(slot.clone())
-            .is_some_and(|bytes| bytes.iter().all(|b| *b == 0));
-        if !empty {
-            return Err("the mock agent's placeholder is not empty".into());
-        }
-        let mut out = component.to_vec();
-        out[slot.start..slot.start + id.len()].copy_from_slice(id);
-        Ok(out)
-    }
-}
-
 /// `runtara:api`: the workflow API as a component interface, versioned on its
 /// own (a public contract, see the WIT). The compiler imports it into workflow
 /// logic built for the workflow API ABI.
@@ -189,10 +102,7 @@ pub mod wasi {
 /// Every package as `(file name, WIT text)`, in dependency order: a package
 /// comes after every package it `use`s. This is the only place that knows the
 /// order.
-pub const PACKAGES: &[(&str, &str)] = &[
-    ("runtara-agent.wit", agent::WIT),
-    ("runtara-dry-run.wit", dry_run::WIT),
-];
+pub const PACKAGES: &[(&str, &str)] = &[("runtara-agent.wit", agent::WIT)];
 
 /// A `wit_parser` resolve holding every runtara package once, after the WASI
 /// clock and poll interfaces the workflow compiler imports. Callers add

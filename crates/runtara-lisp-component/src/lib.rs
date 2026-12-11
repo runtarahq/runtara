@@ -16,10 +16,11 @@
 //! | Part | What it is |
 //! |---|---|
 //! | The language's runtime | `runtara_lisp_rt` |
-//! | The plug | The durable plug over `runtara:api/checkpoints`, and around it a plug that reports each step as an event of the run when the workflow was compiled to report them (`track_events`, which the module carries: [`CARRIED_TRACK_EVENTS`]) |
+//! | The plug | The durable plug over `runtara:api/checkpoints`, and around it a plug that reports each step as an event of the run (`step_debug_start`, `step_debug_end`) |
 //! | The engine's own effects | `runtara.core/log`, `now`, `rand`, `rand-int`, `random-uuid`, `set-state`, `get-state`, `delay`, `wait-request`, `wait-for-signal` and `wait-for-instances`, each a function exported as `runtara_effect.<effect>`: the compiler has a workflow call it in place of an import |
 //! | A workflow published as an agent | One function, `runtara_effect.child-run`, and `runtara_effect.child-run!start` for parallel bodies: the call starts the published workflow as a child run of this one (`runtara:api/tasks`) and the run suspends on a wait for it (`runtara:api/waits`). Which workflow an effect starts the module carries ([`CARRIED_CHILD_RUNS`]) |
 //! | An agent's call | One function, `runtara_effect.agent`, for every capability of every agent, and `runtara_effect.agent!start`, `runtara.wait` and `runtara.take` for the calls of parallel bodies. The module is built once and knows no agent: the compiler imports each agent's `invoke` into the workflow's module, and hands these functions its place in the function table |
+//! | A dry run | The run says it is one (`run-info.dry-run`). Before each agent call, and each call of a workflow published as an agent, the module then asks the run's host (`run.dry-run-answer`, naming the call's step) and returns its answer: the mock's output, the agent's error, or "call it for real". The artifact is the one a real run runs |
 //! | The entry | `runtara:agent-workflow-agent/capabilities#invoke`, which calls the workflow's `run` (imported as `runtara.run`, which the compiler links to the workflow's own) and reports how it ended: completed, failed, or suspended with what wakes it |
 //!
 //! Its bindings are generated from the world `runtara:lisp-logic/logic`
@@ -43,10 +44,7 @@
 pub use runtara_lisp_rt::abi;
 
 /// The key, in the JSON object a compiled workflow carries to this module,
-/// under which `true` says the workflow reports its steps as events.
-pub const CARRIED_TRACK_EVENTS: &str = "trackEvents";
-
-/// The key under which that object lists the effects whose agent may
+/// under which it lists the effects whose agent may
 /// suspend (`<agent>/<capability>`): each is called inside an operation of
 /// the run's, which keeps what the agent asks to be given back.
 pub const CARRIED_SUSPENDING: &str = "suspending";
@@ -138,6 +136,8 @@ mod module {
         /// A pause or a cancel was acted on: the run is to stop at its next
         /// call.
         static STOPPING: Cell<bool> = const { Cell::new(false) };
+        /// The run is a dry run: each agent call is answered by its host.
+        static DRY_RUN: Cell<bool> = const { Cell::new(false) };
         /// The run's id.
         static INSTANCE: RefCell<String> = const { RefCell::new(String::new()) };
     }
@@ -279,19 +279,8 @@ mod module {
         })
     }
 
-    /// Whether the workflow was compiled to report its steps. The way in
-    /// use compiles the events in under `track_events`, whatever a launch
-    /// says, and so does this: the compiler has the module carry the setting
-    /// (`runtara_workflows::lisp_component`), and it is read here once, when
-    /// the first step is entered. A workflow compiled without it makes no
-    /// call of the host for a step's events.
-    fn tracked() -> bool {
-        settings(|settings| settings.track_events)
-    }
-
     /// The settings a workflow is compiled with and carries here.
     struct Settings {
-        track_events: bool,
         /// The effects whose agent may suspend.
         suspending: Vec<String>,
         /// The effects called inside an operation though they do not suspend.
@@ -323,7 +312,6 @@ mod module {
                         .collect()
                 };
                 Settings {
-                    track_events: carried[crate::CARRIED_TRACK_EVENTS] == true,
                     suspending: effects(crate::CARRIED_SUSPENDING),
                     operation_scoped: effects(crate::CARRIED_OPERATION_SCOPED),
                     child_runs: carried[crate::CARRIED_CHILD_RUNS]
@@ -343,7 +331,7 @@ mod module {
     }
 
     /// Runtara's plug: the durable plug, and each step reported as an event
-    /// of the run when the workflow was compiled to report them.
+    /// of the run.
     struct Steps {
         durable: Durable<Checkpoints>,
     }
@@ -364,7 +352,7 @@ mod module {
 
     impl Steps {
         fn report(&self, group: Place<'_>, kind: &str, outputs: Option<Value>) {
-            if !tracked() || faulted().is_some() {
+            if faulted().is_some() {
                 return;
             }
             // A group that is no step (it only carries a handler) is not
@@ -1859,6 +1847,69 @@ mod module {
         place_key(Kind::Deadline, site, path)
     }
 
+    /// In a dry run, what the run's host answers for `call` of `agent`'s
+    /// `capability`: the mock's output, or the agent's error. `None` where
+    /// the call is to be made for real: the run is no dry run, or the host
+    /// says to.
+    fn dry_run_answer(call: &Call, agent: &str, capability: &str) -> Option<Answer> {
+        if !DRY_RUN.get() {
+            return None;
+        }
+        let mut request = json!({
+            "agentId": agent,
+            "capabilityId": capability,
+            "input": call.input,
+        });
+        // The step, as its events name it: the host keys the mock by it.
+        if let Some(step) = &call.step {
+            let scope = tables::site(call.site)
+                .and_then(|site| site.group)
+                .and_then(|group| scopes(group, step, &call.path).0);
+            let indices = &call.path[..call.path.len().min(step.path.len())];
+            request["step"] = json!({
+                "stepId": step.step_id,
+                "stepType": step.kind,
+                "scopeId": scope,
+                "loopIndices": indices,
+            });
+        }
+        let answer = match run::dry_run_answer(request.to_string().as_bytes()) {
+            Ok(answer) => answer,
+            Err(refused) => {
+                // The dry run cannot answer the call (no mock, a bad one):
+                // it ends here, as its host recorded.
+                fault("the dry run refused an agent call", &refused);
+                return Some(Err(host_failure(
+                    "the dry run refused the call",
+                    refusal(&refused),
+                )));
+            }
+        };
+        let mut answer: Value = match serde_json::from_slice(&answer) {
+            Ok(answer) => answer,
+            Err(reason) => {
+                return Some(Err(host_failure("the dry-run answer is not JSON", reason)));
+            }
+        };
+        if let Some(output) = answer.get_mut("output") {
+            return Some(Ok(output.take()));
+        }
+        if let Some(Value::Object(error)) = answer.get_mut("error") {
+            let mut error = std::mem::take(error);
+            error.insert("agentId".to_string(), json!(agent));
+            error.insert("capabilityId".to_string(), json!(capability));
+            error.entry("severity").or_insert_with(|| json!("error"));
+            return Some(Err(Stop::Error(Value::Object(error))));
+        }
+        if answer["real"] == true {
+            return None;
+        }
+        Some(Err(host_failure(
+            "the dry-run answer is malformed",
+            answer.to_string(),
+        )))
+    }
+
     /// Start `(<agent>/<capability> {..inputs} {:connection .. :timeout-ms ..})`:
     /// the call under way, or its answer where it has one already.
     ///
@@ -1873,6 +1924,10 @@ mod module {
                     "permanent",
                 ));
             };
+            // A dry run's host answers the call, unless it is to be made.
+            if let Some(answer) = dry_run_answer(call, agent, capability) {
+                return Ok(Started::Answered(answer));
+            }
             // An agent that may suspend is called inside an operation, and
             // always has a time limit: its time may run over many launches.
             let suspends = settings(|settings| {
@@ -2414,6 +2469,11 @@ mod module {
     /// with `AGENT_TIMEOUT`. A start the tenant has no room for is tried
     /// again when the host says to.
     fn child_run(call: &Call) -> Answer {
+        // A dry run's host answers the call, unless it is to be made.
+        let (agent, capability) = call.effect.split_once('/').unwrap_or((&call.effect, ""));
+        if let Some(answer) = dry_run_answer(call, agent, capability) {
+            return answer;
+        }
         let binding = settings(|settings| {
             settings
                 .child_runs
@@ -2711,6 +2771,7 @@ mod module {
                 }
             };
             INSTANCE.with(|id| id.borrow_mut().clone_from(&info.instance_id));
+            DRY_RUN.set(info.dry_run);
             let input = run::input().map_err(|_| ())?;
             let outcome = execute_workflow(&input, &info);
             run::post_outcome(&outcome).map_err(|_| ())

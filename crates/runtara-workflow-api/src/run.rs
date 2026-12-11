@@ -18,6 +18,10 @@ pub struct RunInfo {
     /// How this launch started (`fresh`, `resume`, `recovery`, ...).
     pub launch_kind: String,
     pub debug: bool,
+    /// A dry run: the runtime asks `POST /v1/dry-run/answer` before each
+    /// agent call ([`crate::dry_run`]). Absent means false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
     pub api_version: String,
@@ -121,6 +125,7 @@ mod tests {
             attempt: Some(1),
             launch_kind: "fresh".into(),
             debug: false,
+            dry_run: false,
             deadline_ms: None,
             api_version: crate::api_version(),
             capability_id: None,

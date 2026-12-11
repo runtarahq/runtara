@@ -780,7 +780,6 @@ impl CompilationService {
                     child_workflows: req_children,
                     agent_catalog,
                     agent_slug: None,
-                    dry_run: None,
                 }),
                 agents_called,
             )
@@ -1475,7 +1474,6 @@ impl CompilationService {
                 child_workflows: req_children,
                 agent_catalog,
                 agent_slug: Some(slug.clone()),
-                dry_run: None,
             };
             let output_dir = direct_output_dir(tenant_id).join("agent-publish");
             let permit = compilation_semaphore().acquire().await.map_err(|e| {

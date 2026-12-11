@@ -123,8 +123,6 @@ tower = { version = "0.5", features = ["util"] }
 
 # Plumbing
 zeroize = "1"
-# The seeded `wasi:random` of a dry run: the trait wasmtime-wasi 50 takes.
-rand_core = "0.10"
 # Run channel credentials (run_channel.rs): v4 UUIDs, from the OS generator.
 uuid = { version = "1", features = ["v4"] }
 anyhow = "1"

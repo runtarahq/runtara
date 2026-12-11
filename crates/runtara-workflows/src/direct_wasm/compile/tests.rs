@@ -24,8 +24,7 @@ fn generated_workflow_slugs_are_wit_valid_packages() {
         resolve
             .push_str(format!("runtara-agent-{slug}.wit"), &wit)
             .unwrap_or_else(|e| panic!("slug {slug:?} (from name {name:?}) is not WIT-valid: {e}"));
-        let wac =
-            super::super::component::workflow_wac(std::slice::from_ref(&slug), &Default::default());
+        let wac = super::super::component::workflow_wac(std::slice::from_ref(&slug));
         wac_parser::Document::parse(&wac).unwrap_or_else(|e| {
             panic!("slug {slug:?} (from name {name:?}) does not compose: {e}\n{wac}")
         });
@@ -44,7 +43,7 @@ fn the_abi_and_the_runtime_module_s_epoch_are_the_lowering_tag() {
     assert_eq!(
         super::direct_lowering_tag(),
         format!(
-            "abi=invoke-v{},lisp-lowering=module-v8",
+            "abi=invoke-v{},lisp-lowering=module-v9",
             super::DIRECT_WORKFLOW_INVOKE_ABI_VERSION
         )
     );

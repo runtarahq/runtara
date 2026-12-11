@@ -3,11 +3,11 @@
 //! Dry runs, placed on the workflow runner as the ephemeral REPL's guests are.
 //!
 //! The source goes through the same checks as the REPL's (closure
-//! validation, static connections), is compiled by the same
-//! compiler with every agent not run for real replaced by the dry-run mock,
-//! and runs on the runner with the mock table, a fixed clock and seed, and
-//! in-memory state. Nothing is stored: no workflow version, approval, run row
-//! or checkpoint.
+//! validation, static connections), is compiled exactly as a save compiles
+//! it, and runs on the runner as a real run does. Its host says it is a dry
+//! run, so the runtime asks it for each agent call's answer: the mock table,
+//! a virtual clock, and in-memory state. Nothing is stored: no workflow
+//! version, approval, run row or checkpoint.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -104,8 +104,9 @@ pub async fn dry_run(
     );
 
     // Which agents run for real: under `unmocked: real`, those whose every
-    // capability the workflow calls is unmocked and free of side effects.
-    // A side-effecting capability left unmocked is refused before anything runs.
+    // capability the workflow calls is unmocked and free of side effects
+    // (the host answers their calls `real`). A side-effecting capability left
+    // unmocked is refused before anything runs.
     let mut real_agents = BTreeSet::new();
     let mut warnings = Vec::new();
     if request.unmocked == Unmocked::Real {
@@ -209,8 +210,7 @@ pub async fn dry_run(
         .await
         .map_err(|_| ReplEvalError::ServiceUnavailable("the runner is shutting down".into()))?;
 
-    // Compile as deploy would, with the dry-run mock in place of every agent
-    // not run for real.
+    // Compile as deploy would: the artifact a real run runs.
     let components_dir = crate::config::direct_wasm_components_dir().ok_or_else(|| {
         ReplEvalError::ServiceUnavailable("no components directory is configured".into())
     })?;
@@ -238,9 +238,6 @@ pub async fn dry_run(
             .collect(),
         agent_catalog: Some(catalog.clone()),
         agent_slug: None,
-        dry_run: Some(runtara_workflows::compile_request::DryRunCompile {
-            real_agents: real_agents.clone(),
-        }),
     };
     let options = runtara_workflows::DirectWorkflowCompileOptions {
         output_dir: output_dir.clone(),
@@ -295,11 +292,9 @@ pub async fn dry_run(
             .map(|d| d.as_millis() as u64)
             .unwrap_or_default()
     });
-    let seed = request.seed.unwrap_or(0);
     let setup = DryRunSetup {
         mocks: request.mocks.clone(),
         clock_ms: clock,
-        seed,
         unmocked: match request.unmocked {
             Unmocked::Error => UnmockedMode::Error,
             Unmocked::Synthesize => UnmockedMode::Synthesize,
@@ -395,7 +390,6 @@ pub async fn dry_run(
                 trace,
                 warnings,
                 clock,
-                seed,
                 compile_ms,
                 exec_ms,
             })
@@ -422,7 +416,6 @@ pub async fn dry_run(
                 trace,
                 warnings,
                 clock,
-                seed,
                 compile_ms,
                 exec_ms,
             })

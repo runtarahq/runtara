@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `POST /v1/dry-run/answer`: the mock of one agent call in a dry run.
 //!
-//! A dry run's mock agent imports `runtara:dry-run/mocks`, which only a
-//! dry-run host links; that host asks for the answer here, for the launch it
-//! runs, so the mocks stay with the run's host and never reach the guest's
-//! process. A launch that is not a dry run is refused.
+//! A dry run runs the artifact a real run runs. Its run says it is a dry run
+//! ([`crate::RunInfo::dry_run`]), and the runtime then asks here before each
+//! agent call, naming the call's step, so the mocks stay with the run's host
+//! and never reach the guest. The answer is the call's output, the agent's
+//! error, or "call the agent for real". A launch that is not a dry run is
+//! refused.
 
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +26,26 @@ pub struct AnswerRequest {
     pub capability_id: String,
     /// The capability's input, as the workflow built it (JSON).
     pub input: serde_json::Value,
+    /// The step making the call, as its step events name it. Absent from a
+    /// call of an older dry-run build's mock agent: the host then takes the
+    /// step that started last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<AnswerStep>,
+}
+
+/// The step an agent call is made in, as the step events name it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnswerStep {
+    pub step_id: String,
+    #[serde(default)]
+    pub step_type: String,
+    /// The pass the step is on (`scope_id` of its events).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+    /// The loop indices of the call (`loop_indices` of its events).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loop_indices: Vec<u32>,
 }
 
 /// The body of a call of `capability_id` of `agent_id` with `input` (the
@@ -35,6 +57,7 @@ pub fn request_body(agent_id: &str, capability_id: &str, input: &[u8]) -> Result
         agent_id: agent_id.to_owned(),
         capability_id: capability_id.to_owned(),
         input,
+        step: None,
     })
     .map_err(|error| error.to_string())
 }
@@ -54,11 +77,13 @@ pub fn read_answer(status: u16, body: &[u8]) -> Result<Result<Vec<u8>, ErrorInfo
             .map(Ok)
             .map_err(|error| error.to_string()),
         Ok(Answer::Error(error)) => Ok(Err(error)),
+        Ok(Answer::Real(_)) => Err("the dry run asked for a real call of a mocked agent".into()),
         Err(error) => Err(format!("the dry-run answer is malformed: {error}")),
     }
 }
 
-/// What the call answers: the capability's output, or its error.
+/// What the call answers: the capability's output, its error, or that the
+/// agent is to be called for real.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum Answer {
@@ -66,4 +91,39 @@ pub enum Answer {
     Output(serde_json::Value),
     /// The agent's error, as a capability returns one.
     Error(ErrorInfo),
+    /// Call the agent for real (`{"real": true}`): it has no side effects
+    /// and no mock, and the dry run runs it.
+    Real(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_real_call_is_its_own_answer() {
+        let answer: Answer = serde_json::from_str(r#"{"real":true}"#).unwrap();
+        assert_eq!(answer, Answer::Real(true));
+        assert_eq!(serde_json::to_string(&answer).unwrap(), r#"{"real":true}"#);
+    }
+
+    #[test]
+    fn a_call_names_its_step() {
+        let request: AnswerRequest = serde_json::from_value(serde_json::json!({
+            "agentId": "http",
+            "capabilityId": "http-request",
+            "input": {"url": "x"},
+            "step": {"stepId": "fetch", "stepType": "Agent", "scopeId": "rows~1", "loopIndices": [1]},
+        }))
+        .unwrap();
+        let step = request.step.unwrap();
+        assert_eq!(step.step_id, "fetch");
+        assert_eq!(step.loop_indices, vec![1]);
+        // An older mock agent's call names none.
+        let old: AnswerRequest = serde_json::from_slice(
+            &request_body("http", "http-request", br#"{"url":"x"}"#).unwrap(),
+        )
+        .unwrap();
+        assert!(old.step.is_none());
+    }
 }

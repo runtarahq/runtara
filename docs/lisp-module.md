@@ -224,7 +224,7 @@ Each effect reaches the run's services through `runtara:api`.
 | An agent that suspends | A capability whose metadata says it suspends is called inside an operation of the run's (`runtara:api/operations`), as the way in use calls one. See "An agent that suspends" |
 | The control agent | Its calls are made inside an operation of the run's, as the way in use makes them. See "An agent that suspends" |
 | A workflow published as an agent | The published workflow run as a child run of this one (`runtara:api/tasks`), which the run suspends on a wait for (`runtara:api/waits`). See "A workflow published as an agent" |
-| A dry run | The same module with the mock agent composed in place of every agent not kept real, its calls answered by mocks under the compiler's step ids. See "A dry run" |
+| A dry run | The artifact a real run runs: the run says it is a dry run, and the runtime module asks its host for each agent call's answer under the call's step id. See "A dry run" |
 | Futures, a mapping form with `:parallelism` | Compiled code: the agent calls of the bodies are started ahead of their turn and waited on together, so they overlap, as many at once as there are bodies or as `:parallelism` says. The result is what running them in order gives. A body that suspends does not stop the others: the run suspends once every body has ended or is waiting, with what wakes each |
 
 The run's input is read as the way in use reads it: an object with `data`
@@ -444,16 +444,16 @@ What differs from the way in use, and what is not done:
 
 ### A dry run
 
-A dry-run build (`compile_request`'s `dry_run`) is the same module, built so
-that a dry run's host can answer it (`runtara_component_host::dry_run`):
+A dry run runs the artifact a real run runs, with a host that answers it
+(`runtara_component_host::dry_run`):
 
 | | How |
 |---|---|
-| Agents | Every agent the workflow calls, but those the request keeps real (`real_agents`), is composed as a copy of the mock agent (`runtara_dry_run_mock.wasm`), which asks the host for each answer. Its entry is what the runtime module calls as it calls any agent's |
-| A workflow published as an agent | Called as an agent, and so mocked: a dry run starts no run. Keeping one real is refused when the build is compiled |
-| Step events | Always on, whatever the request says: the host learns which step is calling from them |
-| Parallel bodies | Made in order: no effect has a `start` in such a build, so the step that started last is the one calling |
-| The clock, random values, waits and delays | The host's, through `runtara:api` and `wasi:random`, as for any run of a component: the virtual clock, the seed, a wait answered from its mock, a delay that ends at once. A delay of a second or more suspends the run, and the runner launches it again with the clock moved on |
+| Agents | The run says it is a dry run (`run-info.dry-run`), and before each agent call the runtime module asks the host (`run.dry-run-answer`, `POST /v1/dry-run/answer`), naming the call's step. The host answers with the mock's output, the agent's error, or `{"real": true}`, and only then is the composed agent called: under `unmocked: real`, for an agent with no side effects |
+| A workflow published as an agent | Asked about in the same way, before its child run would start: a mock answers it, and a dry run starts no run |
+| Step events | Reported, as every run reports them |
+| Parallel bodies | Started together, as in a real run: each call names its own step, so the answers do not depend on the order of the calls |
+| The clock, random values, waits and delays | The host's virtual clock, through `runtara:api`; a wait answered from its mock, a delay that ends at once. A delay of a second or more suspends the run, and the runner launches it again with the clock moved on. Random values are real, as in a real run |
 
 **Mocks are keyed by the compiler's step ids**, which are what such a run
 reports: the name a call is bound to, its `:id`, or the compiler's number
@@ -472,11 +472,11 @@ effects under those ids, from the compiler's own
 (`runtara_lisp::node_ids::step_ids`), so a call held inside a value is named
 too: the handler that lists a dry run's effects and where it runs one.
 
-Tested: `a_dry_run_is_answered_by_mocks_under_the_compiler_s_step_ids` in
+Tested: `a_dry_run_of_the_real_artifact_is_answered_by_mocks` in
 `lisp_component::` (a run answered with the plan's own mocks leaves nothing
 unmocked; value, function and error mocks; a child's step, a mapping form's
-items, a published workflow, a delay, a wait, an agent kept real),
-`runtara-environment`'s `dry_run_test` (15 tests, on the
+items started together, a published workflow, a delay, a wait, an agent
+called for real), `runtara-environment`'s `dry_run_test` (14 tests, on the
 embedded runner), and `runtara-dsl`'s `dry_run` tests of the plan. Not run:
 a dry run through a server's API.
 
