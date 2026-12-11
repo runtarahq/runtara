@@ -276,8 +276,8 @@ mod real_slack;
 mod real_ai;
 
 #[cfg(feature = "component-integration-tests")]
-#[path = "cooperative_cancellation/real_object_model.rs"]
-mod real_object_model;
+#[path = "cooperative_cancellation/real_postgres.rs"]
+mod real_postgres;
 
 #[cfg(feature = "component-integration-tests")]
 #[path = "cooperative_cancellation/real_messaging.rs"]

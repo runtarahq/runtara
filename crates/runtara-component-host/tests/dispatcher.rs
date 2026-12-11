@@ -260,7 +260,7 @@ async fn dispatcher_loads_full_production_bundle() -> anyhow::Result<()> {
         !loaded.iter().any(|id| id == "sftp"),
         "removed SFTP component must not be staged"
     );
-    for retained in ["http", "s3-storage", "object-model"] {
+    for retained in ["http", "s3-storage", "postgres"] {
         assert!(
             dispatcher.has_agent(retained),
             "retained agent {retained} must load"

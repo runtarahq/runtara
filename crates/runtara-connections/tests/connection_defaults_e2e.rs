@@ -111,7 +111,7 @@ fn test_compatibility() -> Arc<IntegrationCompatibility> {
     // platform bucket is installed automatically by
     // `IntegrationCompatibility::new`.
     let mut by_default_for: HashMap<String, Vec<String>> = HashMap::new();
-    by_default_for.insert("object_model".to_string(), vec!["postgres".to_string()]);
+    by_default_for.insert("database".to_string(), vec!["postgres".to_string()]);
     Arc::new(IntegrationCompatibility::new(by_default_for))
 }
 
@@ -171,7 +171,7 @@ fn create_request(
 }
 
 #[tokio::test]
-async fn default_connection_moves_between_compatible_object_model_connections() {
+async fn default_connection_moves_between_compatible_database_connections() {
     let fixture = PgFixture::start().await;
     let tenant_id = "tenant_defaults_e2e";
     let (repo, service) = service(fixture.pool.clone());
@@ -181,7 +181,7 @@ async fn default_connection_moves_between_compatible_object_model_connections() 
             create_request(
                 "Object Model Postgres A",
                 "postgres",
-                Some(vec!["object_model"]),
+                Some(vec!["database"]),
             ),
             tenant_id,
         )
@@ -192,7 +192,7 @@ async fn default_connection_moves_between_compatible_object_model_connections() 
             create_request(
                 "Object Model Postgres B",
                 "postgres",
-                Some(vec!["object_model"]),
+                Some(vec!["database"]),
             ),
             tenant_id,
         )
@@ -209,12 +209,12 @@ async fn default_connection_moves_between_compatible_object_model_connections() 
         .expect("load second connection");
 
     assert!(first.default_for.is_empty());
-    assert_eq!(second.default_for, vec!["object_model".to_string()]);
+    assert_eq!(second.default_for, vec!["database".to_string()]);
 
     let default = repo
-        .get_default_connection_with_parameters(tenant_id, "object_model")
+        .get_default_connection_with_parameters(tenant_id, "database")
         .await
-        .expect("load default object_model connection")
+        .expect("load default database connection")
         .expect("default exists");
     assert_eq!(default.id, second_id);
     assert_eq!(default.integration_id.as_deref(), Some("postgres"));

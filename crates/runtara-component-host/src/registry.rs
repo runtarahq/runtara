@@ -156,7 +156,7 @@ mod tests {
             "runtara:agent-crypto/capabilities@0.3.0"
         ));
         assert!(is_capabilities_iface_name(
-            "runtara:agent-object-model/capabilities@5.0.0"
+            "runtara:agent-postgres/capabilities@5.0.0"
         ));
         assert!(!is_capabilities_iface_name("runtara:agent/types@0.3.0"));
         assert!(!is_capabilities_iface_name("wasi:cli/run@0.2.0"));
