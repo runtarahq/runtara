@@ -47,6 +47,28 @@ pub const MAX_WAIT_MS: u64 = 30_000;
 /// `{EXECUTORS_PATH}/{boot}`.
 pub const EXECUTORS_PATH: &str = "/executor/v1/executors";
 
+/// Where, at the server's run channel, an executor gets a new certificate
+/// for the key it presents (`POST`, [`CertificateRequest`] for
+/// [`IssuedCertificate`]), before its own ends. A server that does not issue
+/// executors' certificates answers 404, and its executors' certificates are
+/// renewed by hand.
+pub const CERTIFICATE_PATH: &str = "/executor/v1/certificate";
+
+/// An executor's request for a new certificate: a PKCS#10 request, PEM, made
+/// with the key of the certificate it presents on the call.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CertificateRequest {
+    pub csr_pem: String,
+}
+
+/// The certificate issued for it, PEM.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuedCertificate {
+    pub certificate_pem: String,
+}
+
 /// An executor's id for as long as it runs: 1 to 64 of `[A-Za-z0-9_-]`, new
 /// each time it starts.
 pub fn valid_boot(boot: &str) -> bool {
