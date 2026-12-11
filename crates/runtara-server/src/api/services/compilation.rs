@@ -1515,10 +1515,9 @@ impl CompilationService {
             "version": version,
             "wasmSizeBytes": result.wasm_size,
             // The agent runs as a child run, and where it may suspend. Said
-            // here, at publish, so its publisher knows before a caller
-            // fails to compile.
+            // here, at publish, so its publisher knows where a caller may
+            // wait on it.
             "parks": parks,
-            "usableAsAiTool": !parks,
             "parkingSites": result.artifact_metadata.workflow_agent_safety.parking_sites.iter().map(|site| serde_json::json!({
                 "stepId": site.step_id,
                 "stepType": site.step_type,
