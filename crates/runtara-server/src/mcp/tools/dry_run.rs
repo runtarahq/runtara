@@ -61,7 +61,7 @@ pub struct DryRunParams {
     #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
     pub data: Option<Value>,
     #[schemars(
-        description = "Effect key → mock, from dry_run_prepare's `mocks`: a JSON value returned as is; {\"fn\": \"(fn [input] ...)\"} called with the effect's input (per-item answers in loops); or {\"error\": {\"code\": ..., \"message\": ..., \"retryable\": ...}} to exercise try and error routes. A signal or action takes its mock as the response, or {\"error\": {\"code\": \"WAIT_TIMEOUT\"}} to time it out (as its :timeout-ms would: try and :on-timeout see it). A wf/wait-for-instances takes what the wait observed: an array of the waited-on runs' outputs in order, or {\"finished\": [{\"status\": \"completed\"|\"failed\", \"output\": ..., \"error\": ...}]}."
+        description = "Effect key → mock, from dry_run_prepare's `mocks`: a fixed JSON value returned as is (the same for every item of a loop; a function mock {\"fn\": ...} is refused); or {\"error\": {\"code\": ..., \"message\": ..., \"retryable\": ...}} to exercise try and error routes. A signal or action takes its mock as the response, or {\"error\": {\"code\": \"WAIT_TIMEOUT\"}} to time it out (as its :timeout-ms would: try and :on-timeout see it). A wf/wait-for-instances takes what the wait observed: an array of the waited-on runs' outputs in order, or {\"finished\": [{\"status\": \"completed\"|\"failed\", \"output\": ..., \"error\": ...}]}."
     )]
     #[schemars(schema_with = "crate::mcp::tools::internal_api::optional_json_object_schema")]
     pub mocks: Option<Value>,

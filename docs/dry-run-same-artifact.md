@@ -99,7 +99,7 @@ The server answers one of:
   artifact every agent is already composed, so nothing is recompiled to
   keep one real.
 
-`DryRunHost::answer` keeps its matching, `{"fn": ..}` evaluation,
+`DryRunHost::answer` keeps its matching (fixed-value and error mocks),
 schema checks, synthesis and trace. It reads the key from the request
 instead of from observed step events.
 

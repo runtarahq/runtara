@@ -22,24 +22,17 @@ runtara-control-contract = { path = "../runtara-control-contract" }
 # server unchanged.
 runtara-dsl = { path = "../runtara-dsl" }
 runtara-lisp = { workspace = true }
-# An expression is evaluated by compiling it (expression.rs) and running it
-# with the plain runtime module, which the components build makes from
-# runtara-rt-plain.
-runtara-compiler = { workspace = true }
-runtara-rt-plain = { workspace = true }
 # Canonical LIFECYCLE_INTERFACE_NAME — one source of truth for the invoke
 # export name shared with the compiler.
 runtara-wit = { path = "../runtara-wit" }
 
 # The WIT records mirrored in `lifecycle.rs` and `runtime_host.rs`
-# (ComponentType), and an expression evaluated with the plain runtime module
-# (expression.rs).
+# (ComponentType).
 wasmtime = { version = "50", default-features = false, features = [
     "std",
     "anyhow",
     "runtime",
     "component-model",
-    "cranelift",
 ] }
 # `server`: the `/v1` router the server serves its runs (api_launches.rs).
 runtara-workflow-api = { path = "../runtara-workflow-api", features = ["server"] }

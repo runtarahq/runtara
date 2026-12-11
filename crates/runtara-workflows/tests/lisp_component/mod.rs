@@ -3409,7 +3409,7 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
 
     let mut mocks = json!({
         "first-page": {"price": 12},
-        "page": {"fn": "(fn [input] {:n (:url input)})"},
+        "page": {"n": "https://service.test/page"},
         "rest": {"slept": 5},
         "answer": {"approved": true},
     });
@@ -3435,7 +3435,7 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
         completed(exit),
         json!({
             "price": 12,
-            "pages": ["https://service.test/1", "https://service.test/2", "https://service.test/3"],
+            "pages": ["https://service.test/page", "https://service.test/page", "https://service.test/page"],
             "slept": 5,
             "approved": true,
             "waited": 3_600_000,
@@ -3454,9 +3454,9 @@ fn a_dry_run_of_the_real_artifact_is_answered_by_mocks() {
         answered,
         [
             ("first-page", "value", None),
-            ("page", "fn", Some(0)),
-            ("page", "fn", Some(1)),
-            ("page", "fn", Some(2)),
+            ("page", "value", Some(0)),
+            ("page", "value", Some(1)),
+            ("page", "value", Some(2)),
             ("rest", "value", None),
             ("pause", "skipped", None),
             ("answer", "value", None),

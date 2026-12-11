@@ -20,7 +20,6 @@ pub mod egress_client;
 pub mod embedded_runtara;
 pub mod engine;
 pub mod environment_client;
-pub mod expression_eval;
 pub mod limit_error;
 pub mod limits;
 pub mod mcp;

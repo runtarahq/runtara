@@ -31,4 +31,8 @@ serde_json = { workspace = true }
 wasm-bindgen = "0.2"
 
 [dev-dependencies]
+# The plain runtime module the package ships (built for wasm32 by
+# frontend-inputs.yml and scripts/build-agent-components.sh); a dependency
+# so that `cargo build -p runtara-rt-plain` finds it in this workspace.
+runtara-rt-plain = { workspace = true }
 wasmtime = { version = "50", default-features = false, features = ["std", "runtime", "cranelift"] }

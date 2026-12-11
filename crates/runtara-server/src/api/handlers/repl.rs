@@ -1,11 +1,10 @@
 // Copyright (C) 2026 SyncMyOrders Sp. z o.o.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! HTTP handlers for ephemeral WASM Lisp REPL evaluation (`POST /api/runtime/repl/eval`)
-//! and for one pure expression (`POST /api/runtime/expressions/evaluate`).
+//! HTTP handler for ephemeral WASM Lisp REPL evaluation (`POST /api/runtime/repl/eval`).
 //!
-//! Strictly delegates to [`Engine::eval_lisp_repl`] and
-//! [`Engine::evaluate_expression`]; the API role holds no runner, compiler,
-//! artifact store, or credentials.
+//! Strictly delegates to [`Engine::eval_lisp_repl`]; the API role holds no
+//! runner, compiler, artifact store, or credentials. (A pure expression is
+//! evaluated in the console, with runtara-validation-wasm.)
 
 use axum::{
     extract::State,
@@ -14,10 +13,7 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::api::dto::repl::{
-    EvaluateExpressionRequest, EvaluateExpressionResponse, ReplEvalError, ReplEvalRequest,
-    ReplEvalResponse,
-};
+use crate::api::dto::repl::{ReplEvalError, ReplEvalRequest, ReplEvalResponse};
 use crate::engine::Engine;
 use crate::middleware::tenant_auth::OrgId;
 
@@ -45,34 +41,6 @@ pub async fn eval_repl_handler(
 ) -> Result<Json<ReplEvalResponse>, Response> {
     engine
         .eval_lisp_repl(&tenant_id, request)
-        .await
-        .map(Json)
-        .map_err(refused)
-}
-
-/// Evaluate one pure Runtara Lisp expression on the engine: compiled with no
-/// effects and run in a sandbox with limits on its fuel and memory. With
-/// `form`, the expression is a schema field's `:visible-when` or
-/// `:required-when` and reads the form's values. An expression that does not
-/// parse, fails or runs past its limits answers 200 with `success: false`.
-#[utoipa::path(
-    post,
-    path = "/api/runtime/expressions/evaluate",
-    request_body = EvaluateExpressionRequest,
-    responses(
-        (status = 200, description = "Evaluated, or why it gave no value", body = EvaluateExpressionResponse),
-        (status = 400, description = "The request is too large"),
-        (status = 503, description = "The engine cannot evaluate expressions"),
-    ),
-    tag = "workflows-controller"
-)]
-pub async fn evaluate_expression_handler(
-    OrgId(tenant_id): OrgId,
-    State(engine): State<std::sync::Arc<dyn Engine>>,
-    Json(request): Json<EvaluateExpressionRequest>,
-) -> Result<Json<EvaluateExpressionResponse>, Response> {
-    engine
-        .evaluate_expression(&tenant_id, request)
         .await
         .map(Json)
         .map_err(refused)

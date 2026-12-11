@@ -190,44 +190,6 @@ async fn a_workflow_compiled_as_deploy_compiles_it_runs_on_the_runner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_function_mock_answers_each_split_item() {
-    let h = harness().await;
-    let artifact = h
-        .build(
-            r#"(ns dry.split
-  (:require [runtara.core :as wf]
-            [crypto :as crypto]))
-
-(defn run [data]
-  (let [hashes ^{:parallelism 4} (mapv (fn [item] (let [h (crypto/hash {:data item :algorithm "md5"})]
-                     (:hash h))) (:items data))]
-    {:hashes hashes}))"#)
-        .await;
-    let tested = h
-        .run(
-            artifact,
-            json!({"items": ["a", "b", "c"]}),
-            Some(setup(json!({
-                "h": {"fn": "(fn [input] {:hash (str \"h-\" (:data input)) :algorithm (:algorithm input)})"}
-            }))),
-        )
-        .await
-        .unwrap();
-    let (output, trace) = completed(tested);
-    let text = output.to_string();
-    for item in ["h-a", "h-b", "h-c"] {
-        assert!(text.contains(item), "{item} in {output}");
-    }
-    let iterations: Vec<_> = trace.iter().map(|entry| entry.iteration).collect();
-    assert_eq!(iterations, [Some(0), Some(1), Some(2)], "{trace:?}");
-    assert!(
-        trace
-            .iter()
-            .all(|entry| entry.key == "h" && entry.mocked == "fn")
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_error_mock_is_caught_by_wf_try() {
     let h = harness().await;
     let artifact = h

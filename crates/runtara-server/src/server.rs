@@ -107,7 +107,6 @@ use runtime_client::RuntimeClient;
         api::handlers::agent_testing::test_agent_handler,
         // Ephemeral WASM Lisp REPL endpoint
         api::handlers::repl::eval_repl_handler,
-        api::handlers::repl::evaluate_expression_handler,
         // Object Model Schema endpoints
         // Object Model Instance endpoints
         // Connection endpoints (served by runtara-connections crate)
@@ -1098,10 +1097,6 @@ fn api_app(parts: ApiParts) -> Router {
         .route(
             "/api/runtime/repl/eval",
             post(api::handlers::repl::eval_repl_handler),
-        )
-        .route(
-            "/api/runtime/expressions/evaluate",
-            post(api::handlers::repl::evaluate_expression_handler),
         )
         // Metadata endpoints
         .route(
@@ -2780,13 +2775,6 @@ async fn start_as_platform(
         mcp_session_store,
     } = common_start(&pool).await?;
     let _guard = root_span.enter();
-
-    // An expression the engine evaluates is compiled with the plain runtime
-    // module from where workflows are compiled from: the installed release,
-    // unless a directory overrides it. Before anything is evaluated.
-    if let Some(dir) = config::direct_wasm_components_dir() {
-        runtara_component_host::expression::install_components_dir(dir);
-    }
 
     // Source admission counting moves to Valkey when one is configured and
     // `RUNTARA_VALKEY_ADMISSION` allows it. Installed here, before any worker

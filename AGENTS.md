@@ -44,12 +44,11 @@ scoped README files, examples.
   of a run takes them from the record its image keeps of the artifact's own
   description (`runtara-server`'s `api/services/lisp_module_steps.rs`). Do
   not mirror the compiler's ids from the source.
-- A pure expression is evaluated in one place, a compiled module: the
-  engine compiles it with the plain runtime module and runs it under limits
-  (`runtara-component-host`'s `expression`; `POST
-  /api/runtime/expressions/evaluate`, a dry run's function mock). Nothing
-  interprets one, and the browser evaluates none: do not add an evaluator
-  of expressions, or a WASM binding that evaluates one.
+- A pure expression is evaluated in one place, a compiled module:
+  `runtara-validation-wasm`'s `compileExpression` compiles it with the plain
+  runtime module, and the console runs the module (no imports) in the
+  browser. The server evaluates none, and nothing interprets one: do not add
+  an evaluator of expressions. A dry run's mocks are fixed values.
 - `crates/runtara-wit` holds every runtara WIT contract, grouped into packages
   by who may import them, plus the interface-name constants and the per-agent
   package generator. Do not add WIT anywhere else.

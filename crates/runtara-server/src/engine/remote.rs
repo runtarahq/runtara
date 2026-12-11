@@ -1614,21 +1614,6 @@ impl Engine for RemoteEngine {
         .await
     }
 
-    async fn evaluate_expression(
-        &self,
-        tenant_id: &str,
-        request: crate::api::dto::repl::EvaluateExpressionRequest,
-    ) -> Result<crate::api::dto::repl::EvaluateExpressionResponse, ReplEvalError> {
-        self.ask_within(
-            wire::EvaluateExpression {
-                tenant_id: tenant_id.to_owned(),
-                request,
-            },
-            HELD,
-        )
-        .await
-    }
-
     async fn dry_run(
         &self,
         tenant_id: &str,
@@ -2545,10 +2530,6 @@ mod tests {
                 )],
             ),
             ("EvalLispRepl", vec![post("/api/runtime/repl/eval")]),
-            (
-                "EvaluateExpression",
-                vec![post("/api/runtime/expressions/evaluate")],
-            ),
             ("DryRun", vec![post("/api/runtime/workflows/dry-run")]),
             (
                 "SpaceConnections",

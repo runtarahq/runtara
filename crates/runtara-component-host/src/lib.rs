@@ -24,7 +24,6 @@ pub use database_host::DatabaseHost;
 pub mod outbound_http;
 pub use outbound_http::OutboundHttpHost;
 pub mod dry_run;
-pub mod expression;
 pub mod instance_wait_host;
 pub use instance_wait_host::InstanceWaitHost;
 pub mod invoke;
