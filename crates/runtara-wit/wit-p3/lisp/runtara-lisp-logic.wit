@@ -23,5 +23,6 @@ world logic {
     import runtara:api/operations@1.0.0;
     import runtara:api/tasks@1.0.0;
     import wasi:random/random@0.2.3;
+    import wasi:clocks/monotonic-clock@0.3.0;
     export wasi:cli/run@0.3.0;
 }

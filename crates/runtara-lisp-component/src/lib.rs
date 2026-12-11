@@ -82,6 +82,7 @@ mod bindings {
             "../runtara-wit/wit-p3/api",
             "../runtara-wit/wit-p3/cli-run",
             "../runtara-wit/wit/deps/random",
+            "../runtara-wit/wit-p3/deps/clocks",
             "../runtara-wit/wit-p3/lisp",
         ],
         world: "runtara:lisp-logic/logic",
@@ -110,6 +111,7 @@ mod module {
         checkpoints, connections, events, inputs, operations, run, signals, state, tasks, time,
         waits,
     };
+    use crate::bindings::wasi::clocks::monotonic_clock;
     use crate::bindings::wasi::random::random::get_random_u64;
 
     // The workflow's own `run`, which the compiler links here.
@@ -268,15 +270,81 @@ mod module {
         })
     }
 
+    thread_local! {
+        /// The run's events not yet sent, and when the oldest was made (the
+        /// guest's monotonic clock, in nanoseconds).
+        static PENDING: RefCell<(Vec<events::Event>, u64)> = const { RefCell::new((Vec::new(), 0)) };
+        /// The host's clock and the guest's monotonic clock read together,
+        /// once: what an event's time is counted from.
+        static CLOCK_BASE: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
+    }
+
+    /// Events sent at once when this many are waiting.
+    const PENDING_EVENTS: usize = 64;
+    /// Events sent at once when the oldest has waited this long.
+    const PENDING_NANOS: u64 = 250_000_000;
+
+    /// The time of an event, in the host clock's milliseconds: the host's
+    /// clock read once for the launch, and the guest's monotonic clock since.
+    /// A dry run reads the host's (virtual) clock for each.
+    fn event_time() -> Result<u64, String> {
+        if DRY_RUN.get() {
+            return now();
+        }
+        let mono = monotonic_clock::now();
+        let (host, at) = match CLOCK_BASE.get() {
+            Some(base) => base,
+            None => {
+                let base = (now()?, mono);
+                CLOCK_BASE.set(Some(base));
+                base
+            }
+        };
+        Ok(host + mono.saturating_sub(at) / 1_000_000)
+    }
+
+    /// Send the events not yet sent, in one call.
+    fn flush_events() {
+        let pending = PENDING.with(|pending| std::mem::take(&mut pending.borrow_mut().0));
+        if pending.is_empty() || faulted().is_some() {
+            return;
+        }
+        if let Err(error) = events::append(&pending) {
+            fault("an event could not be recorded", &error);
+        }
+    }
+
+    /// Record an event of the run. Events are sent together: when enough
+    /// wait, when the oldest has waited long enough, before the run waits on
+    /// a call, and before its outcome. A dry run's host follows the run by
+    /// them, so a dry run sends each at once.
     fn event(kind: &str, payload: &Value) -> Result<(), String> {
-        events::append(&[events::Event {
+        let event = events::Event {
             kind: kind.to_string(),
             payload: payload.to_string().into_bytes(),
-        }])
-        .map_err(|error| {
-            fault("an event could not be recorded", &error);
-            error.message
-        })
+        };
+        if DRY_RUN.get() {
+            return events::append(&[event]).map_err(|error| {
+                fault("an event could not be recorded", &error);
+                error.message
+            });
+        }
+        let mono = monotonic_clock::now();
+        let due = PENDING.with(|pending| {
+            let mut pending = pending.borrow_mut();
+            if pending.0.is_empty() {
+                pending.1 = mono;
+            }
+            pending.0.push(event);
+            pending.0.len() >= PENDING_EVENTS || mono.saturating_sub(pending.1) >= PENDING_NANOS
+        });
+        if due {
+            flush_events();
+        }
+        match faulted() {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
     }
 
     /// The settings a workflow is compiled with and carries here.
@@ -360,7 +428,7 @@ mod module {
             let Some(step) = tables::group(group.id) else {
                 return;
             };
-            let Ok(now) = now() else { return };
+            let Ok(now) = event_time() else { return };
             let (scope, parent_scope) = scopes(group.id, &step, group.path);
             let mut payload = json!({
                 "step_id": step.step_id,
@@ -807,8 +875,8 @@ mod module {
             Some(level) => level,
             None => "info",
         };
-        let now =
-            now().map_err(|reason| host_failure("a log line could not be recorded", reason))?;
+        let now = event_time()
+            .map_err(|reason| host_failure("a log line could not be recorded", reason))?;
         let (scope, parent_scope) = call
             .step
             .as_ref()
@@ -1137,6 +1205,7 @@ mod module {
         // the way in use has it: the host reports the run waiting in
         // process, and nothing of the delay is kept.
         if !settings(|settings| settings.durable) {
+            flush_events();
             time::sleep(ms);
             return Ok(Value::Null);
         }
@@ -1163,6 +1232,7 @@ mod module {
             return Ok(Value::Null);
         }
         if left < IN_LAUNCH_DELAY_MS {
+            flush_events();
             time::sleep(left);
             return Ok(Value::Null);
         }
@@ -1930,22 +2000,12 @@ mod module {
             }
             // An agent that may suspend is called inside an operation, and
             // always has a time limit: its time may run over many launches.
-            let suspends = settings(|settings| {
-                settings
-                    .suspending
-                    .iter()
-                    .any(|effect| *effect == call.effect)
-            });
+            let suspends = settings(|settings| settings.suspending.contains(&call.effect));
             // A call that acts on other runs is made inside an operation
             // too: the host names what it does by the operation, so a
             // relaunch that makes the call again does it once.
-            let scoped = suspends
-                || settings(|settings| {
-                    settings
-                        .operation_scoped
-                        .iter()
-                        .any(|effect| *effect == call.effect)
-                });
+            let scoped =
+                suspends || settings(|settings| settings.operation_scoped.contains(&call.effect));
             // The sooner of the call's own limit and the deadline it is under.
             let own = call.options["timeout-ms"].as_u64();
             let mut limit = None;
@@ -2182,6 +2242,8 @@ mod module {
             if under_way(&started).is_empty() {
                 return;
             }
+            // The run waits: what it reported so far is sent first.
+            flush_events();
             // SAFETY: the canonical ABI's own functions, called as it says:
             // a subtask is in the set while it is waited on, and is taken
             // out of it before it is asked to stop or dropped.
@@ -2767,6 +2829,7 @@ mod module {
                         "the run could not be read: {}",
                         error.message
                     )));
+                    flush_events();
                     return run::post_outcome(&outcome).map_err(|_| ());
                 }
             };
@@ -2774,6 +2837,7 @@ mod module {
             DRY_RUN.set(info.dry_run);
             let input = run::input().map_err(|_| ())?;
             let outcome = execute_workflow(&input, &info);
+            flush_events();
             run::post_outcome(&outcome).map_err(|_| ())
         }
     }
