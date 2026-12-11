@@ -98,7 +98,9 @@ chmod +x "${WRAPPER}"
 
 for suite in "${SUITES[@]}"; do
     echo "== ${suite}"
-    RUNTARA_SERVER_BIN="${WRAPPER}" bash "${SCRIPT_DIR}/test_${suite}.sh" \
+    # The suites run on this script's executor, not one of their own
+    # (e2e/lib/runner.sh): its launch lines are counted below.
+    RUNTARA_E2E_RUNNER_WRAPPED=1 RUNTARA_SERVER_BIN="${WRAPPER}" bash "${SCRIPT_DIR}/test_${suite}.sh" \
         || { KEEP_LOGS=1; echo "--- executor log" >&2; tail -50 "${EXECUTOR_LOG}" >&2; exit 1; }
 done
 

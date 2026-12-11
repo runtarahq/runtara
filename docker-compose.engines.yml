@@ -5,8 +5,7 @@
 # database and one Valkey:
 #
 #   docker compose -f docker-compose.yml -f docker-compose.seal.yml \
-#     -f docker-compose.executor.yml -f docker-compose.roles.yml \
-#     -f docker-compose.engines.yml up -d
+#     -f docker-compose.roles.yml -f docker-compose.engines.yml up -d
 #
 # Every replica answers to the name `runtara`: executors resolve it and tell
 # each engine they are here, and the API and intake reach whichever the name

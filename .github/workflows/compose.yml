@@ -1,8 +1,8 @@
 name: Self-hosted compose
 
 # Self-hosted runtara as its compose files bring it up, from an image built
-# from this commit: docker-compose.yml alone, and with
-# docker-compose.executor.yml. Each stack must come up healthy, take the
+# from this commit: docker-compose.yml, and again with warm compilers and
+# prewarm on. Each stack must come up healthy, take the
 # examples and run a workflow to its output (e2e/test_compose.sh). Nothing
 # else here pulls the stacks people run, so a change that breaks them is
 # caught here, before a release.

@@ -93,11 +93,14 @@ if [ "$DO_DOCKER" = "1" ]; then
 
     pg_volume="runtara-pgdata:/var/lib/postgresql/data"
     vk_volume="runtara-valkey:/data"
-    volume_block=""
+    # The certificates of the server and its runner are always kept.
+    volume_block="
+volumes:
+    executor_pki_server:
+    executor_pki_executor:"
     if [ "$DOCKER_PERSIST" = "1" ]; then
         info "Persistent volumes enabled"
-        volume_block="
-volumes:
+        volume_block="${volume_block}
     runtara-pgdata:
     runtara-valkey:"
     else
@@ -196,6 +199,37 @@ $([ -n "$pg_volume" ] && printf '            - %s\n' "$pg_volume" || true)
             retries: 10
 $([ -n "$vk_volume" ] && printf '        volumes:\n            - %s\n' "$vk_volume")
 
+    # The deployment's certificates for the server and its runner, made once.
+    executor-pki:
+        build: .
+        restart: "no"
+        command:
+            - sh
+            - -c
+            - |
+                [ -s /pki/server/tls.key ] && [ -s /pki/executor/tls.key ] && exit 0
+                runtara-executor init-pki --server-dir /pki/server --executor-dir /pki/executor --replace
+        volumes:
+            - executor_pki_server:/pki/server
+            - executor_pki_executor:/pki/executor
+
+    # The runner: every run, compile and validation the server places, each
+    # in a sandboxed process of its own. Workflows never run in the server.
+    executor:
+        build: .
+        restart: unless-stopped
+        depends_on:
+            executor-pki:
+                condition: service_completed_successfully
+        command: ["runtara-executor"]
+        environment:
+            RUNTARA_EXECUTOR_LISTEN: "0.0.0.0:7443"
+            RUNTARA_EXECUTOR_SERVER_URL: "https://runtara:7444"
+            RUNTARA_EXECUTOR_TLS_DIR: /pki
+            RUNTARA_EXECUTOR_STATE_DIR: /tmp/runtara-executor
+        volumes:
+            - executor_pki_executor:/pki:ro
+
     runtara:
         build: .
         restart: unless-stopped
@@ -204,6 +238,8 @@ $([ -n "$vk_volume" ] && printf '        volumes:\n            - %s\n' "$vk_volu
                 condition: service_healthy
             valkey:
                 condition: service_healthy
+            executor-pki:
+                condition: service_completed_successfully
         env_file:
             - ./runtara.env
         environment:
@@ -215,8 +251,14 @@ $([ -n "$vk_volume" ] && printf '        volumes:\n            - %s\n' "$vk_volu
             TENANT_ID: "${tenant_id}"
             SERVER_PORT: "7001"
             RUST_LOG: "runtara_server=info,runtara_core=info,runtara_environment=info"
+            RUNTARA_RUNNER: executor
+            RUNTARA_EXECUTOR_TLS_DIR: /pki
+            RUNTARA_RUN_CHANNEL_LISTEN: "0.0.0.0:7444"
+            RUNTARA_RUN_CHANNEL_ENDPOINT: "https://runtara:7444"
         ports:
             - "${server_port}:7001"
+        volumes:
+            - executor_pki_server:/pki:ro
 ${volume_block}
 COMPOSEEOF
 

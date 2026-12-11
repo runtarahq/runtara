@@ -59,9 +59,9 @@ deployment.
 ## Security And Runtime Design
 
 - **Sandboxed steps**: agents and workflows are WebAssembly components with no
-  raw network, filesystem, or credential access. Runs can also be placed on
-  executors, each run in a sandboxed process of its own
-  (`RUNTARA_RUNNER=executor`).
+  raw network, filesystem, or credential access. They run on a runner, never
+  in the server: the bundled `runtara-executor` runs each in a sandboxed
+  process of its own, on a host that holds none of the server's secrets.
 - **Sealed credentials**: a connection's secrets are sealed by
   [seal](https://github.com/runtarahq/seal), which attaches them to outgoing
   requests. Nothing else reads them, and seal can run as a separate process
@@ -86,7 +86,7 @@ deployment.
           mTLS  └──────┬──────┘
                        │ mTLS
                 ┌──────▼──────┐
-                │  executors  │  one sandboxed process per run (optional)
+                │  executors  │  one sandboxed process per run
                 └─────────────┘
 ```
 
@@ -95,7 +95,6 @@ The Compose overlays bring up each topology:
 | Overlay | Adds |
 | --- | --- |
 | `docker-compose.seal.yml` | seal as its own process |
-| `docker-compose.executor.yml` | executors; runs and compiles leave the server |
 | `docker-compose.roles.yml` | API, engine, and intake as separate processes (needs the seal overlay) |
 | `docker-compose.engines.yml` | several engine replicas (on top of the split stack) |
 
@@ -118,16 +117,27 @@ Each file's header comment gives the exact `docker compose -f ...` command.
 ./start.sh            # ./start.sh help lists the settings
 ```
 
-`start.sh` builds and runs `runtara-server`, generating the key that wraps
-seal's keys once into `.data/seal-wrapping.key`. Connection secrets are held
+`start.sh` builds and runs `runtara-server` and its runner, `runtara-executor`
+(workflows never run in the server), generating the key that wraps seal's keys
+once into `.data/seal-wrapping.key` and the server's and the runner's
+certificates once into `.data/pki`. It needs the components:
+`scripts/build-agent-components.sh` first. The runner's sandbox needs Linux;
+elsewhere its runs are plain processes, for development only. Connection secrets are held
 by seal alone (see `docs/seal.md`); with seal in the server's own process,
-that key is required. To run the server directly:
+that key is required. To run the two directly:
 
 ```bash
+cargo run -p runtara-executor -- init-pki --server-dir pki/server --executor-dir pki/executor
+
+RUNTARA_EXECUTOR_SERVER_URL=https://127.0.0.1:7444 RUNTARA_EXECUTOR_TLS_DIR=pki/executor \
+RUNTARA_EXECUTOR_STATE_DIR=.data/executor cargo run -p runtara-executor --release &
+
 export RUNTARA_DATABASE_URL=postgres://localhost/runtara
 export VALKEY_HOST=localhost
 # Keep this key: secrets sealed under a lost key cannot be recovered.
 export RUNTARA_SEAL_WRAPPING_KEY="$(openssl rand -base64 32)"
+export RUNTARA_RUNNER=executor RUNTARA_EXECUTOR_TLS_DIR=pki/server
+export RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444 RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444
 cargo run -p runtara-server --release
 ```
 

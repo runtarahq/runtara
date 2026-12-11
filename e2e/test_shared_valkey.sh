@@ -54,6 +54,8 @@ ISSUER="http://127.0.0.1:${MOCK_PORT}/"
 KID="shared-valkey-e2e"
 
 RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${PROJECT_ROOT}/target/debug/runtara-server}"
+# The server runs workflows on a runner of its own (e2e/lib/runner.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 SQLX_OFFLINE="${SQLX_OFFLINE:-true}"
 

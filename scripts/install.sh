@@ -104,8 +104,9 @@ detect_platform() {
 
     OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
     case "$OS" in
-        linux|darwin) ;;
-        *) die $EXIT_UNSUPPORTED_OS "Unsupported OS: $OS. Supported: Linux (macOS only with a bundle you built, --bundle)." ;;
+        linux) ;;
+        darwin) die $EXIT_UNSUPPORTED_OS "Runtara runs workflows on a runner, whose sandbox needs Linux. On macOS, run it in Docker: docker compose up (see the README)." ;;
+        *) die $EXIT_UNSUPPORTED_OS "Unsupported OS: $OS. Supported: Linux; elsewhere, Docker." ;;
     esac
 
     info "Detected: ${OS} ${ARCH}"
@@ -141,11 +142,6 @@ resolve_paths() {
         SERVICE_GROUP=""
     fi
 
-    if [ "$OS" = "darwin" ] && [ "$INSTALL_MODE" = "user" ]; then
-        CONFIG_DIR="${HOME}/Library/Application Support/runtara"
-        DATA_DIR="${HOME}/Library/Application Support/runtara/data"
-        LOG_DIR="${HOME}/Library/Logs/runtara"
-    fi
 
     info "Install mode: ${INSTALL_MODE}"
     info "Bundle dir:   ${RUNTARA_DIR}"
@@ -158,27 +154,23 @@ resolve_paths() {
 do_uninstall() {
     step "Uninstalling Runtara"
 
-    # Stop service
-    if [ "$OS" = "linux" ]; then
+    # Stop the services
+    local unit
+    for unit in runtara-server runtara-executor; do
         if [ "$INSTALL_MODE" = "system" ]; then
-            systemctl stop runtara-server 2>/dev/null || true
-            systemctl disable runtara-server 2>/dev/null || true
-            rm -f /etc/systemd/system/runtara-server.service
-            systemctl daemon-reload 2>/dev/null || true
+            systemctl stop "$unit" 2>/dev/null || true
+            systemctl disable "$unit" 2>/dev/null || true
+            rm -f "/etc/systemd/system/${unit}.service"
         else
-            systemctl --user stop runtara-server 2>/dev/null || true
-            systemctl --user disable runtara-server 2>/dev/null || true
-            rm -f "${HOME}/.config/systemd/user/runtara-server.service"
-            systemctl --user daemon-reload 2>/dev/null || true
+            systemctl --user stop "$unit" 2>/dev/null || true
+            systemctl --user disable "$unit" 2>/dev/null || true
+            rm -f "${HOME}/.config/systemd/user/${unit}.service"
         fi
-    elif [ "$OS" = "darwin" ]; then
-        if [ "$INSTALL_MODE" = "system" ]; then
-            launchctl bootout system /Library/LaunchDaemons/com.runtara.server.plist 2>/dev/null || true
-            rm -f /Library/LaunchDaemons/com.runtara.server.plist
-        else
-            launchctl bootout "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.runtara.server.plist" 2>/dev/null || true
-            rm -f "${HOME}/Library/LaunchAgents/com.runtara.server.plist"
-        fi
+    done
+    if [ "$INSTALL_MODE" = "system" ]; then
+        systemctl daemon-reload 2>/dev/null || true
+    else
+        systemctl --user daemon-reload 2>/dev/null || true
     fi
 
     # Remove bundle
@@ -243,9 +235,6 @@ resolve_bundle() {
 
     # Otherwise, download from GitHub. Releases publish Linux bundles only
     # (x86_64 and aarch64; the dev snapshot x86_64 alone).
-    if [ "$OS" = "darwin" ]; then
-        die $EXIT_UNSUPPORTED_OS "Runtara releases publish no macOS bundle. On macOS, run the Docker image (docker-compose.yml), or build a bundle with scripts/build-bundle.sh and install it with --bundle."
-    fi
     if [ "${RUNTARA_VERSION:-}" = "dev" ] && [ "$ARCH" != "x86_64" ]; then
         die $EXIT_UNSUPPORTED_ARCH "The dev snapshot is built for Linux x86_64 only. Install a tagged release on ${ARCH}."
     fi
@@ -363,20 +352,6 @@ create_service_user() {
         if ! getent passwd "$SERVICE_USER" > /dev/null 2>&1; then
             useradd --system --gid "$SERVICE_GROUP" --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
             info "Created system user '${SERVICE_USER}'"
-        fi
-    elif [ "$OS" = "darwin" ]; then
-        # macOS: create _runtara user via dscl
-        if ! dscl . -read /Users/_runtara > /dev/null 2>&1; then
-            local max_uid
-            max_uid=$(dscl . -list /Users UniqueID | awk '{print $2}' | sort -n | tail -1)
-            local new_uid=$((max_uid + 1))
-            dscl . -create /Users/_runtara
-            dscl . -create /Users/_runtara UserShell /usr/bin/false
-            dscl . -create /Users/_runtara UniqueID "$new_uid"
-            dscl . -create /Users/_runtara PrimaryGroupID 20
-            dscl . -create /Users/_runtara RealName "Runtara Service"
-            info "Created macOS service user '_runtara'"
-            SERVICE_USER="_runtara"
         fi
     fi
 }
@@ -515,22 +490,69 @@ CONFEOF
     fi
 }
 
+# ─── The runner ──────────────────────────────────────────────────────────────
+#
+# runtara-server runs no workflow itself: runtara-executor, beside it, runs
+# every run, compile and validation the server places with it, each in a
+# sandboxed process of its own. They authenticate each other with
+# certificates of a CA made here once; the CA's key is kept nowhere.
+
+write_runner_config() {
+    local server_conf="${CONFIG_DIR}/runtara-server.conf"
+    local executor_conf="${CONFIG_DIR}/runtara-executor.conf"
+    local pki="${CONFIG_DIR}/pki"
+
+    if [ ! -s "${pki}/server/tls.key" ] || [ ! -s "${pki}/executor/tls.key" ]; then
+        step "Making the server's and the runner's certificates"
+        "${RUNTARA_DIR}/bin/runtara-executor" init-pki \
+            --server-dir "${pki}/server" --executor-dir "${pki}/executor" --replace \
+            || die 1 "runtara-executor could not make the certificates"
+        if [ "$INSTALL_MODE" = "system" ] && [ -n "$SERVICE_USER" ]; then
+            chown -R "${SERVICE_USER}:${SERVICE_GROUP}" "$pki"
+        fi
+        chmod 700 "${pki}/server" "${pki}/executor"
+    fi
+
+    # An existing server config (an upgrade) is given the runner's settings
+    # once; nothing else in it changes.
+    if ! grep -q '^RUNTARA_RUNNER=' "$server_conf"; then
+        cat >> "$server_conf" <<CONFEOF
+
+# Workflows run on the runner beside this server (runtara-executor.service).
+RUNTARA_RUNNER=executor
+RUNTARA_EXECUTOR_TLS_DIR=${pki}/server
+RUNTARA_RUN_CHANNEL_LISTEN=127.0.0.1:7444
+RUNTARA_RUN_CHANNEL_ENDPOINT=https://127.0.0.1:7444
+CONFEOF
+        info "Gave ${server_conf} the runner's settings"
+    fi
+
+    if [ ! -f "$executor_conf" ]; then
+        cat > "$executor_conf" <<CONFEOF
+# runtara-executor: the runner of the server beside it.
+RUNTARA_EXECUTOR_LISTEN=127.0.0.1:7443
+RUNTARA_EXECUTOR_SERVER_URL=https://127.0.0.1:7444
+RUNTARA_EXECUTOR_TLS_DIR=${pki}/executor
+RUNTARA_EXECUTOR_STATE_DIR=${DATA_DIR}/executor
+RUNTARA_EXECUTOR_MAX_RUNS=16
+RUST_LOG=info
+CONFEOF
+        chmod 640 "$executor_conf"
+        info "Wrote ${executor_conf}"
+    fi
+}
+
 # ─── Service management ─────────────────────────────────────────────────────
 
 stop_service() {
-    if [ "$OS" = "linux" ]; then
+    local unit
+    for unit in runtara-server runtara-executor; do
         if [ "$INSTALL_MODE" = "system" ]; then
-            systemctl stop runtara-server 2>/dev/null || true
+            systemctl stop "$unit" 2>/dev/null || true
         else
-            systemctl --user stop runtara-server 2>/dev/null || true
+            systemctl --user stop "$unit" 2>/dev/null || true
         fi
-    elif [ "$OS" = "darwin" ]; then
-        if [ "$INSTALL_MODE" = "system" ]; then
-            launchctl bootout system /Library/LaunchDaemons/com.runtara.server.plist 2>/dev/null || true
-        else
-            launchctl bootout "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.runtara.server.plist" 2>/dev/null || true
-        fi
-    fi
+    done
 }
 
 install_service() {
@@ -544,15 +566,12 @@ install_service() {
     # PATH for the service: bundled bin first, then system paths
     local svc_path="${RUNTARA_DIR}/bin:/usr/local/bin:/usr/bin:/bin"
 
-    if [ "$OS" = "linux" ]; then
-        install_systemd_service "$svc_path"
-    elif [ "$OS" = "darwin" ]; then
-        install_launchd_service "$svc_path"
-    fi
+    install_systemd_service "$svc_path" runtara-server "Runtara Server"
+    install_systemd_service "$svc_path" runtara-executor "Runtara runner (runtara-executor)"
 }
 
 install_systemd_service() {
-    local svc_path="$1"
+    local svc_path="$1" unit="$2" description="$3"
     local unit_dir unit_file sctl_args
 
     if [ "$INSTALL_MODE" = "system" ]; then
@@ -564,7 +583,7 @@ install_systemd_service() {
         sctl_args="--user"
     fi
 
-    unit_file="${unit_dir}/runtara-server.service"
+    unit_file="${unit_dir}/${unit}.service"
 
     local user_lines=""
     if [ "$INSTALL_MODE" = "system" ] && [ -n "$SERVICE_USER" ]; then
@@ -574,7 +593,7 @@ Group=${SERVICE_GROUP}"
 
     cat > "$unit_file" <<SVCEOF
 [Unit]
-Description=Runtara Server
+Description=${description}
 After=network-online.target
 Wants=network-online.target
 Documentation=https://runtara.com/docs
@@ -582,9 +601,9 @@ Documentation=https://runtara.com/docs
 [Service]
 Type=simple
 ${user_lines}
-EnvironmentFile=${CONFIG_DIR}/runtara-server.conf
+EnvironmentFile=${CONFIG_DIR}/${unit}.conf
 Environment="PATH=${svc_path}"
-ExecStart=${RUNTARA_DIR}/bin/runtara-server
+ExecStart=${RUNTARA_DIR}/bin/${unit}
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
@@ -598,60 +617,9 @@ SVCEOF
     # shellcheck disable=SC2086
     systemctl $sctl_args daemon-reload
     # shellcheck disable=SC2086
-    systemctl $sctl_args enable runtara-server
+    systemctl $sctl_args enable "$unit"
 
     info "Systemd unit installed: ${unit_file}"
-}
-
-install_launchd_service() {
-    local svc_path="$1"
-    local plist_dir plist_file
-
-    if [ "$INSTALL_MODE" = "system" ]; then
-        plist_dir="/Library/LaunchDaemons"
-        plist_file="${plist_dir}/com.runtara.server.plist"
-    else
-        plist_dir="${HOME}/Library/LaunchAgents"
-        mkdir -p "$plist_dir"
-        plist_file="${plist_dir}/com.runtara.server.plist"
-    fi
-
-    local log_out="${LOG_DIR:-/tmp}/runtara-server.log"
-    local log_err="${LOG_DIR:-/tmp}/runtara-server.err"
-
-    cat > "$plist_file" <<PLISTEOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.runtara.server</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>${RUNTARA_DIR}/bin/runtara-server</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>${svc_path}</string>
-        <key>RUNTARA_CONFIG</key>
-        <string>${CONFIG_DIR}/runtara-server.conf</string>
-    </dict>
-    <key>StandardOutPath</key>
-    <string>${log_out}</string>
-    <key>StandardErrorPath</key>
-    <string>${log_err}</string>
-    <key>ProcessType</key>
-    <string>Background</string>
-</dict>
-</plist>
-PLISTEOF
-
-    info "LaunchAgent plist installed: ${plist_file}"
 }
 
 start_service() {
@@ -659,23 +627,17 @@ start_service() {
         return
     fi
 
-    step "Starting runtara-server"
-
-    if [ "$OS" = "linux" ]; then
+    step "Starting runtara-executor and runtara-server"
+    local unit
+    for unit in runtara-executor runtara-server; do
         if [ "$INSTALL_MODE" = "system" ]; then
-            systemctl start runtara-server
+            systemctl start "$unit"
         else
-            systemctl --user start runtara-server
+            systemctl --user start "$unit"
         fi
-    elif [ "$OS" = "darwin" ]; then
-        if [ "$INSTALL_MODE" = "system" ]; then
-            launchctl bootstrap system /Library/LaunchDaemons/com.runtara.server.plist
-        else
-            launchctl bootstrap "gui/$(id -u)" "${HOME}/Library/LaunchAgents/com.runtara.server.plist"
-        fi
-    fi
+    done
 
-    info "Service started"
+    info "Services started"
 }
 
 # ─── Summary ─────────────────────────────────────────────────────────────────
@@ -689,26 +651,21 @@ print_summary() {
     echo ""
     echo "  Binary:        ${RUNTARA_DIR}/bin/runtara-server"
     echo "  Agents:        ${RUNTARA_DIR}/agents/"
-    echo "  Config:        ${CONFIG_DIR}/runtara-server.conf"
+    echo "  Runner:        ${RUNTARA_DIR}/bin/runtara-executor"
+    echo "  Config:        ${CONFIG_DIR}/runtara-server.conf, ${CONFIG_DIR}/runtara-executor.conf"
     echo "  Data:          ${DATA_DIR}/"
     echo ""
 
-    if [ "$OS" = "linux" ]; then
-        if [ "$INSTALL_MODE" = "system" ]; then
-            echo "  Manage service:"
-            echo "    systemctl status  runtara-server"
-            echo "    systemctl restart runtara-server"
-            echo "    journalctl -fu runtara-server"
-        else
-            echo "  Manage service:"
-            echo "    systemctl --user status  runtara-server"
-            echo "    systemctl --user restart runtara-server"
-            echo "    journalctl --user -fu runtara-server"
-        fi
-    elif [ "$OS" = "darwin" ]; then
-        echo "  Logs:       ${LOG_DIR:-/tmp}/runtara-server.log"
-        echo "  Manage service:"
-        echo "    launchctl list | grep runtara"
+    if [ "$INSTALL_MODE" = "system" ]; then
+        echo "  Manage services:"
+        echo "    systemctl status  runtara-server runtara-executor"
+        echo "    systemctl restart runtara-server runtara-executor"
+        echo "    journalctl -fu runtara-server -u runtara-executor"
+    else
+        echo "  Manage services:"
+        echo "    systemctl --user status  runtara-server runtara-executor"
+        echo "    systemctl --user restart runtara-server runtara-executor"
+        echo "    journalctl --user -fu runtara-server -u runtara-executor"
     fi
     echo ""
 }
@@ -730,13 +687,19 @@ main() {
     resolve_bundle
     install_bundle
     write_config
+    write_runner_config
     install_service
     start_service
     print_summary
 
     if [ "$DO_RUN" = "1" ]; then
-        step "Running runtara-server in foreground"
-        exec "$RUNTARA_DIR/bin/runtara-server"
+        step "Running runtara-executor and runtara-server in the foreground"
+        (set -a; . "${CONFIG_DIR}/runtara-executor.conf"; set +a
+         exec "$RUNTARA_DIR/bin/runtara-executor") &
+        local executor=$!
+        (set -a; . "${CONFIG_DIR}/runtara-server.conf"; set +a
+         exec "$RUNTARA_DIR/bin/runtara-server") || true
+        kill "$executor" 2>/dev/null || true
     fi
 }
 

@@ -15,10 +15,9 @@
 # docs/roles.md.
 #
 # The engine starts only with a seal of its own, so this overlay needs
-# docker-compose.seal.yml before it. It combines with
-# docker-compose.executor.yml, which then goes before it too:
+# docker-compose.seal.yml before it:
 #   docker compose -f docker-compose.yml -f docker-compose.seal.yml \
-#     -f docker-compose.executor.yml -f docker-compose.roles.yml up
+#     -f docker-compose.roles.yml up
 #
 # What each of the three is given:
 #   - a certificate each, from the CA `executor-pki` makes (the one the
@@ -48,7 +47,7 @@
 
 services:
   # One-shot: the deployment's certificates, the API's among them, unless
-  # they are all already there. With docker-compose.executor.yml this is its
+  # they are all already there. This is docker-compose.yml's
   # `executor-pki`, made to issue the API's certificate too.
   executor-pki:
     image: ghcr.io/runtarahq/runtara:${RUNTARA_IMAGE_TAG:-latest}
@@ -95,12 +94,6 @@ services:
       RUNTARA_ENGINE_LISTEN: "0.0.0.0:7445"
       RUNTARA_ENGINE_TLS_DIR: /pki
       RUNTARA_ENGINE_HEALTH_LISTEN: "127.0.0.1:7446"
-      # Workflows are compiled in a sandbox of the compiler's own, not natively
-      # in the engine's process: an engine split from its API starts only
-      # with it. With docker-compose.executor.yml the engine does not load it:
-      # workflows are compiled on an executor, by a compiler placed there
-      # (docs/compiler-on-an-executor.md).
-      RUNTARA_COMPILER_WASM: /opt/runtara/agents/runtara-compile-sandboxed.wasm
       VALKEY_PASSWORD: runtara_engine
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7446/health || exit 1"]

@@ -80,6 +80,8 @@ TENANT="intake_e2e"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-${PROJECT_ROOT}/target}"
 RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${TARGET_DIR}/debug/runtara-server}"
+# The server runs workflows on a runner of its own (e2e/lib/runner.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 EXECUTOR_BIN="${TARGET_DIR}/debug/runtara-executor"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 COMPILER_WASM="${RUNTARA_COMPILER_WASM:-${COMPONENTS_DIR}/runtara-compile-sandboxed.wasm}"

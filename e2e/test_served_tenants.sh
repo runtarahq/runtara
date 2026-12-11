@@ -131,6 +131,8 @@ TENANT="served_tenants_e2e"
 SECOND_TENANT="served_tenants_e2e_b"
 
 RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${PROJECT_ROOT}/target/debug/runtara-server}"
+# The server runs workflows on a runner of its own (e2e/lib/runner.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"
 SQLX_OFFLINE="${SQLX_OFFLINE:-true}"
 # The compiler's WASI command, which an engine that is a process of its own
@@ -443,7 +445,7 @@ start_server() {
     print_step "Starting runtara-server on :${TEST_PORT_PUBLIC}..."
     if [ "${TWO_ROLES}" = "true" ]; then
         if [ -z "${ENGINE_PID}" ]; then
-            "$(dirname "${RUNTARA_SERVER_BIN}")/runtara-executor" init-pki \
+            "$(dirname "${RUNTARA_E2E_SERVER_BIN:-${RUNTARA_SERVER_BIN}}")/runtara-executor" init-pki \
                 --server-dir "${TEST_DATA_DIR}/pki-engine" \
                 --executor-dir "${TEST_DATA_DIR}/pki-executor" \
                 --api-dir "${TEST_DATA_DIR}/pki-api" \
@@ -864,7 +866,7 @@ echo "  15 outbound calls: the second tenant's run, at 12 a minute, completed in
 
 #-------------------------------------------------------------------------
 print_step "10. Every GET route, asked as the primary for the second tenant's objects..."
-DUMP_BIN="$(dirname "${RUNTARA_SERVER_BIN}")/dump_openapi"
+DUMP_BIN="$(dirname "${RUNTARA_E2E_SERVER_BIN:-${RUNTARA_SERVER_BIN}}")/dump_openapi"
 [ -x "${DUMP_BIN}" ] || SQLX_OFFLINE="${SQLX_OFFLINE}" cargo build -q -p runtara-server --bin dump_openapi >&2
 "${DUMP_BIN}" > "${TEST_DATA_DIR}/openapi.json"
 B_RUN=$(runtime_sql "SELECT instance_id FROM instances WHERE tenant_id = '${SECOND_TENANT}' LIMIT 1")

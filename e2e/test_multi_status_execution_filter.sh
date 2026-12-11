@@ -62,6 +62,8 @@ VALKEY_CONTAINER=""
 TENANT="multistatus_e2e"
 
 RUNTARA_SERVER_BIN="${RUNTARA_SERVER_BIN:-${PROJECT_ROOT}/target/debug/runtara-server}"
+# The server runs workflows on a runner of its own (e2e/lib/runner.sh).
+source "$(dirname "${BASH_SOURCE[0]}")/lib/runner.sh"
 # The server refuses to boot without a components directory. Nothing here
 # executes a workflow, so the components only have to be present.
 COMPONENTS_DIR="${RUNTARA_AGENT_COMPONENTS_DIR:-${PROJECT_ROOT}/target/wasm32-wasip2/release}"

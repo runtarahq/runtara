@@ -230,13 +230,11 @@ dependency go: no guest runs in the server at all.
   needed to remove anything.
 - `scripts/bootstrap-install.sh`'s generated compose file gets the same two
   services.
-- **From source** (`start.sh`, `dev/docker-compose.yml`): the server runs on
-  the host. `dev/docker-compose.yml` gains `executor-pki` and `executor`
-  (the runtara image, or one built from the checkout), with
-  `RUNTARA_EXECUTOR_SERVER_URL` pointing at the host's run channel
-  (`host.docker.internal`); `start.sh` initialises the PKI into `.data/pki`
-  and starts the server with the run channel settings. On Linux,
-  `start.sh` can run `cargo run -p runtara-executor` instead.
+- **From source** (`start.sh`): the server and `runtara-executor` are built
+  from the same checkout, so they never differ, and `start.sh` starts both,
+  with the PKI made once into `.data/pki`. Off Linux the runner's processes
+  are not sandboxed (`RUNTARA_EXECUTOR_UNSANDBOXED`), which is for
+  development only. `dev/docker-compose.yml` keeps the dependencies only.
 - **Native install** (`scripts/install.sh`): a second unit,
   `runtara-executor.service` (PKI made at install time), beside
   `runtara-server.service`. `runtara-run`'s sandbox needs Linux, so the
@@ -318,9 +316,6 @@ Each step is a pull request that keeps every test green.
 
 ## Open questions
 
-- **macOS from source:** the executor in Docker reaching the host's run
-  channel (`host.docker.internal`) is proposed; or require Linux, or run the
-  server in Docker too.
 - **`runtara-workflows` tests:** the shared executor harness, or
   `runtara-run`'s guest host as a library (design 7).
 - **Renaming runtara-component-host** once it only hosts the workflow API.

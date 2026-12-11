@@ -3,11 +3,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Self-hosted runtara as its compose files bring it up, from an image built
-# from this checkout: the default stack, then the default stack with
-# docker-compose.executor.yml, and that again with warm compilers and
-# prewarm on. Each must come up healthy, take this
-# checkout's examples (examples/seed.py), and run the conditional example to
-# its output; with executors, the run must be placed on an executor.
+# from this checkout: the default stack, and again with warm compilers and
+# prewarm on. Each must come up healthy, take this checkout's examples
+# (examples/seed.py), and run the conditional example to its output, placed
+# on the stack's executor.
 #
 #   RUNTARA_IMAGE_TAG=local e2e/test_compose.sh
 #
@@ -82,20 +81,17 @@ check() {
     [ "${status}" = completed ] || { echo "${stack}: the run ended ${status}" >&2; exit 1; }
     [ "$(echo "${outputs}" | json tier)" = high ] || { echo "${stack}: wrong output" >&2; exit 1; }
 
-    if [ "${stack}" != default ]; then
-        local placed
-        placed=$(docker compose "${files[@]}" logs --no-color executor 2>&1 | grep -c "run placed" || true)
-        [ "${placed}" -gt 0 ] || { echo "${stack}: no run was placed on the executor" >&2; exit 1; }
-        echo "${stack}: ${placed} guests (compiles, validations, the run) were placed on the executor"
-    fi
+    local placed
+    placed=$(docker compose "${files[@]}" logs --no-color executor 2>&1 | grep -c "run placed" || true)
+    [ "${placed}" -gt 0 ] || { echo "${stack}: no run was placed on the executor" >&2; exit 1; }
+    echo "${stack}: ${placed} guests (compiles, validations, the run) were placed on the executor"
     cleanup
     stack=""
 }
 
 check default -f "${root}/docker-compose.yml"
-check executor -f "${root}/docker-compose.yml" -f "${root}/docker-compose.executor.yml"
 # The same, with warm compilers and workflows offered ahead of their first
 # run, which must leave the same workflow running to the same output.
 RUNTARA_EXECUTOR_WARM_COMPILERS=true RUNTARA_EXECUTOR_PREWARM=true \
-    check executor-warm -f "${root}/docker-compose.yml" -f "${root}/docker-compose.executor.yml"
+    check warm -f "${root}/docker-compose.yml"
 echo "==> self-hosted compose: every stack runs workflows"
