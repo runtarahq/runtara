@@ -164,17 +164,6 @@ pub async fn save_workflow_source_handler(
     }
 
     let service = WorkflowService::new(repository, engine.clone(), agent_catalog);
-    let space_service = crate::api::services::spaces::SpaceService::new(
-        crate::api::repositories::spaces::SpaceRepository::new(pool.clone()),
-    );
-    let prev_table_refs = if request.check_only {
-        Vec::new()
-    } else {
-        space_service
-            .workflow_placement_and_table_refs(&tenant_id, &workflow_id)
-            .await
-            .2
-    };
 
     let result = match service
         .save_lisp_source(
@@ -213,7 +202,6 @@ pub async fn save_workflow_source_handler(
             &workflow_id,
             None,
             &[],
-            &prev_table_refs,
         )
         .await;
     }

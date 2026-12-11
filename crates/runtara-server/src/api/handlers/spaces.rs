@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    response::{IntoResponse, Json, Response},
+    response::Json,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -421,108 +421,5 @@ pub async fn get_space_groups(
             Json(serde_json::to_value(ApiResponse::success(groups)).unwrap()),
         ),
         Err(err) => err.into_http_response(),
-    }
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/runtime/spaces/{spaceId}/grouping-suggestion",
-    params(("spaceId" = String, Path, description = "Space ID")),
-    responses(
-        (status = 200, description = "Table grouping suggestion (or null)", body = ApiResponse<Option<GroupingSuggestion>>),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
-        (status = 404, description = "Space not found", body = ErrorResponse)
-    ),
-    tag = "spaces-controller",
-    security(("bearer_auth" = []))
-)]
-pub async fn get_grouping_suggestion(
-    OrgId(tenant_id): OrgId,
-    Path(space_id): Path<String>,
-    State(pool): State<PgPool>,
-    State(engine): State<Arc<dyn Engine>>,
-) -> (StatusCode, Json<Value>) {
-    let service = SpaceService::new(SpaceRepository::new(pool));
-    match service
-        .grouping_suggestion(&tenant_id, engine.as_ref(), &space_id)
-        .await
-    {
-        Ok(suggestion) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(ApiResponse::success(suggestion)).unwrap()),
-        ),
-        Err(err) => err.into_http_response(),
-    }
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/runtime/spaces/{spaceId}/grouping:apply",
-    params(("spaceId" = String, Path, description = "Space ID")),
-    request_body = ApplyGroupingRequest,
-    responses(
-        (status = 200, description = "Grouping applied", body = ApiResponse<ApplyGroupingResponse>),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
-        (status = 404, description = "Space not found", body = ErrorResponse),
-        (status = 409, description = "Duplicate space name", body = ErrorResponse),
-        (status = 422, description = "Validation error", body = ErrorResponse)
-    ),
-    tag = "spaces-controller",
-    security(("bearer_auth" = []))
-)]
-pub async fn apply_grouping(
-    OrgId(tenant_id): OrgId,
-    Path(space_id): Path<String>,
-    State(pool): State<PgPool>,
-    State(engine): State<Arc<dyn Engine>>,
-    State(live_bus): State<Arc<LiveEventBus>>,
-    Json(req): Json<ApplyGroupingRequest>,
-) -> (StatusCode, Json<Value>) {
-    let service = SpaceService::new(SpaceRepository::new(pool.clone()));
-    match service
-        .apply_grouping(&tenant_id, engine.as_ref(), &space_id, req)
-        .await
-    {
-        Ok(res) => {
-            for space in &res.spaces {
-                live_events::publish_space_created(
-                    &pool,
-                    engine.as_ref(),
-                    live_bus.as_ref(),
-                    &tenant_id,
-                    space.clone(),
-                )
-                .await;
-            }
-            (
-                StatusCode::OK,
-                Json(serde_json::to_value(ApiResponse::success(res)).unwrap()),
-            )
-        }
-        Err(err) => err.into_http_response(),
-    }
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/runtime/spaces/{spaceId}/grouping:dismiss",
-    params(("spaceId" = String, Path, description = "Space ID")),
-    responses(
-        (status = 204, description = "Grouping suggestion dismissed"),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
-        (status = 404, description = "Space not found", body = ErrorResponse)
-    ),
-    tag = "spaces-controller",
-    security(("bearer_auth" = []))
-)]
-pub async fn dismiss_grouping(
-    OrgId(tenant_id): OrgId,
-    Path(space_id): Path<String>,
-    State(pool): State<PgPool>,
-) -> Response {
-    let service = SpaceService::new(SpaceRepository::new(pool));
-    match service.dismiss_grouping(&tenant_id, &space_id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => err.into_http_response().into_response(),
     }
 }

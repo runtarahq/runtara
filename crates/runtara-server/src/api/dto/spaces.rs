@@ -133,7 +133,6 @@ pub struct SpaceRemoval {
     pub workflows: i64,
     pub triggers: i64,
     pub connections: i64,
-    pub tables: i64,
     pub members: i64,
 }
 
@@ -184,7 +183,6 @@ pub struct Rollup {
     pub handoffs_today: i64,
     pub workflows: i64,
     pub connections: i64,
-    pub tables: i64,
     pub spaces: i64,
     pub series24h: Vec<i64>,
     pub hands_work_to: Vec<Handoff>,
@@ -358,25 +356,6 @@ pub struct ConnectionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct TableSummary {
-    pub id: String,
-    pub name: String,
-    pub space_id: String,
-    pub space_path: String,
-    pub tags: Vec<String>,
-    pub shares: Vec<String>,
-    pub owner: Option<OwnerRef>,
-    pub used_by: i64,
-    pub rows: i64,
-    pub size: String,
-    #[schema(value_type = Option<String>)]
-    pub last_written_at: Option<DateTime<Utc>>,
-    pub unused: bool,
-    pub written_by_failing: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
 pub struct SpaceOverview {
     pub scope: Scope,
     pub rollup: Rollup,
@@ -384,53 +363,6 @@ pub struct SpaceOverview {
     pub attention: Vec<AttentionItem>,
     pub workflows: Vec<WorkflowSummary>,
     pub connections: Vec<ConnectionSummary>,
-    pub tables: Vec<TableSummary>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupingTableRef {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupingGroup {
-    pub name: String,
-    pub count: usize,
-    pub tables: Vec<GroupingTableRef>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct GroupingSuggestion {
-    pub space_id: String,
-    pub kind: String,
-    pub direct_count: usize,
-    pub groups: Vec<GroupingGroup>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ApplyGroupingGroupRequest {
-    pub name: String,
-    #[serde(default)]
-    pub table_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ApplyGroupingRequest {
-    #[serde(default)]
-    pub groups: Vec<ApplyGroupingGroupRequest>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ApplyGroupingResponse {
-    pub spaces: Vec<Space>,
-    pub moved: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -438,14 +370,6 @@ pub struct ApplyGroupingResponse {
 pub struct ConnectionOverviewData {
     pub connection: ConnectionSummary,
     pub used_by: Vec<WorkflowSummary>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TableOverviewData {
-    pub table: TableSummary,
-    pub written_by: Vec<WorkflowSummary>,
-    pub read_by: Vec<WorkflowSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -464,8 +388,6 @@ pub struct WorkflowOverviewData {
     pub steps: Vec<WorkflowStepSummary>,
     pub attention: Vec<AttentionItem>,
     pub connections: Vec<ConnectionSummary>,
-    pub reads: Vec<TableSummary>,
-    pub writes: Vec<TableSummary>,
     pub hands_work_to: Option<WorkflowSummary>,
     pub started_from: Vec<WorkflowSummary>,
 }
@@ -493,7 +415,6 @@ mod tests {
             handoffs_today: 0,
             workflows: 3,
             connections: 1,
-            tables: 2,
             spaces: 1,
             series24h: vec![0; 24],
             hands_work_to: vec![],

@@ -266,9 +266,9 @@ pub fn require(
 pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
     use Permission::{
         AnalyticsRead, ConnectionCreate, ConnectionDelete, ConnectionRead, ConnectionUpdate,
-        DatabaseRead, InvocationHistoryDelete, InvocationHistoryRead, TriggerCreate, TriggerDelete,
-        TriggerRead, TriggerUpdate, UserManagementAccess, WorkflowCreate, WorkflowDelete,
-        WorkflowExecute, WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
+        InvocationHistoryDelete, InvocationHistoryRead, TriggerCreate, TriggerDelete, TriggerRead,
+        TriggerUpdate, UserManagementAccess, WorkflowCreate, WorkflowDelete, WorkflowExecute,
+        WorkflowFolderRename, WorkflowRead, WorkflowUpdate,
     };
 
     let m = method.as_str();
@@ -463,9 +463,6 @@ pub fn permission_for(method: &Method, path: &str) -> Option<Permission> {
         ("GET", "/api/runtime/spaces/{spaceId}/overview") => WorkflowRead,
         ("GET", "/api/runtime/spaces/{spaceId}/rollup") => WorkflowRead,
         ("GET", "/api/runtime/spaces/{spaceId}/groups") => WorkflowRead,
-        ("GET", "/api/runtime/spaces/{spaceId}/grouping-suggestion") => DatabaseRead,
-        ("POST", "/api/runtime/spaces/{spaceId}/grouping:apply") => WorkflowFolderRename,
-        ("POST", "/api/runtime/spaces/{spaceId}/grouping:dismiss") => WorkflowFolderRename,
         // `PATCH /api/onboarding/setup` and `POST /api/onboarding/setup/finish` are intentionally
         // open to any authenticated tenant member (including `Viewer`) so users can advance and
         // finish onboarding; `OnboardingService` enforces `UserManagementAccess` when `company`
@@ -1761,11 +1758,6 @@ mod tests {
             (Method::DELETE, "/api/runtime/spaces/{spaceId}"),
             (Method::POST, "/api/runtime/dimensions"),
             (Method::POST, "/api/runtime/spaces:batch"),
-            (Method::POST, "/api/runtime/spaces/{spaceId}/grouping:apply"),
-            (
-                Method::POST,
-                "/api/runtime/spaces/{spaceId}/grouping:dismiss",
-            ),
             (
                 Method::POST,
                 "/api/runtime/operations/requests/submit-batch",
@@ -1802,20 +1794,6 @@ mod tests {
         assert_eq!(
             permission_for(&Method::GET, "/api/runtime/spaces/{spaceId}/groups"),
             Some(Permission::WorkflowRead)
-        );
-        assert_eq!(
-            permission_for(
-                &Method::GET,
-                "/api/runtime/spaces/{spaceId}/grouping-suggestion"
-            ),
-            Some(Permission::DatabaseRead)
-        );
-        assert_eq!(
-            permission_for(
-                &Method::POST,
-                "/api/runtime/spaces/{spaceId}/grouping:apply"
-            ),
-            Some(Permission::WorkflowFolderRename)
         );
         assert_eq!(permission_for(&Method::GET, "/api/runtime/people"), None);
         assert_eq!(permission_for(&Method::GET, "/api/onboarding/setup"), None);

@@ -381,7 +381,6 @@ pub async fn create_invocation_trigger(
                         wf_id,
                         None,
                         &[],
-                        &[],
                     )
                     .await;
                 }
@@ -687,7 +686,6 @@ pub async fn update_invocation_trigger(
                     wf_id,
                     None,
                     &[],
-                    &[],
                 )
                 .await;
             }
@@ -792,7 +790,6 @@ pub async fn replace_trigger_address(
                     wf_id,
                     None,
                     &[],
-                    &[],
                 )
                 .await;
             }
@@ -886,7 +883,6 @@ pub async fn delete_invocation_trigger(
                     &tenant_id,
                     wf_id,
                     None,
-                    &[],
                     &[],
                 )
                 .await;
@@ -1282,7 +1278,6 @@ pub async fn create_workflow_from_trigger(
             &tenant_id,
             &workflow_dto.id,
             None,
-            &[],
             &[],
         )
         .await;
